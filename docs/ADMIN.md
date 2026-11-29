@@ -239,36 +239,29 @@ hook run (time, event, client, session, tool, decision, duration; no value and
 no command), so "the plugin did nothing" can be told from "the hook did not
 run".
 
-### The demo where an organization manages Claude Code
+### Where an organization manages Claude Code
 
-Claude Code 2.1.327 and later run a built-in security plugin (`sec-default`) on a machine with managed
-settings and for Team and Enterprise organizations. It lets the hooks of a plugin that a person installed
-run on most events, but not on two of them. For maisecrets, the plugin page (`/plugin`) says:
+Claude Code 2.1.327 and later run a built-in security plugin (`cc-plugin-sec-default`) on a machine with managed
+settings and for Team and Enterprise organizations. For a plugin that a person installed, it passes over the mod
+hooks on some events: every `classic.*` hook, `session.compact`, `http.fetch`, `session.append` at the doors
+`attachment`, `hook-context` and `compaction`, and some prompt and settings events (the list of 2.1.332). It then
+shows a note on the plugin page (`/plugin`) and a line at the session start (`its session.append hook was skipped`),
+which reads as if the protection were off. A plugin from the organization library on claude.ai counts as a plugin the
+person installed too (measured on 2.1.332 in a Team organization).
 
-> Its hooks on session.compact, http.fetch{origin=engine} do not run here: where an organization manages
-> Claude Code, these events pass over the plugins you install. Only a plugin that counts as your
-> organization's own runs hooks on these events. An administrator sets that up in managed settings.
+From 0.9.36 maisecrets registers none of these hooks (#112), so neither the note nor the line appears, and nothing
+needs an administrator:
 
-maisecrets has these two hooks only for the demo mode (`/maisecrets demo on`). In the demo they stop
-`/compact` and the requests Claude Code makes on its own (`/rename`, `/btw`, `/recap`, the next-prompt
-suggestion). Where they do not run, these requests go to the AI. They carry the conversation as it is: the
-prompts with placeholders and the demo lines, never a stored value. The turns of the demo stay local,
-because the `turn.step` hook still runs. The prompt rewrite (`prompt.submit`) and all other protection do
-not change. A plugin cannot see that its hooks are passed over, so the demo start says it as a condition.
+- The second net of the mod knows a checked tool result by the receipt that the result hook writes into the
+  maisecrets home, not by a `classic.PostToolUse` hook. In an organization the second net is therefore as fast as
+  outside one.
+- The hooks watch starts from the mod's own prompt hook.
+- The demo has no `session.compact` and no `http.fetch` hook. In the demo, `/compact` and the requests that Claude
+  Code makes on its own (`/rename`, `/btw`, `/recap`) go to the AI. They carry the conversation as it is: the
+  prompts with placeholders and the demo lines, never a stored value. The turns of the demo stay local, because the
+  `turn.step` hook still runs.
 
-To make maisecrets the organization's own plugin, so that these hooks run:
-
-1. In the managed settings, enable it: `"enabledPlugins": {"maisecrets@<your marketplace>": true}`.
-2. In the managed settings, declare that marketplace under `extraKnownMarketplaces` with the source the
-   machines install from. Use a local directory whose `marketplace.json` lists maisecrets by a relative
-   path, or a remote source. Claude Code takes a copy from a remote source as the organization's only when
-   the copy matches a recorded hash.
-3. Start a new session and open `/plugin`. The note above is gone for maisecrets. If it is still there,
-   the debug log (`claude --debug`) names the reason in a line that starts with
-   `maisecrets@<your marketplace> is enabled by managed settings, but`.
-
-Read from the Claude Code 2.1.327 and 2.1.328 binaries (the text of the plugin page and the code that selects
-the plugins). Not yet tested in a managed organization.
+Measured with maisecrets 0.9.35 in a Team organization on Claude Code 2.1.332: the note named six hooks of the mod.
 
 ### Settings in config.json only
 

@@ -624,24 +624,17 @@ locked, and one line answers it:
   the normal ones. With `show_values` on, the screen shows them as on a sent
   prompt: a secret stays a placeholder with a lock, other values show in clear
   with a lock. The model gets nothing: maisecrets answers each step of the turn
-  itself, so no request is made. The session gets the title "maisecrets demo",
-  so Claude Code does not ask the AI for one, `/compact` leaves the
-  conversation as it is (a compaction would be a request of its own), and
-  Claude Code's guess at your next prompt is off while the demo runs (it is a
-  request of its own too; it comes back with the next prompt of a session out
-  of the demo). Every other request Claude Code makes on its own is refused
-  too: `/btw`, `/rename`, `/recap` and `/insights` send nothing, and Claude
-  Code says that a mod stopped the request (measured on Claude Code 2.1.326).
-- **Where an organization manages Claude Code** (managed settings, or a Team
-  or Enterprise organization), Claude Code 2.1.327 and later do not run the
-  hooks of a plugin you installed yourself on `/compact` and on its own
-  requests. Then `/compact`, `/rename`, `/btw`, `/recap` and the next-prompt
-  suggestion can still go to the AI. They carry only what the conversation
-  holds: your prompts with placeholders and the demo lines, never a value. The
-  plugin page (`/plugin`) says so for maisecrets, and the demo start says it
-  as a condition, because a plugin cannot see whether this applies. An
-  administrator stops these requests: install maisecrets as the
-  organization's own plugin ([ADMIN.md](ADMIN.md#the-demo-where-an-organization-manages-claude-code)).
+  itself, so no turn goes to the AI. The session gets the title "maisecrets
+  demo", so Claude Code does not ask the AI for one, and Claude Code's guess at
+  your next prompt is off while the demo runs (it is a request of its own; it
+  comes back with the next prompt of a session out of the demo).
+- **`/compact` and the side requests go to the AI.** `/compact`, `/btw`,
+  `/rename`, `/recap` and `/insights` are requests that Claude Code makes on
+  its own. maisecrets has no hook on them: where an organization manages
+  Claude Code, it passes over such hooks of a plugin you installed and says
+  that maisecrets hooks were skipped (#112). These requests carry only what the
+  conversation holds: your prompts with placeholders and the demo lines, never
+  a stored value.
 - **One line under your message says what was masked**, for example
   `maisecrets: demo · masked: 1 secret, 1 e-mail`. Once per session it adds
   `names: not checked` when no name service read the prompt.

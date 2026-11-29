@@ -58,16 +58,13 @@ a to-do.
   Anthropic's servers. The same holds for a prompt that you type on another device in Remote Control. In Claude
   Code on your own computer the hook rewrites the prompt before it leaves the computer. See the threat model,
   "Network paths".
-- **The note "Its hooks on session.compact, http.fetch{origin=engine} do not
-  run here" on the plugin page (`/plugin`) concerns only the demo.** Claude
-  Code shows it where an organization manages Claude Code (managed settings,
-  or a Team or Enterprise organization). maisecrets uses these two hooks only
-  in the demo mode, to keep `/compact` and the requests that Claude Code
-  makes on its own (`/rename`, `/btw`, `/recap`, the next-prompt suggestion)
-  away from the AI. Outside the demo, no protection changes. In the demo,
-  these requests can still go to the AI, with placeholders only. You cannot
-  change this yourself; an administrator can
-  ([ADMIN.md](ADMIN.md#the-demo-where-an-organization-manages-claude-code)).
+- **In the demo, `/compact` and the side requests go to the AI.** The mod answers each model step
+  itself, so no turn goes out. But it has no hook on `/compact` and on the requests that Claude Code makes on its
+  own (`/rename`, `/btw`, `/recap`): where an organization manages Claude Code, it passes over such hooks of a plugin
+  you installed and says so on `/plugin` and at the session start (#112). These requests carry the conversation as
+  it is: the prompts with placeholders and the demo lines, never a stored value. The mod switches the next-prompt
+  suggestion off in the demo.
+
 - **Text without a placeholder is text the AI knows.** maisecrets masks what
   reaches the AI through a prompt, a tool call or a tool result. It does not
   see these channels: the AI's own reply, the instruction and memory files
@@ -85,16 +82,16 @@ a to-do.
   in a result. When the mod's own Python fails too, the AI gets no output, but
   the tool's own record of it stays in the transcript on disk. The second net
   does not keep a value in a test file as a fixture, as the hook does. Each
-  result that the hook did not check costs one Python start (about 0.05 to
-  0.1 s, measured on one Mac). In Code Mode the mod does not see the answer
-  of the REPL's own result hook, so each REPL result costs that start. An
-  error that another mod answers itself, without the tool, passes as a
-  refusal. While a result hook runs, a command that another tool call
-  starts at the same time inherits the variable `MAISECRETS_MOD_NET=on`; it is a flag, the proof is a keyed
-  hash, and its key stays in the maisecrets home. maisecrets refuses the
-  commands that name the key and masks it in tool output, and the mod
-  makes it new at each session start. An agent that hides the name of
-  the command on purpose can still read it and then write a proof line.
+  result that has no receipt of the hook costs one Python start (about 0.05 to
+  0.1 s, measured on one Mac): a failed call, a tool whose stored form the
+  receipt does not know (Grep, Glob, WebFetch and others; Bash, Read and MCP
+  tools are known), a row that Claude Code cut, and each REPL result of Code
+  Mode. An error of a call that a permission check beneath the mod denied
+  passes as it is. The receipt is a keyed hash, and its key stays in the
+  maisecrets home. maisecrets refuses the commands that name the key and
+  masks it in tool output, and the mod makes it new at each session start.
+  An agent that hides the name of the command on purpose can still read it
+  and then write a receipt for an output it made itself.
 - **The hooks watch tells, it does not block.** It needs the mod. When the
   hook cannot write `hooks.log` (a full disk, a home it cannot write), the
   line says that the hooks did not run although they did. Any program of yours

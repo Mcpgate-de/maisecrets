@@ -2,11 +2,13 @@
 belief = "c2-the-mod-masks-a-result-whose-tool-result-hook-failed"
 control = "C2"
 serves = ["M1.2"]
-statement = "When no tool-result hook of maisecrets checked a tool result (it failed, or the call failed), the mod masks the row before the client stores and sends it (session.append on the door tool-result)."
-runner = ["tests/mod.test.ts::a result whose PostToolUse failed (onFailure block) is masked by the second net",
-          "tests/mod.test.ts::a failed command (PostToolUseFailure, anthropics/claude-code#97278) is masked by the second net"]
+statement = "A result without a receipt that verifies goes to Python and is masked there: its PostToolUse hook failed, did not run or answered too late, or the call failed (PostToolUseFailure cannot replace the output, anthropics/claude-code#97278)."
+runner = ["tests/mod.test.ts::a result with no receipt is masked by the second net: no maisecrets hook ran, or ran late",
+          "tests/mod.test.ts::an error row is always checked by Python, also with a receipt; a media block in it is withheld"]
 
 [proof]
 file = "claude-mod/maisecrets-mod.mjs"
-find = "  const due = dueBlocks(e)\n"
-replace = "  const due = []\n"
+find = '''  if (!due.length) return next(e)
+'''
+replace = '''  if (true) return next(e)
+'''

@@ -511,18 +511,8 @@ test('no answer from Python after a slash prompt answers the step itself (fail c
   expect(sent).toEqual([])
 })
 
-test('a compaction of a session in the demo is skipped: it would be a model request of its own', async ($, on) => {
-  const opts = { demo: true as boolean | null }
-  demoWorld(on, opts)
-  let compacted = 0
-  on('session.compact', () => { compacted++; return { messages: [{ role: 'user', text: 'summary', toolUses: [] }] } })
-  const r = await $.session.compact({ trigger: 'manual', messages: [{ role: 'user', text: 'hi', toolUses: [] }] } as any)
-  expect((r as any).skip).toContain('maisecrets demo')
-  expect(compacted).toBe(0)
-})
-
-test('a compaction outside the demo runs as before', async ($, on) => {
-  demoWorld(on, { demo: false })
+test('a compaction in the demo is the client\'s own: the mod has no hook on it (#112)', async ($, on) => {
+  demoWorld(on, { demo: true })
   let compacted = 0
   on('session.compact', () => { compacted++; return { messages: [{ role: 'user', text: 'summary', toolUses: [] }] } })
   await $.session.compact({ trigger: 'manual', messages: [{ role: 'user', text: 'hi', toolUses: [] }] } as any)
@@ -1380,7 +1370,7 @@ test('a command that needs the model waits in the box as the entry file line; th
       st.afters.length = 0
       const p = await $.prompt.submit({ text: 'maisecrets: status test', wait: false, origin: { kind: 'composer' } })
       expect(p.drop).toBeUndefined()
-      expect(st.afters).toEqual([])
+      expect(st.afters.filter(ms => ms !== 1500)).toEqual([])      // 1500: the hooks watch of a prompt that goes on
     }
     expect(ran).toBe(0)
   })
@@ -1711,91 +1701,78 @@ test('each new session id is noted once, also for a slash line and a prompt not 
 const ph = (key: string) => String.fromCodePoint(0x27e6) + key + String.fromCodePoint(0x27e7)
 const RAW = 'out TOKENWORD end'
 const MASKED_TEXT = `out ${ph('SECRET' + '_c9')} end`
-// the marker lines of the tool-result hook (maisecrets/second_net.py). `n` is SIGN while the mod's flag is `on`: the
-// fake settings hook of netWorld then puts in the MAC the Python hook computes (HMAC-SHA256 with the key of the home
-// over the kind, the call's tool_use_id, the hash and the rest); any other text there stays as written (a forgery)
-const SIGN = 's'.repeat(32)
-// HMAC-SHA256(bytes 0..31, 'checked\ntoolu_01Synthetic\n\n')[:32], as Python computes it (tests/test_second_net.py)
-const PY_VECTOR = '43b2b70e03ea8ac3e769b2f0310bc432'
-const CHECKED = (n) => `[maisecrets: result checked ${n}]`
-const MASKED_MARK = (n, hash) => `[maisecrets: result masked ${n} ${hash}]`
+// The receipt of the PostToolUse hook (maisecrets/second_net.py make_receipt): a file <id>.json in the receipt folder of
+// the home, with the digests of the texts the stored row may hold, bound by an HMAC-SHA256 with the key of the home to
+// the session, the call and the time. The test writes receipts the way the Python hook does, with its own code
+// (receiptOf); PY_MAC and PY_ROW tie that code to Python's (tests/test_second_net.py ReceiptTests.test_the_vectors)
+const PY_ROW = '30a9addfbbb2646dc554d3dcd0d28cc3'        // row_digest(['out x end'])
+const PY_MAC = 'da159d885972f2e16d3f60cd06d78d59'        // receipt_mac(bytes(range(32)), the receipt of test_the_vectors)
+const DIR = '/home/maisecrets/net-receipts'
 // the synthetic key of a home (32 bytes 0..31, as tests/test_second_net.py KEY) and a second one (a key made anew)
 const KEY_A = Array.from({ length: 32 }, (_, i) => i)
 const KEY_B = Array.from({ length: 32 }, (_, i) => 255 - i)
 const hexOf = (bytes) => bytes.map(n => n.toString(16).padStart(2, '0')).join('')
-// HMAC-SHA256 written out here on its own (the environment has crypto.subtle.digest only); PY_VECTOR ties it to Python
-async function macOf(keyBytes, kind, id, hash = '', rest = '') {
-  const H = async (b) => new Uint8Array(await crypto.subtle.digest('SHA-256', b))
+const H = async (b) => new Uint8Array(await crypto.subtle.digest('SHA-256', b))
+const hex16 = (b) => [...b.slice(0, 16)].map(n => n.toString(16).padStart(2, '0')).join('')
+// HMAC-SHA256 written out here on its own (the environment has crypto.subtle.digest only); PY_MAC ties it to Python
+async function hmacOf(keyBytes, text) {
   const k = new Uint8Array(64)
   k.set(keyBytes)
-  const msg = new TextEncoder().encode([kind, id, hash, rest].join('\n'))
+  const msg = new TextEncoder().encode(text)
   const inner = new Uint8Array([...k.map(b => b ^ 0x36), ...msg])
-  const outer = new Uint8Array([...k.map(b => b ^ 0x5c), ...(await H(inner))])
-  return [...(await H(outer)).slice(0, 16)].map(n => n.toString(16).padStart(2, '0')).join('')
+  return hex16(await H(new Uint8Array([...k.map(b => b ^ 0x5c), ...(await H(inner))])))
 }
-// what the Python hook does with a marker line it writes: the MAC of this call in place of SIGN
-async function signed(answer, id, keyBytes) {
-  if (!answer || !Array.isArray(answer.additionalContext)) return answer
-  const out: string[] = []
-  for (const c of answer.additionalContext) {
-    const m = /\[maisecrets: result (checked|masked) s{32}(?: ([0-9a-f]{16}))?(?: rest (\d+ \w+))?\]$/.exec(c)
-    out.push(m ? c.replace(SIGN, await macOf(keyBytes, m[1], id, m[2] ?? '', m[3] ?? '')) : c)
-  }
-  return { ...answer, additionalContext: out }
+const digestOf = async (texts: string[]) => hex16(await H(new TextEncoder().encode([String(texts.length), ...texts].join('\0'))))
+async function receiptOf(o: any) {
+  const r: any = { v: 1, session: o.session, id: o.id, at: o.at ?? Math.floor(clock.t / 1000), kind: o.kind ?? 'checked',
+                   rest: o.rest ?? '', sref: o.sref ?? false, tool: o.tool ?? 'Bash',
+                   digests: o.digests ?? [await digestOf(o.texts ?? [RAW])] }
+  r.mac = o.mac ?? await hmacOf(o.key ?? KEY_A, ['receipt', '1', r.session, r.id, String(r.at), r.kind, r.rest,
+    r.sref ? '1' : '0', r.tool, r.digests.join(',')].join('\n'))
+  return JSON.stringify(r)
 }
-// maisecrets/second_net.py output_hash: the strings of an output (keys sorted, each before its value), NUL between them
-const textsOf = (v, out: string[] = []) => {
-  if (typeof v === 'string') out.push(v)
-  else if (Array.isArray(v)) v.forEach(x => textsOf(x, out))
-  else if (v && typeof v === 'object') for (const k of Object.keys(v).sort()) { out.push(k); textsOf(v[k], out) }
-  return out
-}
-const hashOf = async (v) => [...new Uint8Array(await crypto.subtle.digest('SHA-256',
-  new TextEncoder().encode(textsOf(v).join('\0'))))].slice(0, 8).map(n => n.toString(16).padStart(2, '0')).join('')
 const resultAnswer = (o) => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({ maisecrets: 'mod-result', ...o }) } })
 const watchAnswer = (o) => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({ maisecrets: 'mod-settings', ...o }) } })
 const WITHHELD_TEXT = '[maisecrets: the tool ran and finished, but maisecrets could not check its output, so the output ' +
   'is withheld. Do not run the tool again to see it; /maisecrets status shows why.]'
 const HOOKS_TEXT = 'maisecrets hooks did not run in this session: values are not protected; run /maisecrets status'
 
+// the world of the second net: the receipts the hook wrote (opts.files: path -> text), the key of the home (opts.home)
 function netWorld(on, session, run, opts: any = {}) {
   on('clock.now', () => ({ value: clock.t }))
   on('clock.after', () => ({ value: undefined }))
-  on('session.id', () => ({ value: session }))
+  on('session.id', () => ({ value: typeof session === 'function' ? session() : session }))
   on('session.cwd', () => ({ value: '/work' }))
   on('env.get', () => { throw new Error('the mod read an environment variable') })
-  // the flag the mod sets while the hooks run: a settings hook of the test reads it as a hook process would, and marks
-  // only then (SIGN, signed with the key of the home: opts.home.key, KEY_A unless a test changes it)
-  const st = { on: false }
-  const home = opts.home ?? { key: KEY_A }
-  on('env.set', ($, e) => {
-    opts.env?.push([e.name, e.value])
-    if (e.name === 'MAISECRETS_MOD_NET') st.on = e.value === 'on'
-    return { value: {} }
-  })
+  on('env.set', () => ({ value: {} }))
   on('ui.log', ($, e) => { opts.logs?.push(String(e.text)); return { value: undefined } })
   on('ui.toast', ($, e) => { opts.toasts?.push(String(e.text)); return { value: undefined } })
   on('ui.invalidate', () => ({ value: undefined }))
-  // mod-result with {"net_key": true}: the key of the home (opts.keyAsks counts them; home.key null: no answer). Any
-  // other run goes to the test's own handler
+  const files: Map<string, string> = opts.files ?? new Map()
+  on('fs.read', ($, e) => {
+    const p = String(e?.path ?? e)
+    opts.reads?.push(p)
+    if (!files.has(p)) throw new Error('ENOENT: no such file')
+    return { value: files.get(p) }
+  })
+  const home = opts.home ?? { key: KEY_A }
+  // mod-result with {"net_key": true}: the key and the folder of the home (opts.keyAsks counts them; home.key null: no
+  // answer). Any other run goes to the test's own handler
   on('process.run', ($, e) => {
     let q: any = null
     try { q = e.argv.includes('mod-result') ? JSON.parse(e.init.stdin) : null } catch { q = null }
     if (q?.net_key === true || q?.net_key === 'new') {
       opts.keyAsks?.push(q.net_key)
       if (home.key === null) return { value: { exitCode: 1, stderr: '', stdout: '' } }
-      return resultAnswer({ net_key: hexOf(home.key) })
+      return resultAnswer({ net_key: hexOf(home.key), receipts: DIR })
     }
     return run($, e)
   })
-  // the settings hooks beneath: what PostToolUse and UserPromptSubmit answered
-  const sign = (n) => (st.on ? n : undefined)
-  on('classic.PostToolUse', async ($, e) => signed((typeof opts.post === 'function' ? await opts.post(sign(SIGN))
-    : opts.post) ?? {}, e.tool_use_id, home.hookKey ?? home.key ?? KEY_A))
-  on('classic.PostToolUseFailure', async ($, e) => signed((typeof opts.failure === 'function'
-    ? await opts.failure(sign(SIGN)) : opts.failure) ?? {}, e.tool_use_id, home.hookKey ?? home.key ?? KEY_A))
-  on('classic.UserPromptSubmit', () => opts.prompt ?? {})
+  on('prompt.submit', ($, e) => ({ text: e.text }))
+  return files
 }
+// the hook's receipt for a call, as the PostToolUse hook writes it after its answer
+async function receipt(files, o) { files.set(`${DIR}/${o.id}.json`, await receiptOf(o)) }
 
 const resultRow = (id, content: any = RAW, tool = 'Bash', isError = false) => ({
   message: { type: 'user', role: 'user',
@@ -1804,43 +1781,47 @@ const resultRow = (id, content: any = RAW, tool = 'Bash', isError = false) => ({
 })
 
 const stored = (r) => r.message.content[0].content
-const post = ($, id, tool = 'Bash') => $.classic.PostToolUse({ tool_name: tool, tool_use_id: id, tool_input: {},
-                                                              tool_response: RAW })
-const asks = (runs) => runs.filter(x => x.argv.includes('mod-result'))
+const asks = (runs) => runs.filter(x => x.argv.includes('mod-result') && !JSON.parse(x.init.stdin).net_key)
 
-test('a result the maisecrets hook masked goes on as it is, its marker is taken out, and Python is not asked',
-  async ($, on) => {
-    const runs: any[] = []
-    const env: any[] = []
-    netWorld(on, 'net-1', ($, e) => { runs.push(e); return resultAnswer({ texts: ['x'], changed: true }) },
-      { post: async (n) => ({ updatedToolOutput: MASKED_TEXT,
-                              additionalContext: [`maisecrets masked 1 value(s).\n\n${MASKED_MARK(n, await hashOf(MASKED_TEXT))}`] }),
-        env })
-    const answer = await post($, 'tu-net-1')
-    expect(answer.additionalContext).toEqual(['maisecrets masked 1 value(s).'])     // the model never reads the marker
-    // the flag goes to the hooks only while they run: set before, taken back after; a literal, never a secret
-    expect(env).toEqual([['MAISECRETS_MOD_NET', 'on'], ['MAISECRETS_MOD_NET', '']])
-    const r = await $.session.append(resultRow('tu-net-1', MASKED_TEXT))
-    expect(stored(r)).toBe(MASKED_TEXT)
-    expect(asks(runs).length).toBe(0)
-  })
-
-test('a clean result the maisecrets hook checked goes on as it is, and the marker leaves no context', async ($, on) => {
+test('the receipt digest and MAC are the ones maisecrets/second_net.py computes (fixed vectors)', async ($, on) => {
+  expect(await digestOf(['out x end'])).toBe(PY_ROW)
+  const text = ['receipt', '1', 'sess-v', 'toolu_01Synthetic', '1000', 'checked', '', '0', 'Bash', PY_ROW].join('\n')
+  expect(await hmacOf(KEY_A, text)).toBe(PY_MAC)
   const runs: any[] = []
-  netWorld(on, 'net-1b', ($, e) => { runs.push(e); return resultAnswer({ texts: ['x'], changed: true }) },
-    { post: (n) => ({ additionalContext: [CHECKED(n)] }) })
-  const answer = await post($, 'tu-net-1b')
-  expect(answer.additionalContext).toBeUndefined()
-  expect(stored(await $.session.append(resultRow('tu-net-1b')))).toBe(RAW)
+  const files = netWorld(on, 'sess-v', ($, e) => { runs.push(e); return resultAnswer({ texts: ['x'], changed: true }) })
+  await receipt(files, { id: 'toolu_01Synthetic', session: 'sess-v', at: 1000, texts: ['out x end'], mac: PY_MAC })
+  expect(stored(await $.session.append(resultRow('toolu_01Synthetic', 'out x end')))).toBe('out x end')
   expect(asks(runs).length).toBe(0)
 })
 
-test('a result whose PostToolUse failed (onFailure block) is masked by the second net', async ($, on) => {
+test('a result the maisecrets hook masked passes by its receipt, and Python is not asked', async ($, on) => {
+  const runs: any[] = []
+  const logs: string[] = []
+  const files = netWorld(on, 'net-1', ($, e) => { runs.push(e); return resultAnswer({ texts: ['x'], changed: true }) },
+    { logs })
+  await receipt(files, { id: 'tu-net-1', session: 'net-1', kind: 'masked', texts: [MASKED_TEXT] })
+  const r = await $.session.append(resultRow('tu-net-1', MASKED_TEXT))
+  expect(stored(r)).toBe(MASKED_TEXT)
+  expect(asks(runs).length).toBe(0)
+  expect(logs).toContain('maisecrets second net: 1 result(s) passed by receipt')
+})
+
+test('a clean result the hook checked passes by its receipt; an MCP row of text blocks too', async ($, on) => {
+  const runs: any[] = []
+  const files = netWorld(on, 'net-1b', ($, e) => { runs.push(e); return resultAnswer({ texts: ['x'], changed: true }) })
+  await receipt(files, { id: 'tu-net-1b', session: 'net-1b' })
+  expect(stored(await $.session.append(resultRow('tu-net-1b')))).toBe(RAW)
+  await receipt(files, { id: 'tu-net-1c', session: 'net-1b', tool: 'mcp__s__t', texts: ['a', 'b'] })
+  const blocks = [{ type: 'text', text: 'a' }, { type: 'text', text: 'b' }]
+  expect(stored(await $.session.append(resultRow('tu-net-1c', blocks, 'mcp__s__t')))).toEqual(blocks)
+  expect(asks(runs).length).toBe(0)
+})
+
+test('a result with no receipt is masked by the second net: no maisecrets hook ran, or ran late', async ($, on) => {
   const runs: any[] = []
   const toasts: string[] = []
   netWorld(on, 'net-2', ($, e) => { runs.push(e); return resultAnswer({ texts: [MASKED_TEXT], changed: true }) },
-    { post: { block: 'hook error' }, toasts })
-  await post($, 'tu-net-2')
+    { toasts })
   const r = await $.session.append(resultRow('tu-net-2'))
   expect(stored(r)).toContain(MASKED_TEXT)
   expect(stored(r)).not.toContain('TOKENWORD')
@@ -1854,61 +1835,76 @@ test('a result whose PostToolUse failed (onFailure block) is masked by the secon
   expect(toasts[0]).not.toContain('TOKENWORD')
 })
 
-test('a result with no marker of maisecrets is masked: no maisecrets hook ran for that call', async ($, on) => {
+test('a row that is not the one the receipt names is masked: another hook changed it, or the client dropped the answer',
+  async ($, on) => {
+    const runs: any[] = []
+    const files = netWorld(on, 'net-2c', ($, e) => { runs.push(e); return resultAnswer({ texts: [MASKED_TEXT], changed: true }) })
+    // the hook masked it, but the row holds the raw output (an answer the client dropped, another hook's output)
+    await receipt(files, { id: 'tu-net-2c', session: 'net-2c', kind: 'masked', texts: [MASKED_TEXT] })
+    expect(stored(await $.session.append(resultRow('tu-net-2c')))).toContain(MASKED_TEXT)
+    // the masked text with the raw value appended
+    await receipt(files, { id: 'tu-net-2d', session: 'net-2c', kind: 'masked', texts: [MASKED_TEXT] })
+    expect(stored(await $.session.append(resultRow('tu-net-2d', MASKED_TEXT + ' TOKENWORD')))).toContain(MASKED_TEXT)
+    // text blocks in another order
+    await receipt(files, { id: 'tu-net-2e', session: 'net-2c', texts: ['a', 'b'] })
+    const swapped = [{ type: 'text', text: 'b' }, { type: 'text', text: 'a' }]
+    await $.session.append(resultRow('tu-net-2e', swapped))
+    expect(asks(runs).length).toBe(3)
+  })
+
+test('a forged receipt counts as none: another key, call, session, field, an old or a used one', async ($, on) => {
   const runs: any[] = []
-  netWorld(on, 'net-2b', ($, e) => { runs.push(e); return resultAnswer({ texts: [MASKED_TEXT], changed: true }) })
-  await post($, 'tu-net-2b')
-  expect(stored(await $.session.append(resultRow('tu-net-2b')))).toContain(MASKED_TEXT)
-  expect(asks(runs).length).toBe(1)
+  const files = netWorld(on, 'net-16', ($, e) => { runs.push(e); return resultAnswer({ texts: [RAW], changed: false }) })
+  const forged = [
+    { key: KEY_B },                                          // without the key of the home
+    { session: 'net-other' },                                // a receipt of another session
+    { at: Math.floor(clock.t / 1000) - 121 },                // older than the mod takes
+    { at: Math.floor(clock.t / 1000) + 121 },                // from the future
+    { mac: '0'.repeat(32) },                                 // no MAC of its fields
+  ]
+  for (const [i, f] of forged.entries()) {
+    await receipt(files, { id: `tu-net-16-${i}`, session: 'net-16', ...f })
+    await $.session.append(resultRow(`tu-net-16-${i}`))
+    expect(asks(runs).length).toBe(i + 1)
+  }
+  // a field changed after the MAC: the receipt of call 5 under the name of call 6, and a changed rest
+  files.set(`${DIR}/tu-net-16-6.json`, await receiptOf({ id: 'tu-net-16-5', session: 'net-16' }))
+  await $.session.append(resultRow('tu-net-16-6'))
+  const r = JSON.parse(await receiptOf({ id: 'tu-net-16-7', session: 'net-16' }))
+  files.set(`${DIR}/tu-net-16-7.json`, JSON.stringify({ ...r, rest: '0 whole' }))
+  await $.session.append(resultRow('tu-net-16-7'))
+  expect(asks(runs).length).toBe(7)
+  // the control: the real receipt of a call passes, once; the same row again is checked by Python
+  await receipt(files, { id: 'tu-net-16-8', session: 'net-16' })
+  expect(stored(await $.session.append(resultRow('tu-net-16-8')))).toBe(RAW)
+  expect(asks(runs).length).toBe(7)
+  await $.session.append(resultRow('tu-net-16-8'))
+  expect(asks(runs).length).toBe(8)
 })
 
-test("another plugin's updated output without the masked marker of maisecrets is masked (L1)", async ($, on) => {
-  netWorld(on, 'net-2c', () => resultAnswer({ texts: [MASKED_TEXT], changed: true }),
-    { post: (n) => ({ updatedToolOutput: RAW, additionalContext: [CHECKED(n)] }) })
-  await post($, 'tu-net-2c')
-  expect(stored(await $.session.append(resultRow('tu-net-2c')))).toContain(MASKED_TEXT)
-})
-
-test('hooks that stop in the middle of a session: the next result without the marker is masked', async ($, on) => {
+test('an error row is always checked by Python, also with a receipt; a media block in it is withheld', async ($, on) => {
   const runs: any[] = []
-  let answer: any = (n) => ({ additionalContext: [CHECKED(n)] })
-  netWorld(on, 'net-2d', ($, e) => { runs.push(e); return resultAnswer({ texts: [MASKED_TEXT], changed: true }) },
-    { post: (n) => (typeof answer === 'function' ? answer(n) : answer) })
-  await post($, 'tu-net-2d-1')
-  expect(stored(await $.session.append(resultRow('tu-net-2d-1')))).toBe(RAW)
-  answer = {}                                       // the hooks of maisecrets no longer run
-  await post($, 'tu-net-2d-2')
-  expect(stored(await $.session.append(resultRow('tu-net-2d-2')))).toContain(MASKED_TEXT)
-  expect(asks(runs).length).toBe(1)
-})
-
-test('a failed command (PostToolUseFailure, anthropics/claude-code#97278) is masked by the second net', async ($, on) => {
-  netWorld(on, 'net-3', () => resultAnswer({ texts: [MASKED_TEXT], changed: true }), { failure: (n) => ({ additionalContext: [CHECKED(n)] }) })
-  await $.tool.call({ tool: 'Bash', tool_use_id: 'tu-net-3', input: { command: 'cat .env; false' } }).catch(() => {})
-  await $.classic.PostToolUseFailure({ tool_name: 'Bash', tool_use_id: 'tu-net-3', tool_input: {}, error: RAW })
+  const files = netWorld(on, 'net-3', ($, e) => { runs.push(e); return resultAnswer({ texts: [MASKED_TEXT], changed: true }) })
+  await receipt(files, { id: 'tu-net-3', session: 'net-3' })
+  // a failed command (PostToolUseFailure cannot replace its output, anthropics/claude-code#97278)
   const r = await $.session.append(resultRow('tu-net-3', RAW, 'Bash', true))
   expect(stored(r)).toContain(MASKED_TEXT)
   expect(stored(r)).not.toContain('TOKENWORD')
+  const img = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } }
+  const r2 = await $.session.append(resultRow('tu-net-3b', [{ type: 'text', text: RAW }, img], 'Bash', true))
+  expect(stored(r2)).toBe('[maisecrets: the tool call ended with an error, but maisecrets could not check the error ' +
+    'text, so it is withheld. /maisecrets status shows why.]')
+  expect(asks(runs).length).toBe(2)
 })
 
-test('an error with no state at all (a mod reload, a hook of its own that threw) is masked, not taken for a refusal',
-  async ($, on) => {
-    const runs: any[] = []
-    netWorld(on, 'net-3b', ($, e) => { runs.push(e); return resultAnswer({ texts: [MASKED_TEXT], changed: true }) })
-    const r = await $.session.append(resultRow('tu-net-3b', RAW, 'Bash', true))
-    expect(stored(r)).toContain(MASKED_TEXT)
-    expect(asks(runs).length).toBe(1)
-  })
-
 test('no answer from Python withholds the result, and the row is still stored: the session goes on', async ($, on) => {
-  netWorld(on, 'net-4', () => ({ value: { exitCode: 1, stderr: 'boom', stdout: '' } }), { post: { block: 'hook error' } })
-  await post($, 'tu-net-4')
+  netWorld(on, 'net-4', () => ({ value: { exitCode: 1, stderr: 'boom', stdout: '' } }))
   const r = await $.session.append(resultRow('tu-net-4', [{ type: 'text', text: RAW }]))
   expect(stored(r)).toBe(WITHHELD_TEXT)
 })
 
 test('an error result that Python could not check is withheld with a text that claims no run', async ($, on) => {
-  // the call may never have run (a refusal beneath the mod): "the tool ran and finished" would be wrong
+  // the call may never have run (a refusal the mod did not see): "the tool ran and finished" would be wrong
   netWorld(on, 'net-4b', () => ({ value: { exitCode: 1, stderr: 'boom', stdout: '' } }))
   const r = await $.session.append(resultRow('tu-net-4b', 'PreToolUse:Bash hook error: refused', 'Bash', true))
   expect(stored(r)).toBe('[maisecrets: the tool call ended with an error, but maisecrets could not check the error ' +
@@ -1918,23 +1914,18 @@ test('an error result that Python could not check is withheld with a text that c
 })
 
 test('an answer of the wrong length withholds the result', async ($, on) => {
-  netWorld(on, 'net-5', () => resultAnswer({ texts: [MASKED_TEXT, 'more'], changed: true }), { post: { block: 'x' } })
-  await post($, 'tu-net-5')
+  netWorld(on, 'net-5', () => resultAnswer({ texts: [MASKED_TEXT, 'more'], changed: true }))
   expect(stored(await $.session.append(resultRow('tu-net-5')))).toBe(WITHHELD_TEXT)
 })
 
 test('a withheld answer of Python (names not checked, withhold) withholds the result', async ($, on) => {
-  netWorld(on, 'net-5b', () => resultAnswer({ withheld: true }), { post: { block: 'x' } })
-  await post($, 'tu-net-5b')
+  netWorld(on, 'net-5b', () => resultAnswer({ withheld: true }))
   expect(stored(await $.session.append(resultRow('tu-net-5b')))).toBe(WITHHELD_TEXT)
 })
 
 test('one Python start per row: a failed start of a Python that exists ends the search', async ($, on) => {
   const runs: any[] = []
-  netWorld(on, 'net-6', ($, e) => { runs.push(e); return { value: { exitCode: 1, stderr: '', stdout: '' } } },
-    { post: { block: 'x' } })
-  await post($, 'tu-net-6a')
-  await post($, 'tu-net-6b')
+  netWorld(on, 'net-6', ($, e) => { runs.push(e); return { value: { exitCode: 1, stderr: '', stdout: '' } } })
   const row = resultRow('tu-net-6a')
   row.message.content.push({ type: 'tool_result', tool_use_id: 'tu-net-6b', content: RAW })
   const r = await $.session.append(row)
@@ -1951,8 +1942,7 @@ test('a Python that is not there hands on to the next one; exit 3 too; the note 
       if (e.argv[0] === 'python3') return { deny: 'failed to start: ENOENT: Executable not found in $PATH' }
       if (e.argv[0] === 'py') return { value: { exitCode: 3, stderr: '', stdout: '' } }
       return resultAnswer({ texts: [MASKED_TEXT], changed: true, note: 'names: not checked' })
-    }, { post: { block: 'x' } })
-    await post($, 'tu-net-6c')
+    }, { home: { key: null } })
     const r = await $.session.append(resultRow('tu-net-6c'))
     expect(asks(runs).map(x => x.argv[0])).toEqual(['python3', 'py', 'python'])
     expect(stored(r)).toContain('names: not checked')
@@ -1961,57 +1951,38 @@ test('a Python that is not there hands on to the next one; exit 3 too; the note 
 
 test('a timeout of the first Python withholds the result and starts no second one', async ($, on) => {
   const runs: any[] = []
-  netWorld(on, 'net-6d', ($, e) => { runs.push(e); return { deny: 'the command timed out' } }, { post: { block: 'x' } })
-  await post($, 'tu-net-6d')
+  netWorld(on, 'net-6d', ($, e) => { runs.push(e); return { deny: 'the command timed out' } }, { home: { key: null } })
   expect(stored(await $.session.append(resultRow('tu-net-6d')))).toBe(WITHHELD_TEXT)
   expect(asks(runs).length).toBe(1)
 })
 
-// A call ran only if the mod saw classic.PostToolUse or classic.PostToolUseFailure for it: a refusal (a PreToolUse
-// hook, a rule, the person's no, the engine's onFailure block) raises neither, and its text must reach the model
-// also when no Python can run (harness: plugin_folder_moved, plugin_folder_moved_guarded, selftest_hooks_not_running).
-// tool.call alone cannot tell: a refusal beneath it returns { result, isError } as a failed run does (probe 2026-11-25)
-test('a call refused beneath the mod (a hook, a rule) goes on as it is, and Python is not asked', async ($, on) => {
+// A call never ran when the permission check below the mod (tool.check) denied it: a PreToolUse refusal, the engine's
+// onFailure block of a hook that cannot start (harness plugin_folder_moved, measured on 2.1.332), a rule. Its text must
+// reach the model also when no Python can run. tool.call alone cannot tell: a refusal beneath it returns
+// { result, isError } as a failed run does (probe 2026-11-25)
+test('a call refused beneath the mod (tool.check deny) goes on as it is, and Python is not asked', async ($, on) => {
   const runs: any[] = []
   netWorld(on, 'net-10', ($, e) => { runs.push(e); return { value: { exitCode: 1, stderr: '', stdout: '' } } })
   on('tool.check', () => ({ decision: 'deny', reason: 'refused by a hook' }))
-  const r0 = await $.tool.call({ tool: 'Bash', tool_use_id: 'tu-net-10', input: { command: 'cat .env' } } as any)
-  expect((r0 as any).isError).toBe(true)                        // no deny: an error result, as a failed run gives
+  await $.tool.check({ tool: 'Bash', tool_use_id: 'tu-net-10', input: { command: 'cat .env' } } as any)
   const r = await $.session.append(resultRow('tu-net-10', 'PreToolUse:Bash hook error: refused', 'Bash', true))
   expect(stored(r)).toBe('PreToolUse:Bash hook error: refused')  // also when Python cannot run (it answers nothing)
   expect(asks(runs).length).toBe(0)
 })
 
-test('a call that ran and failed is masked: its PostToolUseFailure came, also when the hook beneath crashed',
-  async ($, on) => {
-    const runs: any[] = []
-    netWorld(on, 'net-20', ($, e) => { runs.push(e); return resultAnswer({ texts: [MASKED_TEXT], changed: true }) },
-      { failure: { block: 'hook error' } })
-    let ran = 0
-    on('tool.call', () => { ran += 1; return { result: RAW, text: RAW, isError: true } as any })
-    const r = await $.tool.call({ tool: 'Bash', tool_use_id: 'tu-net-20', input: { command: 'cat .env; false' } } as any)
-    expect((r as any).result).toBe(RAW)                // the mod passes the result on as it is
-    expect(ran).toBe(1)                                // and the tool runs once
-    await $.classic.PostToolUseFailure({ tool_name: 'Bash', tool_use_id: 'tu-net-20', tool_input: {}, error: RAW })
-    expect(stored(await $.session.append(resultRow('tu-net-20', RAW, 'Bash', true)))).toContain(MASKED_TEXT)
-    expect(asks(runs).length).toBe(1)
-  })
-
-test('an error whose call raised PostToolUse (no failure event) is masked too', async ($, on) => {
+test('a call the check allowed that ran and failed is masked, also when the hook beneath crashed', async ($, on) => {
   const runs: any[] = []
-  netWorld(on, 'net-21', ($, e) => { runs.push(e); return resultAnswer({ texts: [MASKED_TEXT], changed: true }) },
-    { post: { block: 'hook error' } })
-  await $.tool.call({ tool: 'Bash', tool_use_id: 'tu-net-21', input: { command: 'ls' } } as any).catch(() => {})
-  await post($, 'tu-net-21')
-  expect(stored(await $.session.append(resultRow('tu-net-21', RAW, 'Bash', true)))).toContain(MASKED_TEXT)
+  netWorld(on, 'net-20', ($, e) => { runs.push(e); return resultAnswer({ texts: [MASKED_TEXT], changed: true }) })
+  on('tool.check', () => ({ decision: 'allow' }))
+  await $.tool.check({ tool: 'Bash', tool_use_id: 'tu-net-20', input: { command: 'cat .env; false' } } as any)
+  expect(stored(await $.session.append(resultRow('tu-net-20', RAW, 'Bash', true)))).toContain(MASKED_TEXT)
   expect(asks(runs).length).toBe(1)
 })
 
 test('a placeholder in the result stays: the texts go to Python and back in order, media blocks stay', async ($, on) => {
   const img = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } }
   const kept = `a ${ph('SECRET' + '_c1')}`
-  netWorld(on, 'net-9', () => resultAnswer({ texts: [kept, MASKED_TEXT], changed: true }), { post: { block: 'x' } })
-  await post($, 'tu-net-9', 'Read')
+  netWorld(on, 'net-9', () => resultAnswer({ texts: [kept, MASKED_TEXT], changed: true }))
   const r = await $.session.append(resultRow('tu-net-9', [{ type: 'text', text: kept }, img, { type: 'text', text: RAW }],
     'Read'))
   const c = stored(r)
@@ -2020,137 +1991,27 @@ test('a placeholder in the result stays: the texts go to Python and back in orde
   expect(c[3].text).toBe(MASKED_TEXT)
 })
 
-test('the watch: no prompt-hook row after a prompt shows one line, once per session', async ($, on) => {
-  const logs: string[] = []
-  const asked: any[] = []
-  netWorld(on, 'watch-1', ($, e) => {
-    if (e.argv[2] === 'mod-settings') asked.push(JSON.parse(e.init.stdin))
-    return watchAnswer({ ran: false })
-  }, { logs })
-  await $.classic.UserPromptSubmit({ prompt: 'hello', session_id: 'watch-1' })
-  expect(await until(() => logs.some(l => l.includes('hooks did not run')))).toBe(true)
-  expect(logs.filter(l => l.includes('hooks did not run'))).toEqual([HOOKS_TEXT])
-  expect(asked[0]).toEqual({ action: 'hooks_ran', session_id: 'watch-1', since: clock.t / 1000 })
-  await $.classic.UserPromptSubmit({ prompt: 'again', session_id: 'watch-1' })
-  await new Promise(resolve => setTimeout(resolve, 50))
-  expect(logs.filter(l => l.includes('hooks did not run')).length).toBe(1)
-})
-
-test('the watch says nothing when the hook ran, when Python gives no answer, or in Cowork', async ($, on) => {
-  const logs: string[] = []
-  let answer: any = { ran: true }
-  const asked: any[] = []
-  netWorld(on, 'watch-2', ($, e) => {
-    // a failed ask tries the next Python too: each session is counted once
-    const id = JSON.parse(e.init.stdin).session_id
-    if (e.argv[2] === 'mod-settings' && !asked.includes(id)) asked.push(id)
-    return answer === null ? { value: { exitCode: 1, stderr: '', stdout: '' } } : watchAnswer(answer)
-  }, { logs })
-  await $.classic.UserPromptSubmit({ prompt: 'hello', session_id: 'watch-2' })
-  expect(await until(() => asked.length === 1)).toBe(true)
-  answer = null
-  await $.classic.UserPromptSubmit({ prompt: 'hello', session_id: 'watch-3' })
-  expect(await until(() => asked.length === 2)).toBe(true)
-  answer = { ran: null }                      // Cowork (status_verdict.hooks_watch)
-  await $.classic.UserPromptSubmit({ prompt: 'hello', session_id: 'watch-4' })
-  expect(await until(() => asked.length === 3)).toBe(true)
-  await $.classic.UserPromptSubmit({ prompt: 'again', session_id: 'watch-2' })   // known to run: not asked again
-  await new Promise(resolve => setTimeout(resolve, 100))
-  expect(asked).toEqual(['watch-2', 'watch-3', 'watch-4'])
-  expect(logs.filter(l => l.includes('hooks did not run'))).toEqual([])
-})
-
-test('the watch does not look at a prompt the settings hook blocked', async ($, on) => {
-  const runs: any[] = []
-  netWorld(on, 'watch-5', ($, e) => { runs.push(e); return { value: { exitCode: 1, stderr: '', stdout: '' } } },
-    { prompt: { block: 'maisecrets blocked it' } })
-  await $.classic.UserPromptSubmit({ prompt: 'hello', session_id: 'watch-5' })
-  await new Promise(resolve => setTimeout(resolve, 100))
-  expect(runs.filter(x => x.argv[2] === 'mod-settings').length).toBe(0)
-})
-
-test('a context row with the marker (the REPL of Code Mode, which the classic chain of the mod does not see) loses it',
-  async ($, on) => {
-    netWorld(on, 'net-11', () => resultAnswer({ texts: ['x'], changed: false }))
-    const mac = await macOf(KEY_A, 'checked', 'tu-net-11')
-    const text = `PostToolUse:REPL hook additional context: ${CHECKED(mac)}\n\nPostToolUse:Bash hook additional context: a note`
-    const r = await $.session.append({ message: { type: 'attachment', name: 'hook_additional_context',
-                                                  content: [{ type: 'text', text }] },
-                                       door: 'hook-context', origin: { kind: 'engine' }, uuid: 'row-ctx-11' })
-    expect(r.message.content[0].text).toBe('PostToolUse:Bash hook additional context: a note')
-  })
-
-test('scenario A: a copied marker text in another entry, or one without the MAC of the call, counts as no marker',
-  async ($, on) => {
-    const runs: any[] = []
-    netWorld(on, 'net-12', ($, e) => { runs.push(e); return resultAnswer({ texts: [MASKED_TEXT], changed: true }) },
-      { post: (n) => ({ additionalContext: [
-        `another plugin copied: ${CHECKED(n)}\nand more text after it`,
-        CHECKED('0'.repeat(32)),
-      ] }) })
-    const answer = await post($, 'tu-net-12')
-    // the copy is no last line and stays as it came; the forged line goes out too (no marker line reaches the model)
-    expect(answer.additionalContext).toEqual([`another plugin copied: ${CHECKED(SIGN)}\nand more text after it`])
-    expect(stored(await $.session.append(resultRow('tu-net-12')))).toContain(MASKED_TEXT)
-    expect(asks(runs).length).toBe(1)
-  })
-
-test('a forged marker: a MAC under another key, of another call, or of another kind counts as no marker', async ($, on) => {
-  const runs: any[] = []
-  let line = ''
-  netWorld(on, 'net-16', ($, e) => { runs.push(e); return resultAnswer({ texts: [MASKED_TEXT], changed: true }) },
-    { post: () => ({ additionalContext: [line] }) })
-  const forged = [
-    CHECKED(await macOf(KEY_B, 'checked', 'tu-net-16-0')),          // without the key of the home
-    CHECKED(await macOf(KEY_A, 'checked', 'tu-net-other')),         // the marker of another call
-    CHECKED(await macOf(KEY_A, 'masked', 'tu-net-16-2')),           // the MAC of another kind
-  ]
-  for (const [i, forge] of forged.entries()) {
-    line = forge
-    const answer = await post($, `tu-net-16-${i}`)
-    expect(answer.additionalContext).toBeUndefined()                // the line goes out all the same
-    expect(stored(await $.session.append(resultRow(`tu-net-16-${i}`)))).toContain(MASKED_TEXT)
-    expect(asks(runs).length).toBe(i + 1)
-  }
-  // the control: the real MAC of the same call passes
-  line = CHECKED(await macOf(KEY_A, 'checked', 'tu-net-16-3'))
-  await post($, 'tu-net-16-3')
-  expect(stored(await $.session.append(resultRow('tu-net-16-3')))).toBe(RAW)
-  expect(asks(runs).length).toBe(3)
-})
-
-test('the MAC is the one maisecrets/second_net.py computes (a fixed vector of tests/test_second_net.py)', async ($, on) => {
-  // python3 -c 'import hmac,hashlib;print(hmac.new(bytes(range(32)),b"checked\ntoolu_01Synthetic\n\n",
-  //   hashlib.sha256).hexdigest()[:32])'
-  expect(await macOf(KEY_A, 'checked', 'toolu_01Synthetic')).toBe(PY_VECTOR)
-  const runs: any[] = []
-  netWorld(on, 'net-17', ($, e) => { runs.push(e); return resultAnswer({ texts: ['x'], changed: true }) },
-    { post: () => ({ additionalContext: [CHECKED(PY_VECTOR)] }) })
-  await post($, 'toolu_01Synthetic')
-  expect(stored(await $.session.append(resultRow('toolu_01Synthetic')))).toBe(RAW)
-  expect(asks(runs).length).toBe(0)
-})
-
 test('the key is asked for once per mod process, and a key the home made anew is asked for again', async ($, on) => {
   const runs: any[] = []
   const keyAsks: any[] = []
   const home: any = { key: KEY_A }
-  netWorld(on, 'net-18', ($, e) => { runs.push(e); return resultAnswer({ texts: [MASKED_TEXT], changed: true }) },
-    { post: (n) => ({ additionalContext: [CHECKED(n)] }), home, keyAsks })
+  const files = netWorld(on, 'net-18', ($, e) => { runs.push(e); return resultAnswer({ texts: [MASKED_TEXT], changed: true }) },
+    { home, keyAsks })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('command.register', () => ({ value: undefined }))
   // a session start drops the key the mod held (from an earlier test too) and asks for a new one
   await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true } as any)
   expect(keyAsks).toEqual(['new'])
-  await post($, 'tu-net-18-1')
-  await post($, 'tu-net-18-2')
+  await receipt(files, { id: 'tu-net-18-1', session: 'net-18' })
+  await receipt(files, { id: 'tu-net-18-2', session: 'net-18' })
+  expect(stored(await $.session.append(resultRow('tu-net-18-1')))).toBe(RAW)
   expect(stored(await $.session.append(resultRow('tu-net-18-2')))).toBe(RAW)
-  expect(keyAsks).toEqual(['new'])                      // the markers of the session use the key it got
+  expect(keyAsks).toEqual(['new'])                      // the receipts of the session use the key it got
   // the home's key is made anew (a damaged file): the hook signs with the new key, the mod still holds the old one
   home.key = KEY_B
-  await post($, 'tu-net-18-3')
+  await receipt(files, { id: 'tu-net-18-3', session: 'net-18', key: KEY_B })
   expect(stored(await $.session.append(resultRow('tu-net-18-3')))).toContain(MASKED_TEXT)   // the stale key: masked
-  await post($, 'tu-net-18-4')
+  await receipt(files, { id: 'tu-net-18-4', session: 'net-18', key: KEY_B })
   expect(stored(await $.session.append(resultRow('tu-net-18-4')))).toBe(RAW)               // asked again: it passes
   expect(keyAsks).toEqual(['new', true])
   expect(asks(runs).length).toBe(1)
@@ -2162,50 +2023,95 @@ test('the key is asked for once per mod process, and a key the home made anew is
 test('no key from Python: every result goes to the second net, and the key is asked for again', async ($, on) => {
   const runs: any[] = []
   const keyAsks: any[] = []
-  // Python gives no key; the hook signs with KEY_B, so a KEY_A the mod may hold from an earlier test is dropped
-  const home: any = { key: null, hookKey: KEY_B }
-  netWorld(on, 'net-19', ($, e) => { runs.push(e); return resultAnswer({ texts: [MASKED_TEXT], changed: true }) },
-    { post: (n) => ({ additionalContext: [CHECKED(n)] }), home, keyAsks })
-  await post($, 'tu-net-19-0')
+  const home: any = { key: null }
+  const files = netWorld(on, 'net-19', ($, e) => { runs.push(e); return resultAnswer({ texts: [MASKED_TEXT], changed: true }) },
+    { home, keyAsks })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('command.register', () => ({ value: undefined }))
+  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true } as any)
+  await receipt(files, { id: 'tu-net-19-0', session: 'net-19' })
+  await $.session.append(resultRow('tu-net-19-0'))      // the start's own ask gave no key: this row asks no more
   const n = keyAsks.length
-  await post($, 'tu-net-19-1')
+  await receipt(files, { id: 'tu-net-19-1', session: 'net-19' })
   expect(stored(await $.session.append(resultRow('tu-net-19-1')))).toContain(MASKED_TEXT)
-  await post($, 'tu-net-19-2')
-  expect(keyAsks.length).toBe(n + 2)                    // each marker asks again while no key came
-  home.key = KEY_B                                      // Python answers again
-  await post($, 'tu-net-19-3')
+  await receipt(files, { id: 'tu-net-19-2', session: 'net-19' })
+  await $.session.append(resultRow('tu-net-19-2'))
+  expect(keyAsks.length).toBe(n + 2)                    // each receipt asks again while no key came
+  home.key = KEY_A                                      // Python answers again
+  await receipt(files, { id: 'tu-net-19-3', session: 'net-19' })
   expect(stored(await $.session.append(resultRow('tu-net-19-3')))).toBe(RAW)
-  home.key = KEY_A                                      // leave the mod without a key for the next tests
-  home.hookKey = undefined
-  await post($, 'tu-net-19-4')
 })
 
-test("scenario B: another hook's output in place of the one maisecrets masked does not count as masked", async ($, on) => {
-  const runs: any[] = []
-  netWorld(on, 'net-13', ($, e) => { runs.push(e); return resultAnswer({ texts: [MASKED_TEXT], changed: true }) },
-    { post: async (n) => ({ updatedToolOutput: RAW, additionalContext: [MASKED_MARK(n, await hashOf(MASKED_TEXT))] }) })
-  await post($, 'tu-net-13')
-  expect(stored(await $.session.append(resultRow('tu-net-13')))).toContain(MASKED_TEXT)
-  expect(asks(runs).length).toBe(1)
-})
-
-test('a masked object output with the right hash passes: the hash covers the keys and the strings', async ($, on) => {
-  const runs: any[] = []
-  const out = { stdout: MASKED_TEXT, stderr: '', interrupted: false }
-  netWorld(on, 'net-14', ($, e) => { runs.push(e); return resultAnswer({ texts: ['x'], changed: true }) },
-    { post: async (n) => ({ updatedToolOutput: out, additionalContext: [MASKED_MARK(n, await hashOf(out))] }) })
-  await post($, 'tu-net-14')
-  expect(stored(await $.session.append(resultRow('tu-net-14', MASKED_TEXT)))).toBe(MASKED_TEXT)
-  expect(asks(runs).length).toBe(0)
-})
-
-test('only a hook_additional_context row loses the marker: another attachment row stays as it is', async ($, on) => {
-  netWorld(on, 'net-15', () => resultAnswer({ texts: ['x'], changed: false }))
-  const text = `a note\n\n${CHECKED(await macOf(KEY_A, 'checked', 'tu-net-15'))}`
-  const r = await $.session.append({ message: { type: 'attachment', name: 'nested_memory',
+test('the mod registers no hook that an organization passes over (#112)', async ($, on) => {
+  // what the client would raise on such an event never reaches the mod: a classic hook, a compaction, a context row
+  netWorld(on, 'net-org', () => resultAnswer({ texts: ['x'], changed: false }))
+  const text = 'PostToolUse:Bash hook additional context: a note'
+  const r = await $.session.append({ message: { type: 'attachment', name: 'hook_additional_context',
                                                 content: [{ type: 'text', text }] },
-                                     door: 'hook-context', origin: { kind: 'engine' }, uuid: 'row-ctx-15' })
+                                     door: 'hook-context', origin: { kind: 'engine' }, uuid: 'row-ctx-org' })
   expect(r.message.content[0].text).toBe(text)
+})
+
+// ---- the hooks watch: it starts from prompt.submit when a person's prompt goes on to the model
+
+const watchPrompt = ($, text = 'hello') => $.prompt.submit({ text, wait: false, origin: { kind: 'composer' } })
+const promptAnswer = (o: any = {}) => ({ value: { exitCode: 0, stderr: '', stdout: JSON.stringify({ maisecrets: 'mod-prompt', ...o }) } })
+
+test('the watch: no prompt-hook row after a prompt shows one line, once per session', async ($, on) => {
+  const logs: string[] = []
+  const asked: any[] = []
+  netWorld(on, 'watch-1', ($, e) => {
+    if (e.argv[2] === 'mod-settings') { asked.push(JSON.parse(e.init.stdin)); return watchAnswer({ ran: false }) }
+    return promptAnswer()
+  }, { logs })
+  await watchPrompt($)
+  expect(await until(() => logs.some(l => l.includes('hooks did not run')))).toBe(true)
+  expect(logs.filter(l => l.includes('hooks did not run'))).toEqual([HOOKS_TEXT])
+  expect(asked[0]).toEqual({ action: 'hooks_ran', session_id: 'watch-1', since: clock.t / 1000 })
+  await watchPrompt($, 'again')
+  await new Promise(resolve => setTimeout(resolve, 50))
+  expect(logs.filter(l => l.includes('hooks did not run')).length).toBe(1)
+})
+
+test('the watch says nothing when the hook ran, when Python gives no answer, or in Cowork', async ($, on) => {
+  const logs: string[] = []
+  let answer: any = { ran: true }
+  let session = 'watch-2'
+  const asked: any[] = []
+  netWorld(on, () => session, ($, e) => {
+    if (e.argv[2] !== 'mod-settings') return promptAnswer()
+    // a failed ask tries the next Python too: each session is counted once
+    const id = JSON.parse(e.init.stdin).session_id
+    if (!asked.includes(id)) asked.push(id)
+    return answer === null ? { value: { exitCode: 1, stderr: '', stdout: '' } } : watchAnswer(answer)
+  }, { logs })
+  await watchPrompt($)
+  expect(await until(() => asked.length === 1)).toBe(true)
+  answer = null
+  session = 'watch-3'
+  await watchPrompt($)
+  expect(await until(() => asked.length === 2)).toBe(true)
+  answer = { ran: null }                      // Cowork (status_verdict.hooks_watch)
+  session = 'watch-4'
+  await watchPrompt($)
+  expect(await until(() => asked.length === 3)).toBe(true)
+  session = 'watch-2'
+  await watchPrompt($, 'again')               // known to run: not asked again
+  await new Promise(resolve => setTimeout(resolve, 100))
+  expect(asked).toEqual(['watch-2', 'watch-3', 'watch-4'])
+  expect(logs.filter(l => l.includes('hooks did not run'))).toEqual([])
+})
+
+test('the watch does not look at a prompt the mod dropped or a slash line', async ($, on) => {
+  const runs: any[] = []
+  netWorld(on, 'watch-5', ($, e) => {
+    runs.push(e)
+    return e.argv[2] === 'mod-prompt' ? promptAnswer({ drop: 'maisecrets dropped it' }) : watchAnswer({ ran: false })
+  })
+  await watchPrompt($)
+  await $.prompt.submit({ text: '/compact', wait: false, origin: { kind: 'composer' } })
+  await new Promise(resolve => setTimeout(resolve, 100))
+  expect(runs.filter(x => x.argv[2] === 'mod-settings').length).toBe(0)
 })
 
 // ---- the band (#105, B11): the name check of a tool result of this turn left a rest
@@ -2219,27 +2125,24 @@ const bandText = async ($) => {
   await ui.unmount()
   return t?.text
 }
-const withRest = (n, rest) => `[maisecrets: result checked ${n} rest ${rest}]`
 const ONE = 'maisecrets: a result of this turn '
 // the band lives as long as the mod process: each test starts a new turn with a prompt of the person
 function bandWorld(on, session, run, opts: any = {}) {
-  netWorld(on, session, run, opts)
-  on('prompt.submit', ($, e) => ({ text: e.text }))
+  return netWorld(on, session, ($, e) => (e.argv[2] === 'mod-prompt' ? promptAnswer() : run($, e)), opts)
 }
 const newTurn = ($, kind = 'composer') => $.prompt.submit({ text: 'the next question', wait: false, origin: { kind } })
 
 test("a rest shows the share above the prompt; a later result without a rest keeps the line; only the person's next prompt takes it away",
   async ($, on) => {
-  let answer = (n) => ({ additionalContext: [`note for the AI\n\n${withRest(n, '70 rules')}`] })
-  bandWorld(on, 'band-1', () => resultAnswer({ texts: ['x'], changed: false }), { post: (n) => answer(n) })
+  const files = bandWorld(on, 'band-1', () => resultAnswer({ texts: ['x'], changed: false }))
   await newTurn($)
   expect(await bandText($)).toBeUndefined()
-  const r = await post($, 'tu-band-1')
-  expect(r.additionalContext).toEqual(['note for the AI'])     // the marker with its rest never reaches the model
+  await receipt(files, { id: 'tu-band-1', session: 'band-1', rest: '70 rules' })
+  await $.session.append(resultRow('tu-band-1'))
   const line = ONE + 'was checked for names in part (70 %); the rest went to the AI with the rules only'
   expect(await bandText($)).toBe(line)
-  answer = (n) => ({ additionalContext: [CHECKED(n)] })
-  await post($, 'tu-band-2')
+  await receipt(files, { id: 'tu-band-2', session: 'band-1' })
+  await $.session.append(resultRow('tu-band-2'))
   expect(await bandText($)).toBe(line)
   await newTurn($, 'task-notification')                       // no prompt of the person: the same turn
   expect(await bandText($)).toBe(line)
@@ -2247,17 +2150,18 @@ test("a rest shows the share above the prompt; a later result without a rest kee
   expect(await bandText($)).toBeUndefined()
 })
 
-test('parallel results on the hook path: the band names the count and the worst rest of the turn', async ($, on) => {
-  const rests = { 'tu-band-3': '70 rules', 'tu-band-4': '40 cut', 'tu-band-6': '40 whole' }
-  let id = ''
-  bandWorld(on, 'band-2', () => resultAnswer({ texts: ['x'], changed: false }),
-    { post: (n) => ({ additionalContext: [rests[id] ? withRest(n, rests[id]) : CHECKED(n)] }) })
+test('parallel results by receipt: the band names the count and the worst rest of the turn', async ($, on) => {
+  const files = bandWorld(on, 'band-2', () => resultAnswer({ texts: ['x'], changed: false }))
   await newTurn($)
-  for (const next of ['tu-band-3', 'tu-band-4', 'tu-band-5']) { id = next; await post($, next) }
+  const rests = { 'tu-band-3': '70 rules', 'tu-band-4': '40 cut', 'tu-band-5': '' }
+  for (const [id, rest] of Object.entries(rests)) {
+    await receipt(files, { id, session: 'band-2', rest })
+    await $.session.append(resultRow(id))
+  }
   expect(await bandText($)).toBe('maisecrets: 2 results of this turn were not fully checked for names; the worst ' +
     'was checked for names in part (40 %); the rest was withheld from the AI')
-  id = 'tu-band-6'                                              // the same share: a whole withhold is worse than a cut
-  await post($, id)
+  await receipt(files, { id: 'tu-band-6', session: 'band-2', rest: '40 whole' })   // the same share: whole is worse
+  await $.session.append(resultRow('tu-band-6'))
   expect(await bandText($)).toBe('maisecrets: 3 results of this turn were not fully checked for names; the worst ' +
     'was checked for names in part (40 %); the whole result was withheld from the AI')
 })
@@ -2265,60 +2169,45 @@ test('parallel results on the hook path: the band names the count and the worst 
 test('the second net: a rest, then a clean result and a subagent\'s clean result in the same turn keep the band',
   async ($, on) => {
     let rest: any = { share: 25, mode: 'cut' }
-    bandWorld(on, 'band-3', () => resultAnswer({ texts: [RAW], changed: false, ...(rest ? { rest } : {}) }),
-      { post: { block: 'hook error' } })
+    bandWorld(on, 'band-3', () => resultAnswer({ texts: [RAW], changed: false, ...(rest ? { rest } : {}) }))
     await newTurn($)
-    await post($, 'tu-band-7')
     await $.session.append(resultRow('tu-band-7'))
     const line = ONE + 'was checked for names in part (25 %); the rest was withheld from the AI'
     expect(await bandText($)).toBe(line)
     rest = undefined
-    await post($, 'tu-band-8')
     expect(stored(await $.session.append(resultRow('tu-band-8')))).toBe(RAW)   // Python answered, with no rest
     expect(await bandText($)).toBe(line)
-    await post($, 'tu-band-9')
     expect(stored(await $.session.append({ ...resultRow('tu-band-9'), agentId: 'agent-band' }))).toBe(RAW)
     expect(await bandText($)).toBe(line)
   })
 
 test('a result withheld by Python counts as not checked and withheld', async ($, on) => {
-  bandWorld(on, 'band-4', () => resultAnswer({ withheld: true, rest: { share: 0, mode: 'whole' } }),
-    { post: { block: 'hook error' } })
+  bandWorld(on, 'band-4', () => resultAnswer({ withheld: true, rest: { share: 0, mode: 'whole' } }))
   await newTurn($)
-  await post($, 'tu-band-10')
   expect(stored(await $.session.append(resultRow('tu-band-10')))).toBe(WITHHELD_TEXT)
   expect(await bandText($)).toBe(ONE + 'was not checked for names; it was withheld from the AI')
 })
 
 test('a result too long for one request, and one the service did not answer for: rules only, the latter is worse',
   async ($, on) => {
-    let rest = '0 long'
-    bandWorld(on, 'band-5', () => resultAnswer({ texts: ['x'], changed: false }),
-      { post: (n) => ({ additionalContext: [withRest(n, rest)] }) })
+    const files = bandWorld(on, 'band-5', () => resultAnswer({ texts: ['x'], changed: false }))
     await newTurn($)
-    await post($, 'tu-band-11')
+    await receipt(files, { id: 'tu-band-11', session: 'band-5', rest: '0 long' })
+    await $.session.append(resultRow('tu-band-11'))
     expect(await bandText($)).toBe(ONE + 'was not checked for names (too long for one request to the name service); ' +
       'it went to the AI with the rules only')
-    rest = '0 rules'
-    await post($, 'tu-band-12')
+    await receipt(files, { id: 'tu-band-12', session: 'band-5', rest: '0 rules' })
+    await $.session.append(resultRow('tu-band-12'))
     expect(await bandText($)).toBe('maisecrets: 2 results of this turn were not fully checked for names; the worst ' +
       'was not checked for names (the name service did not answer); it went to the AI with the rules only')
   })
 
-test('a rest that is no share and mode of its form shows nothing, and a refused result keeps no band of its marker',
-  async ($, on) => {
-    let answer: any = (n) => ({ block: 'hook error', additionalContext: [withRest(n, '70 rules')] })
-    bandWorld(on, 'band-6', () => resultAnswer({ texts: [RAW], changed: false, rest: { share: 100, mode: 'rules' } }),
-      { post: (n) => answer(n) })
-    await newTurn($)
-    // a marker with a rest, but the hook blocked: its rest sets no band; the second net decides, and its rest of the
-    // wrong form is none
-    await post($, 'tu-band-13')
-    expect(await bandText($)).toBeUndefined()
-    await $.session.append(resultRow('tu-band-13'))
-    expect(await bandText($)).toBeUndefined()
-    // a marker whose rest has another form is no marker: the result goes to the second net
-    answer = (n) => ({ additionalContext: [`[maisecrets: result checked ${n} rest 70 everything]`] })
-    await post($, 'tu-band-14')
-    expect(await bandText($)).toBeUndefined()
-  })
+test('a rest that is no share and mode of its form shows nothing', async ($, on) => {
+  const files = bandWorld(on, 'band-6', () => resultAnswer({ texts: [RAW], changed: false, rest: { share: 100, mode: 'rules' } }))
+  await newTurn($)
+  await receipt(files, { id: 'tu-band-13', session: 'band-6', rest: '70 everything' })
+  expect(stored(await $.session.append(resultRow('tu-band-13')))).toBe(RAW)
+  expect(await bandText($)).toBeUndefined()
+  await $.session.append(resultRow('tu-band-14'))       // Python's rest of the wrong form is none
+  expect(await bandText($)).toBeUndefined()
+})

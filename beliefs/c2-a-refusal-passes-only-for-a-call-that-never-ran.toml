@@ -2,12 +2,13 @@
 belief = "c2-a-refusal-passes-only-for-a-call-that-never-ran"
 control = "C2"
 serves = ["M1.2"]
-statement = "An error result passes the second net unmasked only when the mod saw the call start (tool.call) and saw neither classic.PostToolUse nor classic.PostToolUseFailure for it, so the call never ran; an error of a call that ran (also with its result hook crashed, missing or unable to start) and an error with no state are masked."
-runner = ["tests/mod.test.ts::an error with no state at all (a mod reload, a hook of its own that threw) is masked, not taken for a refusal",
-          "tests/mod.test.ts::a call that ran and failed is masked: its PostToolUseFailure came, also when the hook beneath crashed",
-          "tests/mod.test.ts::an error whose call raised PostToolUse (no failure event) is masked too"]
+statement = "An error result passes the second net unmasked only when the permission check beneath the mod (tool.check) or the mod's pairing guard denied its call, so the call never ran; the error of a call that ran goes to Python, also when its result hook crashed, is missing or cannot start, and also in an organization, where no classic hook of the mod could tell that the call ran (#112)."
+runner = ["tests/mod.test.ts::a call the check allowed that ran and failed is masked, also when the hook beneath crashed",
+          "tests/mod.test.ts::an error row is always checked by Python, also with a receipt; a media block in it is withheld"]
 
 [proof]
 file = "claude-mod/maisecrets-mod.mjs"
-find = "const refused = (b) => b.is_error === true && calls.has(b.tool_use_id) && !posts.has(b.tool_use_id)\n"
-replace = "const refused = (b) => b.is_error === true && calls.has(b.tool_use_id)\n"
+find = '''const refused = (b) => b.is_error === true && denied.has(b.tool_use_id)
+'''
+replace = '''const refused = (b) => b.is_error === true
+'''

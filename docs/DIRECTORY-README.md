@@ -77,15 +77,14 @@ When a claude.ai connector showed Sensitive References this session, the mod cal
 `sensitive_references_resource` once at the end of a turn, with no argument (to learn its gateway) or with a one-time
 nonce of the mod (to prove that the connector reaches your gateway with your account). It calls no other tool.
 
+### What it reads
+
+- `$.fs.read`: one receipt file per tool result, `net-receipts/<tool_use_id>.json` in the maisecrets home, that the maisecrets result hook wrote: a keyed hash (HMAC-SHA256) of the result as Claude Code stores it, with the key of 32 random bytes in the maisecrets home (`second_net.key`, mode 600) that the mod gets from the plugin's own Python (`dispatch.py mod-result`) at each session start. The key goes to no log, no request and no text of the model. The mod reads no other file.
+
 ### What it sets
 
 - `$.env.set('CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION', ...)`: off while a session is in the demo (`/maisecrets demo
   on`), back to Claude Code's default after it.
-- `$.env.set('MAISECRETS_MOD_NET', 'on')`: a fixed flag, only while the maisecrets result hooks of a tool call run,
-  and `''` again after them. With it the hooks end their answer with a proof line that they checked the result: an
-  HMAC-SHA256 over the call, keyed with 32 random bytes in the maisecrets home (`second_net.key`, mode 600). The mod
-  gets a new key from the plugin's own Python (`dispatch.py mod-result`) at each session start; it goes to no log,
-  no request and no text of the model.
 - `$.store`: one counter, how often it showed its hint about values on the screen.
 - `$.prompt.fill`: only the login command of a gateway, into an empty input box; your Enter starts it.
 
@@ -93,13 +92,10 @@ nonce of the mod (to prove that the connector reaches your gateway with your acc
 
 | Event | What the hook does |
 |---|---|
-| `prompt.submit`, `classic.UserPromptSubmit` | Replaces values in your prompt with placeholders before it is sent; shows one line when the prompt hook did not run. |
+| `prompt.submit` | Replaces values in your prompt with placeholders before it is sent; shows one line when the prompt hook did not run. |
 | `tool.call` | Refuses a call that carries the mod's own pairing nonce; notes which references a call's result used; changes nothing else. |
-| `classic.PostToolUse`, `classic.PostToolUseFailure` | Set the flag for the result hook, check the hook's proof line and take it out of the output; note which references the result showed before the hook masked it. |
-| `session.append` (tool results) | Masks a tool result the result hook did not check, before Claude Code keeps or sends it; if that fails, withholds the output. |
-| `session.append` (hook context) | Takes the proof lines of the result hook out of the context. |
-| `http.fetch` | Only in the demo: refuses every request Claude Code itself sends. Outside the demo, it changes nothing. |
-| `session.compact` | Only in the demo: skips a compaction, because it is a model request of its own. |
+| `tool.check` | Notes a call that the permission check beneath it denied, so the refusal reaches the AI unchanged; changes nothing. |
+| `session.append` (tool results) | Masks a tool result the result hook did not check (no receipt fits it), before Claude Code keeps or sends it; if that fails, withholds the output. |
 | `turn.step` | Only in the demo: answers each model step with one line instead of a request. |
 | `turn.complete` | Refreshes the status line; offers a gateway login when one is due. |
 | `command.run`, `$.command.register` | The `/maisecrets` menu and the commands typed as `/maisecrets:NAME`. |

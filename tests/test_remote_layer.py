@@ -540,16 +540,16 @@ class RestWithheldTests(unittest.TestCase):
         self.assertIn("[maisecrets withheld lines", answer["reason"])
 
     def test_the_band_of_the_mod_gets_the_share_and_where_the_rest_went(self):
-        # #105, B11: the marker (second_net.mark) and the second net's answer carry the share and the mode, no text
+        # #105, B11: the receipt (second_net.make_receipt) and the second net's answer carry the share and the mode
         from maisecrets import remote_layer as R, second_net
         self.on()
         answer = _guarded("Bash", {"stdout": LONG, "stderr": ""})
         share = R.NER_DOWN["share"]
         self.assertTrue(0 < share < 100, share)
         self.assertEqual(R.NER_DOWN["band"], (share, "cut"))
-        self.assertTrue(second_net.mark(answer, "post-tool", bytes(32), "toolu_01Band")["hookSpecificOutput"]
-                        ["additionalContext"]
-                        .endswith(f" rest {share} cut]"))
+        payload = {"tool_name": "Bash", "session_id": "S1", "tool_use_id": "toolu_01Band",
+                   "tool_response": {"stdout": LONG, "stderr": ""}}
+        self.assertEqual(second_net.make_receipt(bytes(32), payload, answer, 1)["rest"], f"{share} cut")
         for withhold, mode in ((False, "rules"), (True, "cut")):
             with self.subTest(withhold=withhold):
                 self.svc = self.service()
@@ -608,8 +608,8 @@ class RestWithheldTests(unittest.TestCase):
         payload = {"hook_event_name": "PostToolUse", "tool_name": "Bash", "session_id": "S1", **CLAUDE,
                    "tool_input": {}, "tool_response": {"stdout": "x", "stderr": ""}}
         answer = hooks._fail_closed("post-tool", payload, "it took longer than 16s (the computer may be busy).")
-        tag = second_net.mark(answer, "post-tool", bytes(32), "toolu_01Band")["hookSpecificOutput"]["additionalContext"]
-        self.assertTrue(tag.endswith(" rest 0 whole]"), tag)
+        receipt = second_net.make_receipt(bytes(32), {**payload, "tool_use_id": "toolu_01Band"}, answer, 1)
+        self.assertEqual(receipt["rest"], "0 whole")
 
     def test_the_second_net_gets_the_same_number_of_texts(self):
         # a failed command (PostToolUseFailure) or a hook that did not run: the mod's second net

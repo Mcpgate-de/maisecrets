@@ -82,7 +82,10 @@ NAMES_ONLY = {"maisecrets/incidents.py": "names subprocess.TimeoutExpired"}
 # the members of `$` the mod may use, and of globalThis; none of them reaches the network. $.process starts a program
 # (run, or spawn for a streamed answer): the mod has MOD_PROCESS_RUNS places that do (tests/mod.test.ts checks their
 # command lines), and a new one fails.
-MOD_MEMBERS = {"clock", "command", "env", "mcp", "plugin", "process", "prompt", "session", "state", "store", "ui"}
+MOD_MEMBERS = {"clock", "command", "env", "fs", "mcp", "plugin", "process", "prompt", "session", "state", "store",
+               "ui"}
+# $.fs: one read, the receipt of the result hook in the maisecrets home (#112); no write, no other file
+MOD_FS_READS = 1
 MOD_GLOBALS = {"crypto"}
 # 19 since #106: the directory reads only a fixed command at the call, so runEntry writes out 15 of them
 MOD_PROCESS_RUNS = 19    # each $.process.run( or $.process.spawn(; any other use of $.process is a finding
@@ -433,6 +436,9 @@ class ModNetworkTests(unittest.TestCase):
         self.assertEqual(calls, MOD_MCP_CALLS, "a new place in the mod calls an MCP server; count it and say why (C33)")
         self.assertIn("const CONNECTOR_TOOL = 'sensitive_references_resource'",
                       (ROOT / "claude-mod" / "maisecrets-mod.mjs").read_text(encoding="utf-8"))
+        fs = [m for p in mods
+              for m in re.findall(MEMBER + r"fs\s*\??\.\s*(\w+)", code_of(p.read_text(encoding="utf-8")))]
+        self.assertEqual(fs, ["read"] * MOD_FS_READS, "the mod reads one file (the receipt) and writes none (#112)")
         runs = sum(mod_process_places(p.read_text(encoding="utf-8")) for p in mods)
         self.assertEqual(runs, MOD_PROCESS_RUNS, "a new place in the mod starts a program; count it, and test its "
                                                  "command line in tests/mod.test.ts")
