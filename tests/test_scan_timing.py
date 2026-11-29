@@ -267,7 +267,7 @@ class NameServiceTests(unittest.TestCase):
         self.assertEqual(r.remote.state, "ok")
         self.assertEqual((rec.ner_chunks, rec.ner_calls), (pieces, 2 * pieces))
         self.assertGreaterEqual(rec.ner_wait_ms, 100 * pieces * 0.9)
-        self.assertLess(rec.ner_wait_ms, rec.ner_ms)
+        self.assertLessEqual(rec.ner_wait_ms, rec.ner_ms)   # equal on a coarse clock
         self.assertEqual((rec.stopped_in, rec.chars_scanned, rec.chars_total), (None, len(t), len(t)))
 
     def test_with_pieces_in_parallel_the_stage_is_the_one_of_the_first_piece_not_kept(self):
@@ -295,6 +295,7 @@ class NameServiceTests(unittest.TestCase):
         timing.ner_kept(st, merging=True)
         self.assertEqual(timing.ner_stage(st), "ner_merge")
         rec = ScanTiming()
+        time.sleep(0.05)       # more than one tick of a coarse clock (Windows: about 16 ms)
         timing.ner_done(rec, time.monotonic(), st, None)
         self.assertGreater(rec.ner_wait_ms, 0.0, "a sleep that still runs counts up to the return")
 
