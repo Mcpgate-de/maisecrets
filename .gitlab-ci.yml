@@ -25,6 +25,7 @@
 stages:
   - validate
   - test
+  - matrix
   - mirror
   - release
 
@@ -437,7 +438,8 @@ harness_codex:
 
 # Windows and macOS for a merge request. The job builds the commit main would get (the MR head merged into
 # the target branch), pushes it to the branch ci-mr/<iid>-<sha12> of the public CI repository
-# Mcpgate-de/maisecrets-ci, waits for .github/workflows/ci.yml there and names each failing test. Before
+# Mcpgate-de/maisecrets-ci, and windows_macos_wait waits for .github/workflows/ci.yml there and names each failing
+# test. Before
 # it, the matrix ran only after a merge, and 0.6.17, 0.6.19 and 0.6.22 went red only then.
 # The key MAISECRETS_GITHUB_MR_CI_KEY is a write deploy key of the CI repository alone. It is not
 # protected (a merge request branch is no protected ref) and scoped to the environment mr-ci; a leak
@@ -448,7 +450,8 @@ windows_macos:
   stage: test
   image: alpine:3.20
   needs: []
-  timeout: 50m
+  # the push and the cleanup take seconds; the wait for GitHub is windows_macos_wait
+  timeout: 15m
   environment:
     name: mr-ci
     action: prepare
@@ -466,7 +469,7 @@ windows_macos:
     # named platform paths only, and a test that imported a POSIX-only module reached next untested on Windows (!194).
     # bench/ without the measurement results: the bench part of .code_paths (baseline_only tests the results)
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-      changes:
+      changes: &matrix_paths
         - maisecrets/**/*
         - hooks/**/*
         - harness/**/*
@@ -492,8 +495,45 @@ windows_macos:
     - cp .ci-known-hosts-github ~/.ssh/known_hosts
     - 'test -s "$MAISECRETS_GITHUB_MR_CI_KEY" || { echo "MAISECRETS_GITHUB_MR_CI_KEY is empty (a file variable, environment mr-ci)"; exit 1; }'
     - cp "$MAISECRETS_GITHUB_MR_CI_KEY" ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
-    # -u: the wait prints as it goes; a pipe would hold the lines until the job ends
+    - rm -f matrix.json
+    # -u: the job prints as it goes; a pipe would hold the lines until the job ends
     - python3 -u scripts/github_matrix.py mr
+  # the commit for windows_macos_wait: an artifact, because a pipeline variable outranks a dotenv variable
+  artifacts:
+    paths: [matrix.json]
+    expire_in: 7 days
+
+# The second half of windows_macos: the wait for the GitHub matrix. A delayed job holds no runner slot while it waits
+# for its start, and the matrix needs about 13 minutes (p50 of a green windows_macos): the wait held 1 of 6 slots,
+# 3,651 runner minutes in 14 days (#122). It starts 8 minutes after the push and then polls as before. A red or
+# missing matrix fails it, and a merge request needs a green pipeline, so it blocks the merge as before. Its rules
+# are the rules of windows_macos, each one delayed (tests/test_mr_scope.py compares them). The total wait stays 40
+# minutes: 8 of delay and MATRIX_TIMEOUT_MIN of polling.
+windows_macos_wait:
+  stage: matrix
+  image: alpine:3.20
+  needs: [windows_macos]
+  timeout: 45m
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_LABELS =~ /(^|,)no-public-ci(,|$)/
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME =~ /^chore\/baseline-/
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "main"
+      when: delayed
+      start_in: 8 minutes
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_LABELS =~ /(^|,)public-ci(,|$)/
+      when: delayed
+      start_in: 8 minutes
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes: *matrix_paths
+      when: delayed
+      start_in: 8 minutes
+  variables:
+    MATRIX_TIMEOUT_MIN: "32"
+  script:
+    - apk add --no-cache python3 >/dev/null
+    - python3 -u scripts/github_matrix.py wait
 
 # Renovate keeps the vendored rulesets current (renovate.json). Self-hosted, because only a
 # self-hosted Renovate runs the postUpgradeTasks that regenerate the JSON rules with the sync scripts;

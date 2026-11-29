@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import json
 import os
 import subprocess
 import sys
@@ -264,6 +265,72 @@ class SharedWaitTests(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertEqual(sorted(r["id"] for r in runs), [2, 3])
 
+
+class WaitJobTests(unittest.TestCase):
+    """windows_macos pushes and writes matrix.json; the delayed windows_macos_wait waits for that commit (#122). The
+    decision is an artifact: a pipeline variable outranks a dotenv variable, so a variable must change nothing."""
+
+    def wait(self, decision, env=None):
+        calls = []
+
+        def fake_wait(sha, repo, timeout, poll=30):
+            calls.append((sha, repo, timeout))
+            return 1, []
+        with tempfile.TemporaryDirectory() as d:
+            cwd = os.getcwd()
+            os.chdir(d)
+            try:
+                if decision is not None:
+                    Path("matrix.json").write_text(decision if isinstance(decision, str) else json.dumps(decision))
+                with mock.patch.dict(os.environ, env or {}), \
+                        mock.patch.object(G.wait_for_github_checks, "wait", fake_wait), \
+                        mock.patch.object(G, "_report_failures", lambda runs: None), redirect_stdout(io.StringIO()):
+                    return G.cmd_wait(), calls
+            finally:
+                os.chdir(cwd)
+
+    def test_a_reused_run_passes_without_a_wait(self):
+        self.assertEqual(self.wait({"sha": "", "reused": "https://github.invalid/runs/1"}), (0, []))
+
+    def test_no_commit_fails_and_does_not_wait(self):
+        for decision in (None, "", "not json", [], {"sha": ""}, {"sha": "abc"}, {"sha": "g" * 40}):
+            with self.subTest(decision=decision):
+                self.assertEqual(self.wait(decision), (1, []))
+
+    def test_the_wait_takes_the_pushed_commit_and_a_red_matrix_fails(self):
+        rc, calls = self.wait({"sha": "a" * 40, "reused": ""}, {"MATRIX_TIMEOUT_MIN": "32"})
+        self.assertEqual(rc, 1)
+        self.assertEqual(calls, [("a" * 40, G.CI_REPO, 32.0)])
+
+    def test_the_jobs_read_no_variable_for_the_commit_or_the_reuse(self):
+        # matrix.json carries both: a dotenv or pipeline variable must not be able to stand in for it
+        import re
+        src = "".join((ROOT / "scripts" / f).read_text(encoding="utf-8")
+                      for f in ("github_matrix.py", "wait_for_github_checks.py"))
+        read = set(re.findall(r"(?:os\.environ(?:\.get)?[\[(]|getenv\()[\"']([A-Z_0-9]+)", src))
+        self.assertEqual(read, {"CI_MERGE_REQUEST_IID", "CI_MERGE_REQUEST_TARGET_BRANCH_NAME", "MATRIX_TIMEOUT_MIN"})
+
+    def test_the_mr_job_writes_the_pushed_commit_or_the_reused_run(self):
+        sha = "c" * 40
+        # CI_COMMIT_SHA names another commit: the job takes the commit of its checkout (git rev-parse HEAD)
+        env = {"CI_MERGE_REQUEST_IID": "7", "CI_COMMIT_SHA": "e" * 40, "CI_MERGE_REQUEST_TARGET_BRANCH_NAME": "next"}
+        ok = subprocess.CompletedProcess([], 0, "", "")
+        for found, want in (({"html_url": "u", "head_sha": "d" * 40}, {"sha": "", "reused": "u"}),
+                            (None, {"sha": sha, "reused": ""})):
+            with self.subTest(found=found), tempfile.TemporaryDirectory() as d:
+                cwd = os.getcwd()
+                os.chdir(d)
+                try:
+                    with mock.patch.dict(os.environ, env), mock.patch.object(G, "_merged_commit", lambda h, t: h), \
+                            mock.patch.object(G, "_git", lambda *a, **k: sha), \
+                            mock.patch.object(G, "tree_of", lambda s: TREE), \
+                            mock.patch.object(G, "find_reuse", lambda t: found), \
+                            mock.patch.object(G.subprocess, "run", lambda *a, **k: ok), \
+                            mock.patch.object(G, "_cleanup", lambda i, k: None), redirect_stdout(io.StringIO()):
+                        self.assertEqual(G.cmd_mr(), 0)
+                    self.assertEqual(json.loads(Path("matrix.json").read_text()), want)
+                finally:
+                    os.chdir(cwd)
 
 if __name__ == "__main__":
     unittest.main()
