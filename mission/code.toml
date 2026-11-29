@@ -65,6 +65,7 @@
 "maisecrets/detection/deadline.py" = { none = "a time budget that only a library caller sets (a gateway); a hook of the plugin scans without one" }
 "maisecrets/detection/timing.py" = { none = "numbers on where the time of a scan went, for a library caller (a gateway); a hook of the plugin asks for none" }
 "maisecrets/detection/encoded_mail.py" = { controls = ["C1"] }
+"maisecrets/detection/presidio_regex.py" = { controls = ["C1"] }
 "maisecrets/detection/export_cells.py" = { none = "helpers of the password-export cells, moved from core.py; the C2 beliefs prove them through core._export_hits" }
 "maisecrets/detection/fields.py" = { controls = ["C1"] }
 "maisecrets/detection/holder_line.py" = { controls = ["C1"] }
