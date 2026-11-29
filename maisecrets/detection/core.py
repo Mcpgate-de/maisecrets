@@ -55,6 +55,7 @@ from .lazy_regex import LazyRx as _LazyRx
 from .keyword_tail import _KeywordTail, _HeadTail  # noqa: F401
 from .export_cells import _EXPORT_DELIMITERS, _csv_cells, _export_column, _not_a_cell_value
 from . import deadline as _deadline
+from . import timing as _timing
 from .deadline import ScanIncomplete  # noqa: F401  the library's name: maisecrets.detection.ScanIncomplete
 from . import registry as _registry
 from . import fields as _fields
@@ -1747,9 +1748,10 @@ class Detector(_LabelNumbers):
                  deadline=None) -> list[Match]:
         """The matches without the fixtures of a pasted test (detect.findings). `fields`: see scan(). `deadline`: a
         time.monotonic() value; past it the scan raises ScanIncomplete with the matches so far."""
-        if fields is None and deadline is None:
-            return self._run(findings, text, channel, path)
-        return self._run(findings, text, channel, path, fields=fields, deadline=deadline)
+        with _timing.rules(text, deadline):   # where the time went (#114)
+            if fields is None and deadline is None:
+                return self._run(findings, text, channel, path)
+            return self._run(findings, text, channel, path, fields=fields, deadline=deadline)
 
     def findings_with(self, text: str, channel: str = "prompt", path: str = "", *, fields=None, remote=None,
                       deadline: float | None = None):
@@ -1760,10 +1762,12 @@ class Detector(_LabelNumbers):
         own timeout (one budget for several texts); for a long text the one end of all its pieces, each of which waits
         at most the detector's timeout."""
         from .remote import OFF, Result
-        found = self.findings(text, channel, path, fields=fields, deadline=deadline)
-        if remote is None:
-            return Result(found, OFF)
-        spans, status = remote.ask(text, [(m.start, m.end) for m in found], deadline)
+        with _timing.counted(text) as done:   # where the time went (#114)
+            found = self.findings(text, channel, path, fields=fields, deadline=deadline)
+            if remote is None:
+                return Result(found, done(len(text)) or OFF)
+            spans, status = remote.ask(text, [(m.start, m.end) for m in found], deadline)
+            done(status.checked_to)
         allowed = self.allow_list()[0] if spans else ()   # an exact value of the allow list, as for a rule
         extra = [Match("remote:" + remote.format, t, text[s:e], s, e, score) for s, e, t, score in spans
                  if text[s:e] not in allowed]

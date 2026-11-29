@@ -23,6 +23,7 @@ import functools
 import json
 import re
 
+from . import timing as _timing
 from .deadline import ScanIncomplete
 from .prefilter import rules_for, with_response_rules
 from .lazy_regex import LazyRx
@@ -273,7 +274,7 @@ def _lines(detector, obj, channel: str, **kwargs) -> list:
         # the steps below only add findings: run them on the part, so a read string keeps every mask they give it. A
         # copy and a joined sentence are not read: their findings come from those steps, which saw only a part
         cut = _after_scan(e.findings, copies, sentences, every)
-        raise ScanIncomplete(cut, e.reason, _read_whole(e.read or [], copies, sentences)) from None
+        raise _timing.attach(ScanIncomplete(cut, e.reason, _read_whole(e.read or [], copies, sentences))) from None
     return _after_scan(out, copies, sentences, every)
 
 
@@ -434,6 +435,10 @@ def _scan_segments(detector, segments: list, channel: str, kwargs: dict) -> list
     order = _response_order(detector, [t for t, _p, _s in segments], {k: v for k, v in kwargs.items()
                                                                        if k != "deadline"})
     read: list = []
+    rec = _timing.current()
+    counts = _timing.outer(rec)     # findings_by_leaf is the outer entry: it counts the characters
+    if counts:
+        rec.add(chars_total=sum(len(t) for t, _p, _s in segments))
     for text, placed, starts in segments:
         # a negative context counts only inside its field (text_index.py), a string's start counts as a line start
         # (#94); the rules of the response (prefilter.py)
@@ -448,6 +453,8 @@ def _scan_segments(detector, segments: list, channel: str, kwargs: dict) -> list
             raise ScanIncomplete(out + _placed(e.findings, placed), e.reason, read) from None
         out += _placed(found, placed)
         read += [leaf for leaf, _at in placed]
+        if counts:
+            rec.add(chars_scanned=len(text))
     return out
 
 
@@ -490,17 +497,25 @@ def findings_by_leaf(detector, obj, channel: str = "tool", layout: str = "lines"
     0.8.10, 2026-11-02)."""
     if numbers:
         obj = _numbers_as_text(obj)
-    if layout == "lines":
-        with one_gzip_pool():   # each record decodes on its own Budget; the gzip output of the object shares one (#116)
-            return _lines(detector, obj, channel, **kwargs)
-    if layout != "json":
+    if layout not in ("lines", "json"):
         raise ValueError("layout must be lines or json")
-    text, leaves = json_text(obj)
-    try:
-        found = detector.findings(text, channel=channel, **kwargs)
-    except ScanIncomplete as e:
-        raise ScanIncomplete(_json_placed(e.findings, leaves), e.reason, []) from None   # one scan: none read whole
-    return _json_placed(found, leaves)
+    # one record of where the time went for all segments (#114); a ScanIncomplete raised in it carries it
+    with _timing.entry(kwargs.get("deadline") is not None) as (rec, outer):
+        if layout == "lines":
+            # each record decodes on its own Budget; the gzip output of the object shares one (#116)
+            with one_gzip_pool():
+                return _lines(detector, obj, channel, **kwargs)
+        text, leaves = json_text(obj)
+        if outer:
+            rec.add(chars_total=len(text))
+        try:
+            found = detector.findings(text, channel=channel, **kwargs)
+        except ScanIncomplete as e:
+            # one scan: none read whole
+            raise _timing.attach(ScanIncomplete(_json_placed(e.findings, leaves), e.reason, [])) from None
+        if outer:
+            rec.add(chars_scanned=len(text))
+        return _json_placed(found, leaves)
 
 
 def _long_int(x) -> bool:
