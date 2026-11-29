@@ -277,8 +277,14 @@ def write_receipt(r: dict) -> None:
     out. Raises on a failure: then the mod scans the row."""
     folder = receipt_dir()
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if folder.is_symlink() or not folder.is_dir():
+    st = os.lstat(folder)
+    if not stat.S_ISDIR(st.st_mode):
         raise OSError("the receipt folder is no folder")
+    if os.name == "posix":
+        if st.st_uid != os.getuid():
+            raise OSError("the receipt folder is not the person's own")
+        if st.st_mode & 0o077:
+            os.chmod(folder, 0o700)
     tmp = folder / f".{r['id']}.{os.getpid()}.{secrets.token_hex(4)}"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
     try:
@@ -314,19 +320,20 @@ def note_receipts(hooks_module) -> None:
     answer to a payload with a result (the handler's, or the watchdog's, which withholds), written and flushed before
     the receipt; a crash's answer comes after the handler raised and gets none. The receipt names the output of that
     answer by its digests, so a row the client built from anything else (an answer it dropped as too late, another
-    hook's output) does not match it. The key is read here, before the handler runs: no key, no receipt. Nothing goes
-    into the answer itself."""
+    hook's output) does not match it. Only a Claude Code payload gets one (Codex has no mod). The key is read when the
+    payload comes, before the handler runs: no key, no receipt. Nothing goes into the answer itself."""
     import time
-    try:
-        key = net_key()
-    except Exception:  # noqa: BLE001 - no key: no receipt, and the mod scans the result
-        return
-    state = {"payload": None, "done": False}
+    state = {"payload": None, "done": False, "key": None}
     handler = hooks_module.post_tool
 
     def watched(payload, *args, **kwargs):
-        if isinstance(payload, dict) and payload.get("tool_response") is not None:
-            state["payload"] = payload
+        if isinstance(payload, dict) and payload.get("tool_response") is not None \
+                and hooks_module.client_of(payload) == "claude":
+            try:
+                state["key"] = net_key()
+                state["payload"] = payload
+            except Exception:  # noqa: BLE001 - no key: no receipt, and the mod scans the result
+                state["payload"] = None
         try:
             return handler(payload, *args, **kwargs)     # its answer goes out through _out, here or after the return
         except BaseException:
@@ -342,7 +349,7 @@ def note_receipts(hooks_module) -> None:
             return
         state["done"] = True
         try:
-            r = make_receipt(key, payload, obj, time.time())
+            r = make_receipt(state["key"], payload, obj, time.time())
             if r is not None:
                 write_receipt(r)
         except Exception:  # noqa: BLE001 - no receipt: the mod scans the result

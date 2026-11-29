@@ -1882,6 +1882,18 @@ test('a forged receipt counts as none: another key, call, session, field, an old
   expect(asks(runs).length).toBe(8)
 })
 
+test('a used receipt stays used while it could count: 500 later receipts do not free it', async ($, on) => {
+  const runs: any[] = []
+  const files = netWorld(on, 'net-17', ($, e) => { runs.push(e); return resultAnswer({ texts: [RAW], changed: false }) })
+  for (let i = 0; i <= 500; i++) {
+    await receipt(files, { id: `tu-net-17-${i}`, session: 'net-17' })
+    await $.session.append(resultRow(`tu-net-17-${i}`))
+  }
+  expect(asks(runs).length).toBe(0)
+  await $.session.append(resultRow('tu-net-17-0'))      // the first one again
+  expect(asks(runs).length).toBe(1)
+})
+
 test('an error row is always checked by Python, also with a receipt; a media block in it is withheld', async ($, on) => {
   const runs: any[] = []
   const files = netWorld(on, 'net-3', ($, e) => { runs.push(e); return resultAnswer({ texts: [MASKED_TEXT], changed: true }) })
@@ -1968,6 +1980,20 @@ test('a call refused beneath the mod (tool.check deny) goes on as it is, and Pyt
   const r = await $.session.append(resultRow('tu-net-10', 'PreToolUse:Bash hook error: refused', 'Bash', true))
   expect(stored(r)).toBe('PreToolUse:Bash hook error: refused')  // also when Python cannot run (it answers nothing)
   expect(asks(runs).length).toBe(0)
+})
+
+test('a refusal passes once and only in the session of its call', async ($, on) => {
+  const runs: any[] = []
+  let session = 'net-10b'
+  netWorld(on, () => session, ($, e) => { runs.push(e); return resultAnswer({ texts: [MASKED_TEXT], changed: true }) })
+  on('tool.check', () => ({ decision: 'deny', reason: 'refused by a hook' }))
+  await $.tool.check({ tool: 'Bash', tool_use_id: 'tu-net-10b', input: { command: 'cat .env' } } as any)
+  session = 'net-10c'                                   // the same call id in another session ran: it is masked
+  expect(stored(await $.session.append(resultRow('tu-net-10b', RAW, 'Bash', true)))).toContain(MASKED_TEXT)
+  session = 'net-10b'
+  expect(stored(await $.session.append(resultRow('tu-net-10b', 'refused', 'Bash', true)))).toBe('refused')
+  expect(stored(await $.session.append(resultRow('tu-net-10b', RAW, 'Bash', true)))).toContain(MASKED_TEXT)  // once
+  expect(asks(runs).length).toBe(2)
 })
 
 test('a call the check allowed that ran and failed is masked, also when the hook beneath crashed', async ($, on) => {

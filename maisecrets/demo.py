@@ -1,8 +1,9 @@
-"""/maisecrets demo on (Codex: `maisecrets: demo on`): the person tries maisecrets with real data, and nothing goes to
+"""/maisecrets demo on (Codex: `maisecrets: demo on`): the person tries maisecrets with real data, and no turn goes to
 the AI. In a session in the demo each prompt takes the normal way of a prompt: maisecrets stores its values and puts
 placeholders in place of them, and in Claude Code the mod lets the masked prompt enter, so the person's row shows as
-on a sent prompt (show_values draws the values with a lock). No model request goes out: the mod answers each step of
-the turn itself (`turn.step`, claude-mod/maisecrets-mod.mjs) with one line, DEMO_LINE. Where the mod did not let the
+on a sent prompt (show_values draws the values with a lock). No turn goes to the AI: the mod answers each step of
+the turn itself (`turn.step`, claude-mod/maisecrets-mod.mjs) with one line, DEMO_LINE. /compact and the side requests
+a client command makes still go out, with placeholders only (DEMO_SIDE_NOTE, #112). Where the mod did not let the
 prompt enter (Codex, a client without mods, a mod that failed), the prompt hook blocks it with the same line.
 
 Only the person's typed prompt switches it on, as a setting (C22): a subagent, a program (`claude -p`, the Agent

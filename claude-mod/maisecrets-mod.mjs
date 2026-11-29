@@ -1866,7 +1866,7 @@ function registerSettingsPane(on) {
       let hit = true
       try { hit = notePairingUse(JSON.stringify(e ?? null), e) } catch { hit = true }
       if (hit) {
-        try { noteDenied(e?.tool_use_id) } catch { /* no note: the error is masked */ }
+        try { await noteDenied($, e?.tool_use_id) } catch { /* no note: the error is masked */ }
         return { deny: PAIR_DENY }
       }
     }
@@ -1958,23 +1958,36 @@ const CALL_ID = /^[A-Za-z0-9_-]{1,128}$/
 const KEY_MS = 5000
 const RECEIPT_USE_MS = 120000
 const DIGEST = /^[0-9a-f]{32}$/
-// tool_use_ids of the calls that never ran (tool.check denied them, or this mod's pairing guard), the oldest first
+// the calls that never ran (tool.check denied them, or this mod's pairing guard), as `session NUL tool_use_id`, the
+// oldest first; a refusal row passes once, in the session of its call
 const denied = new Set()
-// tool_use_ids whose receipt passed a row in this process: a receipt counts once
-const usedReceipts = new Set()
+// tool_use_ids whose receipt passed a row in this process -> the time it passed: a receipt counts once, and an entry
+// goes only when the receipt is too old to count anyway (RECEIPT_USE_MS)
+const usedReceipts = new Map()
 
-function noteDenied(id) {
+async function noteDenied($, id) {
   if (typeof id !== 'string' || !id) return
-  denied.delete(id)
-  denied.add(id)
+  let session = null
+  try { session = await $.session.id() } catch { session = null }
+  if (typeof session !== 'string' || !session) return
+  const k = `${session}\0${id}`
+  denied.delete(k)
+  denied.add(k)
   if (denied.size > CALLS_MAX) denied.delete(denied.values().next().value)
 }
-function noteUsed(id) {
-  usedReceipts.add(id)
-  if (usedReceipts.size > CALLS_MAX) usedReceipts.delete(usedReceipts.values().next().value)
+function noteUsed(id, now) {
+  for (const [old, at] of usedReceipts) {
+    if (now - at <= 2 * RECEIPT_USE_MS) break
+    usedReceipts.delete(old)
+  }
+  usedReceipts.set(id, now)
 }
 
-const refused = (b) => b.is_error === true && denied.has(b.tool_use_id)
+// an error row of a call that never ran, in its own session: it passes once
+function refused(session, b) {
+  if (b.is_error !== true || typeof session !== 'string') return false
+  return denied.delete(`${session}\0${b.tool_use_id}`)
+}
 // an error result (is_error): the call may never have run (a refusal), so its text says nothing of a run
 const WITHHELD_ERROR = '[maisecrets: the tool call ended with an error, but maisecrets could not check the error text, ' +
   'so it is withheld. /maisecrets status shows why.]'
@@ -2092,7 +2105,7 @@ async function passingReceipt($, session, block) {
   try { now = await $.clock.now() } catch { return null }
   if (now - r.at * 1000 > RECEIPT_USE_MS || r.at * 1000 - now > RECEIPT_USE_MS) return null
   if (!r.digests.includes(await rowDigest(resultTexts(block)))) return null
-  return r
+  return { ...r, checkedAt: now }
 }
 
 // One Python start per row. The next interpreter only when this one cannot start (a rejection that names a missing
@@ -2133,8 +2146,8 @@ async function askResult($, session, cwd, tool, agent, texts) {
 
 // a passed receipt: its rest for the band, and a reference that only the raw result showed (#91: the hook masks a
 // reference of a server that is not bound yet whole, and the connector that showed it must still be asked)
-function usePassed($, r) {
-  noteUsed(r.id)
+function usePassed($, r, now) {
+  noteUsed(r.id, now)
   const m = /^(\d{1,2}) (rules|cut|whole|long)$/.exec(r.rest)
   if (m) addRest($, { share: Number(m[1]), mode: m[2] })
   if (r.sref) try { noteReferences({ tool: r.tool }, '\u27e6sref:') } catch { /* no offer */ }
@@ -2148,10 +2161,10 @@ async function secondNet($, e, next) {
   let passed = 0
   for (let i = 0; i < content.length; i++) {
     const b = content[i]
-    if (b?.type !== 'tool_result' || refused(b)) continue
+    if (b?.type !== 'tool_result' || refused(session, b)) continue
     let r = null
     try { r = await passingReceipt($, session, b) } catch { r = null }
-    if (r) { usePassed($, r); passed += 1; continue }
+    if (r) { usePassed($, r, r.checkedAt); passed += 1; continue }
     due.push(i)
   }
   if (passed) try { $.ui.log(`maisecrets second net: ${passed} result(s) passed by receipt`, { to: 'debug' }) } catch { /* no log */ }
@@ -2280,7 +2293,7 @@ function registerSecondNet(on) {
   // nothing, and a failure of its own never reaches the call
   on('tool.check', async ($, e, next) => {
     const r = await next(e)
-    try { if (r?.decision === 'deny') noteDenied(e?.tool_use_id) } catch { /* no note: the error is masked */ }
+    try { if (r?.decision === 'deny') await noteDenied($, e?.tool_use_id) } catch { /* no note: the error is masked */ }
     return r
   })
   on('session.append', { door: 'tool-result' }, secondNet).catch(async ($, e, next) => {

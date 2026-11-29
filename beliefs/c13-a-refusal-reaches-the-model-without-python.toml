@@ -7,7 +7,7 @@ runner = ["tests/mod.test.ts::a call refused beneath the mod (tool.check deny) g
 
 [proof]
 file = "claude-mod/maisecrets-mod.mjs"
-find = '''const refused = (b) => b.is_error === true && denied.has(b.tool_use_id)
+find = '''  return denied.delete(`${session}\0${b.tool_use_id}`)
 '''
-replace = '''const refused = (b) => false && denied.has(b.tool_use_id)
+replace = '''  return false && denied.delete(`${session}\0${b.tool_use_id}`)
 '''

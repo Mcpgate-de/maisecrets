@@ -15,6 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _isolate  # noqa: E402,F401  first: a temp vault home, never the real one
 
 from maisecrets import second_net  # noqa: E402
+from maisecrets.hooks import client_of  # noqa: E402
 
 
 KEY = bytes(range(32))          # a synthetic key of the receipts; the real one lies in the home (net_key)
@@ -128,6 +129,7 @@ class NoteReceiptsTests(unittest.TestCase):
         class Hooks:
             seen: list = []
             order: list = []
+            client_of = staticmethod(client_of)
 
             @staticmethod
             def _out(obj):
@@ -147,9 +149,9 @@ class NoteReceiptsTests(unittest.TestCase):
                 return {}
         return Hooks
 
-    def payload(self):
+    def payload(self, **more):
         return {"tool_response": {"stdout": "x", "stderr": ""}, "tool_name": "Bash", "tool_use_id": CALL,
-                "session_id": SESSION}
+                "session_id": SESSION, "prompt_id": "p", **more}
 
     def test_the_receipt_comes_after_the_answer_and_the_answer_is_unchanged(self):
         import json
@@ -198,19 +200,60 @@ class NoteReceiptsTests(unittest.TestCase):
         self.assertFalse(self.dir.exists())
 
     def test_the_key_is_read_before_the_handler_runs_never_at_the_answer(self):
-        # the watchdog's answer and a crash's do no key work: the key is read once, when the hook process starts
+        # the watchdog's answer and a crash's do no key work: the key is read once, when the payload comes
         calls = []
+        seen_by_handler = []
 
         def key():
             calls.append(1)
             return KEY
         with mock.patch.object(second_net, "net_key", side_effect=key):
             h = self.hooks()
+            inner = h.post_tool
+
+            def handler(payload):
+                seen_by_handler.append(len(calls))
+                with mock.patch.object(second_net, "net_key", side_effect=AssertionError("key work at the answer")):
+                    return inner(payload)
+            h.post_tool = staticmethod(handler)
             second_net.note_receipts(h)
-            self.assertEqual(len(calls), 1)
-            with mock.patch.object(second_net, "net_key", side_effect=AssertionError("key work at the answer")):
-                h.post_tool(self.payload())
+            h.post_tool(self.payload())
+        self.assertEqual(seen_by_handler, [1], "the key was read before the handler ran")
+        self.assertEqual(len(calls), 1)
         self.assertTrue((self.dir / f"{CALL}.json").exists())
+
+    def test_a_codex_payload_gets_no_receipt_and_reads_no_key(self):
+        # Codex has no mod: no receipt file, and no key made for it
+        with mock.patch.object(second_net, "net_key", side_effect=AssertionError("a key for Codex")):
+            h = self.hooks()
+            second_net.note_receipts(h)
+            payload = self.payload(turn_id="t1", model="gpt")
+            del payload["prompt_id"]
+            h.post_tool(payload)
+        self.assertEqual(h.seen, [{}])
+        self.assertFalse(self.dir.exists())
+
+    def test_a_receipt_folder_that_others_may_open_gets_mode_700_and_a_link_there_is_refused(self):
+        if os.name != "posix":
+            self.skipTest("modes and links of POSIX")
+        self.dir.mkdir(mode=0o777)
+        os.chmod(self.dir, 0o777)
+        with mock.patch.object(second_net, "net_key", return_value=KEY):
+            h = self.hooks()
+            second_net.note_receipts(h)
+            h.post_tool(self.payload())
+        self.assertEqual(os.stat(self.dir).st_mode & 0o777, 0o700)
+        import shutil
+        import tempfile
+        shutil.rmtree(self.dir)
+        elsewhere = tempfile.mkdtemp(prefix="ms-receipts-elsewhere-")
+        self.addCleanup(shutil.rmtree, elsewhere, True)
+        os.symlink(elsewhere, self.dir)
+        with mock.patch.object(second_net, "net_key", return_value=KEY):
+            h = self.hooks()
+            second_net.note_receipts(h)
+            h.post_tool(self.payload())
+        self.assertEqual(os.listdir(elsewhere), [], "no receipt through a link")
 
     def test_old_receipts_go_at_the_next_write(self):
         import time
@@ -286,6 +329,8 @@ class KeyTests(unittest.TestCase):
         seen = []
 
         class Hooks:
+            client_of = staticmethod(client_of)
+
             @staticmethod
             def _out(obj):
                 seen.append(obj)
@@ -295,7 +340,8 @@ class KeyTests(unittest.TestCase):
                 Hooks._out({})
                 return {}
         second_net.note_receipts(Hooks)
-        Hooks.post_tool({"tool_response": "x", "tool_name": "Bash", "tool_use_id": CALL, "session_id": SESSION})
+        Hooks.post_tool({"tool_response": "x", "tool_name": "Bash", "tool_use_id": CALL, "session_id": SESSION,
+                         "prompt_id": "p"})
         receipt = (self.home / second_net.RECEIPTS / f"{CALL}.json").read_text()
         self.assertIn('"mac"', receipt)
         for text in (repr(seen), receipt):

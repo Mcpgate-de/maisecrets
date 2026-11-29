@@ -8,6 +8,6 @@ runner = ["tests/mod.test.ts::the nonce in a command while the pairing runs bind
 [proof]
 file = "claude-mod/maisecrets-mod.mjs"
 find = '''      if (hit) {
-        try { noteDenied('''
+        try { await noteDenied('''
 replace = '''      if (false) {
-        try { noteDenied('''
+        try { await noteDenied('''

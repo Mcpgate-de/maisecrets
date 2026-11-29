@@ -7,7 +7,7 @@ runner = ["tests/test_second_net.py::NoteReceiptsTests::test_the_key_is_read_bef
 
 [proof]
 file = "maisecrets/second_net.py"
-find = '''            r = make_receipt(key, payload, obj, time.time())
+find = '''            r = make_receipt(state["key"], payload, obj, time.time())
 '''
 replace = '''            r = make_receipt(net_key(), payload, obj, time.time())
 '''
