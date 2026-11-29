@@ -138,10 +138,10 @@ For development:
 ```bash
 claude --plugin-dir /path/to/maisecrets                 # one session, straight from the checkout
 python3 -m unittest discover -s tests -v               # about 30 seconds
-python3 harness/run.py                                 # 86 scenarios against a fake upstream (4 for the PowerShell tool of Windows, 9 in Code Mode)
-python3 harness/codex.py [--real]                      # 20 scenarios through codex exec (five need --real)
-python3 scripts/replay_can_fail.py                     # 708 proofs: each control's test, and each path of the 22 invariant beliefs, goes red without its guard
-python3 scripts/derived_counts.py                      # the numbers in the docs, measured again
+python3 harness/run.py                                 # the Claude Code scenarios against a fake upstream (some for the PowerShell tool of Windows and Code Mode)
+python3 harness/codex.py [--real]                      # the Codex scenarios through codex exec (some need --real)
+python3 scripts/replay_can_fail.py                     # each belief's proof: each control's test, and each path of an invariant belief, goes red without its guard
+python3 scripts/derived_counts.py                      # prints the counts of scenarios and beliefs; the docs state none
 python3 scripts/lint_plugin.py                         # frontmatter YAML, manifests, hook paths (pre-commit, CI)
 scripts/install-hooks.sh                               # git pre-commit / pre-push
 ```

@@ -8,11 +8,16 @@ after the merge, 0.6.22 in three rounds of about 45 minutes.
 
 Subcommands:
 
-  mr              GitLab merge request job. Builds the commit that main would get (the MR head merged
-                  into the current target branch; the head alone on a conflict), pushes it to the
-                  branch ci-mr/<iid>-<sha12> of the CI repository, waits for the matrix and names each
-                  failing test. Deletes the older ci-mr branches of the same MR and every ci-mr branch
-                  older than MAX_AGE_DAYS. Never a force push: each commit gets a new branch name.
+  mr              GitLab merge request job windows_macos. Builds the commit that main would get (the MR head
+                  merged into the current target branch; the head alone on a conflict), pushes it to the
+                  branch ci-mr/<iid>-<sha12> of the CI repository and writes matrix.json, an artifact: the
+                  pushed commit, or the reused run when a green run of the same tree exists. Not a dotenv
+                  variable: a pipeline variable outranks one and could skip the wait. Deletes the older
+                  ci-mr branches of the same MR and every ci-mr branch older than MAX_AGE_DAYS. Never a
+                  force push: each commit gets a new branch name.
+  wait            GitLab merge request job windows_macos_wait, delayed: waits for the matrix on the commit
+                  of matrix.json and names each failing test. The wait holds no runner slot while GitHub
+                  runs (#122): the job starts only after its delay.
   reuse <sha>     Mirror job before a release. Prints the URL of a green push run of the matrix whose
                   commit has exactly the git tree of <sha>, exit 0; exit 1 when there is none. The
                   same tree is the same files, so the run tested what the release ships.
@@ -46,6 +51,8 @@ BRANCH_PREFIX = "ci-mr/"
 MAX_AGE_DAYS = 14
 API = "https://api.github.com"
 _TREE = re.compile(r"[0-9a-f]{40}")
+_SHA = _TREE
+DECISION = "matrix.json"
 _SEP_EQ = "=" * 70
 _SEP_DASH = "-" * 70
 _HEADER = re.compile(r"^(FAIL|ERROR|UNEXPECTED SUCCESS): (.+)$")
@@ -272,7 +279,7 @@ def _cleanup(iid: str, keep: str) -> None:
 
 def cmd_mr() -> int:
     iid = os.environ["CI_MERGE_REQUEST_IID"]
-    head = os.environ["CI_COMMIT_SHA"]
+    head = _git("rev-parse", "HEAD")      # the checkout, not a variable that a pipeline variable can replace
     target = os.environ.get("CI_MERGE_REQUEST_TARGET_BRANCH_NAME", "main")
     sha = _merged_commit(head, target)
     tree = tree_of(sha)
@@ -283,6 +290,7 @@ def cmd_mr() -> int:
         run = None
     if run is not None:
         print(f"the matrix is already green on this tree: {run['html_url']} (commit {run['head_sha'][:12]})")
+        _write_decision(reused=run["html_url"])
         return 0
     branch = branch_name(iid, sha)
     r = subprocess.run(["git", "push", "--quiet", CI_REMOTE, f"{sha}:refs/heads/{branch}"], capture_output=True,
@@ -293,6 +301,31 @@ def cmd_mr() -> int:
     print(f"pushed {sha[:12]} to github.com/{CI_REPO} {branch}")
     print(f"runs: https://github.com/{CI_REPO}/actions?query=branch%3A{urllib.parse.quote(branch, safe='')}")
     _cleanup(iid, branch)
+    _write_decision(sha=sha)
+    return 0
+
+
+def _write_decision(sha: str = "", reused: str = "") -> None:
+    with open(DECISION, "w", encoding="utf-8") as f:
+        json.dump({"sha": sha, "reused": reused}, f)
+
+
+def cmd_wait() -> int:
+    """The delayed half of the merge request job: the matrix on the commit that windows_macos pushed."""
+    try:
+        with open(DECISION, encoding="utf-8") as f:
+            decision = json.load(f)
+        sha, reused = str(decision.get("sha", "")), str(decision.get("reused", ""))
+    except (OSError, ValueError, AttributeError) as e:
+        print(f"no {DECISION} from windows_macos ({type(e).__name__}): nothing to wait for, so this job fails")
+        return 1
+    if reused:
+        print(f"the matrix is already green on this tree: {reused}")
+        return 0
+    if not _SHA.fullmatch(sha):
+        print(f"windows_macos named no commit ({sha!r}): nothing to wait for, so this job fails")
+        return 1
+    print(f"waiting for the matrix on {sha[:12]} in github.com/{CI_REPO}")
     rc, runs = wait_for_github_checks.wait(sha, CI_REPO, float(os.environ.get("MATRIX_TIMEOUT_MIN", "40")),
                                            poll=20)
     if rc != 0:
@@ -322,6 +355,8 @@ def cmd_unit() -> int:
 def main(argv: list[str]) -> int:
     if len(argv) >= 2 and argv[1] == "mr":
         return cmd_mr()
+    if len(argv) >= 2 and argv[1] == "wait":
+        return cmd_wait()
     if len(argv) >= 3 and argv[1] == "reuse":
         return cmd_reuse(argv[2])
     if len(argv) >= 2 and argv[1] == "unit":

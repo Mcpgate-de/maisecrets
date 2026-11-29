@@ -42,6 +42,12 @@ and OpenAI plugin directories.
   the runner (15 runner minutes after the first red job in !591). The GitHub matrix that `windows_macos`
   started runs on: the repository is public, its minutes are free, and a green run of the same tree is
   reused. Pipelines on `main`, tags and schedules run every job to the end.
+- A test job on `main` does not run again when a merge request pipeline passed it on exactly the same git tree
+  (`scripts/ci_reuse.py`, #122). In a merge request pipeline each test job records its pass as an artifact
+  (`ci-tested/<job>.json`). On `main`, `reuse_mr_result` looks for a recent commit with the tree of `main`, asks
+  GitLab for its last pipeline (green, on that commit, a merge request ref) and reads the record of each job from
+  that ref. A job ends at once only when the record names the job, the commit, the tree and that pipeline. A
+  missing or odd answer is no reuse, and the job runs its tests. Release, mirror and notify do not change.
 - Release gate: the `release` job waits until the GitHub Actions matrix
   (Windows, macOS; Linux runs on GitLab) is green for the tested SHA on the public mirror
   (`scripts/wait_for_github_checks.py`, public API, no token). Windows was

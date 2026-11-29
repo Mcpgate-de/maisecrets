@@ -283,6 +283,24 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(self.mr([".gitlab-ci.yml"], target="main", source="fix/x"), self.LONG)
         self.assertEqual(self.mr([RESULT], target="main", source="fix/x"), self.SUITES | {"windows_macos"})
 
+    def test_the_wait_of_the_matrix_has_the_rules_of_the_push_each_one_delayed(self):
+        # windows_macos_wait (#122) must run in exactly the pipelines of windows_macos, or a merge request merges
+        # without the matrix, or the wait fails for a push that never happened
+        push, wait = self._get("windows_macos", "rules"), self._get("windows_macos_wait", "rules")
+        self.assertEqual(len(push), len(wait))
+        self.assertGreaterEqual(len(push), 5, "the premise: the rules")
+        for a, b in zip(push, wait):
+            with self.subTest(rule=a.get("if")):
+                self.assertEqual(a.get("if"), b.get("if"))
+                self.assertEqual(a.get("changes"), b.get("changes"))
+                if a.get("when") == "never":
+                    self.assertEqual(b.get("when"), "never")
+                else:
+                    self.assertEqual((b.get("when"), b.get("start_in")), ("delayed", "8 minutes"))
+        self.assertEqual(self._get("windows_macos_wait", "needs"), ["windows_macos"])
+        # an artifact, not a dotenv report: a pipeline variable outranks a dotenv variable
+        self.assertEqual(self._get("windows_macos", "artifacts")["paths"], ["matrix.json"])
+
     def test_a_baseline_branch_runs_baseline_only_as_before(self):
         for paths in ([RESULT], [CODE], [".gitlab-ci.yml"]):
             with self.subTest(paths=paths):

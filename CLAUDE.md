@@ -56,7 +56,7 @@ output. `README.md` says what it does for users; `docs/USING.md`, `docs/ADMIN.md
 python3 -m unittest discover -s tests          # also with /usr/bin/python3 (3.9, the oldest supported)
 python3 scripts/replay_can_fail.py             # each belief's test must go red under its mutation
 python3 scripts/scan_tree.py                   # no secret shape in the tree, test literals included
-python3 scripts/derived_counts.py              # the numbers stated in the docs
+python3 scripts/derived_counts.py              # the scenario and belief counts; no doc states them
 python3 scripts/lint_plugin.py                 # frontmatter YAML, manifests, hook paths, command names
 ruff check --select E,F,W --line-length 120 maisecrets hooks harness tests scripts skills
 python3 harness/run.py                         # the real claude client against a fake upstream
