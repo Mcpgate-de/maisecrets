@@ -136,7 +136,120 @@ class DisguiseTests(unittest.TestCase):
                          [(2, 2 + len(TOKEN)), (5 + len(TOKEN), 5 + 2 * len(TOKEN) + 1)])
 
 
+    def test_a_base64_service_account_key_right_after_key_equals_is_decoded_and_masked(self):
+        """#113: an unquoted .env line KEY=<base64 of a service-account JSON> stayed in clear text. The run after
+        `KEY=` never started (the "=" before it was refused), so the JSON was never decoded; generic-api-key took
+        the value only by chance: its stop words match a long base64 run (21 of 40 seeds of this shape, 29 of 39
+        generated RSA keys). With seed 101 the old pattern leaves every form below in clear text."""
+        sa = service_account_json(random.Random(101))
+        value = b64(sa)
+        self.assertGreater(len(value), 3000, "the real shape: more than 3000 base64 characters")
+        for prefix in ("KEY=", "KEY:=", "export KEY=", "GCP_KMS_CREDENTIALS=", "X="):
+            with self.subTest(prefix=prefix):
+                text = prefix + value + "\n"
+                self.assertIn('"service_account"', normalise.normalise(text, ("decode",)).text,
+                              "the run after the = is decoded")
+                got = spans(text)
+                self.assertEqual([t for t, v in got], ["SECRET"], [t for t, v in got])
+                self.assertEqual(got[0][1], value, "the whole run is masked")
+
+    def test_a_base64_key_after_many_env_tokens_is_still_decoded(self):
+        """#113: each KEY=<token> line of an .env file is a run now. A token decodes to bytes that are no text; it must
+        not spend the budget, or the base64 key after 64 such lines stays encoded."""
+        value = b64(service_account_json(random.Random(101)))
+        r = random.Random(7)
+        alphabet = string.ascii_letters + string.digits
+        tokens = [f"SVC_{i}_TOKEN=" + "".join(r.choice(alphabet) for _ in range(40))
+                  for i in range(normalise.MAX_CANDIDATES + 6)]
+        text = "\n".join(tokens + ["GCP_KMS_CREDENTIALS=" + value]) + "\n"
+        self.assertIn('"service_account"', normalise.normalise(text, ("decode",)).text)
+        self.assertIn(("SECRET", value), spans(text))
+
+    def test_a_disguised_label_before_base64_keeps_its_mask(self):
+        """#113, Gate B: in colour, with a zero-width character or with an entity for "=", only the cleaned copy shows
+        AUTH=<base64>. The decode stage replaces the run there with its text, and the rule that took the encoding no
+        longer matches. A copy without the decode stage keeps the value masked."""
+        value = b64(f"svc-user:{PASSWORD}")
+        forms = {"ansi": "AUTH=" + ESC + "[0m" + value + ESC + "[0m\n", "zero-width": "AUTH=" + ZW + value + "\n",
+                 "entity": "AUTH&#61;" + value + "\n"}
+        for name, text in forms.items():
+            with self.subTest(form=name):
+                a = text.index(value)
+                covered = set()
+                for f in detect.scan(text, channel="tool"):
+                    covered |= set(range(f.start, f.end))
+                self.assertTrue(all(i in covered for i in range(a, a + len(value.rstrip("=")))), name)
+
+    def test_an_ordinary_key_equals_line_gets_no_new_finding(self):
+        """The run after `KEY=` decodes only what is base64 of text; ordinary values stay text (#113)."""
+        values = ("true", "8080", "production", "https://example.com/api/v1/items", "/var/lib/app/data",
+                  "Europe/Berlin", "com_example_feature_flag_enabled", "0123456789abcdef0123456789abcdef",
+                  "550e8400-e29b-41d4-a716-446655440000", b64("hello world, this is a plain sentence"))
+        for v in values:
+            for form in ("APP_SETTING={v}", "export APP_SETTING={v}", "APP_SETTING:={v}"):
+                with self.subTest(form=form, value=v):
+                    self.assertEqual(spans(form.format(v=v)), [])
+
+
+def service_account_json(r: random.Random) -> str:
+    """A service-account key file of the real key set, with a generated PKCS#8 body of a 2048-bit RSA key's size."""
+    dashes, kind = "-" * 5, "PRIVATE KEY"
+    body = base64.b64encode(b"\x30\x82\x04\xbc" + bytes(r.randrange(256) for _ in range(1212))).decode()
+    pem = "".join([dashes, "BEGIN ", kind, dashes, "\n", "\n".join(body[i:i + 64] for i in range(0, len(body), 64)),
+                   "\n", dashes, "END ", kind, dashes, "\n"])
+    project = "test-project-" + "".join(r.choice(string.digits) for _ in range(6))
+    email = f"svc-test@{project}.iam.gserviceaccount.com"
+    fields = {"type": "service" + "_account", "project_id": project,
+              "private_key_id": "".join(r.choice("0123456789abcdef") for _ in range(40)), "private" + "_key": pem,
+              "client_email": email, "client_id": "".join(r.choice(string.digits) for _ in range(21)),
+              "auth_uri": "https://accounts.google.com/o/oauth2/auth", "token_uri": "https://oauth2.googleapis.com/token",
+              "auth_provider_x509_cert_url": "https://www.googleapis.com/oauth2/v1/certs",
+              "client_x509_cert_url": "https://www.googleapis.com/robot/v1/metadata/x509/" + email.replace("@", "%40")}
+    import json
+    return json.dumps(fields, indent=2) + "\n"
+
+
 class NormaliseTests(unittest.TestCase):
+    def test_a_run_starts_after_one_equals_that_follows_a_name(self):
+        """#113: KEY=<run> and KEY:=<run> start a run. The padding at a run's end, a run after "==", a run after an
+        "=" at the text start and a run after "+=" or "/=" stay as before. Two runs joined by one "=" now decode the
+        second run: the first is a name to the pattern, as in KEY=<run>."""
+        body = base64.b64encode(bytes(range(42))).decode()
+        padded = base64.b64encode(bytes(range(40))).decode()
+        self.assertTrue(padded.endswith("=="))
+
+        def runs(text):
+            return [m.group(0) for m in normalise.RUN_RE.finditer(text)]
+        self.assertEqual(runs("KEY=" + body), [body])
+        self.assertEqual(runs("KEY:=" + body), [body])
+        self.assertEqual(runs("export KEY=" + body + "\nNEXT=1"), [body])
+        self.assertEqual(runs(padded), [padded], "the padding stays part of the run")
+        self.assertEqual(runs("KEY=" + padded + " x"), [padded])
+        self.assertEqual(runs(body + "=" + body), [body])
+        for text in ("X==" + body, "=" + body, "==" + body, "a+=" + body, "/=" + body, "-=" + body):
+            with self.subTest(text=text[:4]):
+                self.assertEqual(runs(text), [])
+
+    def test_a_run_of_no_text_gives_back_its_budget_and_a_gzip_run_keeps_its_charge(self):
+        """#113: base64 bytes that are no text give back the candidate and the bytes they took. A gzip run keeps both,
+        also when its inflate is refused, so the gzip work stays bounded."""
+        r = random.Random(17)
+        noise = base64.b64encode(b"\x00\xff" + bytes(r.randrange(256) for _ in range(4000))).decode()
+        budget = normalise.Budget()
+        self.assertIsNone(normalise.decode_run(noise, budget=budget))
+        self.assertEqual((budget.candidates, budget.decoded), (normalise.MAX_CANDIDATES, normalise.MAX_DECODED))
+        # more bytes of noise than MAX_DECODED, then a text run: the text run is still decoded
+        runs = [base64.b64encode(bytes(r.randrange(256) for _ in range(4000))).decode() for _ in range(20)]
+        out = normalise.normalise(" ".join(runs + [b64(f"password={PASSWORD}")]), ("decode",)).text
+        self.assertIn(f"password={PASSWORD}", out)
+        bomb = base64.b64encode(gzip.compress(bytes(r.randrange(256) for _ in range(2000)))).decode()
+        budget = normalise.Budget()
+        self.assertIsNone(normalise.decode_run(bomb, budget=budget))
+        self.assertLess(budget.candidates, normalise.MAX_CANDIDATES, "a gzip run keeps its charge")
+        budget.candidates = 1   # the run takes the last candidate, so the inflate is refused
+        self.assertIsNone(normalise.decode_run(bomb, budget=budget))
+        self.assertEqual(budget.candidates, 0, "a refused inflate gives nothing back")
+
     def test_an_unchanged_text_is_the_same_object(self):
         text = "plain ascii text with no disguise"
         self.assertIs(normalise.normalise(text).text, text)

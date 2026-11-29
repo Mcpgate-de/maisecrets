@@ -3228,7 +3228,7 @@ _WINDOW_BEFORE = 2048  # context a rule may read before a value: a label 200, a 
 _WINDOW_AFTER = 512    # four lines of 400 before its secret (aws-secret-after-access-key); after it: a context word 40
 
 
-def _changed_windows_scan(text: str, norm, enabled, channel: str = "prompt", path: str = "") -> list:
+def _changed_windows_scan(text: str, norm, enabled, channel: str = "prompt", path: str = "", keep=None) -> list:
     """The hits of the cleaned copy, scanned only around its changed lines: each changed line with the whole lines
     that hold the _WINDOW_BEFORE characters before it and the _WINDOW_AFTER characters after it, windows that touch
     merged. A line the stages left alone holds the hits the raw scan already has, and a rescan of the whole text
@@ -3244,7 +3244,7 @@ def _changed_windows_scan(text: str, norm, enabled, channel: str = "prompt", pat
         # its edges and a line that only deleted characters held count as a change (Gate A, round 2)
         oa = ends[a - 1] if a > 0 else 0
         ob = starts[b] if b < n else len(text)
-        if ob - oa != b - a or text[oa:ob] != copy[a:b]:
+        if (ob - oa != b - a or text[oa:ob] != copy[a:b]) and (keep is None or keep(copy[a:b])):
             wa = copy.rfind("\n", 0, max(0, a - _WINDOW_BEFORE)) + 1 if a > _WINDOW_BEFORE else 0
             wb = copy.find("\n", min(n, b + _WINDOW_AFTER))
             wb = n if wb < 0 else wb
@@ -3268,7 +3268,7 @@ def _scan_cleaned_copy(text: str, enabled, found: list, taken_starts: list, take
     redacts its original range, hidden characters included. The raw text's own hits came first and keep their spans,
     except a part of a value that the copy sees whole: the whole replaces the part, or the rest reaches the model."""
     try:
-        from .normalise import normalise
+        from .normalise import decodes, normalise, without_decode
     except ImportError:   # a copy of detect.py without its sibling modules: the raw scan alone
         return
     norm = normalise(text)
@@ -3279,8 +3279,14 @@ def _scan_cleaned_copy(text: str, enabled, found: list, taken_starts: list, take
     if enabled is None or EXPORT_RULE in enabled or EXPORT_KEY in enabled:
         # a header in colour or in entities: the table is read whole in the copy, not only around changed lines
         copy_hits = _export_hits(norm.text, _lower(norm.text), path) + copy_hits
-    for m in copy_hits:
-        start, end = norm.span(m.start, m.end)
+    plain = without_decode(text, norm)
+
+    def hits():   # lazy: a deadline in the second scan keeps the hits of the first
+        yield from ((norm, m) for m in copy_hits)
+        if plain is not None:
+            yield from ((plain, m) for m in _changed_windows_scan(text, plain, enabled, channel, path, keep=decodes))
+    for n, m in hits():
+        start, end = n.span(m.start, m.end)
         lo = bisect.bisect_left(taken_starts, start)
         if lo > 0 and taken_ends[lo - 1] > start:
             lo -= 1

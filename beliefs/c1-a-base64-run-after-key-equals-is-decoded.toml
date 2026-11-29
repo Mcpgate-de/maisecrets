@@ -1,0 +1,11 @@
+# c1-a-base64-run-after-key-equals-is-decoded: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c1-a-base64-run-after-key-equals-is-decoded"
+control = "C1"
+serves = ["M1.3"]
+statement = "A base64 run directly after KEY=, KEY:= or export KEY= (an unquoted .env line) is decoded, so a service-account JSON or a PEM key in it is masked over the whole run."
+runner = ["tests/test_tool_channel_normaliser.py::DisguiseTests::test_a_base64_service_account_key_right_after_key_equals_is_decoded_and_masked", "tests/test_tool_channel_normaliser.py::NormaliseTests::test_a_run_starts_after_one_equals_that_follows_a_name"]
+
+[proof]
+file = "maisecrets/detection/normalise.py"
+find = '''RUN_RE = re.compile(r"(?:(?<![A-Za-z0-9+/=_-])|(?<=[A-Za-z0-9_:]=))[A-Za-z0-9+/_-]{%d,}={0,2}"'''
+replace = '''RUN_RE = re.compile(r"(?:(?<![A-Za-z0-9+/=_-]))[A-Za-z0-9+/_-]{%d,}={0,2}"'''

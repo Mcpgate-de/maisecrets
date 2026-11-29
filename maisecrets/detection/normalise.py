@@ -10,9 +10,10 @@ whole run.
 
 Only the tool channel uses it (detect.scan with channel "tool"): a typed prompt keeps its decisions. Bounded: a text
 longer than MAX_TEXT is not cleaned, a run longer than MAX_RUN is not decoded (a whole file, an image), at most
-MAX_CANDIDATES runs and MAX_DECODED bytes per text. The bounds count work, not time: a time slice (20 ms until
-0.6.24) let a busy machine skip a run, and the key it held reached the model (1 of 503,860 fingerprint lines, under
-load). The work is linear in the text: under MAX_TEXT, 1 MB of runs costs about 25 ms of CPU with or without it.
+MAX_CANDIDATES runs that decode to text or gzip and MAX_DECODED bytes of them per text. The bounds count work, not
+time: a time slice (20 ms until 0.6.24) let a busy machine skip a run, and the key it held reached the model (1 of
+503,860 fingerprint lines, under load). The work is linear in the text: under MAX_TEXT, 1 MB of runs costs about 25 ms
+of CPU with or without it.
 
 Adapted from a public fork of maisecrets (Apache License 2.0, see NOTICE). Changed: six stages (no carriage return,
 gutter, escape or unwrap stage), one module, a budget per call. The standard library only.
@@ -63,8 +64,11 @@ MAX_DEPTH = 2
 PRINTABLE = 0.9
 
 # a run of the base64 alphabets (standard and URL-safe) with its padding; hex is a subset and is told apart in _bytes.
-# The padding counts toward MIN_B64: 16 bytes are 22 characters and "=="
-RUN_RE = re.compile(r"(?<![A-Za-z0-9+/=_-])[A-Za-z0-9+/_-]{%d,}={0,2}(?![A-Za-z0-9+/=_-])" % (MIN_B64 - 2))
+# The padding counts toward MIN_B64: 16 bytes are 22 characters and "==". A run starts after no run character, or
+# after one "=" that follows a name or ":" (KEY=<run>, KEY:=<run>, an unquoted .env line, #113); after "==" or at a
+# text start after "=" it does not start
+RUN_RE = re.compile(r"(?:(?<![A-Za-z0-9+/=_-])|(?<=[A-Za-z0-9_:]=))[A-Za-z0-9+/_-]{%d,}={0,2}"
+                    r"(?![A-Za-z0-9+/=_-])" % (MIN_B64 - 2))
 _HEX_RE = re.compile(r"(?:[0-9a-fA-F]{2})+")
 
 
@@ -201,6 +205,10 @@ class Budget:
         self.decoded -= n_bytes
         return True
 
+    def give_back(self, n_bytes: int) -> None:
+        self.candidates += 1
+        self.decoded += n_bytes
+
 
 def _bytes(run: str):
     if len(run) >= MIN_HEX and _HEX_RE.fullmatch(run):
@@ -252,7 +260,14 @@ def decode_run(run: str, depth: int = MAX_DEPTH, budget=None):
         if inner is not None:
             return _text(inner)
     s = _text(raw)
-    if s is None or depth <= 1:
+    if s is None:
+        # base64 or hex bytes that are no text and no gzip join no copy: they give back what they took, so 64 random
+        # tokens of an .env file (KEY=<token>) do not use up the budget before a base64 key further down (#113). A gzip
+        # run keeps its charge, also when its inflate was refused: its decompressed bytes cost the work
+        if raw[:2] != b"\x1f\x8b":
+            budget.give_back(len(raw))
+        return None
+    if depth <= 1:
         return s
     return _decode_text(s, depth - 1, budget)
 
@@ -331,3 +346,17 @@ def normalise(text: str, stages=STAGES) -> Normalised:
             starts, ends = [starts[i] for i in s], [ends[j - 1] for j in e]
         cur = new
     return Normalised(cur, starts, ends)
+
+
+def without_decode(text: str, full: Normalised):
+    """The copy of text without the decode stage, or None when it equals text or the full copy. A decoded run replaces
+    its encoding in the full copy, so a value that only the other stages show and a rule takes in its encoding
+    (AUTH=<base64> in colour) is read in this copy (#113, Gate B)."""
+    plain = normalise(text, tuple(s for s in STAGES if s != "decode"))
+    return None if plain.text is text or plain.text == full.text else plain
+
+
+def decodes(line: str) -> bool:
+    """Whether the decode stage changes the line: the second copy reads only such lines (a coloured log line without a
+    run holds the hits of the full copy)."""
+    return normalise(line, ("decode",)).text is not line
