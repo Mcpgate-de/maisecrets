@@ -20,6 +20,13 @@ a to-do.
   code runs with the person's rights and can reach the store and bind a connector
   directly; only a sandbox of the client stops it (C22). The pairing nonce that
   Python makes for each login is depth, not a boundary.
+- **With ssh consent on, a remote read of content runs without a question (#117).** `cat`, `grep`, `tail`,
+  `docker logs`, `docker exec` of a read and `git show REV:path` of a path that the name list `_SENSITIVE` does not name
+  put the file into the tool result. maisecrets masks that result as every result (C2): a credential in a form its
+  rules do not know, or under a name the list misses, reaches the model. A read that exits with an error shows its
+  output unmasked on Claude Code without the mod (anthropics/claude-code#97278). A read of a FIFO consumes it. `git log` over `ssh -t` starts the host's pager, which waits until the call
+  times out, and with `log.showSignature` in the host's git configuration it starts gpg. A question before
+  such a read gave no protection of the output either: the person approves the command, not what it prints.
 - **The status knows the mod only from its rows in `hooks.log`.** The mod
   writes one at the session start, for each prompt it checks, and once per new
   session id one second after its first prompt (after `/clear` or a resume).

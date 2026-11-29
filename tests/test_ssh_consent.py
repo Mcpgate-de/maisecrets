@@ -139,6 +139,33 @@ class ClassifierMatrixTests(unittest.TestCase):
             "ssh web1 uptime 2>/dev/null",
             "perl -e 'alarm 45; exec @ARGV' ssh web1 uptime",
             "ssh web1 'uname -a; df -h'",
+            # #117: the reads of content. C2 masks the output with or without a yes; the ask stays for what can change
+            # the host. A FIFO cannot be told from its name (docs/KNOWN-GAPS.md)
+            "ssh web1 'cat /var/log/syslog'", "ssh web1 'grep -n password /var/log/app.log'",
+            "ssh web1 'cat /tmp/control-fifo'", "ssh web1 'grep -F \"max_retries = 5\" /srv/app/settings.py'",
+            "ssh web1 'grep -in -A 3 -e timeout /etc/nginx/nginx.conf'", "ssh web1 'grep -c error /var/log/a -m5'",
+            "ssh web1 'head -n 50 /srv/app/views.py'", "ssh web1 'tail -n 200 /var/log/nginx/error.log'",
+            "ssh web1 'tail -100 /var/log/x'", "ssh web1 'sha256sum /srv/app/settings.py'",
+            "ssh web1 'stat -c %s /srv/app/VERSION'",
+            "ssh web1 'cat /var/log/app.log | grep ERROR | sort | uniq -c | tail -n 20'",
+            "ssh web1 'cat /var/log/a | cut -d, -f1 | tr a-z A-Z'",
+            "ssh web1 'find /srv/app -name \"*.py\" -newer /srv/app/VERSION'",
+            "ssh web1 'find /srv -maxdepth 2 -type d'",
+            "ssh web1 'sudo -n tail -n 100 /var/log/syslog'", "ssh web1 'sudo -n docker ps'",
+            "ssh web1 'sudo -n df -h'",
+            "ssh web1 'docker ps'", "ssh web1 'docker ps -a --format \"{{.Names}} {{.Status}}\"'",
+            "ssh web1 'docker logs --tail 100 app 2>&1 | grep -i error'", "ssh web1 'docker logs --since 10m app'",
+            "ssh web1 'docker exec app cat /app/settings.py'",
+            "ssh web1 'docker exec -w /app app grep -n MAX /app/x.py'",
+            "ssh web1 'sudo -n docker exec app cat /var/log/app.log'", "ssh web1 'docker compose ps'",
+            "ssh web1 'docker compose logs --tail 50 web'",
+            "ssh web1 'docker compose exec -T web cat /app/settings.py'",
+            "ssh web1 'docker inspect -f \"{{.State.Status}}\" app'",
+            "ssh web1 'git -C /srv/app log --oneline -5'",
+            "ssh web1 'cd /srv/app && git rev-parse HEAD && git log -1 --format=%H'",
+            "ssh web1 'git -C /srv/app show HEAD:app/settings.py'",
+            "ssh web1 'git -C /srv/app show origin/main:app/settings.py'",
+            "ssh web1 'git --no-pager -C /srv/app log --format=%h -n 3 -- app/settings.py'",
         ],
         "write": [
             # round 6 (Opus): a parser that reads a real comment as code opens a quote at its apostrophe
@@ -151,7 +178,7 @@ class ClassifierMatrixTests(unittest.TestCase):
             "ssh web1 'cat /srv/app/.env'", "ssh web1 'tail -f /var/log/x'", "ssh web1 'grep -r pass /etc'",
             "ssh web1 'grep -f /etc/shadow /etc/passwd'", "ssh web1 'jq -n env'", "ssh web1 'ps eww'",
             "ssh web1 'wc --files0-from=/etc/shadow'", "ssh web1 'cat /var/log/x > /tmp/y'",
-            "ssh web1 'echo $HOME'", "ssh web1 'docker ps'", "ssh web1 'docker exec c sh -c \"rm -rf /data\"'",
+            "ssh web1 'echo $HOME'", "ssh web1 'docker exec c sh -c \"rm -rf /data\"'",
             "cat creds | ssh web1 cat", "ssh web1 cat < creds", "ssh web1 bash -s < script.sh",
             "ssh web1 'cat' <<< secret", "ssh web1 bash <<'EOF'\nsystemctl restart x\nEOF\n",
             "scp secrets.env web1:/tmp/", "scp web1:/etc/hosts .", "rsync -a ./ web1:/srv/",
@@ -161,9 +188,67 @@ class ClassifierMatrixTests(unittest.TestCase):
             "if true; then ssh web1 reboot; fi", "{ ssh web1 reboot; }",
             "perl -e 'alarm 45; exec @ARGV' ssh web1 'docker restart c'",
             # content can carry a credential: a file, a log, a process command line (Codex review of #8)
-            "ssh web1 'cat /var/log/syslog'", "ssh web1 'cat /etc/ssh/ssh_host_ed25519_key'",
-            "ssh web1 'grep -n password /var/log/app.log'", "ssh web1 'ps aux'", "ssh web1 'systemctl status app'",
-            "ssh web1 'journalctl -u app -n 50'", "ssh web1 'cat /tmp/control-fifo'",
+            "ssh web1 'cat /etc/ssh/ssh_host_ed25519_key'",
+            "ssh web1 'ps aux'", "ssh web1 'systemctl status app'", "ssh web1 'journalctl -u app -n 50'",
+            # #117: the near forms of the new reads. A redirect, a write verb in a pipe, a follow, a recursive read
+            "ssh web1 'cat /var/log/app.log | tee /tmp/copy'", "ssh web1 'cat /var/log/a | xargs rm'",
+            "ssh web1 'cat /var/log/a | sed -i s/a/b/ /srv/x'", "ssh web1 'tail -F /var/log/x'",
+            "ssh web1 'tail --follow /var/log/x'", "ssh web1 'grep -R x /srv'", "ssh web1 'grep -rn x /srv'",
+            "ssh web1 'grep --recursive x /srv'", "ssh web1 'grep -d recurse x /srv'",
+            "ssh web1 'grep -f /srv/p /srv/x'",
+            "ssh web1 'cat'", "ssh web1 'grep x'",
+            # filters with a file: sort -o, uniq IN OUT, an abbreviation of --output
+            "ssh web1 'cat /var/log/a | sort -o /tmp/x'", "ssh web1 'cat /var/log/a | sort --out=/tmp/x'",
+            "ssh web1 'cat /var/log/a | uniq - /tmp/out'", "ssh web1 'sort /srv/x'",
+            # a sensitive file under a name the rule of #8 missed (plan review of #117)
+            "ssh web1 'cat /etc/mysql/debian.cnf'", "ssh web1 'cat /home/u/.bash_history'",
+            "ssh web1 'cat /var/lib/docker/containers/c/config.v2.json'", "ssh web1 'cat /etc/kubernetes/admin.conf'",
+            "ssh web1 'cat /srv/app/.git/config'", "ssh web1 'grep -n DB /var/www/wp-config.php'",
+            # Gate A of #117: a path written with // or /./, a keytab, the registry logins of docker and podman
+            "ssh web1 'cat /etc//shadow'", "ssh web1 'cat //proc/1/environ'", "ssh web1 'cat /var/./log/../../etc/x'",
+            "ssh web1 'cat /var//lib/docker/containers/x/config.v2.json'", "ssh web1 'cat /etc/krb5.keytab'",
+            "ssh web1 'cat /home/app/.config/docker/config.json'", "ssh web1 'cat /run/user/1/containers/auth.json'",
+            "ssh web1 'docker exec app cat /home/app/.config/containers/auth.json'",
+            # find with an action
+            "ssh web1 'find /srv -name x -delete'", "ssh web1 'find /srv -fprint /tmp/x'",
+            "ssh web1 'find /srv -name x -ok rm'", "ssh web1 'find /root -name x'",
+            # sudo: without -n, with another option, before a content read outside the logs
+            "ssh web1 'sudo cat /var/log/syslog'", "ssh web1 'sudo -n cat /etc/nginx/nginx.conf'",
+            "ssh web1 'sudo -u www-data cat /var/log/x'", "ssh web1 'sudo -n sudo -n cat /var/log/x'",
+            "ssh -t web1 'sudo tail /var/log/x'",
+            # docker: follow, a code runner in the container, the environment, a user, a root option, another daemon
+            "ssh web1 'docker logs -f app'", "ssh web1 'docker logs --details app'",
+            "ssh web1 'docker exec app sh -c \"cat /x\"'", "ssh web1 'docker exec app python3 -c \"print(1)\"'",
+            "ssh web1 'docker exec app env'", "ssh web1 'docker exec app cat /proc/1/environ'",
+            "ssh web1 'docker exec -u root app cat /x'", "ssh web1 'docker exec -e A=1 app cat /x'",
+            "ssh web1 'docker exec --privileged app cat /x'", "ssh web1 'docker exec app docker ps'",
+            "ssh web1 'docker exec app sudo -n cat /var/log/x'", "ssh web1 'docker -H tcp://db:2375 ps'",
+            "ssh web1 'docker compose -f /tmp/x.yml ps'", "ssh web1 'docker restart app'",
+            "ssh web1 'docker ps --no-trunc'", "ssh web1 'docker ps --format \"{{.Labels}}\"'",
+            "ssh web1 'docker inspect app'", "ssh web1 'docker inspect -f \"{{json .}}\" app'",
+            "ssh web1 'docker inspect -f \"{{json .Config}}\" app'",
+            "ssh web1 \"docker inspect -f '{{printf %v .}}' app\"",
+            "ssh web1 \"docker inspect -f '{{range .Mounts}}{{.Source}}{{end}}' app\"",
+            "ssh web1 \"docker inspect -f '{{.State}}{{printf %v .}}' app\"", "ssh web1 'docker exec -w /root app ls'",
+            # git: a file written, a program run, a sensitive or outside path, a verb that changes the tree
+            "ssh web1 'git -C /srv/app log --output=/tmp/x'", "ssh web1 'git -C /srv/app log --out=/tmp/x'",
+            "ssh web1 'git -c core.pager=x -C /srv/app log'", "ssh web1 'git -C /srv/app diff --ext-diff'",
+            "ssh web1 'git -C /srv/app show HEAD:.env'", "ssh web1 'git -C /srv/app log -- ../../etc/x'",
+            "ssh web1 'git -C /srv/app pull'", "ssh web1 'git -C /srv/app diff --stat'",
+            "ssh web1 'git -C /srv/app show HEAD'",
+            "ssh web1 'git -C /srv/app log -p'", "ssh web1 'git -C /srv/app status'",
+            "ssh web1 'cat /home/app/.config/rclone/rclone.conf'", "ssh web1 'cat /home/a/.local/share/keyrings/x'",
+            "ssh web1 'sort'", "ssh web1 'uniq -c'",
+            "ssh web1 'cat /var/log/a | sort /etc/shadow'",
+            # Gate B of #117: git show of a path relative to the repository, git under sudo, docker exec under sudo,
+            # a signature check that starts gpg, more credential files of a user and of /etc
+            "ssh web1 'sudo -n git -C /etc show HEAD:shadow'", "ssh web1 'git -C /etc show HEAD:shadow'",
+            "ssh web1 'cd /etc && git show HEAD:shadow'", "ssh web1 'git -C /var/lib show HEAD:docker/x'",
+            "ssh web1 'sudo -n git -C /srv/app log -1'", "ssh web1 'sudo -n docker exec app cat /app/settings.py'",
+            "ssh web1 'git -C /srv/app log --format=%GS'", "ssh web1 'cat /home/u/.s3cfg'",
+            "ssh web1 'cat /home/u/.azure/msal_cache.json'", "ssh web1 'cat /etc/redis/redis.conf'",
+            "ssh web1 'cat /etc/gitlab-runner/config.toml'", "ssh web1 'git -C srv/app log'", "ssh web1 'cd srv && ls'",
+            "ssh web1 'cat /var/log/a & ls'",
             # a port forward or a tunnel changes state on either side
             "ssh -L 5432:db:5432 web1 uptime", "ssh -R 8080:localhost:80 web1 uptime", "ssh -D 1080 web1 uptime",
             "ssh -w 0:0 web1 uptime", "ssh -N -L 5432:db:5432 web1", "ssh -o LocalForward='5432 db:5432' web1 uptime",
@@ -306,7 +391,7 @@ class ClassifierMatrixTests(unittest.TestCase):
                 counted += 1
                 with self.subTest(want=want, command=command):
                     self.assertEqual(kind(command), want)
-        self.assertEqual(counted, 328, "a row was added or lost: update the count")
+        self.assertEqual(counted, 450, "a row was added or lost: update the count")
 
     def test_a_long_command_is_answered_in_time(self):
         # the client's 10 s timeout lets a command run: an answer that comes later fails open (opus round 3). The
@@ -602,6 +687,32 @@ class ConsentFlowTests(unittest.TestCase):
         self.assertIn("web2", reason, "the ask names the group")
         self.assertEqual(_decision(_pre("ssh web1 'systemctl restart nginx'")), "ask", "the next write asks again")
         self.assertFalse(consent_store.covered("S1", None, ["web1"]))
+
+    def test_from_the_second_ask_for_a_host_the_question_names_the_window_first(self):
+        # #117: a person approved more than ten reads one by one; the window sentence stood at the end of the question
+        window = ("To let such commands to web1 and the hosts of its group (web2) run without asking for 8 hours in "
+                  "this session, send as your own prompt: maisecrets: allow ssh web1. A yes allows only this command.")
+        first = _pre("ssh web1 'systemctl restart a'")["hookSpecificOutput"]["permissionDecisionReason"]
+        self.assertTrue(first.startswith("maisecrets: approve this ssh command to web1?"), first)
+        second = _pre("ssh web1 'systemctl restart b'")["hookSpecificOutput"]["permissionDecisionReason"]
+        self.assertTrue(second.startswith("maisecrets: this is ask 2 for web1 in this session. " + window), second)
+        self.assertIn("A yes allows only this command.", second)
+        self.assertEqual(second.count("maisecrets: allow ssh"), 1, "the window is named once")
+        third = _pre("ssh web1 'systemctl restart c'")["hookSpecificOutput"]["permissionDecisionReason"]
+        self.assertTrue(third.startswith("maisecrets: this is ask 3 for web1"), third)
+        group = _pre("ssh web2 reboot")["hookSpecificOutput"]["permissionDecisionReason"]
+        self.assertTrue(group.startswith("maisecrets: approve this ssh command to web2?"),
+                        "the count is per named host")
+        other = _pre("ssh db1 reboot")["hookSpecificOutput"]["permissionDecisionReason"]
+        self.assertTrue(other.startswith("maisecrets: approve this ssh command to db1?"), "the count is per host")
+        new_session = _pre("ssh web1 reboot", session_id="S2")["hookSpecificOutput"]["permissionDecisionReason"]
+        self.assertTrue(new_session.startswith("maisecrets: approve"), "the count is per session")
+        sub = _pre("ssh web1 reboot", agent_id="sub1")["hookSpecificOutput"]["permissionDecisionReason"]
+        self.assertTrue(sub.startswith("maisecrets: approve"), "a typed window does not cover a subagent")
+        self.assertFalse(consent_store.covered("S1", None, ["web1"]), "a count grants nothing")
+        stored = Path(HOME, consent_store.STORE).read_text()
+        for word in ("web1", "db1", "restart", "S1"):
+            self.assertNotIn(word, stored, "the count keeps no host, command or session in clear text")
 
     def test_only_the_typed_sentence_opens_the_window_for_the_group(self):
         with mock.patch.object(hooks, "load_config", return_value={**hooks.load_config(), **ON}):

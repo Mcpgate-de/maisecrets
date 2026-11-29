@@ -6,8 +6,9 @@ An agent with the user's SSH keys can run any command on any host it reaches. Cl
 command line, whether it starts ssh and what the remote side does:
 
 - ``none``: no ssh-family call.
-- ``read``: every call runs a remote command from a small allowlist of named commands with named
-  options and literal absolute paths. It runs without a question.
+- ``read``: every call runs a remote command from an allowlist of named commands with named options and
+  literal absolute paths that name no sensitive file: host metadata, and since #117 the reads of a file, a log, a
+  container or a git repository. It runs without a question; C2 masks its output as it masks every output.
 - ``write``: any other remote command, a login shell, a copy (scp, sftp, rsync), local data on
   stdin. It needs the person's consent for its host.
 - ``unknown``: the command names ssh where this module cannot read the call (a wrapper it does not
@@ -82,10 +83,9 @@ _DENY = [
     ("a fork bomb", re.compile(r":\s*\(\s*\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:")),
 ]
 
-# read: commands that print metadata about the host, never the content of a file, a log or a process command
-# line (those can carry a credential; Codex review of #8, 2026-10-06). The real ops commands of the corpus use
-# sudo or docker almost always, so this list carries few calls and the consent per host carries the rest.
-# Each command: its allowed options, and how its other words are checked ("none", "paths", "systemctl").
+# read: commands that print metadata about the host. The reads of content (cat, grep, docker logs, docker exec of a
+# read, ...) are in _words_read below (#117); a process list stays off. Each command: its allowed options, and how its
+# other words are checked ("none", "paths", "systemctl").
 _READ: dict[str, tuple[set[str], str]] = {
     "uptime": (set(), "none"),
     "whoami": (set(), "none"),
@@ -110,7 +110,13 @@ _PATH_RE = re.compile(r"^/[A-Za-z0-9._/+@-]*$")
 _SENSITIVE = re.compile(r"^/(?:proc|dev|sys|root|run/secrets)(?:/|$)|/etc/(?:g?shadow|sudoers|ssl/private)|"
                         r"(?:^|/)\.(?:ssh|aws|kube|docker|gnupg|netrc|pgpass|git-credentials|npmrc|pypirc)(?:/|$)|"
                         r"(?:^|/)\.env(?:\.[\w-]+)?$|(?:^|/)id_[\w-]+$|\.(?:pem|key|p12|pfx|jks|kdbx)$|"
-                        r"(?:secret|credential|password|passwd|token)", re.I)
+                        # #117 (plan review): files that hold a credential under a name the rule above missed
+                        r"(?:^|/)ssh_host_[\w-]*key$|^/etc/(?:kubernetes|rancher|wireguard|mysql|environment)(?:/|$)|"
+                        r"^/var/lib/docker(?:/|$)|(?:^|/)\.(?:my\.cnf|[\w-]*history|config|local/share)(?:/|$)|"
+                        r"\.keytab$|(?:^|/)auth\.json$|(?:^|/)\.(?:s3cfg|boto|msmtprc|fetchmailrc|Xauthority|azure)(?:/|$)|"
+                        r"^/etc/(?:redis|openvpn|gitlab-runner)(?:/|$)|"
+                        r"(?:^|/)\.git/config$|wp-config\.php$|"
+                        r"(?:secret|credential|password|passwd|token|private)", re.I)
 
 
 @dataclass
@@ -149,15 +155,25 @@ def _deny_hit(text: str) -> str | None:
 
 
 def _path_ok(p: str) -> bool:
-    return bool(_PATH_RE.match(p)) and ".." not in p.split("/") and not _SENSITIVE.search(p)
+    # no empty or "." part either: /etc//shadow and //proc/1/environ are the same files, and the name rule reads text
+    # (Gate A of #117)
+    parts = p.split("/")[1:]
+    return bool(_PATH_RE.match(p)) and not {"..", ".", ""} & set(parts[:-1] + ([parts[-1]] if parts[-1] else [])) \
+        and not _SENSITIVE.search(p)
+
+
+def _unquoted(remote: str, ctxs: list[str]) -> str:
+    """The text outside quotes; `&&` is a separator like `;` (each part is checked), a lone `&` is not."""
+    return "".join(ch if ctx == "" else " " for ch, ctx in zip(remote, ctxs)).replace("&&", "  ")
 
 
 def _read_only(remote: str, parse: Parser) -> bool:
     """Whether every part of a remote command line is on the read list: no expansion, no redirection,
-    no subshell; named options only; literal absolute paths that are not sensitive. sudo is a write."""
+    no subshell; named options only; literal absolute paths that are not sensitive (#117: also the reads of content,
+    since C2 masks the output with or without a yes)."""
     remote = _HARMLESS_REDIRECT.sub("", remote)
     segs, ctxs = parse(remote)
-    unquoted = "".join(ch if ctx == "" else " " for ch, ctx in zip(remote, ctxs))
+    unquoted = _unquoted(remote, ctxs)
     if any(c in unquoted for c in "><()&`$*?[]{}~") or "`" in remote or "$" in remote:
         return False
     if not segs:
@@ -167,12 +183,8 @@ def _read_only(remote: str, parse: Parser) -> bool:
             words = shlex.split(remote[sg["start"]:sg["end"]])
         except ValueError:
             return False
-        if not words or words[0] not in _READ:
-            return False             # sudo, a path, an assignment, a wrapper or another command
-        cmd, args = words[0], words[1:]
-        opts, mode = _READ[cmd]
-        if not _args_ok(cmd, args, opts, mode):
-            return False
+        if not _words_read(words, bool(sg.get("piped"))):
+            return False             # a path, an assignment, a wrapper or another command
     return True
 
 
@@ -184,7 +196,7 @@ def _why_not_read(remote: str, parse: Parser) -> str:
     same checks in the same order; a command word that is no plain name is not shown."""
     remote = _HARMLESS_REDIRECT.sub("", remote)
     segs, ctxs = parse(remote)
-    unquoted = "".join(ch if ctx == "" else " " for ch, ctx in zip(remote, ctxs))
+    unquoted = _unquoted(remote, ctxs)
     if "$" in remote or "`" in remote:
         return "it uses $ or a backtick (a variable, or a command inside it)"
     marks = [c for c in "><()&*?[]{}~" if c in unquoted]
@@ -197,11 +209,13 @@ def _why_not_read(remote: str, parse: Parser) -> str:
             words = shlex.split(remote[sg["start"]:sg["end"]])
         except ValueError:
             return "its quotes cannot be read"
-        name = words[0] if words and _PLAIN_WORD.fullmatch(words[0]) else "a command"
-        if not words or words[0] not in _READ:
+        cmd = words[2] if words[:2] == ["sudo", "-n"] and len(words) > 2 else (words[0] if words else "")
+        name = cmd if _PLAIN_WORD.fullmatch(cmd) else "a command"
+        if cmd == "sudo":
+            return "sudo without -n (it can wait for a password), or with another option"
+        if not words or cmd not in _READ_WORDS:
             return name
-        opts, mode = _READ[words[0]]
-        if not _args_ok(words[0], words[1:], opts, mode):
+        if not _words_read(words, bool(sg.get("piped"))):
             return f"{name} with this option or path"
     return "the read list does not cover it"
 
@@ -220,6 +234,315 @@ def _args_ok(cmd: str, args: list[str], opts: set[str], mode: str) -> bool:
         return all(_path_ok(p) for p in rest)
     if mode == "systemctl":
         return bool(rest) and rest[0] in _SYSTEMCTL_VERBS and all(_UNIT_RE.match(u) for u in rest[1:])
+    return False
+
+
+# #117: the reads of content an ops agent runs. The old reason to keep them off (the output can carry a credential)
+# does not hold for the ask: C2 masks the output with or without a yes, and the person approves the command, not its
+# output. What still keeps a command off: it can change the host, run a program or write a file, or it names a
+# sensitive path (_SENSITIVE), or it reads below a path the rule did not see (grep -r). Options are exact strings:
+# getopt_long takes a prefix (--out for --output), so no prefix and no option outside these sets passes.
+_NUM = re.compile(r"^[+-]?\d+[kKmMbB]?$")
+_FILE_FLAGS = {
+    "cat": re.compile(r"^-[nbsAETvet]+$"),
+    "head": re.compile(r"^-(?:\d+|[qv])$"),
+    "tail": re.compile(r"^-(?:\d+|[qv])$"),
+    "md5sum": re.compile(r"^-[bt]$"), "sha1sum": re.compile(r"^-[bt]$"), "sha256sum": re.compile(r"^-[bt]$"),
+    "sha512sum": re.compile(r"^-[bt]$"),
+    "stat": re.compile(r"^-[Lt]+$"),
+}
+# options that take the next word (or the rest of the same word) as their value, per command
+_FILE_VALUED = {"head": {"-n": _NUM, "-c": _NUM}, "tail": {"-n": _NUM, "-c": _NUM},
+                "stat": {"-c": re.compile(r"^[^\n]*$"), "--format": re.compile(r"^[^\n]*$")}}
+_GREP_FLAGS = re.compile(r"^-[iIvnclLhHwxFEGPosqZ]+$")
+_GREP_VALUED = re.compile(r"^-[iIvnclLhHwxFEGPosq]*([ABCm])(\d*)$")
+_GREP_LONG = {"--ignore-case", "--line-number", "--count", "--fixed-strings", "--extended-regexp",
+              "--invert-match", "--word-regexp", "--line-regexp", "--only-matching", "--no-filename",
+              "--with-filename", "--files-with-matches", "--files-without-match", "--color=never", "--quiet",
+              "--silent", "--no-messages", "--perl-regexp", "--basic-regexp"}
+# filters in a pipe: no file word at all, so they read only the pipe (no sort -o, no uniq IN OUT), and only after a pipe
+_FILTERS = {
+    "sort": re.compile(r"^(?:-[bdfghinrsuMV]+|-k[\w.,]+|-t.|--(?:numeric-sort|reverse|unique|ignore-case|"
+                       r"human-numeric-sort|version-sort|general-numeric-sort|ignore-leading-blanks|stable))$"),
+    "uniq": re.compile(r"^(?:-[cdiu]+|-[fsw]\d+|--(?:count|repeated|unique|ignore-case))$"),
+    "cut": re.compile(r"^(?:-[fcb][\d,-]+|-d.|-s|--complement)$"),
+    "tr": re.compile(r"^(?:-[dscC]+|[^-/].*)$"),
+}
+_FIND_ARG = {"-name", "-iname", "-path", "-ipath", "-wholename", "-type", "-maxdepth", "-mindepth", "-mtime", "-mmin",
+             "-atime", "-amin", "-ctime", "-cmin", "-size", "-user", "-group", "-perm", "-regex", "-iregex",
+             "-printf", "-newer"}
+_FIND_FLAG = {"-print", "-print0", "-prune", "-o", "-a", "-or", "-and", "-not", "!", "-empty", "-xdev", "-mount",
+              "-ls", "-depth", "-true", "-false", "-readable", "-writable", "-executable"}
+_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")      # a container or a compose service
+_DOCKER_PS = ({"-a", "--all", "-q", "--quiet", "-s", "--size", "-l", "--latest", "--services"},
+              {"-n", "--last", "-f", "--filter", "--format"})
+_DOCKER_LOGS = ({"-t", "--timestamps", "--no-color", "--no-log-prefix"},
+                {"--tail", "-n", "--since", "--until"})
+_DOCKER_EXEC = ({"-i", "-t", "-it", "-ti", "-T", "--interactive", "--tty", "--no-TTY"}, {"-w", "--workdir"})
+# docker inspect prints the environment of a container (Config.Env) unless a template names only these fields
+_INSPECT_ROOTS = {"State", "Name", "Id", "Image", "Created", "RestartCount", "Platform", "NetworkSettings", "Mounts"}
+# docker ps --format: not .Labels (a basic-auth hash sits there) and not .Command (a command line)
+_PS_FIELDS = {"ID", "Image", "Names", "Status", "State", "Ports", "CreatedAt", "RunningFor", "Size", "Networks"}
+# git log without a patch, rev-parse, and show of a file at a revision (REV:path). No diff, no status: a diff runs
+# the textconv or external diff program the host's git configuration names, and status writes .git/index and runs
+# fsmonitor (Gate A of #117)
+_GIT_SUBS = {"log", "show", "rev-parse"}
+_GIT_FLAGS = {"--oneline", "--name-only", "--name-status", "--graph", "--decorate", "--all", "--no-color", "-i",
+              "--abbrev-ref", "--show-toplevel", "--is-inside-work-tree", "--verify", "--no-patch", "--first-parent",
+              "--reverse", "--merges", "--no-merges", "-q", "--quiet"}
+_GIT_EQ = ("--format=", "--pretty=", "--since=", "--until=", "--after=", "--before=", "--author=", "--grep=",
+           "--max-count=", "--abbrev=", "--short=", "--date=")
+_GIT_WORD = re.compile(r"^[A-Za-z0-9._/@:^+-]+$")
+# the command words _words_read reads; a word outside it is named in the question as it is
+_READ_WORDS = set(_READ) | set(_FILE_FLAGS) | {"grep", "egrep", "fgrep", "cd", "find", "docker", "git"} | set(_FILTERS)
+
+
+def _valued(args: list[str], k: int, opt: str) -> "tuple[str | None, int]":
+    """The value of option args[k] (`-n 5`, `-n5`, `--tail=5`) and the index after it; None when there is none."""
+    a = args[k]
+    if a == opt:
+        return (args[k + 1], k + 2) if k + 1 < len(args) else (None, k + 1)
+    if opt.startswith("--") and a.startswith(opt + "="):
+        return a[len(opt) + 1:], k + 1
+    if not opt.startswith("--") and a.startswith(opt) and len(a) > len(opt):
+        return a[len(opt):], k + 1
+    return None, k + 1
+
+
+def _file_ok(p: str, root: bool) -> bool:
+    """A file a content read may name: under sudo only a log (/var/log), since a file that only root reads is often
+    root's because it holds a credential (plan review of #117)."""
+    return _path_ok(p) and (not root or p.startswith("/var/log/"))
+
+
+def _file_reader_ok(cmd: str, args: list[str], piped: bool, root: bool = False) -> bool:
+    """cat, head, tail, a checksum, stat: named options, then literal non-sensitive absolute paths. With no path the
+    command reads the pipe before it, and only then is it a read (not the local stdin that ssh forwards)."""
+    flags, valued = _FILE_FLAGS[cmd], _FILE_VALUED.get(cmd, {})
+    files, k = [], 0
+    while k < len(args):
+        a = args[k]
+        if a == "--":
+            files += args[k + 1:]
+            break
+        if a.startswith("-") and a != "-":
+            if flags.fullmatch(a):
+                k += 1
+                continue
+            opt = next((o for o in valued if a == o or a.startswith(o + ("=" if o.startswith("--") else ""))
+                        and len(a) > len(o)), None)
+            if opt is None:
+                return False         # tail -f, an abbreviation, any option outside the set
+            val, k = _valued(args, k, opt)
+            if val is None or not valued[opt].match(val):
+                return False
+            continue
+        files.append(a)
+        k += 1
+    if cmd == "stat" and not files:
+        return False
+    content = cmd in ("cat", "head", "tail")
+    return all(_file_ok(p, root and content) for p in files) if files else piped
+
+
+def _grep_ok(args: list[str], piped: bool, root: bool = False) -> bool:
+    """grep with named options and a pattern: the files are literal non-sensitive absolute paths; never -r, -R, -d or
+    -f (a recursive read reaches files below a path the sensitive rule saw only by name)."""
+    pattern_given, free, k = False, [], 0
+    while k < len(args):
+        a = args[k]
+        if a == "--":
+            free += args[k + 1:]
+            break
+        if a.startswith("-") and a != "-":
+            if _GREP_FLAGS.fullmatch(a) or a in _GREP_LONG:
+                k += 1
+                continue
+            m = _GREP_VALUED.fullmatch(a)
+            if m:
+                if m.group(2):
+                    k += 1
+                elif k + 1 < len(args) and args[k + 1].isdigit():
+                    k += 2
+                else:
+                    return False
+                continue
+            if a == "-e" and k + 1 < len(args):
+                pattern_given, k = True, k + 2
+                continue
+            if a.startswith("-e") and len(a) > 2:
+                pattern_given, k = True, k + 1
+                continue
+            return False
+        free.append(a)
+        k += 1
+    files = free if pattern_given else free[1:]
+    if not pattern_given and not free:
+        return False
+    return all(_file_ok(p, root) for p in files) if files else piped
+
+
+def _find_ok(args: list[str]) -> bool:
+    """find with literal start paths and predicates that test and print names; no action that runs, deletes or writes
+    (-exec, -ok, -delete, -fprint, -fls). It prints names, not the content of a file."""
+    k, starts = 0, []
+    while k < len(args) and not args[k].startswith("-") and args[k] != "!":
+        starts.append(args[k])
+        k += 1
+    if not starts or not all(_path_ok(p) for p in starts):
+        return False
+    while k < len(args):
+        a = args[k]
+        if a in _FIND_FLAG:
+            k += 1
+        elif a in _FIND_ARG and k + 1 < len(args):
+            if a == "-newer" and not _path_ok(args[k + 1]):
+                return False
+            k += 2
+        else:
+            return False
+    return True
+
+
+def _opts_then(args: list[str], spec: "tuple[set[str], set[str]]") -> "list[str] | None":
+    """Named flags and valued options of a docker verb, up to the first free word; the free words, or None."""
+    flags, valued = spec
+    k = 0
+    while k < len(args) and args[k].startswith("-"):
+        a = args[k]
+        if a in flags:
+            k += 1
+            continue
+        opt = next((o for o in valued if a == o or a.startswith(o + "=")), None)
+        if opt is None:
+            return None
+        val, k = _valued(args, k, opt)
+        if val is None or opt in ("-w", "--workdir") and not _path_ok(val):
+            return None
+    return args[k:]
+
+
+def _inspect_ok(args: list[str]) -> bool:
+    template, names, k = None, [], 0
+    while k < len(args):
+        a = args[k]
+        if a in ("-f", "--format") or a.startswith("--format="):
+            template, k = _valued(args, k, "--format" if a.startswith("--format") else "-f")
+        elif a.startswith("-"):
+            return False
+        else:
+            names.append(a)
+            k += 1
+    return bool(template) and bool(names) and all(_NAME_RE.match(n) for n in names) and _template_ok(template)
+
+
+# a template prints only named fields: {{.Root.Field}} or {{json .Root}}, nothing else in braces ({{json .}},
+# {{printf "%v" .}}, {{index . "Config"}} and {{range .}} print the environment; plan review of #117)
+_TEMPLATE = re.compile(r"(?:\{\{\s*(?:json\s+)?\.(\w+)(?:\.\w+)*\s*\}\}|[^{}])*")
+_TEMPLATE_FIELD = re.compile(r"\{\{\s*(?:json\s+)?\.(\w+)")
+
+
+def _template_ok(template: str, roots: "set[str] | None" = None) -> bool:
+    if not _TEMPLATE.fullmatch(template):
+        return False
+    found = _TEMPLATE_FIELD.findall(template)
+    return bool(found) and all(r in (roots or _INSPECT_ROOTS) for r in found)
+
+
+def _docker_ok(args: list[str], piped: bool, root: bool = False) -> bool:
+    """docker ps, logs, inspect with a narrow template, and exec of a read command; also through docker compose.
+    Docker access is root on the host, but the program that runs is the read: exec runs only a command this list
+    reads, never a shell or an interpreter, with no -e, -u or --privileged."""
+    compose = args[:1] == ["compose"]
+    if compose:
+        args = args[1:]
+    if not args or args[0].startswith("-"):
+        return False                 # docker -H, --context, compose -f: another daemon or file
+    verb, rest = args[0], args[1:]
+    if verb == "ps":
+        if _opts_then(rest, _DOCKER_PS) != []:
+            return False
+        fmt = [rest[i + 1] for i, a in enumerate(rest[:-1]) if a == "--format"] + \
+            [a.split("=", 1)[1] for a in rest if a.startswith("--format=")]
+        return all(_template_ok(f, _PS_FIELDS) for f in fmt)
+    if verb == "logs":
+        free = _opts_then(rest, _DOCKER_LOGS)
+        return free is not None and (len(free) == 1 or compose) and all(_NAME_RE.match(n) for n in free)
+    if verb == "inspect" and not compose:
+        return _inspect_ok(rest)
+    if verb == "exec":
+        free = _opts_then(rest, _DOCKER_EXEC)
+        if not free or len(free) < 2 or not _NAME_RE.match(free[0]) or free[1] in ("docker", "sudo"):
+            return False
+        return _words_read(free[1:], False, root)
+    return False
+
+
+def _git_ok(args: list[str]) -> bool:
+    """git log, rev-parse and show REV:path, with -C PATH: named options, and revisions and paths that name no
+    sensitive file (HEAD:.env counts as .env). No -c, --output, a patch, a diff or status."""
+    k, repo = 0, ""
+    while k < len(args) and args[k].startswith("-"):
+        if args[k] == "-C" and k + 1 < len(args) and _path_ok(args[k + 1]):
+            repo = args[k + 1]
+            k += 2
+        elif args[k] == "--no-pager":
+            k += 1
+        else:
+            return False
+    if k >= len(args) or args[k] not in _GIT_SUBS:
+        return False
+    sub, rest, k, paths = args[k], args[k + 1:], 0, False
+    if sub == "show" and not (repo and rest and all(":" in a and not a.startswith("-") and
+                                                    _path_ok(repo.rstrip("/") + "/" + a.split(":", 1)[1].lstrip("/"))
+                                                    for a in rest)):
+        # git show of a commit prints its diff (textconv); only a file at a revision, under -C, whose whole path the
+        # name rule sees: -C /etc show HEAD:shadow is /etc/shadow (etckeeper; Gate B of #117)
+        return False
+    while k < len(rest):
+        a = rest[k]
+        if a == "--" and not paths:
+            paths = True
+        elif a.startswith("-") and not paths:
+            if a in _GIT_FLAGS or re.fullmatch(r"-\d+|-n\d+", a) or a.startswith(_GIT_EQ) and "%G" not in a:
+                pass
+            elif a == "-n" and k + 1 < len(rest) and rest[k + 1].isdigit():
+                k += 1
+            else:
+                return False
+        elif not _GIT_WORD.match(a) or ".." in re.split(r"[/:]", a) or _SENSITIVE.search(a.replace(":", "/")):
+            return False
+        k += 1
+    return True
+
+
+def _words_read(words: list[str], piped: bool, root: bool = False) -> bool:
+    """Whether one simple remote command only reads: a command of the read list, behind `sudo -n` at most. Plain sudo
+    asks: with `ssh -t` it waits for a password until the call times out. Under sudo a content read names only a log
+    (_file_ok), also inside docker exec; git asks; a metadata read, find, docker ps and docker logs take it as they
+    are."""
+    if words[:2] == ["sudo", "-n"]:
+        root, words = True, words[2:]
+    if not words or words[0] == "sudo":
+        return False
+    cmd, args = words[0], words[1:]
+    if cmd in _READ:
+        opts, mode = _READ[cmd]
+        return _args_ok(cmd, args, opts, mode)
+    if cmd in _FILE_FLAGS:
+        return _file_reader_ok(cmd, args, piped, root)
+    if cmd in ("grep", "egrep", "fgrep"):
+        return _grep_ok(args, piped, root)
+    if cmd in _FILTERS:
+        return piped and all(_FILTERS[cmd].fullmatch(a) for a in args)
+    if cmd == "cd":
+        return len(args) == 1 and _path_ok(args[0])
+    if cmd == "find":
+        return _find_ok(args)
+    if cmd == "docker":
+        return _docker_ok(args, piped, root)
+    if cmd == "git":
+        return not root and _git_ok(args)          # under sudo git reads any file of a repository of root
     return False
 
 

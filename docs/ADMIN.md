@@ -140,7 +140,7 @@ claude --plugin-dir /path/to/maisecrets                 # one session, straight 
 python3 -m unittest discover -s tests -v               # about 30 seconds
 python3 harness/run.py                                 # 86 scenarios against a fake upstream (4 for the PowerShell tool of Windows, 9 in Code Mode)
 python3 harness/codex.py [--real]                      # 20 scenarios through codex exec (five need --real)
-python3 scripts/replay_can_fail.py                     # 700 proofs: each control's test, and each path of the 22 invariant beliefs, goes red without its guard
+python3 scripts/replay_can_fail.py                     # 703 proofs: each control's test, and each path of the 22 invariant beliefs, goes red without its guard
 python3 scripts/derived_counts.py                      # the numbers in the docs, measured again
 python3 scripts/lint_plugin.py                         # frontmatter YAML, manifests, hook paths (pre-commit, CI)
 scripts/install-hooks.sh                               # git pre-commit / pre-push
@@ -293,19 +293,32 @@ maisecrets reads every ssh-family call (`ssh`, `scp`, `sftp`, `rsync` to a
 host, `sshfs`, `ssh-copy-id`, `mosh`, `autossh`), also behind `cd …&&`,
 `timeout`, `nohup`, `env`, `sudo` and `perl -e 'alarm N; exec @ARGV'`:
 
-- **A read runs.** A remote command that prints only metadata about the host,
-  from a short list with named options (`uptime`, `df -h`, `free`, `uname`,
-  `ls`, `du`, `wc` of a literal absolute path, `systemctl is-active`), with no
-  expansion and no redirect except `2>&1` and `>/dev/null` (any other
-  redirect asks, also a local one: the hook cannot tell a quoted `">"` that
-  ssh hands to the remote shell from a local one). The content of a
-  file, a log or a process list (`cat`, `grep`, `journalctl`, `ps`,
-  `systemctl status`) is a write: it can carry a credential. Paths like
-  `/etc/shadow`, `.env`, `id_*`, `*.pem`, `/proc` or `/root` are never a read;
-  that check is a heuristic, not a guarantee.
-- **Every write asks.** Any other remote command, a login shell, `sudo`,
-  `docker`, a copy, a port forward or tunnel (`-L`, `-R`, `-D`, `-w`), or local
-  data on stdin. A yes allows that one command; the next write asks again.
+- **A read runs.** A remote command that only reads, from a list with named
+  options and literal absolute paths, with no expansion and no redirect except
+  `2>&1` and `>/dev/null` (any other redirect asks, also a local one: the hook
+  cannot tell a quoted `">"` that ssh hands to the remote shell from a local
+  one): host metadata (`uptime`, `df -h`, `free`, `uname`, `ls`, `du`, `wc`,
+  `stat`, `systemctl is-active`), and since #117 the reads of content: `cat`,
+  `head`, `tail` (not `-f`), `grep` (not `-r`, `-d` or `-f`), `sha256sum`,
+  `find` without an action, `sort`, `uniq`, `cut` and `tr` in a pipe, `cd`
+  and `&&` between them, `docker ps`, `docker logs` (not `-f`), `docker
+  inspect -f '{{.State.Status}}'` with a template of named fields, `docker
+  exec CONTAINER <one of these reads>`, the same through `docker compose`,
+  and `git log` (no patch), `git rev-parse` and `git show REV:path` (with `-C
+  PATH`, and the whole path must pass the check below; not `git diff` or `git
+  status`: they run programs the host's git configuration names). `sudo -n`
+  may stand before a read; under sudo, `cat`, `head`, `tail` and `grep`, also
+  in `docker exec`, name only a file under `/var/log`, and git asks. maisecrets masks the output of these reads as it masks
+  every output (C2), with or without a question. Paths like `/etc/shadow`,
+  `.env`, `id_*`, `*.pem`, `/proc`, `/root`, `/var/lib/docker`,
+  `/etc/mysql`, a shell history, `~/.config`, `~/.local/share` or a name with `secret`, `password` or `token`
+  are never a read; that check is a heuristic, not a guarantee.
+- **Every write asks.** Any other remote command (`ps`, `journalctl`,
+  `systemctl status`, `env`, `sh -c`, `python3 -c`, `docker exec … sh -c`), a
+  login shell, `sudo` without `-n`, a copy, a port forward or tunnel (`-L`,
+  `-R`, `-D`, `-w`), or local data on stdin. A yes allows that one command; the
+  next write asks again. From the second question for a host in a session, the
+  question starts with the sentence that opens the 8-hour window.
 - **A host you trust for a while: type it.** Send `maisecrets: allow ssh web1`
   as your own prompt (the question names the exact sentence). Writes to that
   host, and to the hosts of its group in `"ssh_host_groups": {"web": ["web1",
