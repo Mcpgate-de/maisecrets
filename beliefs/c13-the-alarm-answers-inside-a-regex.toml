@@ -1,0 +1,11 @@
+# c13-the-alarm-answers-inside-a-regex: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c13-the-alarm-answers-inside-a-regex"
+control = "C13"
+serves = ["M5.2"]
+statement = "The watchdog also arms a SIGALRM timer in the main thread, so a regex that holds the interpreter still gets the fail-closed answer before the client's timeout (POSIX)."
+runner = ["tests/test_hook_time.py::SlowRegexWatchdogTests::test_a_slow_regex_in_a_prompt_blocks_it_in_time"]
+
+[proof]
+file = "maisecrets/hook_stages.py"
+find = "        signal.setitimer(signal.ITIMER_REAL, max(0.05, seconds))\n"
+replace = "        pass\n"

@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 
 from .detection.lazy_regex import LazyRx
+from .hook_stages import MAX_DS, STAGES
 
 # the internal hook event names (hooks.WATCHDOG_SECONDS) that a per-event code can carry
 HOOK_EVENTS = ("user-prompt", "pre-tool", "post-tool", "post-tool-failure")
@@ -57,7 +58,12 @@ _SELECTOR_RE = re.compile(r"\A([a-z0-9.-]{1,48})/([a-z]{1,12})\Z")
 MARKER_PREFIX = "incident-marker."
 # a dot name, as the other locks of the home (.lock, .destinations.lock): a lock stays with its files
 LOCK_NAME = ".incidents.lock"
-_CLAIMED_RE = re.compile(r"\A" + re.escape(MARKER_PREFIX) + r"([a-z0-9.-]{1,48})\.claimed-\d{1,10}-\d{1,20}\Z")
+_CLAIMED_RE = re.compile(r"\A" + re.escape(MARKER_PREFIX) + r"([a-z0-9.~-]{1,80})\.claimed-\d{1,10}-\d{1,20}\Z")
+# a watchdog marker with its numbers (#120): `<code>~<slowest stage>~<its tenths>~<tenths of the whole>~<version>`. The
+# version is that of the copy that timed out: the copy that folds the marker may be another one. A copy of an earlier
+# version reads no such name and leaves it for a newer one
+_STAGED_RE = LazyRx(r"\A(?P<code>[a-z0-9.-]{1,48})~(?P<stage>[a-z]{1,12})~(?P<ds>\d{1,4})~(?P<total>\d{1,4})"
+                        r"~(?P<version>\d{1,3}\.\d{1,3}\.\d{1,3})\Z")
 # the command as Claude Code writes it before it expands it: a leading space or another spelling is not expanded
 # and reaches the model as plain text (measured, Claude Code 2.1.295)
 _COMMAND_RE = re.compile(r"\A/maisecrets:report(?=\s|\Z)")
@@ -142,6 +148,12 @@ def valid_group(g, today: str | None = None) -> dict | None:
     if not _is_int(count) or not 1 <= count <= MAX_COUNT:
         return None
     out["count"] = count
+    keys = ("stage", "stage_ds", "total_ds")
+    if any(k in g for k in keys):
+        stage = [g.get(k) for k in keys]
+        if stage[0] not in STAGES or not all(_is_int(n) and 0 <= n <= MAX_DS for n in stage[1:]):
+            return None
+        out["stage"], out["stage_ds"], out["total_ds"] = stage
     version = g.get("plugin_version")
     if not (version == "unknown" or (isinstance(version, str) and _VERSION_RE.match(version))):
         return None
@@ -209,12 +221,15 @@ def add(groups: dict, item: dict, today: str | None = None) -> dict:
     number). An item outside the schema changes nothing. The oldest group goes when the 51st arrives."""
     today = today or _today()
     from .events import plugin_version
-    version = plugin_version()
+    # the version of this occurrence: a marker names the copy that wrote it; else the copy that writes the record
+    version = item.get("plugin_version") or plugin_version()
     base = {"code": item.get("code"), "cause": item.get("cause"), "class": item.get("class"),
             "event": item.get("event"), "tool_class": item.get("tool_class", "-"), "client": item.get("client", "-"),
             "days": [today], "count": 1, "plugin_version": version if _VERSION_RE.match(str(version)) else "unknown"}
     if item.get("number_kind") is not None:
         base["number_kind"], base["number"] = item.get("number_kind"), item.get("number")
+    if item.get("stage") is not None:
+        base.update(stage=item.get("stage"), stage_ds=item.get("stage_ds"), total_ds=item.get("total_ds"))
     new = valid_group(base, today)
     if not new:
         return groups
@@ -370,9 +385,11 @@ def flush(today: str | None = None) -> None:
             groups, damaged = load(path, today)
             if damaged:
                 _set_aside(path)
-            taken = _claim_markers(home) + _claim_launcher_marker()
-            for code, day in taken:
-                groups = add(groups, _marker_item(code), day if _valid_day(day, *_window(today)) else today)
+            # oldest first: the last add() gives the group its stage and version, so the newest marker must come last
+            taken = sorted(_claim_markers(home) + _claim_launcher_marker(), key=lambda t: t[3])
+            for code, day, extra, _at in taken:
+                groups = add(groups, dict(_marker_item(code), **extra), day if _valid_day(day, *_window(today))
+                              else today)
             for item in items:
                 groups = add(groups, item, today)
             if items or taken or damaged:
@@ -409,16 +426,23 @@ _EVENT_OF = {"user-prompt": "UserPromptSubmit", "pre-tool": "PreToolUse", "post-
 
 # --- markers: flat empty directories in the home, one mkdir each (docs/DIAGNOSTICS.md section 3) ---
 
-def write_marker(code: str) -> None:
+def write_marker(code: str, stage: tuple | None = None, version: str | None = None) -> None:
     """For a place that cannot write the record. Only when the home exists and is no symlink; one mkdir, which
-    fails on any object at the name and follows nothing. Never raises."""
+    fails on any object at the name and follows nothing. `stage` (a watchdog, #120): (the slowest stage, its tenths
+    of a second, the tenths of the whole time), carried in the name with `version`, the version of the copy that
+    timed out as read at its start (hook_stages.version). Never raises."""
     try:
         if code not in MARKER_CODES:
             return
+        name = code
+        if stage is not None and code.endswith(".watchdog"):
+            staged = "~".join([code, *(str(x) for x in stage), str(version)])
+            if _staged(staged) is not None:
+                name = staged
         home = _home()
         if not home.is_dir() or home.is_symlink():
             return
-        os.mkdir(home / (MARKER_PREFIX + code), 0o700)
+        os.mkdir(home / (MARKER_PREFIX + name), 0o700)
     except Exception:  # noqa: BLE001
         pass
 
@@ -439,6 +463,23 @@ def write_marker_bounded(code: str, seconds: float = 0.3) -> None:
         pass
 
 
+def _staged(name: str) -> tuple | None:
+    """(code, the fields it adds to its item) of a watchdog marker with its numbers, or None."""
+    m = _STAGED_RE.match(name)
+    if not m or m.group("code") not in MARKER_CODES or not m.group("code").endswith(".watchdog") \
+            or m.group("stage") not in STAGES or not _VERSION_RE.match(m.group("version")):
+        return None
+    return m.group("code"), {"stage": m.group("stage"), "stage_ds": int(m.group("ds")),
+                             "total_ds": int(m.group("total")), "plugin_version": m.group("version")}
+
+
+def _marker_code(name: str) -> tuple | None:
+    """(code, extra fields) of a marker name after the prefix: a plain code, or a watchdog marker with its numbers."""
+    if name in MARKER_CODES:
+        return name, {}
+    return _staged(name)
+
+
 def _launcher_marker() -> Path | None:
     """The marker run.cmd leaves in %LOCALAPPDATA%\\maisecrets-launcher: never in the home, as a detached child on
     Windows would inherit the hook's pipe handles (codex code review, round 3), and never in the plugin folder, as
@@ -455,7 +496,7 @@ def _launcher_marker_is_there() -> bool:
         return False
 
 
-def _claim_launcher_marker() -> list[tuple[str, str]]:
+def _claim_launcher_marker() -> list[tuple]:
     """The launcher's marker, counted only when its rmdir succeeded (at most once)."""
     p = _launcher_marker()
     if p is None:
@@ -467,7 +508,7 @@ def _claim_launcher_marker() -> list[tuple[str, str]]:
         os.rmdir(p)
     except OSError:
         return []
-    return [("launcher.no-python", time.strftime("%Y-%m-%d", time.localtime(st.st_mtime)))]
+    return [("launcher.no-python", time.strftime("%Y-%m-%d", time.localtime(st.st_mtime)), {}, st.st_mtime_ns)]
 
 
 def _takeable_markers(home: Path) -> bool:
@@ -475,7 +516,7 @@ def _takeable_markers(home: Path) -> bool:
     for name in _marker_names(home):
         code = name[len(MARKER_PREFIX):]
         try:
-            if (code in MARKER_CODES or _CLAIMED_RE.match(name)) and stat.S_ISDIR(os.lstat(home / name).st_mode):
+            if (_marker_code(code) or _CLAIMED_RE.match(name)) and stat.S_ISDIR(os.lstat(home / name).st_mode):
                 return True
         except OSError:
             pass
@@ -489,10 +530,10 @@ def _marker_names(home: Path) -> list[str]:
         return []
 
 
-def _claim_markers(home: Path) -> list[tuple[str, str]]:
-    """(code, day) for each marker this call took: rename to a unique claimed name, rmdir it, and count it only
-    when the rmdir succeeded (at most once). A claimed name left by a crash is removed when it is an empty real
-    directory and not counted. Nothing else is touched."""
+def _claim_markers(home: Path) -> list[tuple]:
+    """(code, day, extra fields, mtime in ns) for each marker this call took: rename to a unique claimed name, rmdir
+    it, and count it only when the rmdir succeeded (at most once). A claimed name left by a crash is removed when it is
+    an empty real directory and not counted. Nothing else is touched."""
     taken = []
     for name in _marker_names(home):
         p = home / name
@@ -504,8 +545,8 @@ def _claim_markers(home: Path) -> list[tuple[str, str]]:
             except OSError:
                 pass
             continue
-        code = name[len(MARKER_PREFIX):]
-        if code not in MARKER_CODES:
+        known = _marker_code(name[len(MARKER_PREFIX):])
+        if known is None:
             continue
         try:
             st = os.lstat(p)
@@ -516,7 +557,8 @@ def _claim_markers(home: Path) -> list[tuple[str, str]]:
             os.rmdir(target)
         except OSError:
             continue
-        taken.append((code, time.strftime("%Y-%m-%d", time.localtime(st.st_mtime))))
+        day = time.strftime("%Y-%m-%d", time.localtime(st.st_mtime))
+        taken.append((known[0], day, known[1], st.st_mtime_ns))
     return taken
 
 
@@ -525,10 +567,10 @@ def unfolded_markers(home: Path | None = None) -> list[str]:
     home = home or _home()
     out = ["launcher.no-python"] if _launcher_marker_is_there() else []
     for name in _marker_names(home):
-        code = name[len(MARKER_PREFIX):]
+        known = _marker_code(name[len(MARKER_PREFIX):])
         try:
-            if code in MARKER_CODES and stat.S_ISDIR(os.lstat(home / name).st_mode):
-                out.append(code)
+            if known and stat.S_ISDIR(os.lstat(home / name).st_mode):
+                out.append(known[0])
         except OSError:
             pass
     return sorted(set(out))
@@ -617,8 +659,8 @@ def _launcher() -> str:
     return launcher()
 
 
-USAGE = ("maisecrets: /maisecrets report incident shows the incident report; "
-         "/maisecrets report incident <code/cause> shows one group. "
+USAGE = ("maisecrets: type maisecrets: report incident as your prompt to see the incident report, and "
+         "maisecrets: report incident <code/cause> to see one group. "
          f"Clear the record in a terminal: {_launcher()} report incident clear")
 
 
@@ -637,8 +679,11 @@ def issue(g: dict) -> tuple[str, str]:
         + (f" · {g['number_kind']} {g['number']}" if "number_kind" in g else ""),
         f"- class: {g['class']} · event: {g['event']} · tool: {g['tool_class']} · client: {g['client']}",
         f"- seen: {seen(g['count'])} · on {len(g['days'])} day(s) in the last {WINDOW_DAYS}",
-        f"- plugin version: {g['plugin_version']} · {_platform()} · "
+        f"- plugin version: {g['plugin_version']} (of the last occurrence; for a watchdog, the copy that timed out) · "
+        f"{_platform()} · "
         f"Python {sys.version_info.major}.{sys.version_info.minor}",
+    ] + ([f"- slowest stage of the last occurrence: {g['stage']} · {g['stage_ds'] / 10:.1f} s of "
+          f"{g['total_ds'] / 10:.1f} s"] if "stage" in g else []) + [
         "",
         "## Notes (optional)",
         "Do not paste a prompt, a command, a value, a path or a name here: the codes above are enough.",
@@ -693,7 +738,7 @@ def render(groups: dict, selector: str | None, markers: list[str] | None = None)
         lines += ["", f"Report for {_key(g)}:", "", title, "", body, "", _link(title, body)]
         others = [k for k in shown if k != _key(g)]
         if others:
-            lines.append("Other groups: /maisecrets report incident " + others[0]
+            lines.append("Other groups: maisecrets: report incident " + others[0]
                          + (f" (and {len(others) - 1} more)" if len(others) > 1 else ""))
     return "\n".join(lines)
 

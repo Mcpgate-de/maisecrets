@@ -2,6 +2,9 @@
 """Single entry point for every hook event; the launcher run.sh picks the interpreter."""
 import os
 import sys
+import time
+
+_BEGAN = time.perf_counter()     # the stage `start` of a watchdog answer (maisecrets/hook_stages.py, #120)
 
 if len(sys.argv) == 2 and sys.argv[1] == "mod-prompt" and sys.version_info < (3, 9):
     sys.exit(3)   # the mod then tries its next Python (claude-mod/maisecrets-mod.mjs); run.sh checks 3.9 for the hooks

@@ -230,6 +230,34 @@ Notes:
   placeholder of its session is already no worse off than without the plugin (C4). C23 records the
   destinations it can read.
 
+- **A notification of the client that runs out of time passes after the rules and the stored values; a typed prompt
+  stays blocked (decision of the maintainer, 2026-11-29, #120: "rules only, then pass").** Before, the prompt hook's
+  watchdog blocked a `<task-notification>` like a typed prompt, and the model never got an agent's status. The prompt
+  hook itself cannot tell a notification from a typed text with the same tag: the input of a `UserPromptSubmit`
+  command hook in Claude Code 2.1.332 holds `session_id`, `transcript_path`, `cwd`, `scratchpad_dir`, `prompt_id`,
+  `permission_mode`, `agent_id`, `agent_type`, `effort`, `hook_event_name`, `prompt` and `session_title` (read from
+  the client's code): no `source` and no origin. The mod sees the origin the client sets (`prompt.submit`,
+  `origin.kind` `task-notification`) and hands such a notification to Python, which leaves one ticket in the
+  maisecrets home: an empty file named by the SHA-256 of the session and the exact text that the prompt hook will see
+  (`maisecrets/notification_pass.py`). An MCP task's result gets a ticket only for the text that the mod masked; a
+  result that the mod left as it came (no proof, nothing masked, a block of `PostToolUse`) gets none. The prompt hook
+  takes the ticket once (younger than 120 s) and, before the steps that wait, checks the text with the rules of the
+  prompt and the tool channel, the hidden characters (C20) and the store's exact values (the stored values and the
+  values this session resolved, as the full check finds them); it keeps the findings for the rest of its run (one
+  scan, not two). When its watchdog answers, a clean verdict lets the notification pass with a note to the model that
+  names stayed unchecked; a hit, a check that did not finish or failed, or no ticket gives the block as before. The
+  stored values count because the one notification that holds one is the one whose later steps wait (its scrub, its
+  store), and the AI can load the computer (Gate B). A typed or pasted text never has a ticket (its origin is the
+  person's, and the agent cannot write the home or start the mod's Python, C14), so a forged wrapper keeps the strict
+  path (`tests/test_hook_stages.py` NotificationPassTests, `tests/mod.test.ts`). Accepted: a name in a notification
+  reaches the model unchecked; a notification is text the client made from the session's own work (C19). A prompt of
+  the same session with exactly the text of a notification whose ticket is still open (at most 120 s) can take that
+  ticket first; the real notification then stays strict. No ticket and no pass: without the mod (Codex, a client
+  without mods, the mod's Python not in time), in a session in the demo or with a damaged demo state, for a subagent's
+  prompt, and for an MCP task's result when `rewrite_prompts` is off. Cost: each notification that is no MCP task's
+  result now starts one Python of the mod (`ticket_only`) before it goes on. The record of the timeout stays
+  (`hook.user-prompt.watchdog`).
+
 - Persistent pointers to `.env` values are an opt-in mode with random ids,
   keyed fingerprints and the C4–C9 gates, not yet built. Value import and a
   transfer of all keys to a gateway are not built: both create a second or a
