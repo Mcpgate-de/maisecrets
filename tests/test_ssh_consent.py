@@ -95,7 +95,11 @@ class WhyNotReadTests(unittest.TestCase):
         for cmd, part in (("ssh web1 'echo \"host: $(hostname)\"'", "uses $ or a backtick"),
                           ("ssh web1 'grep -rli word /srv | head'", "read list: grep"),
                           ("ssh web1 'unzip -p /srv/a.jar x'", "read list: unzip"),
-                          ("ssh web1 'cat ~/.bashrc'", "~ outside quotes")):
+                          ("ssh web1 'cat ~/.bashrc'", "~ outside quotes"),
+                          # the sudo commit of #117: the terminal is named only when it is the one reason
+                          ("ssh -tt web1 'sudo cat /var/log/x'", "sudo over ssh -t or -tt"),
+                          ("ssh -tt web1 'sudo cat /etc/shadow'", "cat with this option or path"),
+                          ("ssh -tt web1 'sudo rm -rf /srv/app'", "read list: rm")):
             with self.subTest(cmd=cmd):
                 v = ssh_consent.classify(cmd, hooks._parse_for_consent)
                 self.assertEqual("write", v.kind)
@@ -166,13 +170,20 @@ class ClassifierMatrixTests(unittest.TestCase):
             "ssh web1 'git -C /srv/app show HEAD:app/settings.py'",
             "ssh web1 'git -C /srv/app show origin/main:app/settings.py'",
             "ssh web1 'git --no-pager -C /srv/app log --format=%h -n 3 -- app/settings.py'",
+            # the maintainer's decision of 2026-11-29: reading is always fine (C2 masks the output). Plain sudo without
+            # a terminal fails at once instead of waiting; under sudo a read names any path _SENSITIVE does not name
+            "ssh web1 'sudo cat /etc/hosts'", "ssh web1 'sudo cat /var/log/syslog'",
+            "ssh web1 'sudo -n cat /etc/nginx/nginx.conf'", "ssh web1 'sudo cat /etc/nginx/nginx.conf'",
+            "ssh web1 'sudo -n docker exec app cat /app/settings.py'", "ssh web1 'sudo docker exec app cat /app/x.py'",
+            "ssh web1 'sudo docker ps'", "ssh -p 2222 web1 'sudo tail -n 5 /var/log/x'",
+            "ssh web1 'sudo grep -n listen /etc/nginx/sites-enabled/app'", "ssh -T web1 'sudo cat /etc/hosts'",
         ],
         "write": [
             # round 6 (Opus): a parser that reads a real comment as code opens a quote at its apostrophe
             "echo [ # don't\necho x; ssh web1 reboot # won\\'t", "grep -c x[ f # it's\nssh web1 reboot",
             "echo x \\\n# don't\nssh web1 reboot", "echo ${x# y}; ssh web1 reboot",
             "echo x\\ #\nssh web1 sudo reboot",
-            "ssh web1 'systemctl restart nginx'", "ssh web1", "ssh web1 'sudo cat /etc/hosts'",
+            "ssh web1 'systemctl restart nginx'", "ssh web1",
             "ssh web1 'cat /etc/shadow'", "ssh web1 'cat ../../etc/passwd'", "ssh web1 'cat /var/log/*.log'",
             "ssh web1 'cat ~/notes'", "ssh web1 'cat /proc/1/environ'", "ssh web1 'cat /root/.bashrc'",
             "ssh web1 'cat /srv/app/.env'", "ssh web1 'tail -f /var/log/x'", "ssh web1 'grep -r pass /etc'",
@@ -212,10 +223,26 @@ class ClassifierMatrixTests(unittest.TestCase):
             # find with an action
             "ssh web1 'find /srv -name x -delete'", "ssh web1 'find /srv -fprint /tmp/x'",
             "ssh web1 'find /srv -name x -ok rm'", "ssh web1 'find /root -name x'",
-            # sudo: without -n, with another option, before a content read outside the logs
-            "ssh web1 'sudo cat /var/log/syslog'", "ssh web1 'sudo -n cat /etc/nginx/nginx.conf'",
+            # sudo: over a terminal, with another option, twice, before a sensitive path, git, code or a write
             "ssh web1 'sudo -u www-data cat /var/log/x'", "ssh web1 'sudo -n sudo -n cat /var/log/x'",
-            "ssh -t web1 'sudo tail /var/log/x'",
+            "ssh -t web1 'sudo tail /var/log/x'", "ssh -tt web1 'sudo cat /etc/hosts'",
+            "ssh -o RequestTTY=yes web1 'sudo cat /etc/hosts'", "ssh web1 -t 'sudo cat /etc/hosts'",
+            "ssh web1 'sudo cat /etc/shadow'", "ssh web1 'sudo git -C /srv/app log -1'",
+            "ssh web1 'sudo sh -c \"cat /var/log/x\"'", "ssh web1 'sudo cat /var/log/x > /tmp/y'",
+            "ssh web1 'sudo cat /var/log/x | sudo tee /tmp/y'", "ssh web1 'sudo -E cat /var/log/x'",
+            "ssh web1 'sudo sudo cat /var/log/x'", "ssh web1 'sudo python3 -c \"print(1)\"'",
+            "ssh -oRequestTTY=force web1 'sudo cat /var/log/x'", "ssh web1 -oRequestTTY=yes 'sudo cat /var/log/x'",
+            "ssh -o RequestTTY=true web1 'sudo cat /var/log/x'", "ssh -o 'RequestTTY=\"force\"' web1 'sudo cat /x'",
+            "ssh -qt web1 'sudo cat /var/log/x'", "ssh web1 'sudo -S cat /var/log/x'",
+            "ssh web1 'sudo -A cat /var/log/x'",
+            "ssh web1 'sudo -- cat /var/log/x'", "ssh web1 'sudo A=1 cat /var/log/x'", "ssh web1 'sudo -n -- cat /x'",
+            "ssh web1 'sudo -s cat /var/log/x'", "ssh web1 'sudo -i cat /var/log/x'",
+            # Gate B of the sudo commit: root-only credential files that C2 does not mask
+            "ssh web1 'sudo cat /var/backups/shadow.bak'",
+            "ssh web1 'sudo cat /etc/NetworkManager/system-connections/a'",
+            "ssh web1 'sudo cat /etc/netplan/50-cloud-init.yaml'", "ssh web1 'sudo cat /etc/msmtprc'",
+            "ssh web1 'sudo head -c 64 /var/lib/sss/db/cache.ldb'", "ssh web1 'sudo cat /var/lib/cloud/instance/x'",
+            "ssh web1 'sudo cat /etc/gitlab/gitlab.rb'", "ssh web1 'sudo cat /etc/grafana/grafana.ini'",
             # docker: follow, a code runner in the container, the environment, a user, a root option, another daemon
             "ssh web1 'docker logs -f app'", "ssh web1 'docker logs --details app'",
             "ssh web1 'docker exec app sh -c \"cat /x\"'", "ssh web1 'docker exec app python3 -c \"print(1)\"'",
@@ -244,7 +271,7 @@ class ClassifierMatrixTests(unittest.TestCase):
             # a signature check that starts gpg, more credential files of a user and of /etc
             "ssh web1 'sudo -n git -C /etc show HEAD:shadow'", "ssh web1 'git -C /etc show HEAD:shadow'",
             "ssh web1 'cd /etc && git show HEAD:shadow'", "ssh web1 'git -C /var/lib show HEAD:docker/x'",
-            "ssh web1 'sudo -n git -C /srv/app log -1'", "ssh web1 'sudo -n docker exec app cat /app/settings.py'",
+            "ssh web1 'sudo -n git -C /srv/app log -1'",
             "ssh web1 'git -C /srv/app log --format=%GS'", "ssh web1 'cat /home/u/.s3cfg'",
             "ssh web1 'cat /home/u/.azure/msal_cache.json'", "ssh web1 'cat /etc/redis/redis.conf'",
             "ssh web1 'cat /etc/gitlab-runner/config.toml'", "ssh web1 'git -C srv/app log'", "ssh web1 'cd srv && ls'",
@@ -391,7 +418,7 @@ class ClassifierMatrixTests(unittest.TestCase):
                 counted += 1
                 with self.subTest(want=want, command=command):
                     self.assertEqual(kind(command), want)
-        self.assertEqual(counted, 450, "a row was added or lost: update the count")
+        self.assertEqual(counted, 487, "a row was added or lost: update the count")
 
     def test_a_long_command_is_answered_in_time(self):
         # the client's 10 s timeout lets a command run: an answer that comes later fails open (opus round 3). The

@@ -114,7 +114,8 @@ _SENSITIVE = re.compile(r"^/(?:proc|dev|sys|root|run/secrets)(?:/|$)|/etc/(?:g?s
                         r"(?:^|/)ssh_host_[\w-]*key$|^/etc/(?:kubernetes|rancher|wireguard|mysql|environment)(?:/|$)|"
                         r"^/var/lib/docker(?:/|$)|(?:^|/)\.(?:my\.cnf|[\w-]*history|config|local/share)(?:/|$)|"
                         r"\.keytab$|(?:^|/)auth\.json$|(?:^|/)\.(?:s3cfg|boto|msmtprc|fetchmailrc|Xauthority|azure)(?:/|$)|"
-                        r"^/etc/(?:redis|openvpn|gitlab-runner)(?:/|$)|"
+                        r"^/etc/(?:redis|openvpn|gitlab-runner|gitlab|grafana|netplan|NetworkManager)(?:/|$)|"
+                        r"^/var/lib/(?:sss|cloud)(?:/|$)|(?:^|/)g?shadow|(?:^|/)\.?msmtprc$|"
                         r"(?:^|/)\.git/config$|wp-config\.php$|"
                         r"(?:secret|credential|password|passwd|token|private)", re.I)
 
@@ -167,7 +168,7 @@ def _unquoted(remote: str, ctxs: list[str]) -> str:
     return "".join(ch if ctx == "" else " " for ch, ctx in zip(remote, ctxs)).replace("&&", "  ")
 
 
-def _read_only(remote: str, parse: Parser) -> bool:
+def _read_only(remote: str, parse: Parser, tty: bool = False) -> bool:
     """Whether every part of a remote command line is on the read list: no expansion, no redirection,
     no subshell; named options only; literal absolute paths that are not sensitive (#117: also the reads of content,
     since C2 masks the output with or without a yes)."""
@@ -183,7 +184,7 @@ def _read_only(remote: str, parse: Parser) -> bool:
             words = shlex.split(remote[sg["start"]:sg["end"]])
         except ValueError:
             return False
-        if not _words_read(words, bool(sg.get("piped"))):
+        if not _words_read(words, bool(sg.get("piped")), tty=tty):
             return False             # a path, an assignment, a wrapper or another command
     return True
 
@@ -191,7 +192,7 @@ def _read_only(remote: str, parse: Parser) -> bool:
 _PLAIN_WORD = re.compile(r"[A-Za-z0-9._-]{1,32}")
 
 
-def _why_not_read(remote: str, parse: Parser) -> str:
+def _why_not_read(remote: str, parse: Parser, tty: bool = False) -> str:
     """The first reason _read_only gives no: for the person who approves, so the question names what to look at. The
     same checks in the same order; a command word that is no plain name is not shown."""
     remote = _HARMLESS_REDIRECT.sub("", remote)
@@ -209,13 +210,18 @@ def _why_not_read(remote: str, parse: Parser) -> str:
             words = shlex.split(remote[sg["start"]:sg["end"]])
         except ValueError:
             return "its quotes cannot be read"
-        cmd = words[2] if words[:2] == ["sudo", "-n"] and len(words) > 2 else (words[0] if words else "")
+        plain_sudo = words[:1] == ["sudo"] and words[1:2] != ["-n"]
+        if plain_sudo and tty and _words_read(words, bool(sg.get("piped"))):
+            # only when the terminal is the one reason: a write or a sensitive path names its own (Gate B)
+            return "sudo over ssh -t or -tt (with a terminal it can wait for a password until the call times out)"
+        cmd = words[2] if words[:2] == ["sudo", "-n"] and len(words) > 2 else \
+            words[1] if plain_sudo and len(words) > 1 else (words[0] if words else "")
         name = cmd if _PLAIN_WORD.fullmatch(cmd) else "a command"
-        if cmd == "sudo":
-            return "sudo without -n (it can wait for a password), or with another option"
+        if cmd == "sudo" or cmd.startswith("-"):
+            return "sudo with an option other than -n, or sudo twice"
         if not words or cmd not in _READ_WORDS:
             return name
-        if not _words_read(words, bool(sg.get("piped"))):
+        if not _words_read(words, bool(sg.get("piped")), tty=tty):
             return f"{name} with this option or path"
     return "the read list does not cover it"
 
@@ -310,9 +316,10 @@ def _valued(args: list[str], k: int, opt: str) -> "tuple[str | None, int]":
 
 
 def _file_ok(p: str, root: bool) -> bool:
-    """A file a content read may name: under sudo only a log (/var/log), since a file that only root reads is often
-    root's because it holds a credential (plan review of #117)."""
-    return _path_ok(p) and (not root or p.startswith("/var/log/"))
+    """A file a content read may name, also under sudo: any path that _SENSITIVE does not name. The maintainer's
+    decision of 2026-11-29 (#117): reading is always fine, because C2 masks the output; a path that only root reads
+    passes the same name rule."""
+    return _path_ok(p)
 
 
 def _file_reader_ok(cmd: str, args: list[str], piped: bool, root: bool = False) -> bool:
@@ -516,13 +523,15 @@ def _git_ok(args: list[str]) -> bool:
     return True
 
 
-def _words_read(words: list[str], piped: bool, root: bool = False) -> bool:
-    """Whether one simple remote command only reads: a command of the read list, behind `sudo -n` at most. Plain sudo
-    asks: with `ssh -t` it waits for a password until the call times out. Under sudo a content read names only a log
-    (_file_ok), also inside docker exec; git asks; a metadata read, find, docker ps and docker logs take it as they
-    are."""
+def _words_read(words: list[str], piped: bool, root: bool = False, tty: bool = False) -> bool:
+    """Whether one simple remote command only reads: a command of the read list, behind `sudo -n` or `sudo` at most.
+    Plain sudo is a read only when ssh gets no terminal (-t, -tt, RequestTTY): with one it can wait for a password
+    until the call times out; without one it fails at once. Under sudo git asks; the other reads take it as they are
+    (the maintainer's decision of 2026-11-29, #117)."""
     if words[:2] == ["sudo", "-n"]:
         root, words = True, words[2:]
+    elif words[:1] == ["sudo"] and not tty:
+        root, words = True, words[1:]
     if not words or words[0] == "sudo":
         return False
     cmd, args = words[0], words[1:]
@@ -568,6 +577,8 @@ def _o_option(val: str, opt: dict) -> str:
         opt.setdefault("users", []).append(value)
     elif low == "port":
         opt.setdefault("ports", []).append(value)
+    elif low == "requesttty" and value.strip("\"'").lower() in ("yes", "force", "true"):
+        opt["tty"] = True
     elif _FORWARD_O.match(name):
         opt["fwd"] = f"-o {name}"
     return ""
@@ -592,6 +603,8 @@ def _ssh_options(words: list[str], i: int, opt: dict) -> "tuple[int, str]":
                 return i, f"the option -{f} sends the connection elsewhere"
             if f in _FORWARD_FLAGS:
                 opt["fwd"] = f"-{f}"
+            if f == "t":
+                opt["tty"] = True            # a terminal on the remote side: plain sudo may wait for a password
             if f in _SSH_ARG_OPTS:
                 val = flags[k + 1:] or (words[i + 1] if i + 1 < len(words) else "")
                 if f == "o":
@@ -676,9 +689,10 @@ def _ssh_call(words: list[str], fed: bool, parse: Parser, unquoted: str = "") ->
         return Call("ssh", host, "deny", f"the remote command matches {hit}")
     if fed:
         return Call("ssh", host, "write", "local data goes to the remote command on stdin")
-    if _read_only(remote, parse):
+    tty = bool(opt.get("tty"))
+    if _read_only(remote, parse, tty):
         return Call("ssh", host, "read", "a read-only remote command")
-    return Call("ssh", host, "write", f"not on the read list: {_why_not_read(remote, parse)}")
+    return Call("ssh", host, "write", f"not on the read list: {_why_not_read(remote, parse, tty)}")
 
 
 # options that take an argument, per copy tool; the ones that send the connection elsewhere or run a program

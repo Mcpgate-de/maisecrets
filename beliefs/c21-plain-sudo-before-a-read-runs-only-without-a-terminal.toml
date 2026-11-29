@@ -1,0 +1,11 @@
+# c21-plain-sudo-before-a-read-runs-only-without-a-terminal: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-plain-sudo-before-a-read-runs-only-without-a-terminal"
+control = "C21"
+serves = ["M3.4"]
+statement = "With ssh_consent on, sudo or sudo -n before a remote read runs without a question and may name any path the sensitive rule does not name (the maintainer's decision of 2026-11-29, #117); plain sudo asks when the ssh command line asks for a terminal (-t, -tt, -o RequestTTY yes, force or true), since it can wait for a password until the call times out, and git under sudo, a shell, an interpreter, a redirect and tee still ask."
+runner = ["tests/test_ssh_consent.py::ClassifierMatrixTests::test_each_command_has_its_kind"]
+
+[proof]
+file = "maisecrets/ssh_consent.py"
+find = "    elif words[:1] == [\"sudo\"] and not tty:"
+replace = "    elif words[:1] == [\"sudo\"]:"

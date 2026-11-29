@@ -307,15 +307,20 @@ host, `sshfs`, `ssh-copy-id`, `mosh`, `autossh`), also behind `cd …&&`,
   and `git log` (no patch), `git rev-parse` and `git show REV:path` (with `-C
   PATH`, and the whole path must pass the check below; not `git diff` or `git
   status`: they run programs the host's git configuration names). `sudo -n`
-  may stand before a read; under sudo, `cat`, `head`, `tail` and `grep`, also
-  in `docker exec`, name only a file under `/var/log`, and git asks. maisecrets masks the output of these reads as it masks
+  or `sudo` may stand before a read, with the same path rule (the
+  maintainer's decision of 2026-11-29: reading is always fine, since
+  maisecrets masks the output); plain `sudo` asks when the ssh command line
+  asks for a terminal (`-t`, `-tt`, `-o RequestTTY`), since with one it can
+  wait for a password until the call times out, and git under sudo asks.
+  maisecrets masks the output of these reads as it masks
   every output (C2), with or without a question. Paths like `/etc/shadow`,
-  `.env`, `id_*`, `*.pem`, `/proc`, `/root`, `/var/lib/docker`,
+  `.env`, `id_*`, `*.pem`, `/proc`, `/root`, `/var/lib/docker`, a `shadow` file,
+  NetworkManager and netplan files,
   `/etc/mysql`, a shell history, `~/.config`, `~/.local/share` or a name with `secret`, `password` or `token`
   are never a read; that check is a heuristic, not a guarantee.
 - **Every write asks.** Any other remote command (`ps`, `journalctl`,
   `systemctl status`, `env`, `sh -c`, `python3 -c`, `docker exec … sh -c`), a
-  login shell, `sudo` without `-n`, a copy, a port forward or tunnel (`-L`,
+  login shell, `sudo` with another option or over `ssh -t`, a copy, a port forward or tunnel (`-L`,
   `-R`, `-D`, `-w`), or local data on stdin. A yes allows that one command; the
   next write asks again. From the second question for a host in a session, the
   question starts with the sentence that opens the 8-hour window.
