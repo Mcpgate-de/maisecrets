@@ -53,7 +53,9 @@ from . import public_values as _pv
 from .card_shape import _card_shaped
 from .lazy_regex import LazyRx as _LazyRx
 from .keyword_tail import _KeywordTail, _HeadTail  # noqa: F401
+from .export_cells import _EXPORT_DELIMITERS, _csv_cells, _export_column, _not_a_cell_value
 from . import deadline as _deadline
+from . import timing as _timing
 from .deadline import ScanIncomplete  # noqa: F401  the library's name: maisecrets.detection.ScanIncomplete
 from . import registry as _registry
 from . import fields as _fields
@@ -1746,9 +1748,10 @@ class Detector(_LabelNumbers):
                  deadline=None) -> list[Match]:
         """The matches without the fixtures of a pasted test (detect.findings). `fields`: see scan(). `deadline`: a
         time.monotonic() value; past it the scan raises ScanIncomplete with the matches so far."""
-        if fields is None and deadline is None:
-            return self._run(findings, text, channel, path)
-        return self._run(findings, text, channel, path, fields=fields, deadline=deadline)
+        with _timing.rules(text, deadline):   # where the time went (#114)
+            if fields is None and deadline is None:
+                return self._run(findings, text, channel, path)
+            return self._run(findings, text, channel, path, fields=fields, deadline=deadline)
 
     def findings_with(self, text: str, channel: str = "prompt", path: str = "", *, fields=None, remote=None,
                       deadline: float | None = None):
@@ -1759,10 +1762,12 @@ class Detector(_LabelNumbers):
         own timeout (one budget for several texts); for a long text the one end of all its pieces, each of which waits
         at most the detector's timeout."""
         from .remote import OFF, Result
-        found = self.findings(text, channel, path, fields=fields, deadline=deadline)
-        if remote is None:
-            return Result(found, OFF)
-        spans, status = remote.ask(text, [(m.start, m.end) for m in found], deadline)
+        with _timing.counted(text) as done:   # where the time went (#114)
+            found = self.findings(text, channel, path, fields=fields, deadline=deadline)
+            if remote is None:
+                return Result(found, done(len(text)) or OFF)
+            spans, status = remote.ask(text, [(m.start, m.end) for m in found], deadline)
+            done(getattr(status, "checked_to", 0))   # a remote of the caller may give its own status
         allowed = self.allow_list()[0] if spans else ()   # an exact value of the allow list, as for a rule
         extra = [Match("remote:" + remote.format, t, text[s:e], s, e, score) for s, e, t, score in spans
                  if text[s:e] not in allowed]
@@ -2531,76 +2536,6 @@ EXPORT_KEY = "export:" + EXPORT_RULE    # its key in maisecrets/detection/regist
 # KeePass and KeePassXC, Dashlane, and any table whose name says passwords
 _EXPORT_NAME_RE = _LazyRx(r"(?i)(?:passw|kennw|logins?\b|bitwarden|1password|lastpass|keepass|dashlane|enpass"
                              r"|nordpass|roboform)[^/\\]*\.(?:csv|tsv|txt)$")
-# a header names what its cells hold by its words (camelCase, _ - . and spaces split them): the last word, or the
-# last two together. A flag (is_secret, has_password) holds no value; `token` alone is often an NLP column
-_HEADER_WORD_RE = _LazyRx(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
-_EXPORT_SECRET_WORDS = _words("passwords/export-secret-columns")
-_EXPORT_SECRET_PAIRS = _words("passwords/export-secret-column-pairs")
-_EXPORT_ID_WORDS = _words("passwords/export-login-columns")
-_EXPORT_DELIMITERS = (",", ";", "\t")
-
-
-def _header_words(cell: str) -> list:
-    return [w.lower() for w in _HEADER_WORD_RE.findall(cell.strip().strip("\"'"))]
-
-
-def _export_column(cell: str) -> str:
-    """SECRET for a header whose cells are passwords, TOTP seeds or keys; ID for one that names an entry or its
-    login; "" for any other."""
-    w = _header_words(cell)
-    if not w or w[0] in ("is", "has"):
-        return ""
-    if w[-1] in _EXPORT_SECRET_WORDS or "".join(w[-2:]) in _EXPORT_SECRET_PAIRS:
-        return "SECRET"
-    if w[-1] in _EXPORT_ID_WORDS or "".join(w[-2:]) in _EXPORT_ID_WORDS:
-        return "ID"
-    return ""
-
-
-_CELL_MAX = 8192   # a quote that no quote closes within this many characters opens no cell: the cell ends its line
-
-
-def _csv_cells(text: str, pos: int, delim: str):
-    """The cells of the CSV row that starts at pos, as (start, end) of each cell's content (its quotes excluded), and
-    the start of the next row. A quoted cell may hold the delimiter, a doubled quote and a line break."""
-    cells = []
-    n = len(text)
-    i = pos
-    while True:
-        q = -1
-        if i < n and text[i] == '"':
-            j = i + 1
-            limit = min(n, i + _CELL_MAX)
-            while True:
-                q = text.find('"', j, limit)
-                if q < 0 or not text.startswith('""', q):
-                    break
-                j = q + 2
-            if q >= 0 and q + 1 < n and text[q + 1] not in delim + "\r\n":
-                q = -1   # no cell ends so: the quote opened no cell, and the cell ends its line
-        if q >= 0:
-            cells.append((i + 1, q))
-            i = q + 1
-        else:
-            j = i
-            while j < n and text[j] not in delim + "\r\n":
-                j += 1
-            cells.append((i, j))
-            i = j
-        if i < n and text[i] == delim:
-            i += 1
-            continue
-        if i < n and text[i] == "\r":
-            i += 1
-        if i < n and text[i] == "\n":
-            i += 1
-        return cells, i
-
-
-# what a cell of a schema, a form or a masked export holds instead of a password
-_NOT_A_CELL_VALUE = _words("passwords/not-a-password-cell")
-
-
 def _outside_placeholders(text: str, a: int, b: int) -> list:
     """The parts of text[a:b] outside complete references (References.cell_spans), each trimmed: a reference is no
     value."""
@@ -2618,11 +2553,6 @@ def _outside_placeholders(text: str, a: int, b: int) -> list:
         if pb > pa:
             out.append((pa, pb))
     return out
-
-
-def _not_a_cell_value(v: str) -> bool:
-    low = v.strip().lower()
-    return low in _NOT_A_CELL_VALUE or (len(set(low)) == 1 and low[0] in "*\u2022x#.")
 
 
 # a header row starts at the start of its line (code is indented) and each cell is a column name: up to four words,

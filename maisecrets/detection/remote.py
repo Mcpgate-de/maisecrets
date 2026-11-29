@@ -41,6 +41,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
+from . import timing as _timing
 from .wordlists import words as _words
 
 FORMATS = ("hf", "presidio")
@@ -439,7 +440,12 @@ class RemoteDetector:
         if not self.pieces and total > self.max_chars:
             return [], self.status("too_long", total=total)
         deadline = t0 + self.timeout if deadline is None else deadline
+        # where the time went (#114): counts of the piece threads, handed to the scan's record when ask() returns
+        timed = _timing.current()
+        st = _timing.ner_state()
         if deadline - t0 <= 0:
+            # the deadline passed before the service was asked: the rules took the time
+            _timing.ner_done(timed, t0, st, "rules")
             return [], self.status("unavailable", "timeout", total=total)
         # the spans of the pieces checked so far, in the offsets of `text`, and where the unchecked rest starts there;
         # one tuple, replaced whole after each piece, so the caller reads a consistent pair at the deadline
@@ -462,6 +468,7 @@ class RemoteDetector:
                 # proof included): a one-piece text waits as before 0.9.29. `deadline` ends the whole text
                 cap = min(deadline, t0 + self.timeout)
                 if self.__secret:
+                    _timing.ner_count(st, calls=1)
                     self._prove(cap, gate)    # no text goes to a listener that cannot prove the secret; once a text
                     if time.monotonic() > cap:
                         raise TimeoutError     # a proof after the deadline: the caller was told "timeout"
@@ -493,6 +500,7 @@ class RemoteDetector:
                         if first is not None and first < n:
                             raise _Skipped
                         try:
+                            _timing.ner_count(st, calls=1, chunks=0 if retried else 1, piece=n, stage="ner_request")
                             raw = self._request(body, piece_cap, gate)
                             break
                         except _HttpStatus as exc:
@@ -507,7 +515,9 @@ class RemoteDetector:
                                     time.monotonic() + wait + guess > deadline:
                                 raise
                             retried = True
+                            _timing.ner_count(st, piece=n, stage="ner_wait")
                             time.sleep(wait)
+                            _timing.ner_count(st, piece=n, stage="ner_request")
                             began = time.monotonic()
                             # the second request waits its own time
                             piece_cap = deadline if to_deadline else min(deadline, began + self.timeout)
@@ -559,12 +569,14 @@ class RemoteDetector:
                         # a span belongs to the piece whose core (the part without the overlap) holds its start. Each
                         # piece reads `overlap` characters past its core on both sides, so a name that starts in a
                         # core lies whole in that piece, and a name on a cut is taken once, whole
+                        _timing.ner_kept(st, merging=True)
                         new = keeper.add([(p + s, p + t, ty, sc) for s, t, ty, sc in found if c0 <= p + s < c1],
                                          piece_cap)
                         mapped += new if starts is None else [(starts[a], ends[b - 1], ty, sc) for a, b, ty, sc in new]
                         box["progress"] = (tuple(mapped), total if c1 >= len(plain) else
                                            (c1 if starts is None else starts[c1]))
                         kept_to += 1
+                        _timing.ner_kept(st, kept_to=kept_to, merging=False)
                     if failed and kept_to >= min(failed):
                         break                  # the pieces after a failed one cannot move checked_to
                 if failed:
@@ -576,7 +588,8 @@ class RemoteDetector:
         t = threading.Thread(target=work, name="maisecrets-remote", daemon=True)
         t.start()
         t.join(max(0.0, deadline - time.monotonic()))
-        if t.is_alive():
+        cut = t.is_alive()     # the deadline ended it, also when a coarse clock lets join() return a tick early
+        if cut:
             with gate["lock"]:
                 gate["cancelled"] = True
             why = "timeout"
@@ -585,6 +598,9 @@ class RemoteDetector:
             why = "" if exc is None else _why(exc)
         kept, checked = box["progress"]
         kept = list(kept)
+        # the deadline (the caller's, or `timeout` for the whole text) stopped it, not a refusal or a request's own cap
+        _timing.ner_done(timed, t0, st, _timing.ner_stage(st) if cut or (why == "timeout"
+                         and time.monotonic() >= deadline) else None)
         if not why and checked >= total:
             return kept, self.status("ok", added=len(kept), ms=_ms(t0), checked_to=total, total=total)
         if checked > 0:

@@ -34,7 +34,8 @@ CORE_MODULES = ("checksums", "lazy_regex", "normalise", "regions", "registry", "
 # the parts of core.py and personal.py in modules of their own (they have no old name)
 CORE_PARTS = ("value_checks", "own_rules", "text_index", "encoded_mail", "fields", "prefilter", "keyword_tail",
               "business", "public_values", "wordlists",
-              "deadline", "phone_forms", "card_shape", "label_number", "secret_table", "vendored_patches",
+              "deadline", "export_cells", "timing", "phone_forms", "card_shape", "label_number", "secret_table",
+              "vendored_patches",
               "holder_line", "role_names", "id_labels", "key_values", "street_forms", "user_forms")
 CORE = frozenset({"__init__", "detect", "detection", "detection.core", "detection.vocabulary", *CORE_MODULES,
                   *(f"detection.{m}" for m in CORE_MODULES + CORE_PARTS)})

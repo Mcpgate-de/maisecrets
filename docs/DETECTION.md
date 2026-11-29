@@ -57,14 +57,16 @@ for m in d.findings(text, channel="tool", path="notes.txt"):
 | `Active`, `resolve_regions` | The regions and label languages, and their resolution from a config (`locale=` to give the locale). `Active(..., business_addresses=True)` (since 0.9.11, the setting `business_addresses` `mask`) masks the address of a company, an office or a public place too; the default leaves it as text. A `Detector` given an `Active` with a region or a label language that the JSON entry point does not know raises `ValueError`, which names the known codes (since 0.9.4; before, an unknown region was ignored and an unknown language raised `FileNotFoundError`) |
 | `user_rule` | A rule of your own, for `Sources.user_rules` (returns a `Rule`) |
 | `TYPES` | The type vocabulary: each type a `Match` can carry, with its `family` and `class` (`maisecrets/detection/types.json`) |
-| `ScanIncomplete` | Raised by a scan past its `deadline=` (since 0.8.24): `findings`, `reason`, `read`, below |
+| `ScanIncomplete` | Raised by a scan past its `deadline=` (since 0.8.24): `findings`, `reason`, `read`, `timing`, below |
+| `ScanTiming`, `scan_timing` | Where the time of a scan went: the rule pass, the name service and the stage where a deadline stopped it, below |
 
 The rule tables and the helpers of `core.py` are no API: they change with the rules.
 
-`core.py` keeps six parts in modules of their own, so that each file stays readable: `value_checks.py` (the
+`core.py` keeps eight parts in modules of their own, so that each file stays readable: `value_checks.py` (the
 checks of a value), `own_rules.py` (`OWN_RULES`, `FALLBACK_RULES`), `text_index.py` (the index of a text and the
 test-code check), `encoded_mail.py` (an address with its @ as %40), `keyword_tail.py` (the vendored keyword
-rules in linear time) and `deadline.py` (the deadline of a scan and `ScanIncomplete`). `core.py` imports each of their names, so
+rules in linear time), `export_cells.py` (the cells of a password export), `deadline.py` (the deadline of a scan and
+`ScanIncomplete`) and `timing.py` (`ScanTiming`). `core.py` imports each of their names, so
 `core.<name>` is the same object. `Detector` inherits `label_names_a_number` from `label_number.py`. A patch of such a name on the core does not reach the functions of the part:
 patch the module that defines the name.
 
@@ -180,7 +182,7 @@ maintainer on 2026-10-20 (merge request !160):
 | `user_rule(id, type, pattern, keywords=(), secret_group=0)` | **stable**: the one way for a caller to make a rule of its own. The id becomes `user:<id>`; a wrong argument raises `ValueError` |
 | `Rule` | **no stable constructor**: the type that `user_rule` returns and `Detector.rules()` lists. Of its fields only `id`, `type`, `keywords` and `secret_group` are promised; the other 17 belong to the detector |
 | `TYPES` and `maisecrets/detection/types.json` | **stable** as the section "The type vocabulary" says: a listed type and its family stay; a class may be refined in a minor release; new types may come |
-| `ScanIncomplete` and `deadline=` | **provisional** (since 0.8.24, for the gateway's time budget): the names may change in a minor release, until the maintainer decides |
+| `ScanIncomplete`, `deadline=`, `ScanTiming` and `scan_timing` | **provisional** (since 0.8.24, for the gateway's time budget): the names may change in a minor release, until the maintainer decides |
 | `LazyRegex` | **removed in 0.8** (deprecated in 0.7.0): give `user_rule` the pattern as a string |
 | The text of `scan` and `findings` | **a `str`**: anything else raises `TypeError` since 0.8, decided without a `DeprecationWarning` in 0.7. Before, `None`, `b""` and `0` gave no hits and other bytes or numbers raised whatever the first regex raised |
 | The offsets of a `Match` | **Unicode code points** of the scanned `str`, `text[start:end] == value`. A UTF-16 caller (JavaScript, Java, .NET) counts a character outside the BMP, such as an emoji, as two units and converts. In a tool result a value hidden by ANSI codes or zero-width characters has the span of its original text, those characters included |
@@ -395,8 +397,48 @@ personal data, the cleaned copy, the terms) and between record segments. It rais
   end. A copy of a string, and the nodes of a joined sentence whose sentence was not read, are not in it. A value
   found only in a leaf outside `read` is not spread into the leaves in it. `None` for `findings()`.
 
+- `timing`: a `maisecrets.detection.ScanTiming` with `stopped_in` set, below. `None` on an exception that a caller
+  builds itself, and on one from the module functions of the plugin (`detect.findings`).
+
 The text after the last finding is not scanned by every rule. A caller treats the rest as unscanned, for example
 with its own patterns.
+
+### Where the time went: `ScanTiming`
+
+A scan that stops in its rules puts a `ScanTiming` on `ScanIncomplete.timing`; it needs no block. Every other outcome
+returns as before, so a caller who wants the record of a scan that completes, or of a `findings_with()` whose name
+service the deadline cut, opens a block around the call. The block holds the scans that run in its context, also
+those in a copy of it (`asyncio.to_thread`, a task):
+
+```python
+from maisecrets.detection import scan_timing
+
+with scan_timing() as t:
+    result = detector.findings_with(text, remote=ner, deadline=deadline)
+log.info("scan %s", t.as_dict())
+```
+
+The record holds numbers only, never a text, a value or a finding. Its fields (times in milliseconds of
+`time.monotonic()`):
+
+| Field | Meaning |
+|---|---|
+| `rules_ms` | The rule pass of `Detector.findings()`, with the check of the fixtures after it |
+| `ner_ms` | The name service: each `RemoteDetector.ask()` from its start to its return |
+| `ner_calls` | The requests to the service: a proof and a retry each count |
+| `ner_chunks` | The pieces of the text that a request started for |
+| `ner_wait_ms` | The time a piece slept on the `Retry-After` of a busy service. The wait in the service's queue is part of the request, so it is in `ner_ms` |
+| `chars_total` | The characters of the texts the scan was given (for `findings_by_leaf()`, the texts of its segments, each string after its label) |
+| `chars_scanned` | Those that every step checked to its end: all of a complete scan, none of a text whose rules stopped, the `checked_to` of the name service |
+| `stopped_in` | Where the deadline stopped the scan: `rules` (also when the rules used the budget before the name service was asked), `ner_request` (the service did not answer in time), `ner_wait` (a piece slept on a busy service), `ner_merge` (the spans of the answers were sorted out). `None` when nothing stopped it: also when a request's own `timeout`, not the deadline, ended the name service (then `chars_scanned` is below `chars_total` and the `RemoteStatus` says `timeout`). A stopped name service raises no exception: `findings_with()` returns its `Result`, and the record in the block names the stage |
+
+With pieces in parallel, `ner_*` stages name the first piece whose spans are not kept yet: the piece that
+`checked_to` waits for. Times of pieces in parallel, and of scans in several threads under one record, add up: a
+sum, which can be more than the time on the clock.
+
+Without a deadline and without `scan_timing()` a scan reads no extra clock. With one, `Detector.findings()` reads
+`time.monotonic()` at its start and at its end; the rule loop reads no extra clock. The record counts the scans of
+`Detector`; the module functions of the plugin (`detect.findings`) give none.
 
 One rule's regex on one text cannot be interrupted, so a scan can pass its deadline by its slowest single step. A
 `References` you give is asked during the work on each hit: a slow one adds its own time per hit, but past the
