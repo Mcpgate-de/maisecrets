@@ -327,6 +327,18 @@ class NameServiceTests(unittest.TestCase):
         self.assertEqual((r.remote.state, r.remote.reason), ("unavailable", "timeout"))
         self.assertEqual((rec.stopped_in, rec.ner_calls), ("rules", 0))
 
+    def test_a_remote_of_the_caller_with_its_own_status_still_works(self):
+        class Remote:
+            format = "own"
+
+            def ask(self, text, _occupied, _deadline):
+                return [], "ok"
+        r = D.findings_with(prose(10), channel="tool", remote=Remote())
+        self.assertEqual(r.remote, "ok")
+        with scan_timing() as rec:
+            D.findings_with(prose(10), channel="tool", remote=Remote())
+        self.assertEqual(rec.chars_scanned, 0, "a status without checked_to proves no character")
+
     def test_a_scan_without_a_record_and_without_a_deadline_counts_nothing(self):
         svc = Service()
         self.addCleanup(svc.close)

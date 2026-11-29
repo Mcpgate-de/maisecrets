@@ -1767,7 +1767,7 @@ class Detector(_LabelNumbers):
             if remote is None:
                 return Result(found, done(len(text)) or OFF)
             spans, status = remote.ask(text, [(m.start, m.end) for m in found], deadline)
-            done(status.checked_to)
+            done(getattr(status, "checked_to", 0))   # a remote of the caller may give its own status
         allowed = self.allow_list()[0] if spans else ()   # an exact value of the allow list, as for a rule
         extra = [Match("remote:" + remote.format, t, text[s:e], s, e, score) for s, e, t, score in spans
                  if text[s:e] not in allowed]
