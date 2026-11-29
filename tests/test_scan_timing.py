@@ -299,6 +299,21 @@ class NameServiceTests(unittest.TestCase):
         timing.ner_done(rec, time.monotonic(), st, None)
         self.assertGreater(rec.ner_wait_ms, 0.0, "a sleep that still runs counts up to the return")
 
+    def test_a_join_that_returns_a_tick_early_still_names_the_stage(self):
+        svc = Service(delay=2.0)
+        self.addCleanup(svc.close)
+        real = threading.Thread.join
+
+        def early(th, timeout=None):     # a coarse clock (Windows) can end the wait a tick before the deadline
+            if th.name == "maisecrets-remote" and timeout:
+                timeout = max(0.0, timeout - 0.2)
+            return real(th, timeout)
+        with mock.patch.object(threading.Thread, "join", early), scan_timing() as rec:
+            r = D.findings_with(prose(20), channel="tool", remote=rm.RemoteDetector(svc.url, timeout=5.0),
+                                deadline=time.monotonic() + 0.6)
+        self.assertEqual((r.remote.state, r.remote.reason), ("unavailable", "timeout"))
+        self.assertEqual(rec.stopped_in, "ner_request")
+
     def test_a_deadline_while_the_answers_are_sorted_out_names_the_merge(self):
         svc = Service()
         self.addCleanup(svc.close)

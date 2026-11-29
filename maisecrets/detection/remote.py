@@ -588,7 +588,8 @@ class RemoteDetector:
         t = threading.Thread(target=work, name="maisecrets-remote", daemon=True)
         t.start()
         t.join(max(0.0, deadline - time.monotonic()))
-        if t.is_alive():
+        cut = t.is_alive()     # the deadline ended it, also when a coarse clock lets join() return a tick early
+        if cut:
             with gate["lock"]:
                 gate["cancelled"] = True
             why = "timeout"
@@ -598,8 +599,8 @@ class RemoteDetector:
         kept, checked = box["progress"]
         kept = list(kept)
         # the deadline (the caller's, or `timeout` for the whole text) stopped it, not a refusal or a request's own cap
-        _timing.ner_done(timed, t0, st, _timing.ner_stage(st) if why == "timeout" and time.monotonic() >= deadline
-                         else None)
+        _timing.ner_done(timed, t0, st, _timing.ner_stage(st) if cut or (why == "timeout"
+                         and time.monotonic() >= deadline) else None)
         if not why and checked >= total:
             return kept, self.status("ok", added=len(kept), ms=_ms(t0), checked_to=total, total=total)
         if checked > 0:
