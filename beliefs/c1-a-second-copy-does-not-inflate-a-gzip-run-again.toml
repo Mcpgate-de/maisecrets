@@ -1,0 +1,13 @@
+# c1-a-second-copy-does-not-inflate-a-gzip-run-again: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c1-a-second-copy-does-not-inflate-a-gzip-run-again"
+control = "C1"
+serves = ["M1.3"]
+statement = "The check that picks the lines of the copy without the decode stage (normalise.decodes) counts a line with a gzip run without an inflate, so a coloured gzip run is inflated once per record and takes its own gzip part once."
+runner = ["tests/test_tool_channel_normaliser.py::RecordGzipPoolTests::test_a_record_scan_inflates_its_gzip_runs_from_one_pool"]
+
+[proof]
+file = "maisecrets/detection/normalise.py"
+find = '''        if raw is not None and raw[:2] == b"\x1f\x8b":
+            return True'''
+replace = '''        if False:
+            return True'''

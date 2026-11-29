@@ -1,0 +1,11 @@
+# c1-a-broken-gzip-run-pays-the-shared-pool: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c1-a-broken-gzip-run-pays-the-shared-pool"
+control = "C1"
+serves = ["M1.3"]
+statement = "A gzip run whose trailer check fails after the inflate pays the shared gzip pool the bytes it inflated before the break (and the piece that broke at its most), so broken runs in many records cannot inflate MAX_DECODED each."
+runner = ["tests/test_tool_channel_normaliser.py::RecordGzipPoolTests::test_a_gzip_run_with_a_broken_trailer_pays_the_pool"]
+
+[proof]
+file = "maisecrets/detection/normalise.py"
+find = '''        return None, len(out) + min(cap - len(out), (_PIECE + 1) * 1032)'''
+replace = '''        return None, 0'''

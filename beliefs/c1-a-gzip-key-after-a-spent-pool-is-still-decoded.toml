@@ -1,0 +1,11 @@
+# c1-a-gzip-key-after-a-spent-pool-is-still-decoded: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c1-a-gzip-key-after-a-spent-pool-is-still-decoded"
+control = "C1"
+serves = ["M1.3"]
+statement = "A record that spends the shared gzip pool does not keep a key in a later record from being decoded: each gzip run may inflate GZIP_OWN bytes per encoded character of its own (a gzip key file needs about 1), and plain base64 takes nothing from the pool."
+runner = ["tests/test_tool_channel_normaliser.py::RecordGzipPoolTests::test_a_record_that_empties_the_pool_keeps_no_key_of_a_later_record_from_being_decoded"]
+
+[proof]
+file = "maisecrets/detection/normalise.py"
+find = '''GZIP_OWN = 4'''
+replace = '''GZIP_OWN = 0'''
