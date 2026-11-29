@@ -3228,11 +3228,12 @@ _WINDOW_BEFORE = 2048  # context a rule may read before a value: a label 200, a 
 _WINDOW_AFTER = 512    # four lines of 400 before its secret (aws-secret-after-access-key); after it: a context word 40
 
 
-def _changed_windows_scan(text: str, norm, enabled, channel: str = "prompt", path: str = "") -> list:
+def _changed_windows_scan(text: str, norm, enabled, channel: str = "prompt", path: str = "", keep=None) -> list:
     """The hits of the cleaned copy, scanned only around its changed lines: each changed line with the whole lines
     that hold the _WINDOW_BEFORE characters before it and the _WINDOW_AFTER characters after it, windows that touch
     merged. A line the stages left alone holds the hits the raw scan already has, and a rescan of the whole text
-    doubled the time of a 70 KB tool result with one coloured line or one JWT."""
+    doubled the time of a 70 KB tool result with one coloured line or one JWT. keep(line): a changed line counts only
+    when it returns True."""
     copy, starts, ends = norm.text, norm.starts, norm.ends
     windows: list = []
     a = 0
@@ -3244,7 +3245,7 @@ def _changed_windows_scan(text: str, norm, enabled, channel: str = "prompt", pat
         # its edges and a line that only deleted characters held count as a change (Gate A, round 2)
         oa = ends[a - 1] if a > 0 else 0
         ob = starts[b] if b < n else len(text)
-        if ob - oa != b - a or text[oa:ob] != copy[a:b]:
+        if (ob - oa != b - a or text[oa:ob] != copy[a:b]) and (keep is None or keep(copy[a:b])):
             wa = copy.rfind("\n", 0, max(0, a - _WINDOW_BEFORE)) + 1 if a > _WINDOW_BEFORE else 0
             wb = copy.find("\n", min(n, b + _WINDOW_AFTER))
             wb = n if wb < 0 else wb
@@ -3279,31 +3280,37 @@ def _scan_cleaned_copy(text: str, enabled, found: list, taken_starts: list, take
     if enabled is None or EXPORT_RULE in enabled or EXPORT_KEY in enabled:
         # a header in colour or in entities: the table is read whole in the copy, not only around changed lines
         copy_hits = [(norm, m) for m in _export_hits(norm.text, _lower(norm.text), path)] + copy_hits
+    def merge(hits) -> None:
+        for norm, m in hits:
+            start, end = norm.span(m.start, m.end)
+            lo = bisect.bisect_left(taken_starts, start)
+            if lo > 0 and taken_ends[lo - 1] > start:
+                lo -= 1
+            inside = [by_start[a] for a in taken_starts[lo:bisect.bisect_left(taken_starts, end)]]
+            if inside:
+                if not all(start <= f.start and f.end <= end for f in inside) or \
+                        all((f.start, f.end) == (start, end) for f in inside):
+                    continue
+                for f in inside:
+                    found.remove(f)
+                    del by_start[f.start]
+                    i = bisect.bisect_left(taken_starts, f.start)
+                    del taken_starts[i], taken_ends[i]
+            found.append(Match(m.kind, m.type, text[start:end], start, end))
+            by_start[start] = found[-1]
+            i = bisect.bisect_left(taken_starts, start)
+            taken_starts.insert(i, start)
+            taken_ends.insert(i, end)
+
+    # the full copy's hits count before the second scan starts: a deadline in that scan keeps them (Gate B)
+    merge(copy_hits)
     # a decoded run replaces its encoding in the copy. A value that only the other stages show (AUTH=<base64> in
-    # colour: the rule takes the encoding, not the decoded text) is read in a copy without the decode stage (#113)
+    # colour: the rule takes the encoding, not the decoded text) is read in a copy without the decode stage (#113),
+    # on its changed lines that hold a run the decode stage changes
     plain = normalise(text, tuple(s for s in STAGES if s != "decode"))
     if plain.text is not text and plain.text != norm.text:
-        copy_hits += [(plain, m) for m in _changed_windows_scan(text, plain, enabled, channel, path)]
-    for norm, m in copy_hits:
-        start, end = norm.span(m.start, m.end)
-        lo = bisect.bisect_left(taken_starts, start)
-        if lo > 0 and taken_ends[lo - 1] > start:
-            lo -= 1
-        inside = [by_start[a] for a in taken_starts[lo:bisect.bisect_left(taken_starts, end)]]
-        if inside:
-            if not all(start <= f.start and f.end <= end for f in inside) or \
-                    all((f.start, f.end) == (start, end) for f in inside):
-                continue
-            for f in inside:
-                found.remove(f)
-                del by_start[f.start]
-                i = bisect.bisect_left(taken_starts, f.start)
-                del taken_starts[i], taken_ends[i]
-        found.append(Match(m.kind, m.type, text[start:end], start, end))
-        by_start[start] = found[-1]
-        i = bisect.bisect_left(taken_starts, start)
-        taken_starts.insert(i, start)
-        taken_ends.insert(i, end)
+        merge([(plain, m) for m in _changed_windows_scan(
+            text, plain, enabled, channel, path, keep=lambda line: normalise(line, ("decode",)).text is not line)])
 
 
 def _claim(m: Match, text: str, found: list, starts: list, ends: list) -> None:
