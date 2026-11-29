@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""Re-derive the numbers the docs state, so a stale count fails CI instead of a reader.
+"""Count the scenarios and the beliefs, and refuse a doc line that states one of these counts.
 
 The first public review found the test count wrong in two files and the scenario count wrong
 in one; each had been true once. A number in prose inherits the reference point of whoever
-typed it. This script measures each declared number again and refuses a mismatch.
+typed it.
 
-The docs no longer state the number of tests (2026-11-08): nearly every merge request changed it, so two merge
-requests in parallel collided on that line and each rebase ran the whole pipeline again. `unittest` prints the count;
-a test module that no longer imports fails the run, a shadowed test is ruff's F811, and a skip is no_unexpected_skips.
+The docs no longer state the number of tests (2026-11-08), and no longer the numbers of scenarios and beliefs
+(#122): nearly every merge request changed one of them, so two merge requests in parallel collided on that line and
+each rebase ran the whole pipeline again (13 rebases and 932 runner minutes in 14 days). This script prints each count
+and fails when docs/ADMIN.md states one of them again on its command lines, or when a count is 0 (the parser no
+longer finds the entries). The beliefs themselves are checked by scripts/replay_can_fail.py and
+tests/test_beliefs_well_formed.py.
 
     python3 scripts/derived_counts.py
 """
@@ -26,25 +29,37 @@ def count_scenarios(path: str, marker: str) -> int:
     return len(re.findall(marker, text, re.M))
 
 
-def declared(path: str, pattern: str) -> int | None:
-    m = re.search(pattern, (ROOT / path).read_text(encoding="utf-8"), re.M)
-    return int(m.group(1)) if m else None
+# a command line of docs/ADMIN.md that runs the scenarios or the beliefs
+COMMAND = re.compile(r"^[\s>*-]*`?(?:\S*python[0-9.]*\s+(?:-\S+\s+)*)?\S*(?:harness/run\.py|harness/codex\.py|"
+                     r"replay_can_fail\.py)\b")
+COUNTED = re.compile(r"scenario|proof|belief|invariant", re.I)
+
+
+def stated_counts(text: str) -> list[str]:
+    """Each such command line whose comment holds a number and a word of what it counts, in any order."""
+    out = []
+    for line in text.splitlines():
+        if COMMAND.match(line) and "#" in line:
+            comment = line.split("#", 1)[1]
+            if re.search(r"\d", comment) and COUNTED.search(comment):
+                out.append(line)
+    return out
 
 
 def main() -> int:
-    checks = [
-        ("ADMIN.md Claude scenarios", declared("docs/ADMIN.md", r"harness/run.py\s+# (\d+) scenarios"),
-         count_scenarios("harness/run.py", r'^    "[a-z_]+": \{$')),
-        ("ADMIN.md Codex scenarios", declared("docs/ADMIN.md", r"harness/codex.py \[--real\]\s+# (\d+) scenarios"),
-         count_scenarios("harness/codex.py", r'^    "[a-z_]+": \{$')),
-        ("ADMIN.md beliefs", declared("docs/ADMIN.md", r"replay_can_fail.py\s+# (\d+) proofs"),
-         len(list((ROOT / "beliefs").glob("*.toml")))),
+    counts = [
+        ("Claude scenarios (harness/run.py)", count_scenarios("harness/run.py", r'^    "[a-z_]+": \{$')),
+        ("Codex scenarios (harness/codex.py)", count_scenarios("harness/codex.py", r'^    "[a-z_]+": \{$')),
+        ("beliefs (beliefs/*.toml)", len(list((ROOT / "beliefs").glob("*.toml")))),
     ]
     rc = 0
-    for name, stated, measured in checks:
-        ok = stated == measured
+    for name, measured in counts:
+        ok = measured > 0
         rc |= not ok
-        print(f"[{'ok ' if ok else 'BAD'}] {name}: stated {stated}, measured {measured}")
+        print(f"[{'ok ' if ok else 'BAD'}] {name}: {measured}")
+    for line in stated_counts((ROOT / "docs" / "ADMIN.md").read_text(encoding="utf-8")):
+        rc = 1
+        print(f"[BAD] docs/ADMIN.md states a count that each such merge request changes: {line.strip()}")
     return rc
 
 
