@@ -1,0 +1,33 @@
+# c1-a-refused-gzip-output-pays-the-shared-pool: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c1-a-refused-gzip-output-pays-the-shared-pool"
+control = "C1"
+serves = ["M1.3"]
+statement = "A gzip run without a candidate left is not inflated, and an inflate pays the shared gzip pool before its text Budget can refuse the output, so 63 text runs before a gzip run in each record do not open a way past the pool."
+runner = ["tests/test_tool_channel_normaliser.py::RecordGzipPoolTests::test_a_run_whose_output_is_refused_does_not_inflate"]
+
+[proof]
+file = "maisecrets/detection/normalise.py"
+find = '''    if raw[:2] != b"\x1f\x8b" or budget.candidates <= 0:
+        return None   # no candidate left: the take after the inflate would refuse its output
+    pool = _POOL.get()
+    cap = budget.decoded if pool is None else min(budget.decoded, own + pool[0])
+    if cap <= 0:
+        return None
+    out, n = _inflate(raw, cap)
+    if pool is not None:   # the work, also of a broken stream (its trailer fails after the inflate)
+        pool[0] -= max(0, n - own)
+    if out is None or not budget.take(len(out)):
+        return None
+    return out'''
+replace = '''    if raw[:2] != b"\x1f\x8b":
+        return None
+    pool = _POOL.get()
+    cap = budget.decoded if pool is None else min(budget.decoded, own + pool[0])
+    if cap <= 0:
+        return None
+    out, n = _inflate(raw, cap)
+    if out is None or not budget.take(len(out)):
+        return None
+    if pool is not None:
+        pool[0] -= max(0, n - own)
+    return out'''

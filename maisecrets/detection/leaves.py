@@ -26,6 +26,7 @@ import re
 from .deadline import ScanIncomplete
 from .prefilter import rules_for, with_response_rules
 from .lazy_regex import LazyRx
+from .normalise import one_gzip_pool
 from .text_index import record_fields
 from .wordlists import words as _words
 
@@ -490,7 +491,8 @@ def findings_by_leaf(detector, obj, channel: str = "tool", layout: str = "lines"
     if numbers:
         obj = _numbers_as_text(obj)
     if layout == "lines":
-        return _lines(detector, obj, channel, **kwargs)
+        with one_gzip_pool():   # each record decodes on its own Budget; the gzip output of the object shares one (#116)
+            return _lines(detector, obj, channel, **kwargs)
     if layout != "json":
         raise ValueError("layout must be lines or json")
     text, leaves = json_text(obj)

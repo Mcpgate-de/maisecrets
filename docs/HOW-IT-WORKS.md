@@ -313,7 +313,11 @@ a run inside the text is decoded once more). A hit in the copy redacts the origi
 characters with it; a value in a decoded run takes the whole run, as in a Kubernetes Secret or a
 docker `auth` field. The copy is only scanned around the lines that changed. Bounds: a text over 1
 MB is not cleaned, a run over 16,384 characters (an image) is not decoded, and at most 64 runs,
-64 KB of decoded bytes per text. The bounds count work, not time, so a busy machine decodes the
+64 KB of decoded bytes per text. The records of a JSON object that the library scans record by
+record (`findings_by_leaf`) share one pool of 64 KB for their gzip output; each gzip run may also
+inflate 4 bytes per character of its own encoding. A key file inflates to about 1 byte per
+character, so records that spend the pool do not hide it; text that compresses more than 4:1 is
+read only to that point then. The hooks scan each string with its own budget. The bounds count work, not time, so a busy machine decodes the
 same. A text whose every line changes (a log in colour) is scanned twice, which about doubles its
 time. The typed prompt is scanned as it is, so a block there needs the value in the clear.
 
