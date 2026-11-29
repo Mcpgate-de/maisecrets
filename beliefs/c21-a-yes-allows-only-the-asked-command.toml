@@ -7,5 +7,5 @@ runner = ["tests/test_ssh_consent.py::ConsentFlowTests::test_a_read_runs_and_a_w
 
 [proof]
 file = "maisecrets/hooks.py"
-find = "        return _ask(dict(tool_input), _consent_text(consent))"
-replace = "        from . import consent_store as _cs\n        _cs.grant_typed(payload.get(\"session_id\") or \"\", consent[\"hosts\"])\n        return _ask(dict(tool_input), _consent_text(consent))"
+find = "        return _ask(dict(tool_input), _consent_ask_text(payload, consent))"
+replace = "        from . import consent_store as _cs\n        _cs.grant_typed(payload.get(\"session_id\") or \"\", consent[\"hosts\"])\n        return _ask(dict(tool_input), _consent_ask_text(payload, consent))"

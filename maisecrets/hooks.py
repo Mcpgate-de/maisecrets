@@ -1598,22 +1598,13 @@ def _ssh_consent(payload: dict, cfg: dict, command: str) -> dict | None:
     return {"kind": v.kind, "hosts": hosts, "named": v.hosts, "why": v.why, "covered": covered}
 
 
-def _consent_text(c: dict) -> str:
+def _consent_ask_text(payload: dict, c: dict) -> str:
+    """The question of an ask; it counts the asks of this session for the hosts, in the main thread only (#117)."""
     from . import consent_store
-    if c["kind"] == "unknown" or not c["hosts"]:
-        return (f"maisecrets: this command starts ssh in a form the hook cannot read ({c['why']}). Allow it only if "
-                "you know what it does on the remote side. The next one asks again.")
-    named = ", ".join(c["named"])
-    more = [h for h in c["hosts"] if h not in c["named"]]
-    group = f" and the hosts of its group ({', '.join(more)})" if more else ""
-    # the first sentence says what a yes means: this command only. The window is a separate, typed act
-    return (f"maisecrets: approve this ssh command to {named}? maisecrets cannot check it as read-only "
-            f"({c['why']}). A yes allows only this command. "
-            f"To let such commands to {named}{group} run without asking for "
-            f"{consent_store.APPROVAL_SECONDS // 3600} hours in this session, send this as your own prompt: "
-            f"maisecrets: allow ssh {c['named'][0]}. For a host where the AI may always work without asking: "
-            f"maisecrets: ssh autonomous {c['named'][0]}. "
-            "The deny list (mkfs, dd to a device, rm -rf /) always stays on.")
+    n = 1
+    if c["kind"] == "write" and c["hosts"] and not payload.get("agent_id"):
+        n = consent_store.count_ask(payload.get("session_id"), None, c["named"])     # the hosts the text names
+    return consent_store.ask_text(c, n)
 
 
 def _consent_codex_refusal(payload: dict, c: dict) -> str:
@@ -1759,7 +1750,7 @@ def _pre_bash(payload: dict, cfg: dict, tool_input: dict) -> dict:
         if not needs_yes:
             return {}
         # the native yes allows this one command; it records nothing (only a typed sentence opens a window)
-        return _ask(dict(tool_input), _consent_text(consent))
+        return _ask(dict(tool_input), _consent_ask_text(payload, consent))
     keys = ", ".join(f"⟦{k}⟧" for k in dict.fromkeys(k for k, _a, _b in refs))
     windows = platform.system() == "Windows"
     if windows and server_keys:
@@ -1948,7 +1939,7 @@ def _pre_bash(payload: dict, cfg: dict, tool_input: dict) -> dict:
     new_input["command"] = "; ".join(prelude) + "; " + rewritten
     if needs_yes:
         # one question for both: the consent and the value; a consent window never skips C16 (plan review M4)
-        return _ask(new_input, _protect_text(fresh) + _consent_text(consent)
+        return _ask(new_input, _protect_text(fresh) + _consent_ask_text(payload, consent)
                     + f" The command also gets the value of {keys}; the command "
                                "shown here carries no value.")
     if ssh_plan:
