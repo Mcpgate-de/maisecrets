@@ -3,7 +3,8 @@ belief = "c2-a-refusal-passes-only-for-a-call-that-never-ran"
 control = "C2"
 serves = ["M1.2"]
 statement = "An error result passes the second net unmasked only when the permission check beneath the mod (tool.check) or the mod's pairing guard denied its call, so the call never ran, and only once and in the session of that call; the error of a call that ran goes to Python, also when its result hook crashed, is missing or cannot start, and also in an organization, where no classic hook of the mod could tell that the call ran (#112)."
-runner = ["tests/mod.test.ts::a refusal passes once and only in the session of its call",
+runner = ["tests/mod.test.ts::a row with an image does not pass by a receipt, and a refusal passes only as an error row",
+          "tests/mod.test.ts::a refusal passes once and only in the session of its call",
           "tests/mod.test.ts::a call the check allowed that ran and failed is masked, also when the hook beneath crashed",
           "tests/mod.test.ts::an error row is always checked by Python, also with a receipt; a media block in it is withheld"]
 
@@ -29,4 +30,12 @@ file = "claude-mod/maisecrets-mod.mjs"
 find = '''  return denied.delete(`${session}\0${b.tool_use_id}`)
 '''
 replace = '''  return [...denied].some(k => k.endsWith(`\0${b.tool_use_id}`))
+'''
+
+[[proof]]
+path = "a refusal that is no error row passes"
+file = "claude-mod/maisecrets-mod.mjs"
+find = '''  if (b.is_error !== true || typeof session !== 'string') return false
+'''
+replace = '''  if (typeof session !== 'string') return false
 '''

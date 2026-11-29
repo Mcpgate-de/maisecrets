@@ -1982,6 +1982,19 @@ test('a call refused beneath the mod (tool.check deny) goes on as it is, and Pyt
   expect(asks(runs).length).toBe(0)
 })
 
+test('a row with an image does not pass by a receipt, and a refusal passes only as an error row', async ($, on) => {
+  const runs: any[] = []
+  const files = netWorld(on, 'net-10d', ($, e) => { runs.push(e); return resultAnswer({ texts: [RAW], changed: false }) })
+  on('tool.check', () => ({ decision: 'deny', reason: 'refused by a hook' }))
+  const img = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } }
+  await receipt(files, { id: 'tu-net-10d', session: 'net-10d', texts: [RAW] })
+  await $.session.append(resultRow('tu-net-10d', [{ type: 'text', text: RAW }, img], 'mcp__s__t'))
+  expect(asks(runs).length).toBe(1)                     // the scan reads text only: the row goes to Python
+  await $.tool.check({ tool: 'Bash', tool_use_id: 'tu-net-10e', input: { command: 'x' } } as any)
+  await $.session.append(resultRow('tu-net-10e', RAW))  // no error row: not a refusal
+  expect(asks(runs).length).toBe(2)
+})
+
 test('a refusal passes once and only in the session of its call', async ($, on) => {
   const runs: any[] = []
   let session = 'net-10b'
@@ -2125,6 +2138,20 @@ test('the watch says nothing when the hook ran, when Python gives no answer, or 
   await watchPrompt($, 'again')               // known to run: not asked again
   await new Promise(resolve => setTimeout(resolve, 100))
   expect(asked).toEqual(['watch-2', 'watch-3', 'watch-4'])
+  expect(logs.filter(l => l.includes('hooks did not run'))).toEqual([])
+})
+
+test('the watch tells nothing when the row of a slow prompt hook came before the second ask', async ($, on) => {
+  const logs: string[] = []
+  const asked: any[] = []
+  netWorld(on, 'watch-6', ($, e) => {
+    if (e.argv[2] !== 'mod-settings') return promptAnswer()
+    asked.push(1)
+    return watchAnswer({ ran: asked.length > 1 })        // no row at 1.5 s, the row at the second ask
+  }, { logs })
+  await watchPrompt($)
+  expect(await until(() => asked.length === 2)).toBe(true)
+  await new Promise(resolve => setTimeout(resolve, 50))
   expect(logs.filter(l => l.includes('hooks did not run'))).toEqual([])
 })
 

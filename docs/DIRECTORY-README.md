@@ -79,7 +79,7 @@ nonce of the mod (to prove that the connector reaches your gateway with your acc
 
 ### What it reads
 
-- `$.fs.read`: one receipt file per tool result, `net-receipts/<tool_use_id>.json` in the maisecrets home, that the maisecrets result hook wrote: a keyed hash (HMAC-SHA256) of the result as Claude Code stores it, with the key of 32 random bytes in the maisecrets home (`second_net.key`, mode 600) that the mod gets from the plugin's own Python (`dispatch.py mod-result`) at each session start. The key goes to no log, no request and no text of the model. The mod reads no other file.
+- `$.fs.read`: one receipt file per tool result, `net-receipts/<tool_use_id>.json` in the maisecrets home, that the maisecrets result hook wrote: a SHA-256 hash of the result as Claude Code stores it, with a keyed proof (HMAC-SHA256), with the key of 32 random bytes in the maisecrets home (`second_net.key`, mode 600) that the mod gets from the plugin's own Python (`dispatch.py mod-result`) at each session start. The key goes to no log, no request and no text of the model. The mod reads no other file.
 
 ### What it sets
 

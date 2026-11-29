@@ -54,6 +54,8 @@ class ReceiptTests(unittest.TestCase):
                          [["1\tA\n2\tB\n3\t"]])
         self.assertEqual(second_net.row_texts("Read", {"type": "text", "file": {"content": "C", "startLine": 7}}),
                          [["7\tC"]])
+        self.assertEqual(second_net.row_texts("Bash", {"stdout": "a", "stderr": "b"}), [["a\nb"]])
+        self.assertEqual(second_net.row_texts("Bash", {"stdout": "", "stderr": "b"}), [["b"]])
         self.assertEqual(second_net.row_texts("mcp__s__t", [{"type": "text", "text": "Echo: a"}]), [["Echo: a"]])
         self.assertEqual(second_net.row_texts("mcp__s__t", {"content": [{"type": "text", "text": "a"}]}), [["a"]])
         # a form the receipt does not know gives none: the mod scans that row
@@ -177,19 +179,17 @@ class NoteReceiptsTests(unittest.TestCase):
             crash._out({})                         # the crash answer, after the handler raised
         self.assertFalse(self.dir.exists())
 
-    def test_the_watchdog_s_answer_gets_the_receipt_of_what_it_gave(self):
-        # the thread watchdog answers while the handler runs: its answer withholds the result, and the receipt names
-        # that output (the band of the mod reads its rest); the row of an answer the client dropped does not match it
-        import json
+    def test_the_watchdog_s_answer_gets_no_receipt(self):
+        # the thread watchdog answers while the handler runs: it writes no file before its exit (a stalled home must
+        # not keep the hook past the client's timeout), and the mod scans the withheld text
         withheld = {"hookSpecificOutput": {"hookEventName": "PostToolUse",
                                            "updatedToolOutput": {"stdout": "[withheld]", "stderr": ""}}}
         with mock.patch.object(second_net, "net_key", return_value=KEY):
             h = self.hooks(watchdog=True, answer=withheld)
             second_net.note_receipts(h)
             h.post_tool(self.payload())
-        r = json.loads((self.dir / f"{CALL}.json").read_text())
-        self.assertEqual(r["digests"], [second_net.row_digest(["[withheld]"])])
-        self.assertNotIn(second_net.row_digest(["x"]), r["digests"])
+        self.assertEqual(h.seen, [withheld])
+        self.assertFalse(self.dir.exists())
 
     def test_no_key_means_no_receipt(self):
         with mock.patch.object(second_net, "net_key", side_effect=OSError("no home")):
@@ -224,13 +224,15 @@ class NoteReceiptsTests(unittest.TestCase):
 
     def test_a_codex_payload_gets_no_receipt_and_reads_no_key(self):
         # Codex has no mod: no receipt file, and no key made for it
-        with mock.patch.object(second_net, "net_key", side_effect=AssertionError("a key for Codex")):
+        asked = []
+        with mock.patch.object(second_net, "net_key", side_effect=lambda: asked.append(1) or KEY):
             h = self.hooks()
             second_net.note_receipts(h)
             payload = self.payload(turn_id="t1", model="gpt")
             del payload["prompt_id"]
             h.post_tool(payload)
         self.assertEqual(h.seen, [{}])
+        self.assertEqual(asked, [], "no key is read or made for a Codex payload")
         self.assertFalse(self.dir.exists())
 
     def test_a_receipt_folder_that_others_may_open_gets_mode_700_and_a_link_there_is_refused(self):

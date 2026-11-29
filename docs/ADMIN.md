@@ -253,8 +253,9 @@ From 0.9.36 maisecrets registers none of these hooks (#112), so neither the note
 needs an administrator:
 
 - The second net of the mod knows a checked tool result by the receipt that the result hook writes into the
-  maisecrets home, not by a `classic.PostToolUse` hook. In an organization the second net is therefore as fast as
-  outside one.
+  maisecrets home, not by a `classic.PostToolUse` hook, which it reads with `$.fs.read`. Whether an organization
+  lets a mod of a plugin the person installed read that file is not measured yet; if it does not, every result
+  costs a Python check, as before.
 - The hooks watch starts from the mod's own prompt hook.
 - The demo has no `session.compact` and no `http.fetch` hook. In the demo, `/compact` and the requests that Claude
   Code makes on its own (`/rename`, `/btw`, `/recap`) go to the AI. They carry the conversation as it is: the

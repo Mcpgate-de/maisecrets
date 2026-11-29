@@ -1,0 +1,15 @@
+# c13-the-hooks-watch-asks-again-before-it-tells: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c13-the-hooks-watch-asks-again-before-it-tells"
+control = "C13"
+serves = ["M5.2"]
+statement = "The hooks watch shows its line only when a second ask after the prompt hook's watchdog time finds no row too, because it starts before the prompt hook writes its row."
+runner = ["tests/mod.test.ts::the watch tells nothing when the row of a slow prompt hook came before the second ask"]
+
+[proof]
+file = "claude-mod/maisecrets-mod.mjs"
+find = '''    $.clock.after(WATCH_AGAIN_MS, async () => {
+      const b = await askEntry($, { action: 'hooks_ran', session_id: session, since })
+'''
+replace = '''    $.clock.after(WATCH_AGAIN_MS, async () => {
+      const b = a
+'''

@@ -84,9 +84,9 @@ a to-do.
   does not keep a value in a test file as a fixture, as the hook does. Each
   result that has no receipt of the hook costs one Python start (about 0.05 to
   0.1 s, measured on one Mac): a failed call, a tool whose stored form the
-  receipt does not know (Grep, Glob, WebFetch and others; Bash, Read and MCP
-  tools are known), a row that Claude Code cut, and each REPL result of Code
-  Mode. An error of a call that a permission check beneath the mod denied
+  receipt does not know (Grep, Glob, WebFetch and others; Bash, Read, MCP
+  tools and a plain text output are known), a row that Claude Code cut, and
+  each REPL result of Code Mode. An error of a call that a permission check beneath the mod denied
   passes as it is. The receipt is a keyed hash, and its key stays in the
   maisecrets home. maisecrets refuses the commands that name the key and
   masks it in tool output, and the mod makes it new at each session start.

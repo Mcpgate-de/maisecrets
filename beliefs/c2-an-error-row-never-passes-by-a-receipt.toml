@@ -3,7 +3,8 @@ belief = "c2-an-error-row-never-passes-by-a-receipt"
 control = "C2"
 serves = ["M1.2"]
 statement = "An error row goes to Python also when a receipt of its call verifies: a failed output is never replaced by a hook (anthropics/claude-code#97278), so a receipt says nothing of it. An error row with content other than text is withheld, because the scan reads text only."
-runner = ["tests/mod.test.ts::an error row is always checked by Python, also with a receipt; a media block in it is withheld"]
+runner = ["tests/mod.test.ts::a row with an image does not pass by a receipt, and a refusal passes only as an error row",
+          "tests/mod.test.ts::an error row is always checked by Python, also with a receipt; a media block in it is withheld"]
 
 [[proof]]
 path = "an error row passes by a receipt"
@@ -18,3 +19,9 @@ find = '''    if (content[i]?.is_error === true && hasMedia(content[i])) { conte
 '''
 replace = '''
 '''
+
+[[proof]]
+path = "a row with media passes by a receipt"
+file = "claude-mod/maisecrets-mod.mjs"
+find = '''  if (block?.is_error === true || hasMedia(block) ||'''
+replace = '''  if (block?.is_error === true ||'''

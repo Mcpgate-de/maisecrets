@@ -316,14 +316,16 @@ def _prune(folder, now: float) -> None:
 
 
 def note_receipts(hooks_module) -> None:
-    """The PostToolUse hook leaves a receipt for the mod after its answer (make_receipt, write_receipt): for the first
-    answer to a payload with a result (the handler's, or the watchdog's, which withholds), written and flushed before
-    the receipt; a crash's answer comes after the handler raised and gets none. The receipt names the output of that
+    """The PostToolUse hook leaves a receipt for the mod after its answer (make_receipt, write_receipt): only for the
+    answer that the handler writes in its own thread, written and flushed before the receipt. The watchdog's answer
+    (another thread) gets none, so the watchdog does no file work before its exit (hooks.py), and a crash's answer
+    comes after the handler raised and gets none. The receipt names the output of that
     answer by its digests, so a row the client built from anything else (an answer it dropped as too late, another
     hook's output) does not match it. Only a Claude Code payload gets one (Codex has no mod). The key is read when the
     payload comes, before the handler runs: no key, no receipt. Nothing goes into the answer itself."""
+    import threading
     import time
-    state = {"payload": None, "done": False, "key": None}
+    state = {"payload": None, "done": False, "key": None, "thread": None}
     handler = hooks_module.post_tool
 
     def watched(payload, *args, **kwargs):
@@ -332,6 +334,7 @@ def note_receipts(hooks_module) -> None:
             try:
                 state["key"] = net_key()
                 state["payload"] = payload
+                state["thread"] = threading.current_thread()
             except Exception:  # noqa: BLE001 - no key: no receipt, and the mod scans the result
                 state["payload"] = None
         try:
@@ -345,7 +348,7 @@ def note_receipts(hooks_module) -> None:
     def out(obj):
         write(obj)
         payload = state["payload"]
-        if payload is None or state["done"]:
+        if payload is None or state["done"] or threading.current_thread() is not state["thread"]:
             return
         state["done"] = True
         try:

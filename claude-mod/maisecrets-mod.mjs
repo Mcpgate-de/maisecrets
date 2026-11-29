@@ -2271,6 +2271,9 @@ function registerBand(on) {
 // program wrote silences the watch, never the second net above: that reads the receipt of the hook itself. It starts
 // from prompt.submit, not from a classic hook, which an organization passes over (#112)
 const WATCH_MS = 1500
+// the prompt hook writes its row in hooks.log after its answer, and the watch starts before the hook runs: a "no row"
+// counts only when a second ask after the hook's watchdog time (7 s) says no row too
+const WATCH_AGAIN_MS = 8000
 const HOOKS_LINE = 'maisecrets hooks did not run in this session: values are not protected; run /maisecrets status'
 const promptHookSeen = new Set()
 const watchTold = new Set()
@@ -2281,8 +2284,13 @@ function watchHooks($, session, since) {
     const a = await askEntry($, { action: 'hooks_ran', session_id: session, since })
     if (a?.ran === true) { promptHookSeen.add(session); return }
     if (a?.ran !== false || watchTold.has(session)) return
-    watchTold.add(session)
-    try { $.ui.log(HOOKS_LINE) } catch { /* a line for the person only */ }
+    $.clock.after(WATCH_AGAIN_MS, async () => {
+      const b = await askEntry($, { action: 'hooks_ran', session_id: session, since })
+      if (b?.ran === true) { promptHookSeen.add(session); return }
+      if (b?.ran !== false || watchTold.has(session)) return
+      watchTold.add(session)
+      try { $.ui.log(HOOKS_LINE) } catch { /* a line for the person only */ }
+    })
   })
 }
 
