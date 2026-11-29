@@ -2550,6 +2550,16 @@ def _export_hits(text: str, low: str, path: str = "") -> list:
 def _scan(text: str, enabled: set[str] | None = None, _copy: bool = False,
           rule_list: list[Rule] | None = None, channel: str = "prompt", path: str = "") -> list[Match]:
     """_copy: the text is the normaliser's cleaned copy of a tool result, which is not cleaned again."""
+    lap = _timing.lap(_STEP_NAMES)   # the slowest step (#118); None without a record: no clock read
+    if lap is None:
+        return _scan_steps(text, enabled, _copy, rule_list, channel, path, None)
+    try:
+        return _scan_steps(text, enabled, _copy, rule_list, channel, path, lap)
+    finally:
+        lap.close(time.monotonic())   # also when a deadline or an error ends the step
+
+
+def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: str, lap) -> list[Match]:
     if not text:
         return []
     low = _lower(text)
@@ -2582,15 +2592,23 @@ def _scan(text: str, enabled: set[str] | None = None, _copy: bool = False,
         found.append(m)
     if channel == "tool" and not _copy and (enabled is None or EXPORT_RULE in enabled or EXPORT_KEY in enabled):
         # first: a cell of a password export is a value as a whole, and no other rule claims a part of it
+        if lap:
+            lap("export", time.monotonic())
         for m in _export_hits(text, low, path):
             take(m)
+        if lap:
+            lap(None, time.monotonic())
     keywords_in: dict = {}      # keyword -> whether the text holds it: the 652 keywords of the rules are 519 texts
     until = _deadline.current()
     order = rule_list if rule_list is not None else (
         _response_rules(text) or _prefilter.alphabet_order(_det(), _in_scan_order(rules()), text, low))
     for rule in order:
-        if until is not None and time.monotonic() > until:
-            raise ScanIncomplete(list(found))     # between rules: what the rules before found, in this text's offsets
+        if until is not None or lap:
+            now = time.monotonic()
+            if lap:
+                lap(rule, now)
+            if until is not None and now > until:
+                raise ScanIncomplete(list(found))   # between rules: the hits so far, in this text's offsets
         if rule is _PERSONAL:
             # the personal data of 0.6.21 and the cleaned copy of the tool channel run after every built-in rule and
             # before the rules of your own: a rule of your own never takes a span that a built-in step would have
@@ -2905,6 +2923,7 @@ _PERSONAL = object()             # the place of _personal_hits in the scan order
 _PHONE_EXTENSION_RE = _LazyRx(r"(?i)[ ]?(?:x|ext\.?|extension)[ ]?\d{1,6}(?![\w.]?\d)")
 _TERMS = object()                # the place of _term_hits: registry phase "terms", after the rules of your own
 _IMPORTS = object()              # the place of _import_hits: registry phase "imports", after the terms
+_STEP_NAMES = {_PERSONAL: "personal", _TERMS: "terms", _IMPORTS: "imports"}   # their names in ScanTiming.slowest_rule
 
 
 _runs_after_personal = _registry.runs_after_personal
