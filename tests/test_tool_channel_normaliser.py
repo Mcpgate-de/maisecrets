@@ -165,6 +165,21 @@ class DisguiseTests(unittest.TestCase):
         self.assertIn('"service_account"', normalise.normalise(text, ("decode",)).text)
         self.assertIn(("SECRET", value), spans(text))
 
+    def test_a_disguised_label_before_base64_keeps_its_mask(self):
+        """#113, Gate B: in colour, with a zero-width character or with an entity for "=", only the cleaned copy shows
+        AUTH=<base64>. The decode stage replaces the run there with its text, and the rule that took the encoding no
+        longer matches. A copy without the decode stage keeps the value masked."""
+        value = b64(f"svc-user:{PASSWORD}")
+        forms = {"ansi": "AUTH=" + ESC + "[0m" + value + ESC + "[0m\n", "zero-width": "AUTH=" + ZW + value + "\n",
+                 "entity": "AUTH&#61;" + value + "\n"}
+        for name, text in forms.items():
+            with self.subTest(form=name):
+                a = text.index(value)
+                covered = set()
+                for f in detect.scan(text, channel="tool"):
+                    covered |= set(range(f.start, f.end))
+                self.assertTrue(all(i in covered for i in range(a, a + len(value.rstrip("=")))), name)
+
     def test_an_ordinary_key_equals_line_gets_no_new_finding(self):
         """The run after `KEY=` decodes only what is base64 of text; ordinary values stay text (#113)."""
         values = ("true", "8080", "production", "https://example.com/api/v1/items", "/var/lib/app/data",
@@ -214,6 +229,26 @@ class NormaliseTests(unittest.TestCase):
         for text in ("X==" + body, "=" + body, "==" + body, "a+=" + body, "/=" + body, "-=" + body):
             with self.subTest(text=text[:4]):
                 self.assertEqual(runs(text), [])
+
+    def test_a_run_of_no_text_gives_back_its_budget_and_a_gzip_run_keeps_its_charge(self):
+        """#113: base64 bytes that are no text give back the candidate and the bytes they took. A gzip run keeps both,
+        also when its inflate is refused, so the gzip work stays bounded."""
+        r = random.Random(17)
+        noise = base64.b64encode(b"\x00\xff" + bytes(r.randrange(256) for _ in range(4000))).decode()
+        budget = normalise.Budget()
+        self.assertIsNone(normalise.decode_run(noise, budget=budget))
+        self.assertEqual((budget.candidates, budget.decoded), (normalise.MAX_CANDIDATES, normalise.MAX_DECODED))
+        # more bytes of noise than MAX_DECODED, then a text run: the text run is still decoded
+        runs = [base64.b64encode(bytes(r.randrange(256) for _ in range(4000))).decode() for _ in range(20)]
+        out = normalise.normalise(" ".join(runs + [b64(f"password={PASSWORD}")]), ("decode",)).text
+        self.assertIn(f"password={PASSWORD}", out)
+        bomb = base64.b64encode(gzip.compress(bytes(r.randrange(256) for _ in range(2000)))).decode()
+        budget = normalise.Budget()
+        self.assertIsNone(normalise.decode_run(bomb, budget=budget))
+        self.assertLess(budget.candidates, normalise.MAX_CANDIDATES, "a gzip run keeps its charge")
+        budget.candidates = 1   # the run takes the last candidate, so the inflate is refused
+        self.assertIsNone(normalise.decode_run(bomb, budget=budget))
+        self.assertEqual(budget.candidates, 0, "a refused inflate gives nothing back")
 
     def test_an_unchanged_text_is_the_same_object(self):
         text = "plain ascii text with no disguise"

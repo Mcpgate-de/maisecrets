@@ -67,7 +67,7 @@ PRINTABLE = 0.9
 # The padding counts toward MIN_B64: 16 bytes are 22 characters and "==". A run starts after no run character, or
 # after one "=" that follows a name or ":" (KEY=<run>, KEY:=<run>, an unquoted .env line, #113); after "==" or at a
 # text start after "=" it does not start
-RUN_RE = re.compile(r"(?:(?<![A-Za-z0-9+/=_-])|(?<=[A-Za-z0-9_:]=)(?<!==))[A-Za-z0-9+/_-]{%d,}={0,2}"
+RUN_RE = re.compile(r"(?:(?<![A-Za-z0-9+/=_-])|(?<=[A-Za-z0-9_:]=))[A-Za-z0-9+/_-]{%d,}={0,2}"
                     r"(?![A-Za-z0-9+/=_-])" % (MIN_B64 - 2))
 _HEX_RE = re.compile(r"(?:[0-9a-fA-F]{2})+")
 
@@ -261,10 +261,11 @@ def decode_run(run: str, depth: int = MAX_DEPTH, budget=None):
             return _text(inner)
     s = _text(raw)
     if s is None:
-        # base64 or hex bytes that are no text (and no gzip) join no copy: they give back what they took, so 64 random
+        # base64 or hex bytes that are no text and no gzip join no copy: they give back what they took, so 64 random
         # tokens of an .env file (KEY=<token>) do not use up the budget before a base64 key further down (#113). A gzip
-        # run keeps its charge: its decompressed bytes cost the work
-        budget.give_back(len(raw))
+        # run keeps its charge, also when its inflate was refused: its decompressed bytes cost the work
+        if raw[:2] != b"\x1f\x8b":
+            budget.give_back(len(raw))
         return None
     if depth <= 1:
         return s

@@ -3,10 +3,9 @@ belief = "c1-a-run-that-decodes-to-no-text-spends-no-budget"
 control = "C1"
 serves = ["M1.3"]
 statement = "A base64 or hex run whose bytes are no text and no gzip spends none of the decode budget of its text, so many KEY=<token> lines of an .env file do not keep a base64 key further down from being decoded."
-runner = ["tests/test_tool_channel_normaliser.py::DisguiseTests::test_a_base64_key_after_many_env_tokens_is_still_decoded"]
+runner = ["tests/test_tool_channel_normaliser.py::DisguiseTests::test_a_base64_key_after_many_env_tokens_is_still_decoded", "tests/test_tool_channel_normaliser.py::NormaliseTests::test_a_run_of_no_text_gives_back_its_budget_and_a_gzip_run_keeps_its_charge"]
 
 [proof]
 file = "maisecrets/detection/normalise.py"
-find = '''        budget.give_back(len(raw))
-'''
-replace = ''
+find = '''            budget.give_back(len(raw))'''
+replace = '''            pass'''

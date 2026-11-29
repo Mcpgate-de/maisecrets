@@ -3268,18 +3268,23 @@ def _scan_cleaned_copy(text: str, enabled, found: list, taken_starts: list, take
     redacts its original range, hidden characters included. The raw text's own hits came first and keep their spans,
     except a part of a value that the copy sees whole: the whole replaces the part, or the rest reaches the model."""
     try:
-        from .normalise import normalise
+        from .normalise import STAGES, normalise
     except ImportError:   # a copy of detect.py without its sibling modules: the raw scan alone
         return
     norm = normalise(text)
     if norm.text is text:
         return
     by_start = {f.start: f for f in found}   # the taken spans never overlap, so a start names one
-    copy_hits = _changed_windows_scan(text, norm, enabled, channel, path)
+    copy_hits = [(norm, m) for m in _changed_windows_scan(text, norm, enabled, channel, path)]
     if enabled is None or EXPORT_RULE in enabled or EXPORT_KEY in enabled:
         # a header in colour or in entities: the table is read whole in the copy, not only around changed lines
-        copy_hits = _export_hits(norm.text, _lower(norm.text), path) + copy_hits
-    for m in copy_hits:
+        copy_hits = [(norm, m) for m in _export_hits(norm.text, _lower(norm.text), path)] + copy_hits
+    # a decoded run replaces its encoding in the copy. A value that only the other stages show (AUTH=<base64> in
+    # colour: the rule takes the encoding, not the decoded text) is read in a copy without the decode stage (#113)
+    plain = normalise(text, tuple(s for s in STAGES if s != "decode"))
+    if plain.text is not text and plain.text != norm.text:
+        copy_hits += [(plain, m) for m in _changed_windows_scan(text, plain, enabled, channel, path)]
+    for norm, m in copy_hits:
         start, end = norm.span(m.start, m.end)
         lo = bisect.bisect_left(taken_starts, start)
         if lo > 0 and taken_ends[lo - 1] > start:
