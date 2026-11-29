@@ -12,7 +12,7 @@ says = "No hook opens a network connection unless the person set up a service fo
 
 [[part]]
 id = "M6.2"
-says = "In the demo, Claude Code sends no request; when the plugin gives no answer, the request is refused."
+says = "In the demo, no turn goes to the AI; when the plugin gives no answer, the mod answers the model step itself."
 
 [[part]]
 id = "M6.3"

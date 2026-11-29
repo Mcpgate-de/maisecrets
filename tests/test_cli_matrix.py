@@ -1339,14 +1339,12 @@ class HookEventTests(unittest.TestCase):
                         env=self.sb.env(MAISECRETS_TEST_FAULT="mod-result"))
         self.assertEqual((r.returncode, r.stdout), (1, ""))
 
-    def test_the_tool_result_hooks_mark_their_answer_only_for_the_mod(self):
-        """With MAISECRETS_MOD_NET set to `on` each answer of the tool-result hooks that scanned a result ends with the
-        marker line: masked with the hash of the replaced output, checked else, the failure event too, each with the
-        HMAC of the key in the home over the kind, the tool_use_id, the hash and the rest. Without `on`, or for a
-        payload with no result, the answer carries none; the key itself is in no answer and no log."""
-        import hashlib
-        import hmac
-        from maisecrets.second_net import KEY_NAME, output_hash
+    def test_the_tool_result_hook_leaves_a_receipt_for_the_mod_and_its_answer_holds_none(self):
+        """The PostToolUse hook writes a receipt into the receipt folder of the home after its answer: the digest of the
+        row Claude Code stores (the masked stdout for a hit, the stdout as it was for a clean result), bound by the HMAC
+        of the key in the home to the session, the call and the time. The answer itself carries nothing for the mod,
+        the failure event writes no receipt, and the key is in no answer and no other file (#112)."""
+        from maisecrets.second_net import KEY_NAME, RECEIPTS, receipt_mac, row_digest
         value = fake_value("Sm")
         self.sb.run("mod-prompt", stdin=json.dumps({"prompt": f"password: {value}", "session_id": "S1"}))
         clean = {"tool_name": "Bash", "session_id": "S1", "prompt_id": "p", "tool_input": {"command": "ls"},
@@ -1354,43 +1352,40 @@ class HookEventTests(unittest.TestCase):
         hit = {**clean, "tool_use_id": "toolu_01Hit", "tool_response": {"stdout": f"out {value}", "stderr": ""}}
         failed = {"tool_name": "Bash", "session_id": "S1", "prompt_id": "p", "tool_input": {"command": "false"},
                   "tool_use_id": "toolu_01Failed", "error": "Exit code 1 nothing here"}
-        on = self.sb.env(MAISECRETS_MOD_NET="on")
-        for event, payload, kind in (("post-tool", clean, "checked"), ("post-tool", hit, "masked"),
-                                     ("post-tool-failure", failed, "checked")):
-            with self.subTest(event=event, kind=kind):
-                r = self.sb.run(event, stdin=json.dumps(payload), env=on)
-                hso = json.loads(r.stdout)["hookSpecificOutput"]
-                last = hso["additionalContext"].split("\n")[-1]
-                key = bytes.fromhex((self.sb.home / KEY_NAME).read_text().strip())
-                digest = output_hash(hso["updatedToolOutput"]) if kind == "masked" else ""
-                proof = hmac.new(key, "\n".join((kind, payload["tool_use_id"], digest, "")).encode(),
-                                 hashlib.sha256).hexdigest()[:32]
-                want = (f"[maisecrets: result masked {proof} {digest}]" if kind == "masked"
-                        else f"[maisecrets: result checked {proof}]")
-                self.assertEqual(last, want)
-                self.assertEqual(hso["hookEventName"], "PostToolUse" if event == "post-tool" else "PostToolUseFailure")
+        folder = self.sb.home / RECEIPTS
+        for payload, kind in ((clean, "checked"), (hit, "masked")):
+            with self.subTest(kind=kind):
+                r = self.sb.run("post-tool", stdin=json.dumps(payload))
+                self.assertNotIn("[maisecrets: result", r.stdout)
                 self.assertNotIn(value, r.stdout)
-                self.assertNotIn(key.hex(), r.stdout + r.stderr)
-                off = self.sb.run(event, stdin=json.dumps(payload))
-                self.assertNotIn("[maisecrets: result", off.stdout)
-                nonce = self.sb.run(event, stdin=json.dumps(payload), env=self.sb.env(MAISECRETS_MOD_NET="ab" * 16))
-                self.assertNotIn("[maisecrets: result", nonce.stdout, "only the literal `on` switches it on")
-        empty = self.sb.run("post-tool", stdin=json.dumps({"tool_name": "Bash", "session_id": "S1", "prompt_id": "p",
-                                                           "tool_use_id": "toolu_01Empty"}), env=on)
-        self.assertNotIn("[maisecrets: result", empty.stdout, "no result was scanned")
+                stdout = json.loads(r.stdout).get("hookSpecificOutput", {}).get("updatedToolOutput",
+                                                                               payload["tool_response"])["stdout"]
+                receipt = json.loads((folder / f"{payload['tool_use_id']}.json").read_text())
+                key = bytes.fromhex((self.sb.home / KEY_NAME).read_text().strip())
+                self.assertEqual((receipt["kind"], receipt["session"], receipt["tool"]), (kind, "S1", "Bash"))
+                self.assertEqual(receipt["digests"], [row_digest([stdout])])
+                self.assertEqual(receipt["mac"], receipt_mac(key, receipt))
+                self.assertNotIn(value, json.dumps(receipt))
+        self.sb.run("post-tool-failure", stdin=json.dumps(failed))
+        self.assertFalse((folder / "toolu_01Failed.json").exists(), "a failed output is never passed by a receipt")
+        self.sb.run("post-tool", stdin=json.dumps({"tool_name": "Bash", "session_id": "S1", "prompt_id": "p",
+                                                   "tool_use_id": "toolu_01Empty"}))
+        self.assertFalse((folder / "toolu_01Empty.json").exists(), "no result was scanned")
         key = (self.sb.home / KEY_NAME).read_text().strip()
         for path in self.sb.home.rglob("*"):
             if path.is_file() and path.name != KEY_NAME:
                 self.assertNotIn(key, path.read_text(encoding="utf-8", errors="replace"), path.name)
 
-    def test_the_mod_gets_the_key_of_the_marker_from_mod_result_alone(self):
+    def test_the_mod_gets_the_key_of_the_receipts_from_mod_result_alone(self):
         """`mod-result` with the request {"net_key": true} answers the key of the home (made at the first use, mode
-        600); the same key the hooks use. A tool call that names the entry is refused (tests of shell_commands)."""
-        from maisecrets.second_net import KEY_NAME
+        600) and the receipt folder; the same key the hooks use. A tool call that names the entry is refused (tests of
+        shell_commands)."""
+        from maisecrets.second_net import KEY_NAME, RECEIPTS
         r = self.sb.run("mod-result", stdin=json.dumps({"net_key": True}))
         out = json.loads(r.stdout)
         self.assertEqual((r.returncode, out["maisecrets"]), (0, "mod-result"), r.stderr)
         self.assertRegex(out["net_key"], r"^[0-9a-f]{64}$")
+        self.assertEqual(out["receipts"], str(self.sb.home / RECEIPTS))
         self.assertEqual((self.sb.home / KEY_NAME).read_text().strip(), out["net_key"])
         if os.name == "posix":
             self.assertEqual((self.sb.home / KEY_NAME).stat().st_mode & 0o777, 0o600)
@@ -1403,10 +1398,9 @@ class HookEventTests(unittest.TestCase):
         # the result hook masks the key where a tool result shows it, with or without the mod
         payload = {"tool_name": "Bash", "session_id": "S1", "prompt_id": "p", "tool_input": {"command": "x"},
                    "tool_use_id": "toolu_01Key", "tool_response": {"stdout": f"k={new}", "stderr": ""}}
-        for env in (None, self.sb.env(MAISECRETS_MOD_NET="on")):
-            r = self.sb.run("post-tool", stdin=json.dumps(payload), env=env)
-            self.assertNotIn(new, r.stdout.lower() + r.stderr.lower())
-            self.assertIn("withheld", json.loads(r.stdout)["hookSpecificOutput"]["updatedToolOutput"]["stdout"])
+        r = self.sb.run("post-tool", stdin=json.dumps(payload))
+        self.assertNotIn(new, r.stdout.lower() + r.stderr.lower())
+        self.assertIn("withheld", json.loads(r.stdout)["hookSpecificOutput"]["updatedToolOutput"]["stdout"])
         log = self.sb.home / "hooks.log"
         self.assertTrue(log.exists(), "the hook wrote its row, so the check below reads a real log")
         for path in self.sb.home.rglob("*"):

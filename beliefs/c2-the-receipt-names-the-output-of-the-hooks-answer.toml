@@ -1,0 +1,14 @@
+# c2-the-receipt-names-the-output-of-the-hooks-answer: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c2-the-receipt-names-the-output-of-the-hooks-answer"
+control = "C2"
+serves = ["M1.2"]
+statement = "The receipt of the tool-result hook names the output of its answer: the masked one when the hook replaced the output, else the tool's own, so a row that holds the raw output never matches the receipt of a masked one."
+runner = ["tests/test_second_net.py::ReceiptTests::test_a_masked_receipt_names_the_output_the_hook_made_not_the_raw_one",
+          "tests/test_cli_matrix.py::HookEventTests::test_the_tool_result_hook_leaves_a_receipt_for_the_mod_and_its_answer_holds_none"]
+
+[proof]
+file = "maisecrets/second_net.py"
+find = '''    output = hso[out] if out else payload.get("tool_response")
+'''
+replace = '''    output = payload.get("tool_response")
+'''

@@ -2,10 +2,13 @@
 belief = "c13-the-hooks-watch-leaves-a-blocked-prompt-alone"
 control = "C13"
 serves = ["M5.2"]
-statement = "The hooks watch looks only at a prompt the settings hooks let through: a blocked prompt went nowhere, and the person sees the block."
-runner = ["tests/mod.test.ts::the watch does not look at a prompt the settings hook blocked"]
+statement = "The hooks watch looks only at a person's prompt that the mod passes on to the prompt hook and the model: a prompt the mod dropped or answered, or a slash line, never reaches the prompt hook, so it leaves no row to miss. The watch starts from prompt.submit, not from a classic hook, which an organization passes over (#112)."
+runner = ["tests/mod.test.ts::the watch does not look at a prompt the mod dropped or a slash line"]
 
 [proof]
 file = "claude-mod/maisecrets-mod.mjs"
-find = "    try { if (at !== null && (!r || r.block === undefined)) watchHooks($, e?.session_id, at) } catch { /* no line */ }\n"
-replace = "    try { if (at !== null) watchHooks($, e?.session_id, at) } catch { /* no line */ }\n"
+find = '''    noteSession($)          // before every check below: a slash line and another origin count too
+'''
+replace = '''    noteSession($)          // before every check below: a slash line and another origin count too
+    if (at !== null) void $.session.id().then(id => watchHooks($, id, at)).catch(() => {})
+'''

@@ -1,0 +1,13 @@
+# c2-the-watchdog-writes-no-receipt: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c2-the-watchdog-writes-no-receipt"
+control = "C2"
+serves = ["M1.2"]
+statement = "Only the answer that the result hook's handler writes in its own thread gets a receipt: the watchdog's answer writes no file before the hook exits, so a stalled home cannot keep the hook past the client's timeout."
+runner = ["tests/test_second_net.py::NoteReceiptsTests::test_the_watchdog_s_answer_gets_no_receipt"]
+
+[proof]
+file = "maisecrets/second_net.py"
+find = ''' or threading.current_thread() is not state["thread"]:
+'''
+replace = ''':
+'''

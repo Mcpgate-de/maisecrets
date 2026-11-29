@@ -70,6 +70,10 @@ function engine(on, calls: any[], opened: { placed: boolean },
     if (e.argv[2] === 'mod-' + 'values') {      // the mod notes the session (noteSession): no call of the hub
       return { value: { exitCode: 0, stderr: '', stdout: JSON.stringify({ maisecrets: 'mod-' + 'values', mode: 'off' }) } }
     }
+    if (e.argv.includes('mod-' + 'result') && JSON.parse(e.init.stdin || '{}').net_key) {
+      return { value: { exitCode: 0, stderr: '', stdout: JSON.stringify({ maisecrets: 'mod-' + 'result',
+        net_key: Array.from({ length: 32 }, (_, i) => i.toString(16).padStart(2, '0')).join(''), receipts: RECEIPTS }) } }
+    }
     calls.push(e)
     if (e.argv.includes('mod-' + 'prompt') && JSON.parse(e.init.stdin || '{}').fill_check === true) {
       const prompt = JSON.parse(e.init.stdin).prompt
@@ -518,13 +522,29 @@ test('a claude.ai connector that showed a reference is asked for its gateway by 
   })
 
 // field case 2026-11-22: PostToolUse masks a reference of a connector that is not bound yet as a whole, so the mod
-// also reads the result as the tool gave it: the payload of classic.PostToolUse (tool_response, or error for a failed
-// call), before the settings hooks beneath mask it. Here tool.call answers only the masked text, so the connector is
-// asked only because the mod read the raw result there; a result without a reference, or of a tool that is no MCP
-// tool, asks nothing
+// learns from the result as the tool gave it: the receipt of the PostToolUse hook says that the raw result showed a
+// reference (maisecrets/second_net.py make_receipt, `sref`), and an error row is the raw output itself (no hook can
+// replace a failed output). Here tool.call answers only the masked text, so the connector is asked only because of
+// the receipt or the error row; a receipt without the flag, or of a tool that is no MCP tool, asks nothing
+const RECEIPTS = '/home/maisecrets/net-receipts'
 const rawRef = () => String.fromCharCode(0x27e6) + 'sr' + 'ef:secret:' + 'Qm7Rv2Kd9T'.repeat(3) + 'ab' +
   String.fromCharCode(0x27e7)
-function rawWorld(on, calls, asked) {
+const MASKED_WHOLE = 'api_key: [masked whole]'
+const sha = async (b) => new Uint8Array(await crypto.subtle.digest('SHA-256', b))
+const hex16 = (b) => [...b.slice(0, 16)].map(n => n.toString(16).padStart(2, '0')).join('')
+// the receipt as the PostToolUse hook writes it (tests/mod.test.ts receiptOf, with the key 0..31 of the engine above)
+async function receiptText(id, tool, texts, sref) {
+  const r: any = { v: 1, session: 'sess-1', id, at: 1000, kind: 'masked', rest: '', sref, tool,
+                   digests: [hex16(await sha(new TextEncoder().encode([String(texts.length), ...texts].join('\0'))))] }
+  const k = new Uint8Array(64)
+  k.set(Array.from({ length: 32 }, (_, i) => i))
+  const msg = new TextEncoder().encode(['receipt', '1', r.session, r.id, String(r.at), r.kind, r.rest, sref ? '1' : '0',
+    r.tool, r.digests.join(',')].join('\n'))
+  const inner = await sha(new Uint8Array([...k.map(b => b ^ 0x36), ...msg]))
+  r.mac = hex16(await sha(new Uint8Array([...k.map(b => b ^ 0x5c), ...inner])))
+  return JSON.stringify(r)
+}
+function rawWorld(on, calls, asked, files: Map<string, string>) {
   filled.length = 0
   engine(on, calls, { placed: true }, { connector: { fill: '/maisecrets:sref login Team_GW', note: 'n' } })
   on('prompt.read', () => ({ value: { text: '', cursor: 0 } }))
@@ -532,49 +552,58 @@ function rawWorld(on, calls, asked) {
     asked.push(e)
     return { value: { content: [{ type: 'text', text: '{"resource": "https://gw.example/mcp"}' }] } }
   })
-  on('tool.call', () => ({ result: { content: [{ type: 'text', text: 'api_key: [masked whole]' }] } }))
-  on('classic.PostToolUse', () => ({ updatedMCPToolOutput: [{ type: 'text', text: 'api_key: [masked whole]' }] }))
-  on('classic.PostToolUseFailure', () => ({}))
+  on('tool.call', () => ({ result: { content: [{ type: 'text', text: MASKED_WHOLE }] } }))
+  on('fs.read', ($, e) => {
+    const p = String(e?.path ?? e)
+    if (!files.has(p)) throw new Error('ENOENT')
+    return { value: files.get(p) }
+  })
   on('turn.complete', ($, e) => ({ text: e.answer }))
 }
+const row = (id, tool, content, isError = false) => ({
+  message: { type: 'user', role: 'user',
+             content: [{ type: 'tool_result', tool_use_id: id, content, ...(isError ? { is_error: true } : {}) }] },
+  door: 'tool-result', origin: { kind: 'tool', tool }, uuid: 'row-' + id,
+})
 
-test('a connector reference that only the raw result shows (classic.PostToolUse) asks the connector once',
+test('a connector reference that only the raw result showed (the receipt says so) asks the connector once',
   async ($, on) => {
     const calls: any[] = []
     const asked: any[] = []
-    rawWorld(on, calls, asked)
+    const files = new Map<string, string>()
+    rawWorld(on, calls, asked, files)
     const tool = 'mcp__claude_ai_Team_GW__gitlab_read_actions'
     await $.tool.call({ tool, action: 'get' } as any)
-    const answer = await $.classic.PostToolUse({ tool_name: tool, tool_use_id: 'tu-raw-1', tool_input: {},
-      tool_response: [{ type: 'text', text: 'api_key: ' + rawRef() }] } as any)
-    expect(JSON.stringify(answer)).not.toContain('sref')            // the mod changes nothing of the answer
+    files.set(`${RECEIPTS}/tu-raw-1.json`, await receiptText('tu-raw-1', tool, [MASKED_WHOLE], true))
+    const r = await $.session.append(row('tu-raw-1', tool, [{ type: 'text', text: MASKED_WHOLE }]))
+    expect(r.message.content[0].content).toEqual([{ type: 'text', text: MASKED_WHOLE }])   // passed by its receipt
     await $.turn.complete({ answer: 'done', reason: 'answer' } as any)
     await settle()
     expect(asked.map(a => [a.server, a.tool])).toEqual([['claude_ai_Team_GW', 'sensitive_references_resource']])
     expect(filled).toEqual(['/maisecrets:sref login Team_GW'])
   })
 
-test('a connector reference in the error of a failed call (classic.PostToolUseFailure) asks the connector too',
-  async ($, on) => {
-    const calls: any[] = []
-    const asked: any[] = []
-    rawWorld(on, calls, asked)
-    const tool = 'mcp__claude_ai_Team_GW__gitlab_read_actions'
-    await $.classic.PostToolUseFailure({ tool_name: tool, tool_use_id: 'tu-raw-2', tool_input: {},
-      error: 'failed for ' + rawRef() } as any)
-    await $.turn.complete({ answer: 'done', reason: 'answer' } as any)
-    await settle()
-    expect(asked.length).toBe(1)
-  })
-
-test('a raw result without a reference, or of a tool that is no MCP tool, asks no connector', async ($, on) => {
+test('a connector reference in the error row of a failed call asks the connector too', async ($, on) => {
   const calls: any[] = []
   const asked: any[] = []
-  rawWorld(on, calls, asked)
-  await $.classic.PostToolUse({ tool_name: 'Bash', tool_use_id: 'tu-raw-3', tool_input: {},
-    tool_response: { stdout: 'api_key: ' + rawRef() } } as any)
-  await $.classic.PostToolUse({ tool_name: 'mcp__claude_ai_Team_GW__gitlab_read_actions', tool_use_id: 'tu-raw-4',
-    tool_input: { note: rawRef() }, tool_response: [{ type: 'text', text: 'nothing' }] } as any)
+  rawWorld(on, calls, asked, new Map())
+  const tool = 'mcp__claude_ai_Team_GW__gitlab_read_actions'
+  await $.session.append(row('tu-raw-2', tool, 'failed for ' + rawRef(), true))
+  await $.turn.complete({ answer: 'done', reason: 'answer' } as any)
+  await settle()
+  expect(asked.length).toBe(1)
+})
+
+test('a receipt without the flag, or of a tool that is no MCP tool, asks no connector', async ($, on) => {
+  const calls: any[] = []
+  const asked: any[] = []
+  const files = new Map<string, string>()
+  rawWorld(on, calls, asked, files)
+  files.set(`${RECEIPTS}/tu-raw-3.json`, await receiptText('tu-raw-3', 'Bash', [MASKED_WHOLE], true))
+  await $.session.append(row('tu-raw-3', 'Bash', MASKED_WHOLE))
+  const tool = 'mcp__claude_ai_Team_GW__gitlab_read_actions'
+  files.set(`${RECEIPTS}/tu-raw-4.json`, await receiptText('tu-raw-4', tool, ['nothing'], false))
+  await $.session.append(row('tu-raw-4', tool, [{ type: 'text', text: 'nothing' }]))
   await $.turn.complete({ answer: 'done', reason: 'answer' } as any)
   await settle()
   expect(asked.length).toBe(0)

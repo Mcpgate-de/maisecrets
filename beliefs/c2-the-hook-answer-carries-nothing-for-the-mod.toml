@@ -1,0 +1,16 @@
+# c2-the-hook-answer-carries-nothing-for-the-mod: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c2-the-hook-answer-carries-nothing-for-the-mod"
+control = "C2"
+serves = ["M1.2"]
+statement = "The tool-result hook writes its receipt into a file after its answer and puts nothing into the answer, so no text of the second net reaches the model, with or without the mod (#112)."
+runner = ["tests/test_second_net.py::NoteReceiptsTests::test_the_receipt_comes_after_the_answer_and_the_answer_is_unchanged",
+          "tests/test_cli_matrix.py::HookEventTests::test_the_tool_result_hook_leaves_a_receipt_for_the_mod_and_its_answer_holds_none"]
+
+[proof]
+file = "maisecrets/second_net.py"
+find = '''        write(obj)
+        payload = state["payload"]
+'''
+replace = '''        write({**obj, "receipt": "x"})
+        payload = state["payload"]
+'''

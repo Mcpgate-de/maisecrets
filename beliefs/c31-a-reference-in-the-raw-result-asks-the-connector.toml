@@ -2,10 +2,12 @@
 belief = "c31-a-reference-in-the-raw-result-asks-the-connector"
 control = "C31"
 serves = []
-statement = "The mod reads the result as the tool gave it (the payload of classic.PostToolUse and PostToolUseFailure, before the result hook masks a reference whole), so a claude.ai connector that showed a reference is asked for its gateway at the end of the turn (#91)."
-runner = ["tests/hub.test.ts::a connector reference that only the raw result shows (classic.PostToolUse) asks the connector once"]
+statement = "A reference that only the raw result showed reaches the mod: the receipt of the PostToolUse hook says so (the hook masks the reference whole), and an error row is the raw output itself, so a claude.ai connector that showed a reference is asked for its gateway at the end of the turn (#91)."
+runner = ["tests/hub.test.ts::a connector reference that only the raw result showed (the receipt says so) asks the connector once"]
 
 [proof]
 file = "claude-mod/maisecrets-mod.mjs"
-find = "    referencesOf(e, e?.tool_response)\n"
-replace = "\n"
+find = '''  if (r.sref) try { noteReferences({ tool: r.tool }, '\u27e6sref:') } catch { /* no offer */ }
+'''
+replace = '''
+'''

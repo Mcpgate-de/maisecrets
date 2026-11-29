@@ -2,10 +2,12 @@
 belief = "c2-the-mod-takes-masked-only-for-the-output-the-hook-made"
 control = "C2"
 serves = ["M1.2"]
-statement = "A masked marker lets a result pass only when the output that reaches the mod has the hash the maisecrets hook gave: another hook's output in its place is masked."
-runner = ["tests/mod.test.ts::scenario B: another hook's output in place of the one maisecrets masked does not count as masked"]
+statement = "A receipt passes a row only when one of its digests equals the digest of the texts of the stored row, so a row that another hook changed, that the client built from an answer it dropped, or with text added, goes to Python."
+runner = ["tests/mod.test.ts::a row that is not the one the receipt names is masked: another hook changed it, or the client dropped the answer"]
 
 [proof]
 file = "claude-mod/maisecrets-mod.mjs"
-find = "  return (await outputHash(updated)) === tag.hash ? 'masked' : 'unchecked'\n"
-replace = "  return 'masked'\n"
+find = '''  if (!r.digests.includes(await rowDigest(resultTexts(block)))) return null
+'''
+replace = '''
+'''

@@ -2,10 +2,13 @@
 belief = "c2-the-mod-leaves-a-result-the-hook-masked"
 control = "C2"
 serves = ["M1.2"]
-statement = "A tool result whose maisecrets hook answer carries the marker (masked, or checked with no other plugin's output) goes on as the hook left it: the second net asks no Python for it and masks nothing twice."
-runner = ["tests/mod.test.ts::a result the maisecrets hook masked goes on as it is, its marker is taken out, and Python is not asked"]
+statement = "A result whose receipt verifies and names the stored row goes on as it is, without Python: a result the hook masked or checked costs no second scan, also in an organization (#112)."
+runner = ["tests/mod.test.ts::a result the maisecrets hook masked passes by its receipt, and Python is not asked",
+          "tests/mod.test.ts::a clean result the hook checked passes by its receipt; an MCP row of text blocks too"]
 
 [proof]
 file = "claude-mod/maisecrets-mod.mjs"
-find = "const PASSES = new Set(['masked', 'checked'])\n"
-replace = "const PASSES = new Set([])\n"
+find = '''    if (r) { usePassed($, r, r.checkedAt); passed += 1; continue }
+'''
+replace = '''    if (false) { usePassed($, r, r.checkedAt); passed += 1; continue }
+'''

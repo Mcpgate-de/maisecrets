@@ -7,5 +7,7 @@ runner = ["tests/mod.test.ts::a well-formed answer replaces the prompt"]
 
 [proof]
 file = "claude-mod/maisecrets-mod.mjs"
-find = "      // a line for the person only; the rewrite does not depend on it\n    }\n    return next({ ...e, text: answer.text })"
-replace = "      // a line for the person only; the rewrite does not depend on it\n    }\n    return next(e)"
+find = '''    return toModel($, e, next, { ...e, text: answer.text }, at)
+'''
+replace = '''    return toModel($, e, next, e, at)
+'''

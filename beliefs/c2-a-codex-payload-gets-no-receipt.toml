@@ -1,0 +1,13 @@
+# c2-a-codex-payload-gets-no-receipt: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c2-a-codex-payload-gets-no-receipt"
+control = "C2"
+serves = ["M1.2"]
+statement = "The result hook writes a receipt and reads the key only for a Claude Code payload: Codex has no mod."
+runner = ["tests/test_second_net.py::NoteReceiptsTests::test_a_codex_payload_gets_no_receipt_and_reads_no_key"]
+
+[proof]
+file = "maisecrets/second_net.py"
+find = '''                and hooks_module.client_of(payload) == "claude":
+'''
+replace = ''':
+'''
