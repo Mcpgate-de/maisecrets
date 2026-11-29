@@ -346,3 +346,17 @@ def normalise(text: str, stages=STAGES) -> Normalised:
             starts, ends = [starts[i] for i in s], [ends[j - 1] for j in e]
         cur = new
     return Normalised(cur, starts, ends)
+
+
+def without_decode(text: str, full: Normalised):
+    """The copy of text without the decode stage, or None when it equals text or the full copy. A decoded run replaces
+    its encoding in the full copy, so a value that only the other stages show and a rule takes in its encoding
+    (AUTH=<base64> in colour) is read in this copy (#113, Gate B)."""
+    plain = normalise(text, tuple(s for s in STAGES if s != "decode"))
+    return None if plain.text is text or plain.text == full.text else plain
+
+
+def decodes(line: str) -> bool:
+    """Whether the decode stage changes the line: the second copy reads only such lines (a coloured log line without a
+    run holds the hits of the full copy)."""
+    return normalise(line, ("decode",)).text is not line

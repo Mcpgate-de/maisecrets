@@ -3232,8 +3232,7 @@ def _changed_windows_scan(text: str, norm, enabled, channel: str = "prompt", pat
     """The hits of the cleaned copy, scanned only around its changed lines: each changed line with the whole lines
     that hold the _WINDOW_BEFORE characters before it and the _WINDOW_AFTER characters after it, windows that touch
     merged. A line the stages left alone holds the hits the raw scan already has, and a rescan of the whole text
-    doubled the time of a 70 KB tool result with one coloured line or one JWT. keep(line): a changed line counts only
-    when it returns True."""
+    doubled the time of a 70 KB tool result with one coloured line or one JWT."""
     copy, starts, ends = norm.text, norm.starts, norm.ends
     windows: list = []
     a = 0
@@ -3269,48 +3268,43 @@ def _scan_cleaned_copy(text: str, enabled, found: list, taken_starts: list, take
     redacts its original range, hidden characters included. The raw text's own hits came first and keep their spans,
     except a part of a value that the copy sees whole: the whole replaces the part, or the rest reaches the model."""
     try:
-        from .normalise import STAGES, normalise
+        from .normalise import decodes, normalise, without_decode
     except ImportError:   # a copy of detect.py without its sibling modules: the raw scan alone
         return
     norm = normalise(text)
     if norm.text is text:
         return
     by_start = {f.start: f for f in found}   # the taken spans never overlap, so a start names one
-    copy_hits = [(norm, m) for m in _changed_windows_scan(text, norm, enabled, channel, path)]
+    copy_hits = _changed_windows_scan(text, norm, enabled, channel, path)
     if enabled is None or EXPORT_RULE in enabled or EXPORT_KEY in enabled:
         # a header in colour or in entities: the table is read whole in the copy, not only around changed lines
-        copy_hits = [(norm, m) for m in _export_hits(norm.text, _lower(norm.text), path)] + copy_hits
-    def merge(hits) -> None:
-        for norm, m in hits:
-            start, end = norm.span(m.start, m.end)
-            lo = bisect.bisect_left(taken_starts, start)
-            if lo > 0 and taken_ends[lo - 1] > start:
-                lo -= 1
-            inside = [by_start[a] for a in taken_starts[lo:bisect.bisect_left(taken_starts, end)]]
-            if inside:
-                if not all(start <= f.start and f.end <= end for f in inside) or \
-                        all((f.start, f.end) == (start, end) for f in inside):
-                    continue
-                for f in inside:
-                    found.remove(f)
-                    del by_start[f.start]
-                    i = bisect.bisect_left(taken_starts, f.start)
-                    del taken_starts[i], taken_ends[i]
-            found.append(Match(m.kind, m.type, text[start:end], start, end))
-            by_start[start] = found[-1]
-            i = bisect.bisect_left(taken_starts, start)
-            taken_starts.insert(i, start)
-            taken_ends.insert(i, end)
+        copy_hits = _export_hits(norm.text, _lower(norm.text), path) + copy_hits
+    plain = without_decode(text, norm)
 
-    # the full copy's hits count before the second scan starts: a deadline in that scan keeps them (Gate B)
-    merge(copy_hits)
-    # a decoded run replaces its encoding in the copy. A value that only the other stages show (AUTH=<base64> in
-    # colour: the rule takes the encoding, not the decoded text) is read in a copy without the decode stage (#113),
-    # on its changed lines that hold a run the decode stage changes
-    plain = normalise(text, tuple(s for s in STAGES if s != "decode"))
-    if plain.text is not text and plain.text != norm.text:
-        merge([(plain, m) for m in _changed_windows_scan(
-            text, plain, enabled, channel, path, keep=lambda line: normalise(line, ("decode",)).text is not line)])
+    def hits():   # lazy: a deadline in the second scan keeps the hits of the first
+        yield from ((norm, m) for m in copy_hits)
+        if plain is not None:
+            yield from ((plain, m) for m in _changed_windows_scan(text, plain, enabled, channel, path, keep=decodes))
+    for n, m in hits():
+        start, end = n.span(m.start, m.end)
+        lo = bisect.bisect_left(taken_starts, start)
+        if lo > 0 and taken_ends[lo - 1] > start:
+            lo -= 1
+        inside = [by_start[a] for a in taken_starts[lo:bisect.bisect_left(taken_starts, end)]]
+        if inside:
+            if not all(start <= f.start and f.end <= end for f in inside) or \
+                    all((f.start, f.end) == (start, end) for f in inside):
+                continue
+            for f in inside:
+                found.remove(f)
+                del by_start[f.start]
+                i = bisect.bisect_left(taken_starts, f.start)
+                del taken_starts[i], taken_ends[i]
+        found.append(Match(m.kind, m.type, text[start:end], start, end))
+        by_start[start] = found[-1]
+        i = bisect.bisect_left(taken_starts, start)
+        taken_starts.insert(i, start)
+        taken_ends.insert(i, end)
 
 
 def _claim(m: Match, text: str, found: list, starts: list, ends: list) -> None:
