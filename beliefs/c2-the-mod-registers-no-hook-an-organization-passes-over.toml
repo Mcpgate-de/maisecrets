@@ -5,17 +5,10 @@ serves = ["M1.2"]
 statement = "The mod registers no hook that Claude Code passes over for a plugin the person installed where an organization manages it (every classic.*, session.compact, http.fetch, the session.append doors attachment, hook-context and compaction, the list of 2.1.332), so neither /plugin nor the session start says that maisecrets hooks were skipped (#112)."
 runner = ["tests/registrations.test.ts::the mod registers no hook that an organization passes over (#112)"]
 
-[[proof]]
-path = "a classic hook"
+[proof]
 file = "claude-mod/maisecrets-mod.mjs"
 find = '''function registerSecondNet(on) {
 '''
 replace = '''function registerSecondNet(on) {
   on('classic.PostToolUse', async ($, e, next) => next(e))
 '''
-
-[[proof]]
-path = "a context door"
-file = "claude-mod/maisecrets-mod.mjs"
-find = '''  on('session.append', { door: 'tool-result' }, secondNet)'''
-replace = '''  on('session.append', { door: 'hook-context' }, secondNet)'''

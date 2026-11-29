@@ -1,5 +1,6 @@
-# c2-a-refusal-passes-only-for-a-call-that-never-ran: the test owns the rule; this file names it and the mutation that must turn it red.
+# c2-a-refusal-passes-only-for-a-call-that-never-ran: an invariant belief. Each mutation must turn at least one owning test red, and each owning test must be red under at least one mutation.
 belief = "c2-a-refusal-passes-only-for-a-call-that-never-ran"
+kind = "invariant"
 control = "C2"
 serves = ["M1.2"]
 statement = "An error result passes the second net unmasked only when the permission check beneath the mod (tool.check) or the mod's pairing guard denied its call, so the call never ran, and only once and in the session of that call; the error of a call that ran goes to Python, also when its result hook crashed, is missing or cannot start, and also in an organization, where no classic hook of the mod could tell that the call ran (#112)."

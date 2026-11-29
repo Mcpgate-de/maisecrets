@@ -1,0 +1,11 @@
+# c2-the-mod-hooks-no-passed-over-session-append-door: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c2-the-mod-hooks-no-passed-over-session-append-door"
+control = "C2"
+serves = ["M1.2"]
+statement = "The second net of the mod hooks session.append only at the door tool-result, never at a door that Claude Code passes over where an organization manages it (attachment, hook-context, compaction), so the session start says no session.append hook was skipped (#112)."
+runner = ["tests/registrations.test.ts::the mod registers no hook that an organization passes over (#112)"]
+
+[proof]
+file = "claude-mod/maisecrets-mod.mjs"
+find = '''  on('session.append', { door: 'tool-result' }, secondNet)'''
+replace = '''  on('session.append', { door: 'hook-context' }, secondNet)'''

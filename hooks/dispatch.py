@@ -563,7 +563,7 @@ if len(sys.argv) == 2 and sys.argv[1] == "session-start":
 
 # the mod's second net (maisecrets/second_net.py): the PostToolUse hook leaves a receipt of the result it checked, for
 # the mod alone, after its answer
-if len(sys.argv) == 2 and sys.argv[1] == "post-tool":
+if len(sys.argv) == 2 and sys.argv[1] in HOOK_EVENTS[2:3]:      # the result hook alone: an event, no command
     try:
         import maisecrets.hooks as _hooks  # noqa: E402
         from maisecrets.second_net import note_receipts  # noqa: E402
