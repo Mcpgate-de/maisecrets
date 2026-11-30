@@ -17,7 +17,9 @@ A belief whose runners are tests of the Claude Code mod (`tests/<name>.test.ts::
 harness_claude job runs (its image has the binary), and says how many it left.
 
 Each belief: the owning tests run once unmutated and must pass (a red baseline is not
-evidence about the mutation), then the file is mutated, the tests run again and must fail,
+evidence about the mutation; the mod's suite runs every *.test.ts at once, so when two or more beliefs of the
+mod replay, one run of the unmutated tree before the first mutation serves the baseline of each of them), then the
+file is mutated, the tests run again and must fail,
 and the file is restored on every exit, signals included. With --jobs 1 the replay owns this
 working tree for its length; with more (the default: one per CPU, up to 8, or
 MAISECRETS_REPLAY_JOBS) each worker replays in a private copy and this tree is never mutated.
@@ -136,14 +138,14 @@ BROKEN = -2
 _MOD_LINE = re.compile(r"^\((pass|fail|skip|todo)\) (.*?)(?: \[[0-9.]+m?s\])?$")
 
 
-def run_mod_tests(ids: list[str], root: Path = ROOT) -> tuple[int, dict[str, str]]:
-    """Run the mod's tests (`claude plugin test`, every *.test.ts of the tree: 106 tests in about 3 s) and read each
-    owning test's outcome from its line under its file's heading. A test whose line is missing (renamed, or a file
-    that did not load) is broken, not green."""
+def mod_suite(root: Path = ROOT) -> dict[str, str] | None:
+    """One run of the mod's tests (`claude plugin test`, every *.test.ts of the tree: 229 tests in about 40 s on the
+    CI runner, 2026-11-30) and each test's outcome by its runner id, read from its line under its file's heading.
+    None without the claude binary."""
     import shutil as _sh
     claude = _sh.which("claude")
     if claude is None:
-        return BROKEN, {t: "broken" for t in ids}
+        return None
     r = subprocess.run([claude, "plugin", "test", str(root)], cwd=root, capture_output=True, text=True, timeout=600)
     seen: dict[str, str] = {}
     current = ""
@@ -155,6 +157,16 @@ def run_mod_tests(ids: list[str], root: Path = ROOT) -> tuple[int, dict[str, str
         m = _MOD_LINE.match(line)
         if m and current:
             seen[f"{current}::{m.group(2)}"] = {"pass": "pass", "fail": "fail"}.get(m.group(1), "skip")
+    return seen
+
+
+def run_mod_tests(ids: list[str], root: Path = ROOT, suite: dict[str, str] | None = None) -> tuple[int, dict[str, str]]:
+    """The outcome of each owning test of the mod: from `suite`, the outcomes of a run of the unmutated tree, or else
+    from a run of its own (mod_suite). A test whose line is missing (renamed, or a file that did not load) is broken,
+    not green."""
+    seen = suite if suite is not None else mod_suite(root)
+    if seen is None:
+        return BROKEN, {t: "broken" for t in ids}
     outcomes = {t: seen.get(t, "broken") for t in ids}
     if "skip" in outcomes.values():
         return SKIPPED, outcomes
@@ -276,14 +288,23 @@ def _replay_one(belief: dict, proof: dict, root: Path = ROOT) -> tuple[bool, str
     return True, "red", red
 
 
-def replay(belief: dict, root: Path = ROOT) -> tuple[bool, str]:
+def _green_run(belief: dict, root: Path, green: dict[str, str] | None) -> int:
+    """The exit code of the owning tests on the unmutated tree. The mod's suite runs every *.test.ts at once, so one
+    run of the unmutated tree (`green`) answers the baseline of every belief of the mod: each belief ran the same 229
+    tests again, 36 runs of about 40 s in the harness_claude job (#122)."""
+    if green is not None and any(is_mod_test(t) for t in belief["runner"]):
+        return run_mod_tests(belief["runner"], root, suite=green)[0]
+    return run_tests(belief["runner"], root, belief["belief"])[0]
+
+
+def replay(belief: dict, root: Path = ROOT, green: dict[str, str] | None = None) -> tuple[bool, str]:
     proofs = proofs_of(belief)
     for proof in proofs:
         target = root / proof["file"]
         n = anchor_count(_text(target), proof["find"])
         if n != 1:
             return False, f"anchor occurs {n} times in {proof['file']} (must be exactly once)"
-    first, _ = run_tests(belief["runner"], root, belief["belief"])
+    first = _green_run(belief, root, green)
     if first == SKIPPED:
         return False, "an owning test was skipped here (a missing tool?); a skip is no evidence"
     if first == BROKEN:
@@ -320,13 +341,13 @@ def _tree_copy(tmp: str, n: int) -> Path:
     return dest
 
 
-def _baseline(belief: dict, root: Path) -> str | None:
+def _baseline(belief: dict, root: Path, green: dict[str, str] | None = None) -> str | None:
     """The checks of replay() before the first mutation; None when the mutations may run."""
     for proof in proofs_of(belief):
         n = anchor_count(_text(root / proof["file"]), proof["find"])
         if n != 1:
             return f"anchor occurs {n} times in {proof['file']} (must be exactly once)"
-    first, _ = run_tests(belief["runner"], root, belief["belief"])
+    first = _green_run(belief, root, green)
     if first == SKIPPED:
         return "an owning test was skipped here (a missing tool?); a skip is no evidence"
     if first == BROKEN:
@@ -359,11 +380,16 @@ def replay_all(beliefs: list[dict], jobs: int) -> list[tuple[dict, bool, str]]:
     before; with more, every worker owns a copy, and this tree is never mutated at all.
 
     With more than one job the work is split finer than a belief: first every belief's green run, then every
-    mutation on its own, the costliest first (by the time of its green run). One belief with 17 mutations held a
+    mutation on its own, the costliest first (by the time of its green run; a belief of the mod whose baseline the
+    shared run answered shows about 0 s, and its mutations, each a run of the whole suite, keep their order). One
+    belief with 17 mutations held a
     worker for 612 s while the others waited (2026-11-01). The answer is replay()'s: the same checks, and the first
     mutation in proof order that failed decides."""
+    # every tree is unmutated here: one run of the mod's suite serves the baseline of each belief of the mod
+    many_mod = sum(is_mod_belief(b) for b in beliefs) > 1
     if jobs <= 1 or len(beliefs) <= 1:
-        return [(b, *replay(b)) for b in beliefs]
+        green = mod_suite(ROOT) if many_mod else None
+        return [(b, *replay(b, ROOT, green=green)) for b in beliefs]
     import queue
     import tempfile
     import threading
@@ -383,9 +409,11 @@ def replay_all(beliefs: list[dict], jobs: int) -> list[tuple[dict, bool, str]]:
             finally:
                 roots.put(root)
 
+        green = in_a_tree(mod_suite) if many_mod else None
+
         def baseline(b: dict) -> tuple[str | None, float]:
             t0 = time.monotonic()
-            return in_a_tree(_baseline, b), time.monotonic() - t0
+            return in_a_tree(lambda bel, root: _baseline(bel, root, green), b), time.monotonic() - t0
 
         def mutation(task: tuple) -> tuple[bool, str, set[str]]:
             b, proof = task
