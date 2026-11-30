@@ -60,7 +60,8 @@ class SideBySideTests(unittest.TestCase):
             def kill(self):
                 pass
         buf = io.StringIO()
-        with mock.patch.object(R.subprocess, "Popen", FakeChild), mock.patch.object(R.os, "killpg", lambda *a: None), \
+        with mock.patch.object(R.subprocess, "Popen", FakeChild), \
+                mock.patch.object(R.os, "killpg", lambda *a: None, create=True), \
                 mock.patch.object(R.shutil, "copytree", lambda src, dst, ignore=None: Path(dst).mkdir(parents=True)), \
                 redirect_stdout(buf), mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": "/given"}):
             total = R.run_side_by_side(list(answers), jobs)
