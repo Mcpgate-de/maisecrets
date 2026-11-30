@@ -558,6 +558,12 @@ async function taskResult($, e, next) {
   return next(a && typeof a.text === 'string' ? { ...e, text: a.text } : e)
 }
 
+// #120: the ticket of a notification of the client (hooks.rewrite_prompt, ticket_only); its answer changes nothing
+async function ticket($, e) {
+  await runDispatch($, JSON.stringify({ prompt: e.text, session_id: await $.session.id(), cwd: await $.session.cwd(),
+                                         origin: e.origin.kind, ticket_only: true }))
+}
+
 // a parsed answer of mod-prompt for this session: what the steps below read, or null
 function takeAnswer(answer, session) {
   if (!answer || answer.maisecrets !== MARK) return null
@@ -2355,8 +2361,12 @@ export function register(on) {
     // a demo answer Python gave for an earlier prompt is never shown for this one (the hook may block this prompt, and
     // no step then takes it): only this prompt's answer sets it again below
     try { demoShow.delete(await $.session.id()) } catch { /* the step shows the demo line */ }
-    if (!person && e.origin?.kind === 'task-notification' && String(e.text ?? '').includes('<summary>MCP task ')) {
-      return await taskResult($, e, next)
+    if (!person && e.origin?.kind === 'task-notification' && String(e.text ?? '').includes('<task-notification>')) {
+      if (String(e.text).includes('<summary>MCP task ')) return await taskResult($, e, next)
+      // any other notification of the client: Python leaves its ticket, which lets it pass with the rules alone when
+      // the prompt hook runs out of time (#120, maisecrets/notification_pass.py); the text goes on unchanged
+      try { await ticket($, e) } catch { /* no ticket: the prompt hook stays strict */ }
+      return next(e)
     }
     if (!person) return next(e)
     afterPrompt($, own)

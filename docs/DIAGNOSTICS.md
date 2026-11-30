@@ -82,7 +82,8 @@ Section 13 lists the changes after the reviews (codex gpt-5.6-sol, Opus, ChatGPT
 | `client` | `claude`, `codex`, `-` |
 | `days` | real dates within the last 30 days, at most 7 (the report shows only their number) |
 | `count` | 1–9999 (the report shows only the level `1`, `2`, `3+` or `10+`) |
-| `plugin_version` | three numbers of at most 3 digits each, no leading zero, or `unknown` |
+| `plugin_version` | three numbers of at most 3 digits each, no leading zero, or `unknown`: the version of the last occurrence (markers fold oldest first). A watchdog marker names the copy that timed out; any other occurrence takes the version of the copy that writes the record (#120) |
+| `stage`, `stage_ds`, `total_ds` | absent, or all three (a watchdog timeout, #120): the slowest stage of the last occurrence (`start`, `lock`, `store`, `transcript`, `rules`, `names`, `other`, `maisecrets/hook_stages.py`), its time and the whole time of the hook process, each in tenths of a second, 0–9999 |
 
 - **Key and selector:** `code/cause`. No hash.
 - **One schema function** builds a group, loads the file and renders a report: a field outside its form drops the
@@ -104,7 +105,10 @@ Section 13 lists the changes after the reviews (codex gpt-5.6-sol, Opus, ChatGPT
     variable resolves the same way in all of them: `vault.py`, `guard.py` and `run.sh` use the default home for an
     empty value (today `vault.py:28` differs).
   - **The fold** runs in the post-answer thread of a hook, under the record's lock. It lists the home, takes only
-    names of the strict form `incident-marker.<code>` with `<code>` in `CODES`, and for each: `rename` to
+    names of the strict form `incident-marker.<code>` with `<code>` in `CODES`, or of the watchdog form
+    `incident-marker.<code>~<stage>~<stage_ds>~<total_ds>~<version>` with each part in its closed form (#120; a copy
+    of an earlier version does not read it and leaves it to a newer copy; a watchdog marker coalesces only with one of the same
+    name, so two timeouts before a fold are two markers and count twice), and for each: `rename` to
     `incident-marker.<code>.claimed-<pid>-<ns>`, `rmdir` the claimed name, and only when `rmdir` succeeded count
     the occurrence (its `lstat` mtime is the day) and write the record. **At most once:** a crash between the
     steps loses the occurrence and never counts it twice. A marker made while one exists coalesces with it (the
@@ -287,7 +291,8 @@ answer(obj, how):                                    # as today, plus a bounded 
 
 on_timeout():
     won = answer(fail_closed("took longer than …"), "watchdog")
-    if won: one daemon thread: heartbeat(done), scrub_failed_prompt, the marker; join it for at most 1.5 s
+    if won: one daemon thread: the marker (first: a stalled heartbeat or the start of the scrub child under load
+            used the 1.5 s and no marker came, #120), heartbeat(done), scrub_failed_prompt; join it for at most 1.5 s
     os._exit(0)                                      # always: a hook that answered must still end in time
 ```
 

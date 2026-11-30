@@ -775,6 +775,8 @@ def rewrite_prompt(payload: dict) -> dict:
     that turns the rewrite off. The answer carries placeholders, never a value."""
     if payload.get("fill_check") is True:
         return _pc().fill_check(payload)     # a command the mod puts into the box: its values masked, nothing run
+    if payload.get("ticket_only") is True:
+        return _np.ticket(payload)           # a notification of the client: its ticket, nothing else (#120)
     if payload.get("via_ms") is True and _pc().foreign_ms():
         return {}            # the mod read `/ms NAME` as the entry, but the person's /ms is a command of their own
     payload = _pc().with_canonical(payload)     # `/maisecrets status` and `/ms status` read as `/maisecrets:status`
@@ -803,8 +805,13 @@ def rewrite_prompt(payload: dict) -> dict:
     if dm is not None:
         return dm
     # C19: the hook judges a report; an MCP task's result is masked as tool output (#107)
-    if "<task-notification>" in prompt:
-        return _wr().rewrite(payload, session) if payload.get("origin") == "task-notification" else {}
+    if "<task-notification>" in prompt or payload.get("origin") == "task-notification":
+        if payload.get("origin") != "task-notification" or "<task-notification>" not in prompt:
+            return {}
+        out = _wr().rewrite(payload, session)
+        if isinstance(out.get("text"), str):         # the masked text the hook sees; never the raw result (#120)
+            _np.mark(session, [out["text"]])
+        return out
     # /maisecrets:term add|remove carries a name: the hook answers it, and the mod must not rewrite the name first
     if term_files.parse_command(prompt) or value_files.parse_removal(prompt) or not_a_secret.parse(prompt):
         return {}
@@ -922,6 +929,7 @@ def user_prompt(payload: dict) -> dict:
     selftest = _selftest().prompt_answer(payload, client_of(payload) == "codex")     # selftest.py
     if selftest:
         return selftest
+    _np.prepare(payload, load_config)           # a notification's verdict, before the steps that wait (#120)
     if os.environ.get("MAISECRETS_TEST_FAULT") == "user-prompt-slow" and os.environ.get("MAISECRETS_TEST_HOME_OWNED"):
         # tests only (tests/_isolate.py sets the second variable): the watchdog answers
         time.sleep(WATCHDOG_SECONDS["user-prompt"] + 3)
@@ -1078,8 +1086,8 @@ def user_prompt(payload: dict) -> dict:
     # this session resolve it (C4; codex Gate A, 2026-10-22), nor a notification (#107)
     typed = find_refs(prompt)
     note = prompt.lstrip().startswith("<task-notification>")
-    matches = _wr().hits(prompt) if note else _prompt_hits(prompt)
-    if note and _wr().hidden(prompt):
+    matches = _np.hits(prompt) if note else _prompt_hits(prompt)
+    if note and _np.hidden(prompt):
         return _wr().hidden_block(payload)
     vault = None
     if typed or matches or _has_live(cfg):
@@ -3080,25 +3088,9 @@ def _tool_class(payload: dict) -> str:
 # under the timeouts hooks/hooks.json gives each event (10 s prompt and pre-tool, 20 s post-tool);
 # a client timeout fails OPEN, so the answer must come first
 WATCHDOG_SECONDS = {"user-prompt": 7.0, "pre-tool": 7.0, "post-tool": 16.0, "post-tool-failure": 16.0}
-
-
-_TEST_WATCHDOG_MAX = 6.0   # below the shortest client timeout (10 s, hooks/hooks.json) with room for the answer
-
-
-def _test_watchdog_seconds(default: float) -> float:
-    """The watchdog time, shortened only for the tests. MAISECRETS_TEST_WATCHDOG counts only when the test marker
-    names the active home (tests/_isolate.py sets both), and only as a finite number above 0 and at most 6 s: an
-    inherited environment cannot move the fail-closed answer past the client's timeout (codex review of 0.6.15)."""
-    raw = os.environ.get("MAISECRETS_TEST_WATCHDOG")
-    owned, home = os.environ.get("MAISECRETS_TEST_HOME_OWNED"), os.environ.get("MAISECRETS_HOME")
-    if not (raw and owned and home) or os.path.realpath(owned) != os.path.realpath(home):
-        return default
-    try:
-        value = float(raw)
-    except ValueError:
-        return default
-    import math
-    return value if math.isfinite(value) and 0 < value <= _TEST_WATCHDOG_MAX else default
+from . import hook_stages as _hs, notification_pass as _np  # noqa: E402  #120 (release size limit)
+from .hook_stages import arm_alarm as _arm_alarm, disarm_alarm as _disarm_alarm, \
+    quarantine_running_rule as _quarantine_running_rule, test_watchdog_seconds as _test_watchdog_seconds  # noqa: E402
 
 
 _CHECKED = {"pre-tool": "this tool call", "post-tool": "this tool result", "post-tool-failure": "this tool result"}
@@ -3112,10 +3104,7 @@ def _fail_closed(event: str, payload: dict, why: str, hint: bool = True) -> dict
     codex = client_of(payload) == "codex"
     if event == "user-prompt":
         # the person reads this one: what happened, and the one next step
-        again = (" If this comes again, " + (f"run {_run_sh()} report incident in a terminal to see a report you can "
-                                             "send." if codex else "/maisecrets report incident shows a report you "
-                                                                   "can send.")
-                 if hint else "")
+        again = _hs.prompt_again(codex, _run_sh()) if hint else ""
         out = {"decision": "block", "reason": f"maisecrets could not check this prompt: {why} It was not sent. "
                                               + ("Send it again." if hint else "Fix the cause, then send it again.")
                                               + again}
@@ -3124,7 +3113,7 @@ def _fail_closed(event: str, payload: dict, why: str, hint: bool = True) -> dict
         return out
     what = _CHECKED.get(event)
     reason = (f"maisecrets could not check {what}: {why}" if what else f"maisecrets {event}: {why}") + \
-        _incident_line(codex)
+        _hs.incident_line(codex, _run_sh())
     if event == "post-tool-failure":
         # the client shows the failed output whatever this answer says: there is nothing to withhold
         return {"hookSpecificOutput": {"hookEventName": "PostToolUseFailure", "additionalContext": reason}}
@@ -3141,16 +3130,6 @@ def _fail_closed(event: str, payload: dict, why: str, hint: bool = True) -> dict
 def _withheld(payload: dict, text: str) -> dict:
     from .tool_withhold import withheld
     return withheld(payload, text, client_of(payload) == "codex")
-
-
-def _incident_line(codex: bool) -> str:
-    """The fixed line of every fail-closed answer: where the person finds a report they can read and send
-    themselves (docs/DIAGNOSTICS.md, section 5). Codex shows no block reason of a typed form yet, so it names the
-    terminal form."""
-    if codex:
-        return (f" maisecrets sent no report. Run {_run_sh()} report incident in a terminal to see one you can read "
-                "and send yourself.")
-    return " maisecrets sent no report. Type /maisecrets report incident to see one you can read and send yourself."
 
 
 def _decision_of(event: str, obj: dict) -> str:
@@ -3326,60 +3305,15 @@ def _scrub_failed_prompt(event: str, payload: dict) -> None:
         _debug("scrub-failed-prompt: could not start")
 
 
-def _arm_alarm(seconds: float, on_timeout, answering: dict):
-    """The second watchdog, in the main thread: a SIGALRM timer whose handler gives the answer of the thread watchdog.
-    A regex search holds the GIL for its whole run, so the thread watchdog cannot run while one backtracks; the
-    client then ends the hook at its timeout, and that timeout lets the action through (measured on 0.6.14: a line
-    of AWS key ids held a PostToolUse hook for 97 s). The `re` engine checks for signals while it runs, so the
-    handler runs inside the search. Windows has no SIGALRM: there the thread watchdog stays alone, and a slow regex
-    can still outrun it. Returns what _disarm_alarm needs, or None."""
-    import signal
-    import threading
-    if not hasattr(signal, "setitimer") or threading.current_thread() is not threading.main_thread():
-        return None
-
-    def on_alarm(signum, frame) -> None:
-        if not answering["v"]:                       # an answer in writing finishes; the thread watchdog stays
-            on_timeout()
-    try:
-        before = signal.signal(signal.SIGALRM, on_alarm)
-        signal.setitimer(signal.ITIMER_REAL, max(0.05, seconds))
-    except (ValueError, OSError):
-        return None
-    return before
-
-
-def _disarm_alarm(before) -> None:
-    if before is None:
-        return
-    import signal
-    try:
-        signal.setitimer(signal.ITIMER_REAL, 0)
-        signal.signal(signal.SIGALRM, before)
-    except (ValueError, OSError):
-        pass
-
-
-def _quarantine_running_rule(elapsed: float) -> None:
-    """The watchdog answered after `elapsed` seconds. The rule of your own with the most time inside its regex is left
-    out from the next call on, when that time is more than half of `elapsed`: then that rule held the hook. Else the
-    time went to other work, and no rule is blamed: an agent could else take out one correct rule per call with a
-    large output (Fable review, round 2; Opus review, round 3). Never raises."""
-    try:
-        slowest = detect.slowest_user_rule()
-        if slowest is not None and slowest[1] > 0.5 * elapsed:
-            from . import user_rules
-            user_rules.note_slow(slowest[0], slowest[1] * 1000)
-    except Exception:  # noqa: BLE001 - the answer is out; this only spares the next call
-        pass
-
-
 def main(argv: list[str]) -> int:
     if len(argv) != 2 or argv[1] not in HANDLERS:
         sys.stderr.write("usage: dispatch.py user-prompt|pre-tool|post-tool|post-tool-failure|session-start|"
                          "session-end\n")
         return 2
     event = argv[1]
+    _hs.begin(getattr(sys.modules.get("__main__"), "_BEGAN", None))     # dispatch.py's first line
+    _hs.watch(detect, ("findings", "scan"), "rules")
+    _hs.watch(sys.modules[__name__], ("agent_report", "_scrub_transcript"), "transcript")
     try:
         payload = json.load(sys.stdin)
     except ValueError:
@@ -3447,13 +3381,16 @@ def main(argv: list[str]) -> int:
     def on_timeout() -> None:
         if not fired.acquire(blocking=False):
             return                                   # the other watchdog runs it already, to its end
-        if answer(_fail_closed(event, payload, f"it took longer than {seconds:.0f}s (the computer may be busy)."),
+        stage = _hs.slowest()                        # before any other work: the time up to this moment
+        # a notification the mod vouched for, clean under the rules, passes with a note (#120, notification_pass)
+        if answer(_np.timeout_answer(event) or _fail_closed(event, payload, _hs.timeout_why(seconds, *stage)),
                   "watchdog"):
             def last() -> None:
+                # the marker first: under load the scrub child's start used the 1.5 s, and no marker came (#120)
+                incidents.write_marker(f"hook.{event}.watchdog", stage, _hs.version())
                 _heartbeat(event, payload, done=True)
                 _quarantine_running_rule(time.perf_counter() - clock)
                 _scrub_failed_prompt(event, payload)
-                incidents.write_marker(f"hook.{event}.watchdog")
             t = threading.Thread(target=last, daemon=True)
             t.start()
             t.join(1.5)
@@ -3470,6 +3407,7 @@ def main(argv: list[str]) -> int:
     watchdog = threading.Timer(seconds, on_timeout)
     watchdog.daemon = True
     watchdog.start()                                 # first, so no file work runs unguarded
+    _hs.read_version()
     alarm = _arm_alarm(seconds - 0.25, on_timeout, answering)
     _heartbeat(event, payload)
     won = False

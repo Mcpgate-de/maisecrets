@@ -63,7 +63,7 @@ MAY_START = {
     "hooks/guard.py": (6, "the clipboard tool, with the restart command"),
     "maisecrets/codex_helper.py": (5, "ps, for the parent process"),
     "maisecrets/file_reads.py": (27, "a text extractor for a PDF, ps and ldd"),
-    "maisecrets/hooks.py": (40, "the clipboard tool (read, write), and Python children: a later transcript scrub, "
+    "maisecrets/hooks.py": (37, "the clipboard tool (read, write), and Python children: a later transcript scrub, "
                                "the server of a value through a FIFO, the scrub of a failed prompt"),
     "maisecrets/ner_setup.py": (36, "the container tool of the name service the person set up, its keeper, and its "
                                     "typed start"),

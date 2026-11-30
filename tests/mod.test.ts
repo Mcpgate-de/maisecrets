@@ -152,11 +152,13 @@ test('the same text from another origin than the client\'s notification does not
     expect(runs).toBe(0)
   })
 
-test('a subagent\'s report from the client (no MCP task summary) goes on unchanged, and Python is not asked',
+test('a subagent\'s report from the client goes on unchanged, and Python only leaves its ticket (#120)',
   async ($, on) => {
     let runs = 0
-    common(on, () => {
+    let seen
+    common(on, ($, e) => {
       runs += 1
+      seen = e
       return { value: { exitCode: 0, stderr: '', stdout: JSON.stringify({ maisecrets: 'mod-prompt', text: 'x' }) } }
     })
     const report = '<task-notification>\n<task-id>a1</task-id>\n<tool-use-id>toolu_1</tool-use-id>\n' +
@@ -164,7 +166,28 @@ test('a subagent\'s report from the client (no MCP task summary) goes on unchang
       '<result>token TOKENWORD</result>\n</task-notification>'
     const r = await $.prompt.submit({ text: report, wait: false, origin: { kind: 'task-notification' } })
     expect(r.text).toBe(report)
-    expect(runs).toBe(0)
+    expect(runs).toBe(1)
+    expect(JSON.parse(seen.init.stdin)).toEqual({ prompt: report, session_id: 'sess-1', cwd: '/work',
+                                                  origin: 'task-notification', ticket_only: true })
+  })
+
+test('a report text with a person\'s or a program\'s origin asks for no ticket (#120)',
+  async ($, on) => {
+    const sent = []
+    common(on, ($, e) => {
+      sent.push(JSON.parse(e.init.stdin))
+      return { value: { exitCode: 0, stderr: '', stdout: JSON.stringify({ maisecrets: 'mod-prompt' }) } }
+    })
+    const report = '<task-notification>\n<task-id>a1</task-id>\n<status>completed</status>\n' +
+      '<summary>Agent "read the fixture" completed</summary>\n<result>done</result>\n</task-notification>'
+    for (const kind of ['composer', 'bridge', 'sdk', 'channel', 'peer', 'scheduled-trigger', 'unclassified']) {
+      await $.prompt.submit({ text: report, wait: false, origin: { kind } })
+    }
+    // a person's prompt takes its own path to Python (the rewrite, with its own origin); none asks for a ticket
+    expect(sent.filter((x) => x.ticket_only === true)).toEqual([])
+    expect(sent.every((x) => x.origin !== 'task-notification')).toBe(true)
+    await $.prompt.submit({ text: report, wait: false, origin: { kind: 'task-notification' } })
+    expect(sent.filter((x) => x.ticket_only === true).length).toBe(1)
   })
 
 const CHECKS = ['ms:(TOKENWORD)', '  Ms:(TOKENWORD', 'MS:(a)b)', '\nms:(x', 'ms: (TOKENWORD)', 'ms：（TOKENWORD）']

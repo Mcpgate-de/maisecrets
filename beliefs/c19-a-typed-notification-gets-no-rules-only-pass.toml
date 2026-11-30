@@ -1,0 +1,11 @@
+# c19-a-typed-notification-gets-no-rules-only-pass: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c19-a-typed-notification-gets-no-rules-only-pass"
+control = "C19"
+serves = ["M1.7"]
+statement = "A prompt that starts with <task-notification> but has no ticket of the mod (typed or pasted by the person) is blocked when the prompt hook runs out of time; only the client's own notification, clean under the rules, passes then (#120)."
+runner = ["tests/test_hook_stages.py::NotificationPassTests::test_a_typed_prompt_with_the_same_tag_stays_blocked"]
+
+[proof]
+file = "maisecrets/notification_pass.py"
+find = "    if not take(session, prompt):\n        return\n"
+replace = "    take(session, prompt)\n"

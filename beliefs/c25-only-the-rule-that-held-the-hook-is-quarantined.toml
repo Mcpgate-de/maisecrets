@@ -1,0 +1,11 @@
+# c25-only-the-rule-that-held-the-hook-is-quarantined: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c25-only-the-rule-that-held-the-hook-is-quarantined"
+control = "C25"
+serves = ["M4.2"]
+statement = "After a watchdog answer, a rule of your own is left out only when its regex took more than half of the hook's time; a correct rule with many hits is not blamed."
+runner = ["tests/test_user_rules.py::Backtracking::test_a_correct_rule_with_many_hits_survives_a_watchdog_answer"]
+
+[proof]
+file = "maisecrets/hook_stages.py"
+find = "        if slowest_rule is not None and slowest_rule[1] > 0.5 * elapsed:\n"
+replace = "        if slowest_rule is not None:\n"

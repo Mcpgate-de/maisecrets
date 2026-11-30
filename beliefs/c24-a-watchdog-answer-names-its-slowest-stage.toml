@@ -1,0 +1,11 @@
+# c24-a-watchdog-answer-names-its-slowest-stage: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c24-a-watchdog-answer-names-its-slowest-stage"
+control = "C24"
+serves = ["M6.3"]
+statement = "A watchdog answer and its incident marker name the slowest stage inside the watchdog's time, from a closed list, with its time in tenths of a second (#120)."
+runner = ["tests/test_hook_stages.py::WatchdogProcessTests::test_a_held_store_lock_is_named_in_the_answer_and_in_the_marker"]
+
+[proof]
+file = "maisecrets/hook_stages.py"
+find = "        stage = max((s for s in STAGES if s != \"start\"), key=lambda s: spent.get(s, 0.0))\n"
+replace = "        stage = \"other\"\n"
