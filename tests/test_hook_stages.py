@@ -44,8 +44,11 @@ class StageClockTests(unittest.TestCase):
                 time.sleep(0.5)
         spent = hook_stages.snapshot()
         self.assertGreaterEqual(spent["lock"], 0.5)
-        # counted twice, the store would hold 0.55 s; a slow runner's sleep overshoots by a tenth at most
-        self.assertLess(spent["store"], 0.35, "the lock's 0.5 s is not the store's")
+        # counted twice, the store would hold its own 0.05 s plus all of the lock's time, so more than the lock. Against
+        # the lock's own time, not a bound in seconds: 0.173 and 0.162 s against 0.15 failed on loaded macOS runners
+        # (#122), where every sleep overshoots
+        self.assertLess(spent["store"], spent["lock"], "the lock's time is not the store's")
+        self.assertGreaterEqual(spent["store"], 0.05, "the store keeps its own time")
         self.assertGreaterEqual(spent["start"], 0.05)
 
     def test_a_stage_that_still_runs_counts_up_to_the_watchdog(self):

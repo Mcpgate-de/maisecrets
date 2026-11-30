@@ -211,12 +211,25 @@ def run_tests(ids: list[str], root: Path = ROOT, belief: str = "") -> tuple[int,
         env = dict(os.environ, PYTHONPYCACHEPREFIX=_pyc_cache(root))
         # the outcomes come from the report, not from the output; with pipes, a child that a test left behind holds
         # them open, and the replay waited until that child ended
-        proc = subprocess.Popen(cmd, cwd=root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env,
-                                start_new_session=posix)
+        # the stop check, the start and the registration under one lock: a stop cannot fall between them (_stop_all)
         with _RUNNERS_LOCK:
+            if _STOP.is_set():
+                raise SystemExit("the replay was stopped")
+            proc = subprocess.Popen(cmd, cwd=root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env,
+                                    start_new_session=posix)
             _RUNNERS.add(proc.pid)
+        timed_out = False
         try:
             proc.wait(timeout=RUN_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            # the run hangs (test_gates in !729): its group ends, it proves nothing, and the replay goes on with the
+            # next belief; before, the exception ended the whole replay with no verdict for any belief (#122)
+            timed_out = True
+            try:
+                os.killpg(proc.pid, signal.SIGKILL) if posix else proc.kill()
+            except OSError:
+                proc.kill()
+            proc.wait()
         except BaseException:
             # a timeout, a SIGTERM of a cancelled job (restored_on_any_exit raises SystemExit), Ctrl-C: the whole
             # group, so no test runs on while the file is restored and the next run starts. The runner's own session
@@ -233,11 +246,17 @@ def run_tests(ids: list[str], root: Path = ROOT, belief: str = "") -> tuple[int,
         if posix and _left_behind(proc.pid):
             print(f"[WARN] {belief or ', '.join(ids)}: a process of its tests still ran after the test runner ended; "
                   "a test leaves a child process behind", file=sys.stderr, flush=True)
+        rc = proc.returncode
+        _LAST_RUN[str(root)] = {"rc": None if timed_out else rc, "timeout": timed_out, "limit": RUN_TIMEOUT,
+                                "lines": None, "tail": [], "what": "the Python tests"}
         try:
+            if timed_out or (rc is not None and rc < 0):
+                # cut at its timeout or ended by a signal: a report it wrote before proves nothing
+                raise ValueError("a cut run proves nothing")
             with open(report, encoding="utf-8") as fh:
                 outcomes = json.load(fh)
         except (OSError, ValueError):
-            # the runner itself died (the mutation broke an import); every test counts as red
+            # the runner itself died (the mutation broke an import), or it was cut; every test counts as broken
             outcomes = {unittest_id(t): "broken" for t in ids}
     # a skipped owning test is no evidence either way: without git in the CI image the skill's
     # tests were skipped, the replay read the skip as green and failed C17 for the wrong reason,
@@ -254,6 +273,109 @@ BROKEN = -2
 _MOD_LINE = re.compile(r"^\((pass|fail|skip|todo)\) (.*?)(?: \[[0-9.]+m?s\])?$")
 
 
+# the last test run in each tree: its exit code or its timeout, the count of test lines (mod), the end of its output
+# (mod; the Python runner writes to /dev/null). A broken verdict names it, so a flake in CI says what happened (#122:
+# c30 under load in !727, test_gates hung in !729)
+_LAST_RUN: dict[str, dict] = {}
+
+
+def _run_bounded(cmd: list[str], cwd: Path) -> tuple[str, str, int | None, bool]:
+    """(stdout, stderr, exit code, timed out) of the mod's run, in a process group of its own: at RUN_TIMEOUT s, and on
+    a stop of the replay, the group ends (a test child that started a session of its own is not in it; on Windows only
+    the runner ends). The drain of the output after the kill waits at most 30 s and keeps what came."""
+    posix = os.name == "posix"
+    # a stop in the main thread (_stop_all) ends the runs of the worker threads too: it knows each runner's group. The
+    # check, the start and the registration hold the lock together, so a stop cannot fall between them
+    with _RUNNERS_LOCK:
+        if _STOP.is_set():
+            raise SystemExit("the replay was stopped")
+        child = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                 start_new_session=posix)
+        _RUNNERS.add(child.pid)
+    try:
+        return _wait_bounded(child, posix)
+    finally:
+        with _RUNNERS_LOCK:
+            _RUNNERS.discard(child.pid)
+
+
+def _wait_bounded(child, posix: bool) -> tuple[str, str, int | None, bool]:
+    def end_group() -> None:
+        try:
+            if posix and child.pid > 0:
+                os.killpg(child.pid, signal.SIGKILL)
+            else:
+                child.kill()
+        except OSError:
+            child.kill()
+    try:
+        out, err = child.communicate(timeout=RUN_TIMEOUT)
+        return out, err, child.returncode, False
+    except subprocess.TimeoutExpired:
+        end_group()
+        try:
+            out, err = child.communicate(timeout=30)
+        except subprocess.TimeoutExpired as late:
+            # a test child of its own session holds the pipes: keep what came, and stop waiting
+            # TimeoutExpired holds bytes here, also with text=True
+            out, err = _as_text(late.output), _as_text(late.stderr) + "\n(the output stayed open 30 s after the kill)"
+        return _as_text(out), err if isinstance(err, str) else _as_text(err), None, True
+    except BaseException:
+        # a SIGTERM of a cancelled job, Ctrl-C: the run's own session keeps the signal from it, so end it here
+        end_group()
+        raise
+
+
+def _as_text(b) -> str:
+    return b.decode("utf-8", "replace") if isinstance(b, bytes) else (b or "")
+
+
+def _tail(stream: str) -> list[str]:
+    return [x.strip() for x in (stream or "").splitlines() if x.strip()][-6:]
+
+
+def _masked(lines: list[str]) -> list[str]:
+    """The lines with each finding of the detection core replaced by its type: the note goes to the CI log. Without the
+    core (an import that fails), no line at all."""
+    try:
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
+        from maisecrets import detect
+        out = []
+        for line in lines:
+            for m in sorted(detect.scan(line), key=lambda m: -m.start):
+                line = line[:m.start] + f"<{m.type}>" + line[m.end:]
+            out.append(line)
+        return out
+    except Exception:  # noqa: BLE001 - no detector, no text
+        return ["(output not shown: the detector did not load or failed)"]
+
+
+def run_note(root: Path, ids: list[str], outcomes: dict[str, str], green: bool = False) -> str:
+    """Why the owning tests have no outcome: the tests without one, and how the run that gave them ended: the shared
+    green run of the mod (`green`), else the last run in `root`."""
+    run = _LAST_RUN.get("green") if green else _LAST_RUN.get(str(root))
+    missing = [t.partition("::")[2] or t for t in ids
+               if outcomes.get(t, outcomes.get(outcome_id(t))) in ("broken", None)]
+    if run is None:
+        return f" (no outcome for: {'; '.join(missing)[:300]}; no run recorded)"
+    limit = run.get("limit", RUN_TIMEOUT)
+    how = (f"timed out after {limit} s (scripts/replay_can_fail.py RUN_TIMEOUT)" if run["timeout"]
+           else f"ended with exit code {run['rc']}")
+    lines = "" if run.get("lines") is None else f", {run['lines']} test lines"
+    tail = " | ".join(run["tail"])[-1500:]
+    end = f"; end of its output: {tail}" if tail else ""
+    return f" (no outcome for: {'; '.join(missing)[:300]}; {run.get('what', 'the run')} {how}{lines}{end})"
+
+
+def _green_suite(root: Path = ROOT) -> dict[str, str] | None:
+    """The shared green run of the mod's suite; its record serves the notes of the baselines in every tree."""
+    seen = mod_suite(root)
+    if str(root) in _LAST_RUN:
+        _LAST_RUN["green"] = _LAST_RUN[str(root)]
+    return seen
+
+
 def mod_suite(root: Path = ROOT) -> dict[str, str] | None:
     """One run of the mod's tests (`claude plugin test`, every *.test.ts of the tree: 229 tests in about 40 s on the
     CI runner, 2026-11-30) and each test's outcome by its runner id, read from its line under its file's heading.
@@ -262,10 +384,17 @@ def mod_suite(root: Path = ROOT) -> dict[str, str] | None:
     claude = _sh.which("claude")
     if claude is None:
         return None
-    r = subprocess.run([claude, "plugin", "test", str(root)], cwd=root, capture_output=True, text=True, timeout=600)
+    _LAST_RUN.pop(str(root), None)
+    out, err, rc, timed_out = _run_bounded([claude, "plugin", "test", str(root)], root)
+    lines = (out + "\n" + err).splitlines()
+    _LAST_RUN[str(root)] = {"rc": rc, "timeout": timed_out, "limit": RUN_TIMEOUT, "what": "claude plugin test",
+                            "lines": sum(bool(_MOD_LINE.match(x.rstrip())) for x in lines),
+                            "tail": _masked(_tail(out) + _tail(err))}
+    if timed_out or (rc is not None and rc < 0):
+        return {}     # a run cut at its timeout or by a signal proves nothing: every owning test is "broken"
     seen: dict[str, str] = {}
     current = ""
-    for line in (r.stdout + "\n" + r.stderr).splitlines():
+    for line in lines:
         line = line.rstrip()
         if line.endswith(".test.ts:") and not line.startswith("("):
             current = line[:-1].strip()
@@ -430,11 +559,15 @@ def _replay_one(belief: dict, proof: dict, root: Path = ROOT) -> tuple[bool, str
         return False, "an owning test was skipped under the mutation; a skip is no evidence", set()
     if rc == BROKEN:
         return False, ("the mutation broke an import or a class set-up, so the owning tests did not run; "
-                       "a red there proves nothing"), set()
+                       "a red there proves nothing" + run_note(root, belief["runner"], outcomes)), set()
     red = {tid for tid, o in outcomes.items() if o == "fail"}
     if rc == 0:
         return False, "the owning tests stayed GREEN under the mutation: they do not carry this belief", red
     return True, "red", red
+
+
+def _answered_by_green(belief: dict, green: dict[str, str] | None) -> bool:
+    return green is not None and any(is_mod_test(t) for t in belief["runner"])
 
 
 def _green_run(belief: dict, root: Path, green: dict[str, str] | None) -> int:
@@ -457,7 +590,8 @@ def replay(belief: dict, root: Path = ROOT, green: dict[str, str] | None = None)
     if first == SKIPPED:
         return False, "an owning test was skipped here (a missing tool?); a skip is no evidence"
     if first == BROKEN:
-        return False, "an owning test cannot run here (an import or a class set-up fails); no evidence"
+        return False, "an owning test cannot run here (an import or a class set-up fails); no evidence" + \
+            run_note(root, belief["runner"], {}, green=_answered_by_green(belief, green))
     if first != 0:
         return False, "the owning tests are red before the mutation; no evidence"
     killed: set[str] = set()
@@ -500,7 +634,8 @@ def _baseline(belief: dict, root: Path, green: dict[str, str] | None = None) -> 
     if first == SKIPPED:
         return "an owning test was skipped here (a missing tool?); a skip is no evidence"
     if first == BROKEN:
-        return "an owning test cannot run here (an import or a class set-up fails); no evidence"
+        return "an owning test cannot run here (an import or a class set-up fails); no evidence" + \
+            run_note(root, belief["runner"], {}, green=_answered_by_green(belief, green))
     if first != 0:
         return "the owning tests are red before the mutation; no evidence"
     return None
@@ -537,7 +672,7 @@ def replay_all(beliefs: list[dict], jobs: int) -> list[tuple[dict, bool, str]]:
     # every tree is unmutated here: one run of the mod's suite serves the baseline of each belief of the mod
     many_mod = sum(is_mod_belief(b) for b in beliefs) > 1
     if jobs <= 1 or len(beliefs) <= 1:
-        green = mod_suite(ROOT) if many_mod else None
+        green = _green_suite(ROOT) if many_mod else None
         return [(b, *replay(b, ROOT, green=green)) for b in beliefs]
     import queue
     import tempfile
@@ -558,7 +693,7 @@ def replay_all(beliefs: list[dict], jobs: int) -> list[tuple[dict, bool, str]]:
             finally:
                 roots.put(root)
 
-        green = in_a_tree(mod_suite) if many_mod else None
+        green = in_a_tree(_green_suite) if many_mod else None
 
         def baseline(b: dict) -> tuple[str | None, float]:
             t0 = time.monotonic()

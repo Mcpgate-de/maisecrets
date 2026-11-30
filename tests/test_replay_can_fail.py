@@ -98,7 +98,8 @@ class ModGreenRunTests(unittest.TestCase):
             {"belief": "two", "control": "C2", "runner": ["tests/a.test.ts::the second guard holds"],
              "proof": {"file": "mod.txt", "find": "guard two", "replace": "guard none"}},
         ]
-        with mock.patch.object(R, "ROOT", root), mock.patch.object(R.subprocess, "run", fake_run), \
+        child = _popen_of(lambda cmd, kw: fake_run(cmd, **kw))
+        with mock.patch.object(R, "ROOT", root), mock.patch.object(R.subprocess, "Popen", child), \
                 mock.patch("shutil.which", lambda name: claude if name == "claude" else None):
             results = R.replay_all(beliefs, jobs)
         self.assertEqual((root / "mod.txt").read_text(encoding="utf-8"), self.MOD.format(state=state))
@@ -130,15 +131,23 @@ class ModGreenRunTests(unittest.TestCase):
                 with self.subTest(jobs=jobs, second=second):
                     verdicts, runs = self.replay(jobs, second=second)
                     self.assertTrue(verdicts["one"][0], verdicts)
-                    self.assertEqual(verdicts["two"], (False, why))
+                    self.assertFalse(verdicts["two"][0])
+                    self.assertTrue(verdicts["two"][1].startswith(why), verdicts["two"])
                     self.assertFalse(any("guard none" in r for r in runs))
+
+    def test_in_a_replay_a_broken_mod_baseline_names_the_green_run(self):
+        for jobs in (1, 2):
+            with self.subTest(jobs=jobs):
+                verdicts, _runs = self.replay(jobs, second="missing")
+                self.assertIn("claude plugin test ended with exit code 0", verdicts["two"][1], verdicts)
 
     def test_without_the_claude_binary_every_belief_of_the_mod_cannot_run(self):
         broken = "an owning test cannot run here (an import or a class set-up fails); no evidence"
         for jobs in (1, 2):
             with self.subTest(jobs=jobs):
                 verdicts, runs = self.replay(jobs, claude=None)
-                self.assertEqual(verdicts, {"one": (False, broken), "two": (False, broken)})
+                self.assertEqual({k: (ok, why.startswith(broken)) for k, (ok, why) in verdicts.items()},
+                                 {"one": (False, True), "two": (False, True)}, verdicts)
                 self.assertEqual(runs, [])
 
 
@@ -353,15 +362,17 @@ class LeftBehindTests(unittest.TestCase):
         self.assertLess(spent, 10, "the replay does not wait for the child (it sleeps 30 s)")
 
     def test_a_run_that_times_out_ends_its_children_too(self):
-        import subprocess
         from unittest import mock
         import replay_can_fail as R
         root = _tree(LEAVER_TEST, "test_leaver.py")
         self.addCleanup(shutil.rmtree, root, True)
         pidfile = root / "pid"
         with mock.patch.dict(os.environ, {"LEAVER_PID": str(pidfile)}), mock.patch.object(R, "RUN_TIMEOUT", 3):
-            with self.assertRaises(subprocess.TimeoutExpired):
-                R.run_tests(["tests/test_leaver.py::T::test_hangs_with_a_child"], root, "b")
+            rc, outcomes = R.run_tests(["tests/test_leaver.py::T::test_hangs_with_a_child"], root, "b")
+        # a hang no longer ends the replay (#122, !729): the run is broken and the note names the timeout
+        self.assertEqual(rc, R.BROKEN, outcomes)
+        self.assertIn("timed out after 3 s", R.run_note(root, ["tests/test_leaver.py::T::test_hangs_with_a_child"],
+                                                         outcomes))
         pid = int(pidfile.read_text())
         self.addCleanup(lambda: _kill(pid))
         self.assertFalse(_alive(pid), "the child of the test was killed with the runner")
@@ -489,6 +500,230 @@ def _kill(pid: int) -> None:
         os.kill(pid, signal.SIGKILL)
     except OSError:
         pass
+
+
+def _popen_of(run):
+    """A fake subprocess.Popen whose communicate() gives what run(cmd, kw) gives: a CompletedProcess, or a
+    TimeoutExpired (then a second communicate() gives its output)."""
+    import subprocess as sp
+
+    class Child:
+        def __init__(self, cmd, **kw):
+            # no real pid: never 0, which os.killpg would read as the replay's own group
+            self.args, self.pid, self.kw, self.cut = cmd, 4194304 + 12345, kw, None
+
+        def communicate(self, timeout=None):
+            if self.cut is not None:
+                return self.cut
+            try:
+                r = run(self.args, dict(self.kw, timeout=timeout))
+            except sp.TimeoutExpired as e:
+                def text(b):
+                    return b.decode() if isinstance(b, bytes) else (b or "")
+                self.cut, self.returncode = (text(e.output), text(e.stderr)), -9
+                raise
+            self.returncode = r.returncode
+            return r.stdout, r.stderr
+
+        def kill(self):
+            pass
+    return Child
+
+
+@unittest.skipIf(tomllib is None, "tomllib is Python 3.11+, like the replay")
+class ModBrokenNoteTests(unittest.TestCase):
+    """A mutation of the mod whose owning test has no line says why: the run's exit code or its timeout, and the end of
+    its output (#122: c30 gave "broke an import" in CI and passed locally, with nothing to read)."""
+
+    def verdict(self, run):
+        import subprocess as sp
+        from unittest import mock
+        import replay_can_fail as R
+        root = Path(tempfile.mkdtemp(prefix="maisecrets-replay-note-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        (root / "mod.txt").write_text("guard one\n", encoding="utf-8")
+        belief = {"belief": "one", "control": "C2", "runner": ["tests/a.test.ts::the guard holds"],
+                  "proof": {"file": "mod.txt", "find": "guard one", "replace": "guard gone"}}
+        with mock.patch.object(R.subprocess, "Popen", _popen_of(lambda cmd, kw: run(sp, cmd, kw))), \
+                mock.patch.object(R.os, "killpg", lambda *a: None, create=True), \
+                mock.patch("shutil.which", lambda name: "claude"):
+            return R._replay_one(belief, R.proofs_of(belief)[0], root)
+
+    def test_a_missing_line_names_the_exit_code_and_the_end_of_the_output(self):
+        out = "tests/a.test.ts:\nerror: an uncaught rejection in a test\n"
+        ok, why, _red = self.verdict(lambda sp, cmd, kw: sp.CompletedProcess(cmd, 3, out, "bun: killed"))
+        self.assertFalse(ok)
+        self.assertIn("no outcome for: the guard holds", why)
+        self.assertIn("exit code 3", why)
+        self.assertIn("an uncaught rejection", why)
+        self.assertIn("bun: killed", why)
+
+    def test_a_timeout_names_the_timeout_and_proves_nothing(self):
+        # the owning test's line came before the timeout: still no proof, a red as little as a green
+        for verdict in ("fail", "pass"):
+            def run(sp, cmd, kw, verdict=verdict):
+                self.assertEqual(kw.get("timeout"), 600)
+                raise sp.TimeoutExpired(cmd, 600, output=f"tests/a.test.ts:\n({verdict}) the guard holds\n".encode())
+            with self.subTest(verdict=verdict):
+                ok, why, _red = self.verdict(run)
+                self.assertFalse(ok)
+                self.assertIn("timed out after 600 s (scripts/replay_can_fail.py RUN_TIMEOUT)", why)
+                self.assertIn("1 test lines", why)
+
+    def test_a_run_ended_by_a_signal_proves_nothing(self):
+        # the owning test's (fail) line came, then the run was killed: no red
+        ok, why, _red = self.verdict(lambda sp, cmd, kw: sp.CompletedProcess(
+            cmd, -9, "tests/a.test.ts:\n(fail) the guard holds\n", ""))
+        self.assertFalse(ok)
+        self.assertIn("exit code -9", why)
+
+    def test_a_timed_out_green_run_gives_no_baseline(self):
+        import subprocess as sp
+        from unittest import mock
+        import replay_can_fail as R
+
+        def run(cmd, kw):
+            raise sp.TimeoutExpired(cmd, 600, output=b"tests/a.test.ts:\n(pass) the guard holds\n")
+        with mock.patch.object(R.subprocess, "Popen", _popen_of(run)), \
+                mock.patch.object(R.os, "killpg", lambda *a: None, create=True), \
+                mock.patch("shutil.which", lambda name: "claude"):
+            self.assertEqual(R.mod_suite(Path(tempfile.mkdtemp(prefix="maisecrets-replay-green-"))), {})
+
+    def test_the_note_keeps_the_end_and_masks_a_secret(self):
+        token = "ghp_" + "Zq7Lm2Xc9Vb4Nn1Ss8Dd6Ff3Gg5Hh0Jj2Kk4P"
+        out = "tests/a.test.ts:\n" + "\n".join(f"line {i} " + "x" * 200 for i in range(20)) + "\nTHE LAST LINE\n"
+        ok, why, _red = self.verdict(lambda sp, cmd, kw: sp.CompletedProcess(cmd, 1, out, f"token {token}\n"))
+        self.assertFalse(ok)
+        self.assertIn("THE LAST LINE", why)
+        self.assertNotIn("line 0 ", why)
+        self.assertNotIn(token, why)
+        self.assertIn("<SECRET>", why, "premise: the detector found the token")
+
+
+@unittest.skipIf(tomllib is None, "tomllib is Python 3.11+, like the replay")
+class CutRunTests(unittest.TestCase):
+    """A run that a signal ended, or that a stop of the replay cut, proves nothing and leaves no runner (#122)."""
+
+    def test_a_python_run_ended_by_a_signal_is_broken_also_with_a_report(self):
+        import json
+        from unittest import mock
+        import replay_can_fail as R
+        root = Path(tempfile.mkdtemp(prefix="maisecrets-replay-sig-"))
+        self.addCleanup(shutil.rmtree, root, True)
+
+        class Killed:
+            def __init__(self, cmd, **kw):
+                Path(cmd[2]).write_text(json.dumps({"tests.test_x.T.test_guard": "fail"}), encoding="utf-8")
+                self.pid, self.returncode = 4194304 + 7, -9
+
+            def wait(self, timeout=None):
+                return -9
+        with mock.patch.object(R.subprocess, "Popen", Killed), \
+                mock.patch.object(R, "_left_behind", lambda pid: False):
+            rc, outcomes = R.run_tests(["tests/test_x.py::T::test_guard"], root, "b")
+        self.assertEqual(rc, R.BROKEN, outcomes)
+        self.assertIn("exit code -9", R.run_note(root, ["tests/test_x.py::T::test_guard"], outcomes))
+
+    def test_a_stop_during_the_mod_run_ends_its_group_and_a_late_drain_keeps_the_output(self):
+        import subprocess as sp
+        from unittest import mock
+        import replay_can_fail as R
+        killed, plain, registered = [], [], []
+
+        class Child:
+            pid = 4194304 + 9
+
+            def __init__(self, cmd, **kw):
+                self.calls = 0
+
+            def communicate(self, timeout=None):
+                registered.append(self.pid in R._RUNNERS)
+                self.calls += 1
+                if mode == "stop":
+                    raise KeyboardInterrupt
+                if self.calls == 1:
+                    raise sp.TimeoutExpired("claude", timeout)
+                self.drain = timeout
+                # CPython's TimeoutExpired holds bytes here, also with text=True
+                raise sp.TimeoutExpired("claude", timeout, output=b"tests/a.test.ts:\nLINE-BEFORE\n",
+                                        stderr=b"an error line\n")
+
+            def kill(self):
+                plain.append("kill")
+        with mock.patch.object(R.subprocess, "Popen", Child), \
+                mock.patch.object(R.os, "killpg", lambda pid, sig: killed.append(pid), create=True):
+            mode = "stop"
+            with self.assertRaises(KeyboardInterrupt):
+                R._run_bounded(["claude"], Path("."))
+            if os.name == "posix":
+                self.assertEqual((killed, plain), ([Child.pid], []), "the stop ends the run's whole group")
+            self.assertEqual(registered, [True], "a stop in the main thread knows this runner")
+            self.assertNotIn(Child.pid, R._RUNNERS)
+            mode = "late"
+            out, err, rc, timed_out = R._run_bounded(["claude"], Path("."))
+        self.assertEqual((rc, timed_out), (None, True))
+        self.assertIn("LINE-BEFORE", out, "the lines that came before the kill stay")
+        self.assertIn("stayed open 30 s", err)
+        self.assertIn("an error line", err)
+
+    def test_a_broken_baseline_in_another_tree_names_the_shared_green_run(self):
+        import replay_can_fail as R
+        R._LAST_RUN.clear()
+        self.addCleanup(R._LAST_RUN.clear)
+        R._LAST_RUN["green"] = {"rc": 3, "timeout": False, "lines": 0, "tail": ["boom"], "what": "claude plugin test"}
+        R._LAST_RUN["/a/tree"] = {"rc": 1, "timeout": False, "lines": None, "tail": [], "what": "the Python tests"}
+        note = R.run_note(Path("/a/tree"), ["tests/a.test.ts::the guard holds"], {}, green=True)
+        self.assertIn("claude plugin test ended with exit code 3", note, "not the tree's own Python run")
+        self.assertIn("boom", note)
+
+
+@unittest.skipIf(tomllib is None, "tomllib is Python 3.11+, like the replay")
+class StopRaceTests(unittest.TestCase):
+    """A stop that comes while a worker thread starts a mod run still ends that run (#122, Gate A)."""
+
+    def test_a_stop_during_the_start_of_a_run_ends_it(self):
+        import threading
+        import time
+        from unittest import mock
+        import replay_can_fail as R
+        started, release, killed = threading.Event(), threading.Event(), []
+
+        class Child:
+            pid = 4194304 + 21
+
+            def __init__(self, cmd, **kw):
+                started.set()
+                release.wait(5)          # the start takes a while; the stop comes now
+
+            returncode = -9
+
+            def communicate(self, timeout=None):
+                # the run ends when the stop kills its group, or after 1 s when the stop missed it
+                for _ in range(20):
+                    if self.pid in killed:
+                        break
+                    time.sleep(0.05)
+                return "", ""
+
+            def kill(self):
+                pass
+        R._STOP.clear()
+        self.addCleanup(R._STOP.clear)
+        # Windows has neither os.killpg nor signal.SIGKILL; the logic under test is the same there
+        with mock.patch.object(R.subprocess, "Popen", Child), \
+                mock.patch.object(R.os, "killpg", lambda pid, sig: killed.append(pid), create=True), \
+                mock.patch.object(R.signal, "SIGKILL", 9, create=True):
+            def work():
+                R._run_bounded(["c"], Path("."))
+            worker = threading.Thread(target=work)
+            worker.start()
+            self.assertTrue(started.wait(5), "premise: the start began")
+            stopper = threading.Thread(target=R._stop_all)
+            stopper.start()
+            release.set()
+            stopper.join(5)
+            worker.join(5)
+        self.assertIn(Child.pid, killed, "the stop ended the run that started while it came")
 
 
 if __name__ == "__main__":
