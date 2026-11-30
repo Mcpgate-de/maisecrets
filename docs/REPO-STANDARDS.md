@@ -91,9 +91,12 @@ and OpenAI plugin directories.
   of the matrix whose commit has exactly the git tree of the candidate (`github_matrix.py reuse`, in
   the CI repository and in the mirror). A run counts only when every job ran and passed; a
   `pull_request` run tested GitHub's merge commit, another tree, and never counts. With a match, the
-  mirror job does not push, and the release job logs the reused run (`MATRIX_REUSED_RUN`) instead of
-  waiting. The tree matches when the MR was up to date with `main` at its last pipeline and nothing
-  else merged before it. No match, or no answer from GitHub, is the wait as before.
+  mirror job writes the run into `release-matrix.json`, an artifact, and does not push. The release job
+  reads it only for the commit of its own checkout and a run URL of the two repositories
+  (`github_matrix.py reused`), logs the run and does not wait; a pipeline variable cannot stand in for
+  it. The mirror job runs the same check before it skips the push. The tree matches when the MR was
+  up to date with `main` at its last pipeline and nothing else merged before it. No match, or no
+  answer from GitHub, is the push and the wait as before.
 - Matrix by hand: push the commit to the GitHub branch `ci-check` (pushed over each time; the rulesets
   protect only `main`, `release` and the tags `v*`; `release-claude` and `release-codex` must join them before a marketplace file names them). `.github/workflows/ci.yml` runs on it. No draft pull request
   and no new branch name: GitHub keeps listing a deleted pull-request branch.
