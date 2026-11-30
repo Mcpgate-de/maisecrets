@@ -782,6 +782,7 @@ def rewrite_prompt(payload: dict) -> dict:
         return _pc().fill_check(payload)     # a command the mod puts into the box: its values masked, nothing run
     if payload.get("origin") == "scheduled-trigger":
         return _nt().mark_fired(payload)     # #123: the text of a fired task counts as not typed
+    _nt().forget_typed(payload)              # and a text the person typed is theirs
     if payload.get("ticket_only") is True:
         return _np.ticket(payload)           # the ticket alone: the call of an older mod (#120)
     if payload.get("via_ms") is True and _pc().foreign_ms():

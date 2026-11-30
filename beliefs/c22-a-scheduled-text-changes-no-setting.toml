@@ -2,8 +2,8 @@
 belief = "c22-a-scheduled-text-changes-no-setting"
 control = "C22"
 serves = ["M4.2"]
-statement = "A settings sentence that the model scheduled changes nothing when it fires: Claude Code 2.1.332 sends no source, and the recorded text counts as not typed (#123)."
-runner = ["tests/test_not_typed.py::ScheduledPromptTests::test_a_scheduled_settings_sentence_changes_nothing_when_it_fires"]
+statement = "A settings sentence in a fired task (recorded by the mod) changes nothing: Claude Code 2.1.332 sends no source, and the recorded text counts as not typed (#123)."
+runner = ["tests/test_not_typed.py::ScheduledPromptTests::test_a_fired_control_from_a_task_file_changes_nothing_but_the_person_s_typed_copy_does"]
 
 [proof]
 file = "maisecrets/settings.py"

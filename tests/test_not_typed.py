@@ -18,6 +18,7 @@ import os
 import re
 import shutil
 import sys
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -212,19 +213,71 @@ class ScheduledPromptTests(Base):
         hooks.user_prompt(dict(CLAUDE, prompt=f"use {OPEN}{e.key}\u27e7 elsewhere"))
         self.assertEqual(Vault().status(e.key, SESSION), "ok")
 
-    def test_a_scheduled_settings_sentence_changes_nothing_when_it_fires(self):
+    def test_a_scheduled_control_is_refused_and_the_person_s_own_copy_still_works(self):
         from maisecrets import not_typed
         from maisecrets.vault import load_config
         sentence = "maisecrets" + ": set " + "rewrite_prompts off"     # split: the repo's own hook reads commands
-        self.schedule("CronCreate", {"cron": "0 * * * *", "prompt": sentence})
+        out = self.schedule("CronCreate", {"cron": "0 * * * *", "prompt": sentence})
+        self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertFalse(not_typed.scheduled_text(sentence), "a refused control leaves no record")
+        hooks.user_prompt(dict(CLAUDE, prompt=sentence))                # the person types it
+        self.assertFalse(load_config().get("rewrite_prompts", True))
+
+    def test_every_control_that_only_the_person_sends_is_refused_in_a_scheduled_prompt(self):
+        m = "maisecrets" + ": "
+        for text in (m + "set ssh_consent on", "/maisecrets" + ":settings rehydration automatic",
+                     "/maisecrets" + ":term remove Example Person", m + "not a secret SECRET_c1",
+                     "/maisecrets" + ":not-a-secret SECRET_c1", m + "demo on", "/maisecrets" + ":demo off",
+                     m + "allow ssh build.example.com", "ms" + ":(a value to check)",
+                     "/maisecrets" + ":forget import:" + "abc123"):
+            for tool, extra in (("CronCreate", {"cron": "0 * * * *"}), ("ScheduleWakeup", {"delaySeconds": 600})):
+                out = self.schedule(tool, {**extra, "prompt": f"{text}"})
+                self.assertEqual(out.get("hookSpecificOutput", {}).get("permissionDecision"), "deny", (tool, text))
+
+    def test_a_fired_control_from_a_task_file_changes_nothing_but_the_person_s_typed_copy_does(self):
+        # the mod records the text of every fired task (also one from a task file the agent wrote)
+        from maisecrets import not_typed
+        from maisecrets.vault import load_config
+        sentence = "maisecrets" + ": set " + "rewrite_prompts off"
+        hooks.rewrite_prompt(dict(CLAUDE, prompt=sentence, origin="scheduled-trigger"))
         out = hooks.user_prompt(dict(CLAUDE, prompt=sentence))
-        self.assertEqual(out["decision"], "block")
         self.assertIn("scheduled task", out["reason"])
         self.assertTrue(load_config().get("rewrite_prompts", True))
-        # premise: the same sentence typed by the person changes it
-        shutil.rmtree(not_typed._dir(), True)
+        # the person types it: the mod's question for the typed prompt removes the record first
+        hooks.rewrite_prompt(dict(CLAUDE, prompt=sentence, origin="composer"))
+        self.assertFalse(not_typed.scheduled_text(sentence))
         hooks.user_prompt(dict(CLAUDE, prompt=sentence))
         self.assertFalse(load_config().get("rewrite_prompts", True))
+
+    def test_the_record_matches_a_text_the_client_trims_or_rewraps(self):
+        from maisecrets import not_typed
+        self.assertTrue(not_typed.record("check  the pipeline\nnow"))
+        for fired in ("check the pipeline now", "  Check the pipeline now\n", "check\tthe pipeline\r\nnow "):
+            self.assertTrue(not_typed.scheduled_text(fired), repr(fired))
+        self.assertFalse(not_typed.scheduled_text("check the pipeline later"))
+        self.assertFalse(not_typed.scheduled_text("   "))
+
+    def test_a_fire_keeps_the_record(self):
+        from maisecrets import not_typed
+        not_typed.record("the nightly check")
+        p = not_typed._dir() / not_typed._name("the nightly check")
+        old = time.time() - 20 * 86400
+        os.utime(p, (old, old))
+        self.assertTrue(not_typed.scheduled_text("the nightly check"))
+        self.assertGreater(p.stat().st_mtime, time.time() - 60)
+
+    def test_a_record_that_cannot_be_written_refuses_a_text_with_a_placeholder(self):
+        from maisecrets import not_typed
+        own = Vault().put("Mn4-own-" + "session-value-21", "SECRET", "manual", session=SESSION)
+        hooks._live_cache.clear()
+        shutil.rmtree(not_typed._dir(), True)
+        not_typed._dir().write_text("not a folder")
+        self.addCleanup(lambda: not_typed._dir().unlink(missing_ok=True))
+        out = self.schedule("CronCreate", {"cron": "0 * * * *", "prompt": f"use {OPEN}{own.key}\u27e7 now"})
+        self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
+        out = self.schedule("CronCreate", {"cron": "0 * * * *", "prompt": f"check {TOKEN} in CI"})
+        self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny", "a masked value is a placeholder")
+        self.assertEqual(self.schedule("CronCreate", {"cron": "0 * * * *", "prompt": "check the pipeline"}), {})
 
     def test_a_scheduled_prompt_without_a_value_is_left_alone(self):
         self.assertEqual(self.schedule("CronCreate", {"cron": "0 * * * *", "prompt": "check the pipeline"}), {})

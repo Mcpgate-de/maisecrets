@@ -24,7 +24,9 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import time
+import unicodedata
 
 # how long the text of a scheduled prompt counts as not typed: a recurring task of Claude Code ends after 7 days, a
 # durable one can fire in a later session
@@ -37,14 +39,18 @@ def _dir():
 
 
 def _name(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+    """The name of a record: the SHA-256 of the text with its white space, case and Unicode form evened out, so a
+    client that trims or rewraps the text it fires still matches (Gate B, round 2)."""
+    even = re.sub(r"\s+", " ", unicodedata.normalize("NFC", text)).strip().casefold()
+    return hashlib.sha256(even.encode("utf-8", "surrogatepass")).hexdigest()
 
 
-def record(text) -> None:
+def record(text) -> bool:
     """The text of a prompt that a task will fire: when it comes back as a prompt, the person did not type it. By
-    the text alone, not by the session: a durable task fires in a later one. Older records go. Never raises."""
+    the text alone, not by the session: a durable task fires in a later one. Older records go. False when it could
+    not be written; never raises."""
     if not isinstance(text, str) or not text:
-        return
+        return False
     try:
         d = _dir()
         d.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -58,17 +64,42 @@ def record(text) -> None:
         p = d / _name(text)
         os.close(os.open(p, os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600))
         os.utime(p)
-    except Exception:  # noqa: BLE001 - no record: the fired prompt counts as typed, as before #123
-        pass
+        return True
+    except Exception:  # noqa: BLE001 - no record: the caller decides (scheduled refuses a text with a reference)
+        return False
 
 
 def scheduled_text(prompt) -> bool:
     """Whether this prompt is the text of a scheduled task (record): it then admits no reference and changes no
     setting, as any prompt the person did not type. A person who types the same text only loses those rights."""
     try:
-        return isinstance(prompt, str) and bool(prompt) and (_dir() / _name(prompt)).is_file()
+        p = _dir() / _name(prompt) if isinstance(prompt, str) and prompt.strip() else None
+        if p is None or not p.is_file():
+            return False
+        os.utime(p)             # each fire keeps it: a durable task can fire after RECORD_DAYS
+        return True
     except Exception:  # noqa: BLE001 - unreadable: not recorded
         return False
+
+
+def _control(text: str) -> bool:
+    """Whether a text carries a maisecrets control that only the person may send: a settings change, the removal of a
+    term, an import or a stored value (not-a-secret), the demo switch, the ssh consent sentence, a check ms:(...). The
+    same texts that a tool call is refused for."""
+    from . import check_value, demo, not_a_secret, settings, value_files
+    return bool(settings.IN_A_COMMAND_RE.search(text) or value_files.removal_in_command(text)
+                or not_a_secret.in_a_command(text) or demo.in_a_command(text)
+                or re.search(r"maisecrets:\s*allow\s+ssh\s+\S", text, re.I) or check_value.parse_all(text) is not None)
+
+
+def forget_typed(payload: dict) -> None:
+    """The mod's question for a prompt the person typed (origin composer or bridge): that text is the person's, so a
+    record of it goes (a task file could have made one, and the person's own copy would lose its rights)."""
+    try:
+        if payload.get("origin") in ("composer", "bridge") and isinstance(payload.get("prompt"), str):
+            os.unlink(_dir() / _name(payload["prompt"]))
+    except Exception:  # noqa: BLE001 - no record, or none to remove
+        pass
 
 
 def mark_fired(payload: dict) -> dict:
@@ -113,6 +144,11 @@ def scheduled(payload: dict, cfg: dict, tool_input) -> dict:
     if not isinstance(text, str) or not text:
         return {}
     session = payload.get("session_id")
+    # a control is refused, not recorded: a record would also refuse the person's own typed copy of it (Gate B,
+    # round 2), and without a record the fired control would count as typed
+    if _control(text):
+        return hooks._deny("maisecrets: the scheduled prompt carries a maisecrets command that only the person sends. "
+                           "The task was not scheduled. Write the prompt without it.")
     # a key this session cannot resolve now: refused, also one that does not exist yet (the model can guess the next
     # key of a counter, Gate B). The fired text admits none anyway (record)
     from .placeholder import find_refs
@@ -125,10 +161,13 @@ def scheduled(payload: dict, cfg: dict, tool_input) -> dict:
                                "not given. The task was not scheduled. Write the prompt without it.")
     matches = hooks._prompt_hits(text)
     if not matches and not hooks._has_live(cfg):
-        record(text)
-        return {}
-    rewritten, entries, _values, _stored, _m = hooks._take_values_out(text, matches, cfg, hooks.Vault(cfg), session)
-    record(rewritten)
+        rewritten, entries = text, []
+    else:
+        rewritten, entries, _v, _s, _m = hooks._take_values_out(text, matches, cfg, hooks.Vault(cfg), session)
+    # the fired text admits no reference only with its record: without one, a text with a reference is refused
+    if not record(rewritten) and (refs or entries):
+        return hooks._deny("maisecrets: the scheduled prompt names a placeholder, and maisecrets could not record it "
+                           "as a scheduled text. The task was not scheduled.")
     if rewritten == text:
         return {}
     out = hooks._updated(payload, {**tool_input, "prompt": rewritten})

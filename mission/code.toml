@@ -102,7 +102,7 @@
 "maisecrets/guarded_paths.py" = { controls = ["C27", "I3"] }
 "maisecrets/hook_stages.py" = { controls = ["C13", "C24", "C25"] }
 "maisecrets/notification_pass.py" = { controls = ["C19"] }
-"maisecrets/not_typed.py" = { controls = ["C1", "C4", "C19", "C20"] }
+"maisecrets/not_typed.py" = { controls = ["C1", "C4", "C19", "C20", "C22"] }
 "maisecrets/home.py" = { controls = ["C15", "C16", "C33", "I1"] }
 "maisecrets/hooks.py" = { controls = ["C1", "C2", "C3", "C4", "C5", "C6", "C8", "C13", "C14", "C16", "C18", "C19", "C20", "C21", "C22", "C23", "C24", "C26", "C27", "C28", "C29", "C30a", "C31", "C33", "I1", "I2", "I3", "I4", "I5"] }
 "maisecrets/hub.py" = { controls = ["C22"] }

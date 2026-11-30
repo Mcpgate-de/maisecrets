@@ -281,18 +281,24 @@ Notes:
     with the prompt rules and the store's exact values, the check that the prompt hook makes when the prompt fires.
     The fired prompt holds placeholders of this session and passes, with the mod and without it. The fired prompt
     reaches the prompt hook with no `source`, as a typed one. So its text is recorded in the maisecrets home (the
-    SHA-256 of the text, 30 days): the PreToolUse hook records each scheduled prompt, and the mod records the text of
-    every prompt of origin `scheduled-trigger` before the hook runs. A recorded text admits no reference (C4) and
-    changes no setting, consent, term or allow list (C21, C22): a scheduled control sentence did both before. A person
-    who types the same text loses only those rights. A call whose prompt names a key that this session cannot
-    resolve now (another session's, or one that does not exist yet) is refused as well.
+    SHA-256 of the text with white space, case and Unicode form evened out; 30 days from the last schedule or fire):
+    the PreToolUse hook records each scheduled prompt, and the mod records the text of every prompt of origin
+    `scheduled-trigger` before the hook runs. A recorded text admits no reference (C4) and changes no setting,
+    consent, term or allow list (C21, C22). The scheduling call is refused for a text that carries such a control
+    (the texts a tool call is refused for, and a check `ms:(…)`), for a key that this session cannot resolve now
+    (another session's, or one that does not exist yet), and for a text with a placeholder whose record cannot be
+    written. A control is refused and not recorded, because a record would also refuse the person's own typed copy;
+    with the mod, a prompt the person types removes a record of the same text. Measured on 2.1.332 (harness
+    `scheduled_prompt_masked_no_mod`): the hook gets exactly the text that the scheduling call recorded.
 
   A typed prompt with the same value is still blocked without the mod, and rewritten by the mod as before. Not
   covered: without the mod a notification with a value is still blocked (the hook has no origin and cannot change a
   prompt), and the session waits for the person; a scheduled prompt that no CronCreate or ScheduleWakeup call of the
   model made in a session with maisecrets (a task of the desktop app or of `claude daemon`, a task file written with a
   file tool) is still blocked when it holds a value, and without the mod its text is not recorded, so it counts as
-  typed as before #123; a placeholder of this session in a durable task does not resolve in a later session; a name
+  typed as before #123 (with the mod, a control in it makes the person's later typed copy wait until the person types
+  it with the mod, which removes the record); ScheduleWakeup is not measured in the harness (its fired origin is
+  read from the client's code); a placeholder of this session in a durable task does not resolve in a later session; a name
   in a notification or a scheduled prompt is not checked (the prompt hook checks none either). Measured with the mod
   on 2.1.332: a subagent's report, a background command's notice and an MCP task's result reach the model as the mod
   passes them on (harness `subagent_report_blocked_when_off`, `background_notice_masked`, `mcp_task_result`); another

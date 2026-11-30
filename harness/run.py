@@ -303,6 +303,7 @@ SCENARIOS = {
         "expect_requests": [3],
         "expect_in_user_text": ["CRON-TICK: check the token \u27e6SECRET_c"],
         "expect_not_in_user_text": [CRON_VALUE],
+        "expect_fired_recorded": "CRON-TICK",
     },
     "scheduled_prompt_masked_no_mod": {
         "plugin_copy": True,
@@ -317,6 +318,7 @@ SCENARIOS = {
         "expect_requests": [3],
         "expect_in_user_text": ["CRON-TICK: check the token \u27e6SECRET_c"],
         "expect_not_in_user_text": [CRON_VALUE],
+        "expect_fired_recorded": "CRON-TICK",
     },
     # #123: the notice of a background command whose description holds a value. With the report pass off it proves
     # nothing, so with the mod it enters masked: the client gives the model the mod's text for this kind too
@@ -1551,6 +1553,20 @@ def run_scenario(name: str, sc: dict, update_golden: bool) -> list[str]:
     for text in sc.get("expect_not_in_user_text", []):
         if text in user_text:
             fails.append(f"LEAK: …{text[-6:]} reached the model as a user's or the client's text")
+    if sc.get("expect_fired_recorded"):
+        # the text the prompt hook got for the fired task is the one recorded when it was scheduled (#123): a client
+        # that changes the text it fires would make it count as typed again
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
+        from maisecrets.not_typed import _name
+        fired = [str(json.loads(pf.read_text(errors="ignore")).get("prompt", ""))
+                 for pf in dump.glob("*UserPromptSubmit*.json")]
+        fired = [f for f in fired if sc["expect_fired_recorded"] in f]
+        if not fired:
+            fails.append("the scheduled task never fired into the prompt hook")
+        for f in fired:
+            if not (home / "scheduled" / _name(f)).is_file():
+                fails.append("the fired text has no record of its scheduling call: it counts as typed")
     for text in sc.get("expect_in_requests", []):
         if text not in joined:
             fails.append(f"{text[:40]!r} never reached the model")
