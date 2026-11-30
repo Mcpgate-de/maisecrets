@@ -7,5 +7,5 @@ runner = ["tests/test_ssh_consent.py::FieldReadsOfIssue126Tests::test_a_loop_tha
 
 [proof]
 file = "maisecrets/ssh_consent.py"
-find = "    if re.search(r\"(?<![\\w.-])\" + var + r\"(?!\\w)\", rest) or \"IFS\" in body:"
+find = "    if re.search(r\"(?<![\\w.-])\" + var + r\"(?!\\w)\", rest):"
 replace = "    if False:"

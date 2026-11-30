@@ -7,5 +7,5 @@ runner = ["tests/test_ssh_consent.py::FieldReadsOfIssue126Tests::test_the_code_o
 
 [proof]
 file = "maisecrets/ssh_consent.py"
-find = "            if not code or not _read_only(code, parse, False, local_dollar, root=True):\n                return False"
-replace = "            if not code:\n                return False"
+find = "            if \"\\\\\" in remote[sg[\"start\"]:sg[\"end\"]] or not _read_only(code, parse, False, local_dollar, root=True):"
+replace = "            if \"\\\\\" in remote[sg[\"start\"]:sg[\"end\"]]:"

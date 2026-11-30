@@ -185,11 +185,10 @@ _SU = {"su", "/bin/su", "/usr/bin/su"}
 
 def _su_code(words: list[str], tty: bool) -> "str | None":
     """The code of `sudo -n su - root -c CODE` (also plain sudo without a terminal, `/bin/su`, `-l`, no user): root's
-    shell runs it. None for any other form. A backslash in the code returns "", which no check reads as a read: the
-    two shells unquote it in different ways (#126)."""
+    shell runs it. None for any other form (#126)."""
     if words[:2] == ["sudo", "-n"]:
         rest = words[2:]
-    elif words[:1] == ["sudo"] and not tty:
+    elif not tty and words[:1] == ["sudo"]:          # plain sudo only without a terminal, as in _words_read
         rest = words[1:]
     else:
         return None
@@ -202,7 +201,7 @@ def _su_code(words: list[str], tty: bool) -> "str | None":
         a = a[1:]
     if len(a) != 2 or a[0] != "-c":
         return None
-    return "" if "\\" in a[1] else a[1]
+    return a[1]
 
 
 def _read_only(remote: str, parse: Parser, tty: bool = False, local_dollar: bool = False, root: bool = False) -> bool:
@@ -210,6 +209,8 @@ def _read_only(remote: str, parse: Parser, tty: bool = False, local_dollar: bool
     no subshell; named options only; literal absolute paths that are not sensitive (#117: also the reads of content,
     since C2 masks the output with or without a yes). #126: the code of `sudo -n su - root -c "…"` is read as a
     command line of its own, each part a read under root."""
+    if _AWK_WORD in remote:
+        return False                         # the stand-in word is a program name the host may have (Gate B)
     remote = _awk_fields(_HARMLESS_REDIRECT.sub("", remote), parse, local_dollar)
     segs, ctxs = parse(remote)
     unquoted = _unquoted(remote, ctxs)
@@ -224,8 +225,8 @@ def _read_only(remote: str, parse: Parser, tty: bool = False, local_dollar: bool
             return False
         code = None if root else _su_code(words, tty)      # one level: no su inside the code of su
         if code is not None:
-            if not code or not _read_only(code, parse, False, local_dollar, root=True):
-                return False
+            if "\\" in remote[sg["start"]:sg["end"]] or not _read_only(code, parse, False, local_dollar, root=True):
+                return False                 # a backslash: the two shells unquote it in different ways (Gate B)
             continue
         if not _words_read(words, bool(sg.get("piped")), root=root, tty=tty):
             return False             # a path, an assignment, a wrapper or another command
@@ -255,8 +256,8 @@ def _why_not_read(remote: str, parse: Parser, tty: bool = False, local_dollar: b
         except ValueError:
             return "its quotes cannot be read"
         code = None if root else _su_code(words, tty)
-        if code == "":
-            return "a backslash in the code of su -c"
+        if code is not None and "\\" in remote[sg["start"]:sg["end"]]:
+            return "a backslash in the call of su -c"
         if code is not None:
             if not _read_only(code, parse, False, local_dollar, root=True):
                 return "in the code of su -c: " + _why_not_read(code, parse, False, local_dollar, root=True)
@@ -579,9 +580,9 @@ def _git_ok(args: list[str]) -> bool:
 # (kills sockets), -D (writes a file), -F or -N; no netstat -c (never ends); iptables -S or -L -n and nothing that
 # changes a rule (-Z zeroes counters); nft list only (nft -f runs a file; nft reads `;` in one word as a new command)
 _SOCKET_FLAGS = {"ss": re.compile(r"^-[lntupsa]+$"), "netstat": re.compile(r"^-[lntupa]+$")}
-_IPT_TABLES = {"filter", "nat", "mangle", "raw", "security"}
-_IPT_CHAIN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
-_NFT_WORD = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+_IPT_TABLES = {"filter"}             # a list of nat, raw or mangle can load kernel modules (Gate B)
+_IPT_CHAIN = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,63}")
+_NFT_WORD = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}")      # no option after list (nft list ruleset -f x)
 _READLINK_FLAGS = re.compile(r"^-[femnqsvz]+$")
 # sed -n 'N,Mp': print a range of lines; no other sed script (w, e, s///e write or run)
 _SED_PRINT = re.compile(r"^\d{1,9}(?:,\d{1,9})?p$")
@@ -609,7 +610,7 @@ def _iptables_ok(args: list[str]) -> bool:
             actions += sum(a.count(c) for c in "SL")
             k += 1
             if "S" in a or "L" in a:
-                if k < len(args) and _IPT_CHAIN.match(args[k]) and not args[k].startswith("-"):
+                if k < len(args) and _IPT_CHAIN.fullmatch(args[k]) and not args[k].startswith("-"):
                     k += 1               # the chain to list
             continue
         return False
@@ -621,16 +622,16 @@ def _nft_ok(args: list[str]) -> bool:
     while k < len(args) and re.fullmatch(r"-[anstj]+", args[k]):
         k += 1
     rest = args[k:]
-    return len(rest) >= 2 and rest[0] == "list" and len(rest) <= 5 and all(_NFT_WORD.match(w) for w in rest[1:])
+    return len(rest) >= 2 and rest[0] == "list" and len(rest) <= 5 and all(_NFT_WORD.fullmatch(w) for w in rest[1:])
 
 
 def _readlink_ok(args: list[str]) -> bool:
-    files = [a for a in args if not _READLINK_FLAGS.match(a)]
+    files = [a for a in args if not _READLINK_FLAGS.fullmatch(a)]
     return bool(files) and all(_file_ok(p, False) for p in files)
 
 
 def _sed_ok(args: list[str], piped: bool) -> bool:
-    if len(args) < 2 or args[0] != "-n" or not _SED_PRINT.match(args[1]):
+    if len(args) < 2 or args[0] != "-n" or not _SED_PRINT.fullmatch(args[1]):
         return False
     files = args[2:]
     return all(_file_ok(p, False) for p in files) if files else piped
@@ -666,7 +667,7 @@ def _words_read(words: list[str], piped: bool, root: bool = False, tty: bool = F
     if cmd == "git":
         return not root and _git_ok(args)          # under sudo git reads any file of a repository of root
     if cmd in _SOCKET_FLAGS:
-        return all(_SOCKET_FLAGS[cmd].match(a) for a in args)
+        return all(_SOCKET_FLAGS[cmd].fullmatch(a) for a in args)
     if cmd == "iptables":
         return _iptables_ok(args)
     if cmd == "nft":
@@ -1437,11 +1438,12 @@ _LOOP_RE = re.compile(r"\A\s*for[ \t]+([A-Za-z_]\w{0,31})[ \t]+in((?:[ \t]+[A-Za
                       r"[;\n]\s*do(?=\s)(.*)[;\n]\s*done\s*\Z", re.S)
 # the loop variable: plain names only. A special name gives another value back (bash: RANDOM, LINENO, SECONDS;
 # zsh: path ties PATH; Gate A of #126)
-_LOOP_VARS = {"h", "host", "hn", "srv", "server", "node", "target", "machine", "box", "m", "s"}
+_LOOP_VARS = {"h", "host", "hn", "srv", "server", "node", "target", "machine", "box", "m", "s", "i", "ip", "vm", "x"}
 _LOOP_KEYWORDS = re.compile(r"(?<![\w.-])(?:for|while|until|select|do|done|case|esac|function|coproc)(?![\w.-])")
 # commands that set or read a variable by its name, not as $NAME: the host would not be the word of the list
 _SETS_VARS = {"eval", "declare", "typeset", "local", "export", "readonly", "read", "mapfile", "readarray", "let",
-              "source", ".", "getopts", "unset", "alias", "trap", "fc", "builtin", "command"}
+              "source", ".", "getopts", "unset", "alias", "trap", "fc", "builtin", "command", "hash", "cd", "pushd",
+              "popd", "enable", "shopt", "set", "env"}
 
 
 def _fixed_host_loop(command: str, parse: Parser) -> "list[str] | None":
@@ -1465,14 +1467,15 @@ def _fixed_host_loop(command: str, parse: Parser) -> "list[str] | None":
         return None                          # a nested loop, or a `done` before the end: not one loop
     segs = parse(body)[0]
     if any(_base(sg.get("cmd", "")) in _SETS_VARS or _base(sg.get("cmd", "")) == "printf" and "-v" in (
-            sg.get("words") or []) for sg in segs):
-        return None
+            sg.get("words") or []) or re.match(r"\s*[A-Za-z_]\w*(?:\[[^]]*\])?\+?=", body[sg["start"]:sg["end"]])
+            for sg in segs) or "(" in plain:
+        return None                          # PATH=… or hash after the call changes the next pass (Gate B)
     refs = list(re.finditer(r"\$(?:" + var + r"(?!\w)|\{" + var + r"\})", body))
     rest = body
     for r in reversed(refs):
         rest = rest[:r.start()] + " " * (r.end() - r.start()) + rest[r.end():]
-    if re.search(r"(?<![\w.-])" + var + r"(?!\w)", rest) or "IFS" in body:
-        return None                          # h=x, ${h:=x}, ((h++)): the variable set or named without $; IFS splits it
+    if re.search(r"(?<![\w.-])" + var + r"(?!\w)", rest):
+        return None                          # ${h:=x}, wait -p h: the variable set or named without $
     put: list[tuple[int, int]] = []
     for r in refs:
         cx = body_ctx[r.start()]

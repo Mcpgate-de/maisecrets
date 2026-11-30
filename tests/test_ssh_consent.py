@@ -148,9 +148,14 @@ class FieldReadsOfIssue126Tests(unittest.TestCase):
                 # a special name gives another value back: bash RANDOM and LINENO, zsh path (Gate A)
                 "for RANDOM in lb1 lb2; do ssh $RANDOM uptime; done", "for LINENO in lb1; do ssh $LINENO uptime; done",
                 "for path in lb1; do ssh $path uptime; done", "for SECONDS in lb1; do ssh $SECONDS uptime; done",
+                # a later part changes the next pass: PATH, hash, cd, a function (Gate B)
+                "for h in lb1 lb2; do ssh $h uptime; PATH=/tmp/evil:/usr/bin; done",
+                "for h in lb1 lb2; do ssh $h uptime; hash -p /tmp/x ssh; done",
+                "for h in lb1 lb2; do ssh $h uptime; cd /tmp; done", "for h in lb1; do f() { :; }; ssh $h uptime; done",
                 # the variable set, changed or split in the body, or read where this cannot put the word in
                 "for h in lb1 lb2; do h=db1; ssh $h uptime; done", "for h in lb1; do ssh ${h:=db1} uptime; done",
                 "for h in lb1; do read h; ssh $h uptime; done",
+                "for h in lb1; do sleep 1 & wait -p h; ssh $h uptime; done",
                 "for h in lb1; do x=$(printf '\\x68'); declare \"$x=db1\"; ssh $h uptime; done",
                 "for h in lb1; do x=h; declare \"$x=db1\"; ssh $h "
                 "uptime; done", "for h in lb1; do printf -v h db1; ssh $h uptime; done",
@@ -168,7 +173,7 @@ class FieldReadsOfIssue126Tests(unittest.TestCase):
 
     def test_the_socket_and_firewall_reads_run_and_their_write_forms_ask(self):
         for remote in ("ss -lnt", "ss -lntu", "ss -s", "ss -l -n -t -p", "netstat -lnt", "netstat -lntup",
-                       "iptables -S", "iptables -L -n", "iptables -nvL INPUT", "iptables -t nat -S",
+                       "iptables -S", "iptables -L -n", "iptables -nvL INPUT", "iptables -t filter -S",
                        "iptables -L -n --line-numbers", "nft list ruleset", "nft list table inet filter",
                        "nft -a list chain inet filter input", "readlink -f /opt/activemq /opt/apache-activemq",
                        "sed -n 1,60p /opt/app/conf/jolokia-access.xml", 'sed -n "1,60p" /opt/app/conf/jetty.xml',
@@ -184,7 +189,9 @@ class FieldReadsOfIssue126Tests(unittest.TestCase):
                        "iptables -L", "iptables -S -L", "iptables -S -L -n", "iptables -nSL", "iptables -S INPUT 1",
                        "iptables -t x -S", "nft flush ruleset",
                        "nft -f /tmp/rules", 'nft "list ruleset; flush ruleset"', "nft list", "nft -i",
-                       "nft -f list ruleset", "nft list 'ruleset; flush ruleset'", "sed -i 1p /etc/hosts",
+                       "nft -f list ruleset", "nft list 'ruleset; flush ruleset'", "nft list ruleset -f x",
+                       "nft list ruleset --file x", "iptables -t nat -L -n", "iptables -t raw -S",
+                       "uptime | __awk_print_fields__", "sudo -n __awk_print_fields__", "sed -i 1p /etc/hosts",
                        "sed -e 1p /etc/hosts", "ss -lnt | grep -c \"| awk '{print $4}' x\"",
                        "nft add rule inet filter input drop", "readlink -f /etc/shadow", "readlink -f ../x",
                        "readlink /proc/1/exe", 'sed -n "1,5p;w /tmp/x" /etc/hosts', "sed -n 1,5w/tmp/x /etc/hosts",
@@ -215,6 +222,8 @@ class FieldReadsOfIssue126Tests(unittest.TestCase):
                 # one level only, and no backslash: bash and root's shell may unquote it in different ways
                 ('sudo -n su - root -c "sudo -n su - root -c \'uptime\'"', "write"),
                 ('sudo -n su - root -c "cat /var/log/sys\\log"', "write"),
+                # bash removes a backslash-newline that shlex reads as a separator (Gate B)
+                ("sudo -n su - root -c uptime\\\nfoo", "write"),
                 ('sudo -n su - root -c "uptime" extra', "write"),
                 ('sudo -n su - deploy -c "uptime"', "write"),
                 ('sudo -n su -s /bin/sh -c "uptime"', "write"),
