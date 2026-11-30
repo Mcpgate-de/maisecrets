@@ -7,5 +7,5 @@ runner = ["tests/test_ssh_consent.py::FieldReadsOfIssue126Tests::test_a_loop_tha
 
 [proof]
 file = "maisecrets/ssh_consent.py"
-find = "        if not first or first[0] not in _LOOP_BODY_WORDS or first == [\"timeout\"] and sg.get(\"cmd\") != \"ssh\":"
-replace = "        if not first:"
+find = "        if not first or first[0] not in _LOOP_BODY_WORDS or first == [\"timeout\"] and not _LOOP_TIMEOUT.match("
+replace = "        if not first or False and first == [\"timeout\"] and not _LOOP_TIMEOUT.match("

@@ -1442,6 +1442,9 @@ _LOOP_VARS = {"h", "host", "hn", "srv", "server", "node", "target", "machine", "
 # the body runs only these: each pass is read alone, so no part may change the next one (PATH=, hash, cd, a function;
 # a list of such forms was not complete: `! PATH=…`, `{ …; }`, `printf -vPATH`; Gate B round 2)
 _LOOP_BODY_WORDS = {"echo", "ssh", "timeout"}
+# timeout [-s SIG] [-k N] [--foreground] N ssh: the word after the duration is ssh itself, not ./ssh or env … ssh
+_LOOP_TIMEOUT = re.compile(r"\s*timeout(?:[ \t]+(?:-[sk][ \t]+[A-Za-z0-9.]+|--foreground|--preserve-status|-v))*"
+                           r"[ \t]+\d+(?:\.\d+)?[smhd]?[ \t]+ssh[ \t]")
 
 
 def _fixed_host_loop(command: str, parse: Parser) -> "list[str] | None":
@@ -1460,19 +1463,22 @@ def _fixed_host_loop(command: str, parse: Parser) -> "list[str] | None":
     if any(ctxs[:start]) or any(ctxs[m.end(3):]):
         return None                          # the head, `do` and `done` outside quotes and comments
     body_ctx = ctxs[start:m.end(3)]
+    plain = "".join(ch if cx == "" else " " for ch, cx in zip(body, body_ctx))
     segs = parse(body)[0]
     for sg in segs:
         first = body[sg["start"]:sg["end"]].split(None, 1)[:1]
-        if not first or first[0] not in _LOOP_BODY_WORDS or first == ["timeout"] and sg.get("cmd") != "ssh":
+        if not first or first[0] not in _LOOP_BODY_WORDS or first == ["timeout"] and not _LOOP_TIMEOUT.match(
+                body[sg["start"]:sg["end"]]):
             return None                      # another program, an assignment, `!`, `{`, a nested loop
+    if "(" in plain:
+        return None                          # echo () (…) redefines echo for the next pass (Gate B round 3)
     refs = list(re.finditer(r"\$(?:" + var + r"(?!\w)|\{" + var + r"\})", body))
     rest = body
     for r in reversed(refs):
         rest = rest[:r.start()] + " " * (r.end() - r.start()) + rest[r.end():]
     if any(ch in "$`" and cx != "sq" for ch, cx in zip(rest, body_ctx)):
         return None                          # $((PATH=1)), ${X:=…}, $(…): a $ outside quotes that is not $VAR
-    if re.search(r"[<>]", _HARMLESS_REDIRECT.sub(" ", "".join(ch if cx == "" else " " for ch, cx in
-                                                              zip(body, body_ctx)))):
+    if re.search(r"[<>]", _HARMLESS_REDIRECT.sub(" ", plain)):
         return None                          # echo … > FILE can replace a program the next pass starts
     put: list[tuple[int, int]] = []
     for r in refs:

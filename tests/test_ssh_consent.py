@@ -131,6 +131,8 @@ class FieldReadsOfIssue126Tests(unittest.TestCase):
         for command, want in (
                 # the same loop with newlines, ${h} and "$h"; a fixed second host in the body
                 ("for h in lb1 lb2\ndo\n  ssh \"$h\" uptime\ndone", [("lb1", "read"), ("lb2", "read")]),
+                ("for h in lb1 lb2; do timeout -k 5 --foreground 25s ssh $h uptime; done",
+                 [("lb1", "read"), ("lb2", "read")]),
                 ("for host in lb1 lb2; do ssh ${host} 'cat /etc/hosts'; done", [("lb1", "read"), ("lb2", "read")]),
                 # $h in single quotes is the remote shell's text: a $ there keeps the remote command off the read list
                 ("for h in lb1 lb2; do ssh $h 'cat /srv/$h'; done", [("lb1", "write"), ("lb2", "write")]),
@@ -165,6 +167,11 @@ class FieldReadsOfIssue126Tests(unittest.TestCase):
                 "for h in lb1 lb2; do echo \"$((PATH=1))\"; ssh $h uptime; done",
                 "for h in lb1 lb2; do ssh $h uptime; echo x > /usr/local/bin/ssh; done",
                 "for h in lb1 lb2; do timeout 5 sleep 1; ssh $h uptime; done",
+                # Gate B round 3: after timeout the program is ssh itself; no function that redefines echo
+                "for h in lb1 lb2; do timeout 5 ./ssh $h uptime; done",
+                "for h in lb1 lb2; do timeout 5 env -S'touch /tmp/x' ssh $h uptime; done",
+                "for h in lb1 lb2; do timeout 5 command ssh $h uptime; done",
+                "for h in lb1 lb2; do ssh $h uptime; echo () ( echo x ); done",
                 # the variable set, changed or split in the body, or read where this cannot put the word in
                 "for h in lb1 lb2; do h=db1; ssh $h uptime; done", "for h in lb1; do ssh ${h:=db1} uptime; done",
                 "for h in lb1; do read h; ssh $h uptime; done",
