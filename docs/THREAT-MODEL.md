@@ -286,8 +286,9 @@ Notes:
     the PreToolUse hook records each scheduled prompt, and the mod records the text of every prompt of origin
     `scheduled-trigger` before the hook runs. A recorded text admits no reference (C4) and changes no setting,
     consent, term or allow list (C21, C22). The scheduling call is refused for a text that carries such a control
-    (the texts a tool call is refused for, a check `ms:(…)`, a `forget`, `sref` or `term` command and a `{{Name}}`
-    marker), for a key that this session cannot resolve now
+    (the texts a tool call is refused for, a check `ms:(…)`, an inline `ms:(value)`, a `forget`, `sref` or `term`
+    command and a `{{Name}}` form in any case or wrap; each read in the text as it came and in the form its record is
+    named by, so no refused text shares a record with the person's typed copy), for a key that this session cannot resolve now
     (another session's, or one that does not exist yet), and for a text with a placeholder whose record cannot be
     written. A control is refused and not recorded, because a record would also refuse the person's own typed copy;
     with the mod, a prompt the person types removes a record of its text and of the masked text the mod passes on

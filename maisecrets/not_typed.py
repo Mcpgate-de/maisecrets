@@ -38,17 +38,23 @@ def _dir():
     return HOME / "scheduled"
 
 
-def _name(text: str) -> str:
-    """The name of a record: the SHA-256 of the text in its command form (`/ms list` is `/maisecrets:list`, as the
-    hook reads it; Gate B, round 3) with its white space, case and Unicode form evened out, so a client that trims or
-    rewraps the text it fires still matches (Gate B, round 2)."""
-    from .prompt_commands import canonical
+def _even(t: str) -> str:
+    return re.sub(r"\s+", " ", unicodedata.normalize("NFC", t)).strip()
 
-    def even(t: str) -> str:
-        return re.sub(r"\s+", " ", unicodedata.normalize("NFC", t)).strip()
-    # evened first: the command form is read from one line, and a rewrapped entry form must reach the same one
-    # (Gate B, round 4)
-    return hashlib.sha256(even(canonical(even(text))).casefold().encode("utf-8", "surrogatepass")).hexdigest()
+
+def _form(text: str) -> str:
+    """The form a record is named by: the text in its command form (`/ms list` is `/maisecrets:list`, as the hook reads
+    it; Gate B, round 3) with its white space and Unicode form evened out, before and after (the command form is read
+    from one line; Gate B, round 4). _control reads this form too, so no text it lets through shares a record with a
+    control (Gate B, round 5)."""
+    from .prompt_commands import canonical
+    return _even(canonical(_even(text)))
+
+
+def _name(text: str) -> str:
+    """The name of a record: the SHA-256 of _form, case folded, so a client that trims, rewraps or recases the text
+    it fires still matches (Gate B, round 2)."""
+    return hashlib.sha256(_form(text).casefold().encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def record(text) -> bool:
@@ -84,20 +90,31 @@ def scheduled_text(prompt) -> bool:
         return False
 
 
-def _control(text: str) -> bool:
-    """Whether a text carries a maisecrets control that only the person may send: a settings change, the removal of a
-    term, an import or a stored value (not-a-secret), the demo switch, the ssh consent sentence, a check ms:(...). The
-    same texts that a tool call is refused for."""
-    from . import check_value, demo, not_a_secret, settings, value_files
-    from .prompt_commands import canonical
-    if re.match(r"\s*/maisecrets:(?:forget|sref)\b|\s*maisecrets\s*:\s*(?:forget|sref)\b", canonical(text), re.I):
-        return True             # a deletion and a connector login count only as the person's (C22)
+def _marker(text: str) -> bool:
+    """Whether a text holds a {{Name}} marker in any case or wrap: its record would also stand for the person's typed
+    marker, which a recorded text does not take (Gate B, rounds 4 and 5)."""
     from . import term_files
-    if term_files.parse_command(canonical(text)) or term_files.marker_forms(text):
-        return True             # a term or a {{Name}} marker: a record would take it from the person's copy
-    return bool(settings.IN_A_COMMAND_RE.search(text) or value_files.removal_in_command(text)
-                or not_a_secret.in_a_command(text) or demo.in_a_command(text)
-                or re.search(r"maisecrets:\s*allow\s+ssh\s+\S", text, re.I) or check_value.parse_all(text) is not None)
+    form = re.sub(r"\{\{([^{}]{1,200})\}\}", lambda m: "{{" + m.group(1).title() + "}}", _form(text))
+    return bool(term_files.marker_forms(form))
+
+
+def _control(text: str) -> bool:
+    """Whether a text carries a maisecrets control that only the person may send: a settings change, a term command,
+    the removal of an import or a stored value (not-a-secret), the demo switch, a deletion, a connector login, the ssh
+    consent sentence, a check ms:(...) or an inline ms:(value). Read in the text as it is and in the form its record
+    is named by (_form), so a rewrapped command does not get a record that its typed copy shares."""
+    from . import check_value, demo, not_a_secret, settings, term_files, value_files
+    from .prompt_commands import canonical
+    for t in dict.fromkeys((text, canonical(text), _form(text), _form(text).casefold())):     # as _name reads it
+        if re.match(r"\s*/maisecrets:(?:forget|sref)\b|\s*maisecrets\s*:\s*(?:forget|sref)\b", t, re.I):
+            return True         # a deletion and a connector login count only as the person's (C22)
+        if term_files.parse_command(t) or check_value.parse_all(t) is not None or check_value.inline_marks(t):
+            return True
+        if settings.IN_A_COMMAND_RE.search(t) or value_files.removal_in_command(t) or not_a_secret.in_a_command(t) \
+                or demo.in_a_command(t) or re.search(r"maisecrets:\s*allow\s+ssh\s+\S", t, re.I) \
+                or settings.parse_prompt(t):
+            return True
+    return False
 
 
 def forget_typed(payload: dict) -> None:
@@ -157,6 +174,10 @@ def scheduled(payload: dict, cfg: dict, tool_input) -> dict:
     if _control(text):
         return hooks._deny("maisecrets: the scheduled prompt carries a maisecrets command that only the person sends. "
                            "The task was not scheduled. Write the prompt without it.")
+    if _marker(text):
+        return hooks._deny("maisecrets: the scheduled prompt holds a {{Name}} form, which maisecrets reads as a name "
+                           "to mask when the person types it. The task was not scheduled. Write it without the double "
+                           "braces.")
     # a key this session cannot resolve now: refused, also one that does not exist yet (the model can guess the next
     # key of a counter, Gate B). The fired text admits none anyway (record)
     from .placeholder import find_refs
