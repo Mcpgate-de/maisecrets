@@ -51,6 +51,47 @@ def runner_miss(job: dict) -> bool:
             and not job.get("runner_id") and not job.get("steps"))
 
 
+# The API allows 60 unauthenticated requests an hour per address, and every pipeline of the runner shares one address:
+# four merge request pipelines that polled every 20 s used it up, and each wait then saw only "403" (2026-11-30, #122).
+# A run that GitHub has (queued or in progress) takes 10 minutes or more, so the wait asks every PENDING_POLL s: four
+# waits at once then ask 48 times an hour, below the 60 (at 150 s it would be 96). A 403 or 429 waits until the reset
+# that GitHub names, plus a jitter, so the pipelines do not all ask at the same second. A conditional request
+# (If-None-Match) does not help here: an unauthenticated 304 still counts (X-RateLimit-Remaining 59, 58, 57 for one 200
+# and two 304 of `curl -H "If-None-Match: <etag>" https://api.github.com/repos/<repo>/commits/<sha>/check-runs`).
+PENDING_POLL = 300
+LIMIT_JITTER = 30
+
+
+def _limit_wait(headers, now: float) -> float:
+    """Seconds until the API answers again after a 403 or 429: Retry-After, else X-RateLimit-Reset when no request is
+    left, counted from GitHub's own Date (the runner's clock can differ), else 60. A reset that is not ahead: 60."""
+    after = headers.get("Retry-After")
+    if after is not None:
+        try:
+            return max(1.0, float(after))
+        except (TypeError, ValueError):
+            pass
+    reset = headers.get("X-RateLimit-Reset")
+    if headers.get("X-RateLimit-Remaining") == "0" and reset:
+        try:
+            base = now
+            if headers.get("Date"):
+                from email.utils import parsedate_to_datetime
+                base = parsedate_to_datetime(headers.get("Date")).timestamp()
+            ahead = float(reset) - base
+            if ahead > 0:
+                return max(1.0, ahead)
+        except (TypeError, ValueError, OverflowError):
+            pass
+    return 60.0
+
+
+def _nap(seconds: float, deadline: float) -> None:
+    """Sleep `seconds`, but wake 1 s before the deadline for a last look; a look in that last second ends the wait."""
+    left = deadline - time.time()
+    time.sleep(min(seconds, left - 1.0) if left > 1.0 else max(0.0, left))
+
+
 def wait(sha: str, repo: str, timeout_min: float, superseded=None, poll: float = 30,
          superseded_note: str = "superseded", job_of=None) -> tuple[int, list]:
     """Poll the check runs of one commit until all are done. Return (rc, the newest run per name).
@@ -76,18 +117,25 @@ def wait(sha: str, repo: str, timeout_min: float, superseded=None, poll: float =
             with urllib.request.urlopen(req, timeout=30) as r:
                 data = json.load(r)
         except urllib.error.HTTPError as e:
-            print(f"github {e.code}; waiting")
-            time.sleep(60)
+            if e.code in (403, 429):
+                import random
+                pause = _limit_wait(e.headers or {}, time.time()) + random.uniform(0, LIMIT_JITTER)
+                print(f"github {e.code} (the rate limit of this address); asking again in {pause:.0f} s")
+                _nap(pause, deadline)
+            else:
+                print(f"github {e.code}; waiting")
+                _nap(60, deadline)
             continue
         except (urllib.error.URLError, TimeoutError, OSError, ValueError) as e:
             # a DNS failure, a slow API or a half answer are "wait longer", not a red release
             print(f"github unreachable ({type(e).__name__}); waiting")
-            time.sleep(60)
+            _nap(60, deadline)
             continue
         runs = data.get("check_runs", [])
         if not runs:
             print("no check runs yet for this commit; waiting")
-            time.sleep(poll)
+            # a run that does not show in minutes is not sooner seen by asking every 20 s
+            _nap(max(poll, 60), deadline)
             continue
         # one commit can have two runs of a check: a second push of the same commit starts a new run, and the
         # workflow's concurrency rule cancels the first. The newest run per name decides; a cancelled run that a
@@ -117,10 +165,11 @@ def wait(sha: str, repo: str, timeout_min: float, superseded=None, poll: float =
                 for c in bad:
                     missed.setdefault(c["id"], now)
                 # the grace holds also when the miss comes near the end of the wait
-                deadline = max(deadline, min(missed[c["id"]] for c in bad) + RERUN_GRACE_S + poll)
+                deadline = max(deadline, min(missed[c["id"]] for c in bad) + RERUN_GRACE_S + max(poll, 60))
                 if now - min(missed[c["id"]] for c in bad) < RERUN_GRACE_S:
                     print("no runner for", ", ".join(failed), "(not acquired); waiting for its second attempt")
-                    time.sleep(poll)
+                    # each look here can cost a job request too: not more than one a minute
+                    _nap(max(poll, 60), deadline)
                     continue
             print("GitHub Actions failed for", sha[:7], ":", ", ".join(failed))
             return 1, runs
@@ -128,7 +177,8 @@ def wait(sha: str, repo: str, timeout_min: float, superseded=None, poll: float =
             print("GitHub Actions green for", sha[:7], ":", ", ".join(c["name"] for c in runs))
             return 0, runs
         print("waiting for", ", ".join(pending))
-        time.sleep(poll)
+        # a run that GitHub has takes minutes: no need to ask more than every PENDING_POLL s
+        _nap(max(poll, PENDING_POLL), deadline)
     print("timeout waiting for GitHub Actions on", sha[:7])
     return 1, []
 

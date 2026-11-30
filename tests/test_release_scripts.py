@@ -355,15 +355,113 @@ class WaitForChecksTests(unittest.TestCase):
         answers = [urllib.error.HTTPError("u", 403, "rate", {}, None), {"check_runs": []},
                    _runs(("win", "in_progress", None), ("mac", "completed", "success")),
                    b"{half", _runs(("win", "completed", "success"), ("mac", "completed", "success"))]
-        rc, out, urls, sleeps = self._wait(answers, ["wait", "cafe1234beef", "--repo", "o/r", "--timeout-min", "5"])
+        with mock.patch("random.uniform", lambda a, b: 0.0):
+            rc, out, urls, sleeps = self._wait(answers, ["wait", "cafe1234beef", "--repo", "o/r",
+                                                         "--timeout-min", "60"])
         self.assertEqual(rc, 0)
         self.assertEqual(urls[0], "https://api.github.com/repos/o/r/commits/cafe1234beef/check-runs")
-        self.assertIn("github 403; waiting", out)
+        self.assertIn("github 403 (the rate limit of this address); asking again in 60 s", out)
         self.assertIn("no check runs yet", out)
         self.assertIn("waiting for win", out)
         self.assertIn("github unreachable (JSONDecodeError)", out)
         self.assertIn("GitHub Actions green for cafe123 : win, mac", out)
-        self.assertEqual(sleeps, [60, 30, 30, 60])
+        # a 403 without a reset: 60 s; no runs yet: 60 s; a run in progress: PENDING_POLL; no answer: 60 s
+        self.assertEqual(sleeps, [60, 60, self.w.PENDING_POLL, 60])
+
+    def test_a_rate_limit_waits_for_its_reset_and_a_run_in_progress_is_asked_rarely(self):
+        """Four pipelines on one runner address used up the 60 unauthenticated requests an hour (#122): a 403 now waits
+        until the reset GitHub names (plus a jitter), and a pending run is asked every PENDING_POLL s, not every 20."""
+        w = self.w
+        self.assertEqual(w._limit_wait({"Retry-After": "120"}, 1000.0), 120.0)
+        self.assertEqual(w._limit_wait({"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1900"}, 1000.0), 900.0)
+        self.assertEqual(w._limit_wait({"X-RateLimit-Remaining": "5", "X-RateLimit-Reset": "1900"}, 1000.0), 60.0)
+        self.assertEqual(w._limit_wait({"Retry-After": "x"}, 1000.0), 60.0)
+        self.assertEqual(w._limit_wait({"Retry-After": "0"}, 1000.0), 1.0)
+        # a reset that is not ahead (the runner's clock runs ahead): 60 s, not a request a second
+        self.assertEqual(w._limit_wait({"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "900"}, 1000.0), 60.0)
+        # GitHub's own Date counts, not the runner's clock
+        date = {"Date": "Mon, 30 Nov 2026 22:00:00 GMT", "X-RateLimit-Remaining": "0"}
+        import email.utils
+        stamp = email.utils.parsedate_to_datetime(date["Date"]).timestamp()
+        self.assertEqual(w._limit_wait(dict(date, **{"X-RateLimit-Reset": str(stamp + 120)}), stamp + 500), 120.0)
+        # a Retry-After in another form falls back to the reset
+        self.assertEqual(w._limit_wait({"Retry-After": "Mon, 30 Nov 2026 22:00:00 GMT", "X-RateLimit-Remaining": "0",
+                                        "X-RateLimit-Reset": "1900"}, 1000.0), 900.0)
+        # one wait: a matrix that GitHub runs for 13 minutes, polled the way the merge request job polls (20 s)
+        now = [0.0]
+        asked = []
+
+        def fake_urlopen(req, timeout=30):
+            asked.append(now[0])
+            state = ("completed", "success") if now[0] >= 13 * 60 else ("in_progress", None)
+            return _Resp(json.dumps(_runs(("win",) + state, ("mac",) + state)).encode())
+        with mock.patch.object(w.urllib.request, "urlopen", fake_urlopen), \
+                mock.patch.object(w.time, "time", lambda: now[0]), \
+                mock.patch.object(w.time, "sleep", lambda t: now.__setitem__(0, now[0] + t)), \
+                redirect_stdout(io.StringIO()):
+            rc, _runs_ = w.wait("cafe1234beef", "o/r", 32, poll=20)
+        self.assertEqual(rc, 0)
+        gaps = [b - a for a, b in zip(asked, asked[1:])]
+        self.assertTrue(gaps and min(gaps) >= w.PENDING_POLL, f"one request per {w.PENDING_POLL} s at most: {asked}")
+        self.assertGreaterEqual(w.PENDING_POLL, 4 * 3600 / 60, "four waits at once stay within 60 requests an hour")
+        # a 403 with a reset 900 s ahead: one request, then the next one after the reset, not one a minute
+        now[0], asked[:] = 0.0, []
+        answers = [urllib.error.HTTPError("u", 403, "rate", {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "900"},
+                                          None), _runs(("win", "completed", "success"))]
+
+        def limited(req, timeout=30):
+            asked.append(now[0])
+            a = answers.pop(0)
+            if isinstance(a, Exception):
+                raise a
+            return _Resp(json.dumps(a).encode())
+        with mock.patch.object(w.urllib.request, "urlopen", limited), mock.patch("random.uniform", lambda a, b: 7.0), \
+                mock.patch.object(w.time, "time", lambda: now[0]), \
+                mock.patch.object(w.time, "sleep", lambda t: now.__setitem__(0, now[0] + t)), \
+                redirect_stdout(io.StringIO()):
+            rc, _runs_ = w.wait("cafe1234beef", "o/r", 32, poll=20)
+        self.assertEqual((rc, asked), (0, [0.0, 907.0]))
+        # a 429 with Retry-After, and a reset after the deadline: one look 1 s before the deadline, then red
+        for answer, want in ((urllib.error.HTTPError("u", 429, "slow", {"Retry-After": "100"}, None), [0.0, 107.0]),
+                             (urllib.error.HTTPError("u", 403, "rate", {"X-RateLimit-Remaining": "0",
+                                                                         "X-RateLimit-Reset": "3600"}, None),
+                              [0.0, 1919.0])):
+            now[0], asked[:] = 0.0, []
+            answers[:] = [answer] * 100
+            with mock.patch.object(w.urllib.request, "urlopen", limited), \
+                    mock.patch("random.uniform", lambda a, b: 7.0), mock.patch.object(w.time, "time", lambda: now[0]), \
+                    mock.patch.object(w.time, "sleep", lambda t: now.__setitem__(0, now[0] + t)), \
+                    redirect_stdout(io.StringIO()):
+                rc, _runs_ = w.wait("cafe1234beef", "o/r", 32, poll=20)
+            self.assertEqual(asked[:2], want)
+            self.assertLessEqual(now[0], 32 * 60)
+
+    def test_the_last_look_comes_before_the_deadline_and_no_sleep_passes_it(self):
+        w = self.w
+        now, asked = [0.0], []
+
+        def pending_until(t_green):
+            def urlopen(req, timeout=30):
+                asked.append(now[0])
+                st = ("completed", "success") if now[0] >= t_green else ("in_progress", None)
+                return _Resp(json.dumps(_runs(("win",) + st)).encode())
+            return urlopen
+        # the matrix turns green 50 s before the deadline of 600 s: the look at 599 s sees it
+        with mock.patch.object(w.urllib.request, "urlopen", pending_until(550)), \
+                mock.patch.object(w.time, "time", lambda: now[0]), \
+                mock.patch.object(w.time, "sleep", lambda t: now.__setitem__(0, now[0] + t)), \
+                redirect_stdout(io.StringIO()):
+            rc, _r = w.wait("cafe1234beef", "o/r", 10, poll=20)
+        self.assertEqual(rc, 0, asked)
+        self.assertEqual(asked[-1], 599.0)
+        # a matrix that stays pending: no sleep passes the deadline, and the wait ends there
+        now[0], asked[:] = 0.0, []
+        with mock.patch.object(w.urllib.request, "urlopen", pending_until(10 ** 9)), \
+                mock.patch.object(w.time, "time", lambda: now[0]), \
+                mock.patch.object(w.time, "sleep", lambda t: now.__setitem__(0, now[0] + t)), \
+                redirect_stdout(io.StringIO()):
+            rc, _r = w.wait("cafe1234beef", "o/r", 10, poll=20)
+        self.assertEqual((rc, now[0]), (1, 600.0))
 
     def test_a_failed_or_cancelled_check_is_red_and_names_it(self):
         rc, out, _u, _s = self._wait([_runs(("win", "completed", "success"), ("lin", "completed", "cancelled"),
@@ -372,7 +470,7 @@ class WaitForChecksTests(unittest.TestCase):
         self.assertIn("GitHub Actions failed for cafe123 : lin", out)
 
     def test_the_wait_ends_red_at_the_timeout(self):
-        clock = iter([0.0, 10.0, 200.0])
+        clock = iter([0.0, 10.0, 10.0, 200.0])     # the start, the first look, the nap, the end
         with mock.patch.object(self.w.time, "time", lambda: next(clock)):
             rc, out, urls, _s = self._wait([_runs(("win", "queued", None))], ["wait", "cafe1234beef", "--timeout-min",
                                                                              "3"])
