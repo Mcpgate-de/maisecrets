@@ -5,6 +5,7 @@ service is off, down or not allowed."""
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import sys
@@ -198,7 +199,18 @@ class RemoteLayerTests(unittest.TestCase):
         Path(HOME, "ner.log").unlink(missing_ok=True)
         self.addCleanup(Path(HOME, "ner.log").unlink, True)
         _reset(remote_detector={"url": slow.url, "format": "hf", "timeout_ms": 100, "timeout_scales": False})
-        _post({"stdout": f"ask {NAME}\n", "stderr": ""})
+        from maisecrets.detection import remote
+        starts, caps = [], []
+        measure, request = remote._ms, remote.RemoteDetector._request
+
+        def recorded(det, body, deadline, gate=None):
+            caps.append(deadline)
+            return request(det, body, deadline, gate)
+        began = time.monotonic()
+        with mock.patch.object(remote, "_ms", side_effect=lambda start: starts.append(start) or measure(start)), \
+                mock.patch.object(remote.RemoteDetector, "_request", recorded):
+            _post({"stdout": f"ask {NAME}\n", "stderr": ""})
+        call_ms = (time.monotonic() - began) * 1000
         # a text the service refuses as too long (413): a local service takes a long text in pieces since #105
         long_ = Service("hf", answer=self.names, status=413)
         self.addCleanup(long_.close)
@@ -206,8 +218,49 @@ class RemoteLayerTests(unittest.TestCase):
         _post({"stdout": f"ask {NAME} about the long text\n", "stderr": ""})
         lines = [json.loads(x) for x in Path(HOME, "ner.log").read_text().splitlines()]
         self.assertEqual([(d["source"], d.get("why")) for d in lines], [("rules", "timeout"), ("rules", "too_long")])
-        self.assertGreaterEqual(lines[0]["ms"], 90)
+        # the log holds the wait: from the start of the scan to the cap of its request, and no more than the call took.
+        # The reference is the cap of this run, not the timeout: the cap is 100 ms after the hook asked, a moment before
+        # the scan started (88 ms on a shared runner failed a bound of 90, #122). The wait can end one tick of the clock
+        # before the cap (15.6 ms on Windows, under 1 ms elsewhere), and the log cuts to whole ms
+        self.assertEqual((len(starts), len(caps)), (1, 1), "premise: one scan, one request")
+        wait_ms = (caps[0] - starts[0]) * 1000
+        tick_ms = max(1.0, time.get_clock_info("monotonic").resolution * 1000)
+        self.assertGreaterEqual(lines[0]["ms"], wait_ms - tick_ms - 1)
+        self.assertLessEqual(lines[0]["ms"], math.ceil(call_ms))
         self.assertIn("rules 2 (too_long 1, timeout 1)", ner_setup.counts_line())
+
+    def test_the_log_holds_the_time_that_the_scan_of_the_service_measured(self):
+        # no bound of the wall clock, only its order (#122): the scan starts its clock after the call began and before
+        # its request; the request waits until 100 ms after the hook asked, at the latest 100 ms after the scan's
+        # start; the log holds the scan's time in whole ms (73.4 -> 73)
+        import types
+        from maisecrets.detection import remote
+        t0 = 1000.0
+        with mock.patch.object(remote, "time", types.SimpleNamespace(monotonic=lambda: t0 + 0.0734)):
+            self.assertEqual(remote._ms(t0), 73.4)
+        slow = Service("hf", answer=self.names, delay=1.0)
+        self.addCleanup(slow.close)
+        Path(HOME, "ner.log").unlink(missing_ok=True)
+        self.addCleanup(Path(HOME, "ner.log").unlink, True)
+        _reset(remote_detector={"url": slow.url, "format": "hf", "timeout_ms": 100, "timeout_scales": False})
+        starts, requests = [], []
+        request = remote.RemoteDetector._request
+
+        def recorded(det, body, deadline, gate=None):
+            requests.append((time.monotonic(), deadline))
+            return request(det, body, deadline, gate)
+        began = time.monotonic()
+        with mock.patch.object(remote, "_ms", side_effect=lambda start: starts.append(start) or 73.4), \
+                mock.patch.object(remote.RemoteDetector, "_request", recorded):
+            _post({"stdout": f"ask {NAME}\n", "stderr": ""})
+        lines = [json.loads(x) for x in Path(HOME, "ner.log").read_text().splitlines()]
+        self.assertEqual([(d["source"], d.get("why"), d["ms"]) for d in lines], [("rules", "timeout", 73)])
+        self.assertEqual((len(starts), len(requests)), (1, 1), "premise: one scan, one request")
+        (sent, cap), = requests
+        self.assertLessEqual(began, starts[0])
+        self.assertLessEqual(starts[0], sent, "the scan's clock starts before its request")
+        self.assertLessEqual(began + 0.1, cap, "the request waits the timeout from the hook's ask, not less")
+        self.assertLessEqual(cap, starts[0] + 0.1, "and at most the timeout from the scan's start")
 
     def test_a_tool_result_in_a_hook_waits_from_the_watchdog_start_not_the_cap(self):
         # #105, B8: min(10 s, the larger of half the watchdog and the watchdog less 6 s) from its start, less the
