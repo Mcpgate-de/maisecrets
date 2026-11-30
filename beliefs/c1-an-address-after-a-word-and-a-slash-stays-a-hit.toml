@@ -1,0 +1,11 @@
+# c1-an-address-after-a-word-and-a-slash-stays-a-hit: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c1-an-address-after-a-word-and-a-slash-stays-a-hit"
+control = "C1"
+serves = ["M1.3"]
+statement = "Only a closed list of browser and engine names, in their own case and not inside a path, makes four numbers after a slash a version: an address after ip/, host/, addr/, a lower-case or a longer name, a path segment, from, X-Forwarded-For or in a URL host stays a hit (#128)."
+runner = ["tests/test_api_answer_fields.py::UserAgentVersionTests::test_an_address_after_a_label_or_in_a_path_stays_a_hit"]
+
+[proof]
+file = "maisecrets/detection/value_checks.py"
+find = '''    r"(?<![\w./-])(?:Chrome|'''
+replace = '''    r"(?:[A-Za-z]+|Chrome|'''

@@ -1,0 +1,11 @@
+# c1-a-product-name-outside-a-user-agent-keeps-the-address: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c1-a-product-name-outside-a-user-agent-keeps-the-address"
+control = "C1"
+serves = ["M1.3"]
+statement = "A browser name before an address is a version only inside a User-Agent: Mozilla/, Opera/ or a user-agent label with its : or = must stand before it on its line, with no quote, = or line end between; upstream=Edge/<address>, alone or after a quoted User-Agent, stays a hit (#128)."
+runner = ["tests/test_api_answer_fields.py::UserAgentVersionTests::test_a_product_name_outside_a_user_agent_keeps_the_address", "tests/test_api_answer_fields.py::UserAgentVersionTests::test_each_product_token_takes_the_version", "tests/test_api_answer_fields.py::UserAgentVersionTests::test_each_user_agent_marker_opens_the_context"]
+
+[proof]
+file = "maisecrets/detection/value_checks.py"
+find = '''                    and _UA_CONTEXT_BEFORE_RE.search(text, max(line_start, start - 400), start))'''
+replace = '''                    and True)'''
