@@ -186,6 +186,12 @@ In Claude Code, maisecrets also loads a mod, `claude-mod/maisecrets-mod.mjs`. Th
 - **The panel:** the `ui.close` hook notes that the `/maisecrets` settings panel closed, so the mod stops drawing
   it. It passes the event on unchanged and changes no call. The mod itself closes only its own panel
   (`$.ui.close` with the panel's id).
+- **Its other hooks:** `prompt.submit` puts placeholders in the prompt you send. `ui.render` draws the values,
+  the band above the prompt and the panels on your screen only. `session.start` renews the key of the values on
+  the screen. `command.run` runs `/maisecrets` and a typed `/maisecrets:NAME` without a model turn. `tool.call`
+  refuses a call that holds the nonce of a running connector pairing; for other calls, `tool.call` and
+  `turn.complete` only let the open panel ask for the status again and change nothing. `turn.step` answers each
+  model step of a session in the demo.
 - **Prompt suggestions in the demo:** the mod sets `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION` off for the demo, and
   after it back to the default of Claude Code (not to a value you set). If that reset fails, suggestions stay off
   until the next session.
