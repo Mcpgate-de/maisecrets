@@ -1,0 +1,43 @@
+# c2-the-mod-takes-a-receipt-only-with-its-mac: an invariant belief. Each mutation must turn at least one owning test red, and each owning test must be red under at least one mutation.
+belief = "c2-the-mod-takes-a-receipt-only-with-its-mac"
+kind = "invariant"
+control = "C2"
+serves = ["M1.2"]
+statement = "The mod takes a receipt only with the MAC under the key of the home over its session, call, time and fields, only for its own session, at most 120 s old and once, so a receipt of another key or session, a changed field, an old or a used receipt counts as none."
+runner = ["tests/mod.test.ts::a forged receipt counts as none: another key, call, session, field, an old or a used one",
+          "tests/mod.test.ts::a used receipt stays used while it could count: 500 later receipts do not free it"]
+
+[[proof]]
+path = "no MAC check"
+file = "claude-mod/maisecrets-mod.mjs"
+find = '''  if (await receiptMac(held.key, r) !== r.mac) {'''
+replace = '''  if (false) {'''
+
+[[proof]]
+path = "another session"
+file = "claude-mod/maisecrets-mod.mjs"
+find = '''r.id !== id || r.session !== session ||'''
+replace = '''r.id !== id ||'''
+
+[[proof]]
+path = "no age"
+file = "claude-mod/maisecrets-mod.mjs"
+find = '''  if (now - r.at * 1000 > RECEIPT_USE_MS || r.at * 1000 - now > RECEIPT_USE_MS) return null
+'''
+replace = '''
+'''
+
+[[proof]]
+path = "used twice"
+file = "claude-mod/maisecrets-mod.mjs"
+find = '''      usedReceipts.has(id) || typeof session'''
+replace = '''      typeof session'''
+
+[[proof]]
+path = "a count cap frees a used receipt"
+file = "claude-mod/maisecrets-mod.mjs"
+find = '''  usedReceipts.set(id, now)
+'''
+replace = '''  usedReceipts.set(id, now)
+  if (usedReceipts.size > 500) usedReceipts.delete(usedReceipts.keys().next().value)
+'''

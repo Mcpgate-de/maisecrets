@@ -40,6 +40,12 @@ def detector() -> Detector:
                     references=NO_REFERENCES, host=Host(user="", year=2026))
 
 
+# The tests of what the filter keeps wait this long for their loopback service. The default timeout (0.3 s) is a
+# budget for a real service, and a loaded macOS runner missed it: 'unavailable' != 'ok' in 5 runs (#122). The tests
+# of the timeout and the deadline set their own values.
+PATIENT = 10.0
+
+
 class Service:
     """A fake service. `answer(text)` returns the JSON it sends; `received` keeps each request body."""
 
@@ -307,7 +313,7 @@ class RemoteDetectorTests(unittest.TestCase):
             return out
         svc = Service(answer=answer)
         self.addCleanup(svc.close)
-        spans, status = rm.RemoteDetector(svc.url).ask(text, [])
+        spans, status = rm.RemoteDetector(svc.url, timeout=PATIENT).ask(text, [])
         self.assertEqual(status.state, "ok")
         self.assertEqual([text[s:e] for s, e, _t, _sc in spans], [full])
 
@@ -326,7 +332,7 @@ class RemoteDetectorTests(unittest.TestCase):
             return out
         svc = Service(answer=answer)
         self.addCleanup(svc.close)
-        spans, status = rm.RemoteDetector(svc.url).ask(text, [])
+        spans, status = rm.RemoteDetector(svc.url, timeout=PATIENT).ask(text, [])
         self.assertEqual(status.state, "ok")
         self.assertEqual([text[s:e] for s, e, _t, _sc in spans], [person, first])
 
@@ -350,7 +356,7 @@ class RemoteDetectorTests(unittest.TestCase):
             return out
         svc = Service(answer=answer)
         self.addCleanup(svc.close)
-        spans, status = rm.RemoteDetector(svc.url).ask(text, [])
+        spans, status = rm.RemoteDetector(svc.url, timeout=PATIENT).ask(text, [])
         self.assertEqual(status.state, "ok")
         self.assertEqual([text[s:e] for s, e, _t, _sc in spans], [NAME])
 
@@ -366,7 +372,7 @@ class RemoteDetectorTests(unittest.TestCase):
             return out
         svc = Service(answer=answer)
         self.addCleanup(svc.close)
-        spans, status = rm.RemoteDetector(svc.url).ask(text, [])
+        spans, status = rm.RemoteDetector(svc.url, timeout=PATIENT).ask(text, [])
         self.assertEqual(status.state, "ok")
         self.assertEqual([text[s:e] for s, e, _t, _sc in spans], [NAME])
 
@@ -388,7 +394,7 @@ class RemoteDetectorTests(unittest.TestCase):
             return out
         svc = Service(answer=answer)
         self.addCleanup(svc.close)
-        spans, status = rm.RemoteDetector(svc.url).ask(text, [])
+        spans, status = rm.RemoteDetector(svc.url, timeout=PATIENT).ask(text, [])
         self.assertEqual(status.state, "ok")
         return [text[s:e] for s, e, _t, _sc in spans]
 
@@ -529,7 +535,7 @@ class RemoteDetectorTests(unittest.TestCase):
             return out
         svc = Service(answer=answer)
         self.addCleanup(svc.close)
-        spans, status = rm.RemoteDetector(svc.url).ask(text, [])
+        spans, status = rm.RemoteDetector(svc.url, timeout=PATIENT).ask(text, [])
         self.assertEqual(status.state, "ok")
         self.assertEqual([text[s:e] for s, e, _t, _sc in spans], [NAME])
 

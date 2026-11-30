@@ -14,7 +14,8 @@ called by anyone (an agent can run `run.sh post-tool` with a payload it wrote):
   (`maisecrets: allow ssh HOST CODE`); typed alone as the next prompt, it grants. Text written before the
   refusal (a pasted document, a headless prompt built from an issue) cannot know the code.
 
-The store keeps only hashes of tokens and codes. Limit, as for every file of the user: a program that runs
+The store keeps only hashes of tokens and codes, and of the session and hosts of an ask count
+(#117). Limit, as for every file of the user: a program that runs
 as the user outside the sandbox can write this store; the hook refuses commands that name it.
 """
 from __future__ import annotations
@@ -28,6 +29,7 @@ from .vault import HOME, _lock_for, atomic_write, read_text_retry
 
 APPROVAL_SECONDS = 8 * 3600
 CODE_SECONDS = 10 * 60
+ASK_SECONDS = 24 * 3600              # how long the ask count of a session and host lives after its last ask
 STORE = "ssh-consent.json"
 
 
@@ -50,11 +52,13 @@ def _load() -> dict:
         data = {}
     if not isinstance(data, dict):
         data = {}
-    for k in ("codes", "approved"):
+    for k in ("codes", "approved", "asks"):
         if not isinstance(data.get(k), dict):
             data[k] = {}
     now = time.time()
     data["codes"] = {k: v for k, v in data["codes"].items() if isinstance(v, dict) and v.get("until", 0) > now}
+    data["asks"] = {k: v for k, v in data["asks"].items() if isinstance(v, dict) and isinstance(v.get("n"), int)
+                    and isinstance(v.get("until"), (int, float)) and v["until"] > now}
     for who, hosts in list(data["approved"].items()):
         kept = {h: u for h, u in (hosts.items() if isinstance(hosts, dict) else []) if isinstance(u, (int, float))
                 and u > now}
@@ -87,6 +91,24 @@ def grant_typed(session: str, hosts: list[str]) -> list[str]:
         data["approved"].setdefault(_who(session, None), {}).update({h: until for h in hosts})
         _save(data)
     return sorted(hosts)
+
+
+def count_ask(session: str | None, agent: str | None, hosts: list[str]) -> int:
+    """The number of this ask for these hosts in this session and agent, this one included (#117: from the second
+    one the question names the window first). The key is a hash: no host, no command and no value in clear text. The
+    count only changes a text, never a decision; a store that cannot be written counts 1."""
+    if not session or not hosts:
+        return 1
+    key = _h(f"{_who(session, agent)}|{','.join(sorted(set(hosts)))}")
+    try:
+        with _lock_for(HOME / ".ssh-consent.lock"):
+            data = _load()
+            n = data["asks"].get(key, {}).get("n", 0) + 1
+            data["asks"][key] = {"n": n, "until": time.time() + ASK_SECONDS}
+            _save(data)
+    except Exception:                # the count changes a text only: no failure of the store may stop the ask
+        return 1
+    return n
 
 
 def new_code(session: str, agent: str | None, hosts: list[str]) -> str:
@@ -123,3 +145,32 @@ def drop_codes(session: str) -> None:
         data = _load()
         data["codes"] = {k: v for k, v in data["codes"].items() if not str(v.get("who", "")).startswith(session + "|")}
         _save(data)
+
+
+def ask_text(c: dict, n: int = 1) -> str:
+    """The question of a Claude Code ask for an ssh write (hooks._consent_ask_text counts n)."""
+    if c["kind"] == "unknown" or not c["hosts"]:
+        return (f"maisecrets: this command starts ssh in a form the hook cannot read ({c['why']}). Allow it only if "
+                "you know what it does on the remote side. The next one asks again.")
+    named = ", ".join(c["named"])
+    more = [h for h in c["hosts"] if h not in c["named"]]
+    group = f" and the hosts of its group ({', '.join(more)})" if more else ""
+    hours = APPROVAL_SECONDS // 3600
+    if n >= 2:
+        # from the second ask for a host the window comes first (#117: a person approved ten reads one by one); only
+        # in the main thread, since a typed window covers the main thread and a subagent asks for itself
+        return (f"maisecrets: this is ask {n} for {named} in this session. To let such commands to {named}{group} "
+                f"run without asking for {hours} hours in this session, send as your own prompt: "
+                f"maisecrets: allow ssh {c['named'][0]}. A yes allows only this command. "
+                f"Approve this ssh command? maisecrets cannot check it as read-only ({c['why']}). "
+                "For a host where the AI may always work without asking: "
+                f"maisecrets: ssh autonomous {c['named'][0]}. "
+                "The deny list (mkfs, dd to a device, rm -rf /) always stays on.")
+    # the first sentence says what a yes means: this command only. The window is a separate, typed act
+    return (f"maisecrets: approve this ssh command to {named}? maisecrets cannot check it as read-only "
+            f"({c['why']}). A yes allows only this command. "
+            f"To let such commands to {named}{group} run without asking for "
+            f"{hours} hours in this session, send this as your own prompt: "
+            f"maisecrets: allow ssh {c['named'][0]}. For a host where the AI may always work without asking: "
+            f"maisecrets: ssh autonomous {c['named'][0]}. "
+            "The deny list (mkfs, dd to a device, rm -rf /) always stays on.")

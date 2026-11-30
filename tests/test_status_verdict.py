@@ -379,7 +379,7 @@ class IncidentLineTests(unittest.TestCase):
             "tool_class": "-", "client": "claude", "days": [today], "count": 3, "plugin_version": "0.9.12"}}}))
         state, text = st(sv.incidents_verdict())
         self.assertEqual(state, "warn")
-        self.assertIn("/maisecrets report incident", text)
+        self.assertIn("maisecrets: report incident", text)
         self.assertIn("3 in 30 days", text)
         self.assertIn("3 times maisecrets refused a call", text)
 

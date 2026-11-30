@@ -429,8 +429,10 @@ def _run_store(what: str, args: list[str], **kw) -> subprocess.CompletedProcess:
         # and a child that keeps them open holds the client (Gate A of 0.6.15)
         kw.setdefault("stdout", subprocess.PIPE)
         kw.setdefault("stderr", subprocess.PIPE)
+    from .hook_stages import timed
     try:
-        return subprocess.run(args, **kw)
+        with timed("store"):                         # the stage of a hook's watchdog answer (#120)
+            return subprocess.run(args, **kw)
     except subprocess.TimeoutExpired:
         raise CodedError(f"{what} call timed out", _TIMEOUT_CODES.get(what, "store.timeout-keychain"),
                          "timeout") from None

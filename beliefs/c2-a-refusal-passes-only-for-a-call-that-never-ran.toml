@@ -1,13 +1,42 @@
-# c2-a-refusal-passes-only-for-a-call-that-never-ran: the test owns the rule; this file names it and the mutation that must turn it red.
+# c2-a-refusal-passes-only-for-a-call-that-never-ran: an invariant belief. Each mutation must turn at least one owning test red, and each owning test must be red under at least one mutation.
 belief = "c2-a-refusal-passes-only-for-a-call-that-never-ran"
+kind = "invariant"
 control = "C2"
 serves = ["M1.2"]
-statement = "An error result passes the second net unmasked only when the mod saw the call start (tool.call) and saw neither classic.PostToolUse nor classic.PostToolUseFailure for it, so the call never ran; an error of a call that ran (also with its result hook crashed, missing or unable to start) and an error with no state are masked."
-runner = ["tests/mod.test.ts::an error with no state at all (a mod reload, a hook of its own that threw) is masked, not taken for a refusal",
-          "tests/mod.test.ts::a call that ran and failed is masked: its PostToolUseFailure came, also when the hook beneath crashed",
-          "tests/mod.test.ts::an error whose call raised PostToolUse (no failure event) is masked too"]
+statement = "An error result passes the second net unmasked only when the permission check beneath the mod (tool.check) or the mod's pairing guard denied its call, so the call never ran, and only once and in the session of that call; the error of a call that ran goes to Python, also when its result hook crashed, is missing or cannot start, and also in an organization, where no classic hook of the mod could tell that the call ran (#112)."
+runner = ["tests/mod.test.ts::a row with an image does not pass by a receipt, and a refusal passes only as an error row",
+          "tests/mod.test.ts::a refusal passes once and only in the session of its call",
+          "tests/mod.test.ts::a call the check allowed that ran and failed is masked, also when the hook beneath crashed",
+          "tests/mod.test.ts::an error row is always checked by Python, also with a receipt; a media block in it is withheld"]
 
-[proof]
+[[proof]]
+path = "every error passes"
 file = "claude-mod/maisecrets-mod.mjs"
-find = "const refused = (b) => b.is_error === true && calls.has(b.tool_use_id) && !posts.has(b.tool_use_id)\n"
-replace = "const refused = (b) => b.is_error === true && calls.has(b.tool_use_id)\n"
+find = '''  return denied.delete(`${session}\0${b.tool_use_id}`)
+'''
+replace = '''  return true
+'''
+
+[[proof]]
+path = "a refusal passes again"
+file = "claude-mod/maisecrets-mod.mjs"
+find = '''  return denied.delete(`${session}\0${b.tool_use_id}`)
+'''
+replace = '''  return denied.has(`${session}\0${b.tool_use_id}`)
+'''
+
+[[proof]]
+path = "a refusal of any session"
+file = "claude-mod/maisecrets-mod.mjs"
+find = '''  return denied.delete(`${session}\0${b.tool_use_id}`)
+'''
+replace = '''  return [...denied].some(k => k.endsWith(`\0${b.tool_use_id}`))
+'''
+
+[[proof]]
+path = "a refusal that is no error row passes"
+file = "claude-mod/maisecrets-mod.mjs"
+find = '''  if (b.is_error !== true || typeof session !== 'string') return false
+'''
+replace = '''  if (typeof session !== 'string') return false
+'''

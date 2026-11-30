@@ -25,6 +25,7 @@
 stages:
   - validate
   - test
+  - matrix
   - mirror
   - release
 
@@ -86,7 +87,7 @@ manifests:
     - python -c "import json; [json.load(open(f)) for f in ('.claude-plugin/plugin.json', '.claude-plugin/marketplace.json', '.codex-plugin/plugin.json', 'hooks/hooks.json')]"
     # the allowed hook events: scripts/lint_plugin.py (HOOK_EVENTS), which the commit hook runs too
     - python scripts/release.py check
-    # the numbers the docs state, measured again (test count, scenario counts, proof count)
+    # the scenario and belief counts, and no count line in docs/ADMIN.md (#122)
     - python scripts/derived_counts.py
 
 plugin_validate:
@@ -155,6 +156,44 @@ tree_types:
     - apk add --no-cache git python3 >/dev/null
     - python3 scripts/tree_types.py
 
+# On main: the test jobs whose merge request pipeline passed on exactly this git tree (scripts/ci_reuse.py, #122).
+# Each test job records its pass in a merge request pipeline (ci-tested/<job>.json); this job finds the record of the
+# same tree and names the jobs in reuse.json, an artifact: a pipeline variable outranks a dotenv variable and could
+# forge the decision. A test job ends at once only when the file names it and the commit of its checkout.
+# No answer, a 429 or a crash is no reuse: the job never fails, and every test job then runs as before.
+reuse_mr_result:
+  stage: validate
+  image: alpine:3.20
+  allow_failure: true
+  timeout: 5m
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_MESSAGE !~ /^chore\(release\):/
+  variables:
+    GIT_DEPTH: "50"
+  script:
+    - rm -f reuse.json
+    - apk add --no-cache git python3 >/dev/null
+    - python3 scripts/ci_reuse.py check unit unit_python39 beliefs_can_fail_replay harness_claude harness_codex || true
+  artifacts:
+    paths: [reuse.json]
+    expire_in: 7 days
+
+# The first line of each test job: a job that reuse_mr_result named for this pipeline ends here, green.
+.reused: &reused >-
+  if [ "${CI_COMMIT_BRANCH:-}" = "main" ] && python3 scripts/ci_reuse.py reused "$CI_JOB_NAME"; then exit 0; fi
+
+# The test jobs start at once beside the validate stage. On main they wait for reuse_mr_result (seconds); elsewhere
+# it is not in the pipeline, and optional needs then wait for nothing.
+.needs_reuse: &needs_reuse
+  - job: reuse_mr_result
+    optional: true
+
+# The record of a pass, the last line of each test job (scripts/ci_reuse.py record; it writes only in a merge request
+# pipeline). The artifact exists only when every line before it passed.
+.tested_record: &tested_record
+  paths: [ci-tested/]
+  expire_in: 30 days
+
 # Every path outside the measurement results and the format-watch snapshot (scripts/mr_scope.py). GitLab cannot say
 # "only these paths changed", so a merge request into next that changes one of these paths runs every test job, and one
 # that changes none runs baseline_only, whose guard reads the diff again. Generated: python3 scripts/mr_scope.py globs
@@ -188,7 +227,8 @@ tree_types:
       when: never
     # the release merge request (next into main): next is protected (no push, merge only), so each of its commits came
     # through a merge request that ran these jobs, and the pipeline on main runs them once more on the merged tree
-    # before the release job, which needs them. The merge request ran them a second time on nearly the same tree,
+    # (or reuses the pass of that exact tree, scripts/ci_reuse.py) before the release job, which needs them. The
+    # merge request ran them a second time on nearly the same tree,
     # about 13 min per release (maintainer, 2026-11-07); it keeps the matrix and the validate stage. Another branch
     # into main (a hotfix) runs every job
     - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "main"
@@ -205,7 +245,8 @@ tree_types:
 
 # The replay and the two harnesses in a merge request into next: only when a path they read changed. A change of
 # docs/, .github/, bench/ or the other scripts alone ran them for nothing (maintainer, 2026-11-07). The release merge
-# request into main skips them, and the pipeline on main runs them always: the release needs them
+# request into main skips them, and the pipeline on main runs them always (or reuses
+# the pass of that exact tree, scripts/ci_reuse.py): the release needs them
 .tested_when_changed:
   rules:
     - if: $CI_COMMIT_TAG
@@ -281,11 +322,13 @@ unit:
   timeout: 30m
   # starts at once, beside the validate stage: the tests do not need its jobs (release needs every job, mirror its
   # own list, as before)
-  needs: []
+  needs: *needs_reuse
+  artifacts: *tested_record
   # python:3.12-slim has no git: the skill's history tests were skipped here and a skip reads as
   # green (2026-09-27, 14 skipped); the job installs git and refuses a skip it does not expect.
   # procps gives ps: the test hygiene lists live value-serving children with it
   script:
+    - *reused
     - apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends git procps >/dev/null
     # PyYAML parses the command and skill frontmatter as the directory check does (test_frontmatter)
     - pip install --quiet --disable-pip-version-check pyyaml==6.0.3
@@ -294,6 +337,7 @@ unit:
     - python scripts/no_unexpected_skips.py unit.log
     # the wheel of the detection core, installed into a fresh venv (pip fetches the pinned hatchling)
     - python scripts/wheel_smoke.py
+    - python scripts/ci_reuse.py record
 
 # the stock python3 of macOS is 3.9, and the hooks run with the first python3 on the PATH: the
 # oldest supported Python gets the whole suite too (a colleague's first prompt was blocked, 2026-09-28)
@@ -301,6 +345,7 @@ unit_python39:
   extends: unit
   image: python:3.9-slim
   script:
+    - *reused
     - apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends git procps >/dev/null
     # PyYAML parses the command and skill frontmatter as the directory check does (test_frontmatter)
     - pip install --quiet --disable-pip-version-check pyyaml==6.0.3
@@ -308,17 +353,20 @@ unit_python39:
     - python scripts/run_tests_parallel.py -j 4 --log unit.log
     - python scripts/no_unexpected_skips.py unit.log "tomllib is Python 3.11+"
     - python scripts/wheel_smoke.py
+    - python scripts/ci_reuse.py record
 
 beliefs_can_fail_replay:
   stage: test
   extends: .tested_when_changed
   # starts at once, beside the validate stage: the tests do not need its jobs (release needs every job, mirror its
   # own list, as before)
-  needs: []
+  needs: *needs_reuse
+  artifacts: *tested_record
   # every belief in beliefs/*.toml: the owning tests go green, the guarded code is mutated as
   # declared, the tests must go red, the file is restored. A test that stays green under the
   # mutation does not carry the control it claims (borrowed from the ai-gateway beliefs layer)
   script:
+    - *reused
     - apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends git procps >/dev/null
     # the frontmatter belief runs the YAML test: without PyYAML it skips, and a skip is no evidence
     - pip install --quiet --disable-pip-version-check pyyaml==6.0.3
@@ -330,6 +378,7 @@ beliefs_can_fail_replay:
         python scripts/mission_touch.py "$BASE" HEAD || echo "mission_touch.py failed"
       fi
     - python scripts/replay_can_fail.py
+    - python scripts/ci_reuse.py record
 
 # The hook harness: a real Claude Code / Codex binary, a fake upstream, every request body
 # scanned for the marker. Both run with an empty HOME and a dummy key: the fake upstream
@@ -339,13 +388,15 @@ harness_claude:
   extends: .tested_when_changed
   # starts at once, beside the validate stage: the tests do not need its jobs (release needs every job, mirror its
   # own list, as before)
-  needs: []
+  needs: *needs_reuse
+  artifacts: *tested_record
   image: node:22
   variables:
     CLAUDE_CODE_VERSION: "2.1.330"   # 2.1.300 checks updatedInput like model input, 2.1.301 narrows a mod .catch; the entry needs command.run's isTextDisplayOnly
     ANTHROPIC_API_KEY: "sk-ant-dummy-for-the-fake-upstream-000000000000"
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
   script:
+    - *reused
     - npm install --global --no-fund --no-audit "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
     - export HOME=$(mktemp -d)
     # the mod's own tests (tests/mod.test.ts), with $.process.run stubbed: the fallback order and every failure path
@@ -360,18 +411,21 @@ harness_claude:
     - python3 harness/hint_screen.py
     # the band of a name check that left a rest (#105, B11): above the prompt, gone after a result without a rest
     - python3 harness/band_screen.py
+    - python3 scripts/ci_reuse.py record
 
 harness_codex:
   stage: test
   extends: .tested_when_changed
   # starts at once, beside the validate stage: the tests do not need its jobs (release needs every job, mirror its
   # own list, as before)
-  needs: []
+  needs: *needs_reuse
+  artifacts: *tested_record
   image: node:22
   variables:
     CODEX_VERSION: "0.155.1"
     MAISECRETS_CODEX_SANDBOX: "danger-full-access"   # no bubblewrap/landlock in the runner container
   script:
+    - *reused
     - npm install --global --no-fund --no-audit "@openai/codex@${CODEX_VERSION}"
     # node:22 (Debian) has python3 but no pip; Codex sends zstd request bodies
     - apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends python3-zstandard >/dev/null
@@ -380,10 +434,12 @@ harness_codex:
     # the same scenarios on the tree of the branch release-codex, installed as a Git source with path plugin: without
     # .codex-plugin/ in that tree Codex loads no hook, and the token reaches the model
     - python3 harness/codex.py --tree=codex
+    - python3 scripts/ci_reuse.py record
 
 # Windows and macOS for a merge request. The job builds the commit main would get (the MR head merged into
 # the target branch), pushes it to the branch ci-mr/<iid>-<sha12> of the public CI repository
-# Mcpgate-de/maisecrets-ci, waits for .github/workflows/ci.yml there and names each failing test. Before
+# Mcpgate-de/maisecrets-ci, and windows_macos_wait waits for .github/workflows/ci.yml there and names each failing
+# test. Before
 # it, the matrix ran only after a merge, and 0.6.17, 0.6.19 and 0.6.22 went red only then.
 # The key MAISECRETS_GITHUB_MR_CI_KEY is a write deploy key of the CI repository alone. It is not
 # protected (a merge request branch is no protected ref) and scoped to the environment mr-ci; a leak
@@ -394,7 +450,8 @@ windows_macos:
   stage: test
   image: alpine:3.20
   needs: []
-  timeout: 50m
+  # the push and the cleanup take seconds; the wait for GitHub is windows_macos_wait
+  timeout: 15m
   environment:
     name: mr-ci
     action: prepare
@@ -412,7 +469,7 @@ windows_macos:
     # named platform paths only, and a test that imported a POSIX-only module reached next untested on Windows (!194).
     # bench/ without the measurement results: the bench part of .code_paths (baseline_only tests the results)
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-      changes:
+      changes: &matrix_paths
         - maisecrets/**/*
         - hooks/**/*
         - harness/**/*
@@ -438,8 +495,45 @@ windows_macos:
     - cp .ci-known-hosts-github ~/.ssh/known_hosts
     - 'test -s "$MAISECRETS_GITHUB_MR_CI_KEY" || { echo "MAISECRETS_GITHUB_MR_CI_KEY is empty (a file variable, environment mr-ci)"; exit 1; }'
     - cp "$MAISECRETS_GITHUB_MR_CI_KEY" ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
-    # -u: the wait prints as it goes; a pipe would hold the lines until the job ends
+    - rm -f matrix.json
+    # -u: the job prints as it goes; a pipe would hold the lines until the job ends
     - python3 -u scripts/github_matrix.py mr
+  # the commit for windows_macos_wait: an artifact, because a pipeline variable outranks a dotenv variable
+  artifacts:
+    paths: [matrix.json]
+    expire_in: 7 days
+
+# The second half of windows_macos: the wait for the GitHub matrix. A delayed job holds no runner slot while it waits
+# for its start, and the matrix needs about 13 minutes (p50 of a green windows_macos): the wait held 1 of 6 slots,
+# 3,651 runner minutes in 14 days (#122). It starts 8 minutes after the push and then polls as before. A red or
+# missing matrix fails it, and a merge request needs a green pipeline, so it blocks the merge as before. Its rules
+# are the rules of windows_macos, each one delayed (tests/test_mr_scope.py compares them). The total wait stays 40
+# minutes: 8 of delay and MATRIX_TIMEOUT_MIN of polling.
+windows_macos_wait:
+  stage: matrix
+  image: alpine:3.20
+  needs: [windows_macos]
+  timeout: 45m
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_LABELS =~ /(^|,)no-public-ci(,|$)/
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME =~ /^chore\/baseline-/
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "main"
+      when: delayed
+      start_in: 8 minutes
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_LABELS =~ /(^|,)public-ci(,|$)/
+      when: delayed
+      start_in: 8 minutes
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes: *matrix_paths
+      when: delayed
+      start_in: 8 minutes
+  variables:
+    MATRIX_TIMEOUT_MIN: "32"
+  script:
+    - apk add --no-cache python3 >/dev/null
+    - python3 -u scripts/github_matrix.py wait
 
 # Renovate keeps the vendored rulesets current (renovate.json). Self-hosted, because only a
 # self-hosted Renovate runs the postUpgradeTasks that regenerate the JSON rules with the sync scripts;

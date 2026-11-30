@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import gzip
+import json
 import os
 import random
 import string
@@ -26,6 +27,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _isolate  # noqa: E402,F401  first: a temp vault home, never the real one
 
 from maisecrets import detect, normalise  # noqa: E402
+from maisecrets.detection import leaves  # noqa: E402
 
 RNG = random.Random(4)
 TOKEN = "gh" + "p_" + "".join(RNG.choice(string.ascii_letters + string.digits) for _ in range(36))
@@ -136,7 +138,246 @@ class DisguiseTests(unittest.TestCase):
                          [(2, 2 + len(TOKEN)), (5 + len(TOKEN), 5 + 2 * len(TOKEN) + 1)])
 
 
+    def test_a_base64_service_account_key_right_after_key_equals_is_decoded_and_masked(self):
+        """#113: an unquoted .env line KEY=<base64 of a service-account JSON> stayed in clear text. The run after
+        `KEY=` never started (the "=" before it was refused), so the JSON was never decoded; generic-api-key took
+        the value only by chance: its stop words match a long base64 run (21 of 40 seeds of this shape, 29 of 39
+        generated RSA keys). With seed 101 the old pattern leaves every form below in clear text."""
+        sa = service_account_json(random.Random(101))
+        value = b64(sa)
+        self.assertGreater(len(value), 3000, "the real shape: more than 3000 base64 characters")
+        for prefix in ("KEY=", "KEY:=", "export KEY=", "GCP_KMS_CREDENTIALS=", "X="):
+            with self.subTest(prefix=prefix):
+                text = prefix + value + "\n"
+                self.assertIn('"service_account"', normalise.normalise(text, ("decode",)).text,
+                              "the run after the = is decoded")
+                got = spans(text)
+                self.assertEqual([t for t, v in got], ["SECRET"], [t for t, v in got])
+                self.assertEqual(got[0][1], value, "the whole run is masked")
+
+    def test_a_base64_key_after_many_env_tokens_is_still_decoded(self):
+        """#113: each KEY=<token> line of an .env file is a run now. A token decodes to bytes that are no text; it must
+        not spend the budget, or the base64 key after 64 such lines stays encoded."""
+        value = b64(service_account_json(random.Random(101)))
+        r = random.Random(7)
+        alphabet = string.ascii_letters + string.digits
+        tokens = [f"SVC_{i}_TOKEN=" + "".join(r.choice(alphabet) for _ in range(40))
+                  for i in range(normalise.MAX_CANDIDATES + 6)]
+        text = "\n".join(tokens + ["GCP_KMS_CREDENTIALS=" + value]) + "\n"
+        self.assertIn('"service_account"', normalise.normalise(text, ("decode",)).text)
+        self.assertIn(("SECRET", value), spans(text))
+
+    def test_a_disguised_label_before_base64_keeps_its_mask(self):
+        """#113, Gate B: in colour, with a zero-width character or with an entity for "=", only the cleaned copy shows
+        AUTH=<base64>. The decode stage replaces the run there with its text, and the rule that took the encoding no
+        longer matches. A copy without the decode stage keeps the value masked."""
+        value = b64(f"svc-user:{PASSWORD}")
+        forms = {"ansi": "AUTH=" + ESC + "[0m" + value + ESC + "[0m\n", "zero-width": "AUTH=" + ZW + value + "\n",
+                 "entity": "AUTH&#61;" + value + "\n"}
+        for name, text in forms.items():
+            with self.subTest(form=name):
+                a = text.index(value)
+                covered = set()
+                for f in detect.scan(text, channel="tool"):
+                    covered |= set(range(f.start, f.end))
+                self.assertTrue(all(i in covered for i in range(a, a + len(value.rstrip("=")))), name)
+
+    def test_an_ordinary_key_equals_line_gets_no_new_finding(self):
+        """The run after `KEY=` decodes only what is base64 of text; ordinary values stay text (#113)."""
+        values = ("true", "8080", "production", "https://example.com/api/v1/items", "/var/lib/app/data",
+                  "Europe/Berlin", "com_example_feature_flag_enabled", "0123456789abcdef0123456789abcdef",
+                  "550e8400-e29b-41d4-a716-446655440000", b64("hello world, this is a plain sentence"))
+        for v in values:
+            for form in ("APP_SETTING={v}", "export APP_SETTING={v}", "APP_SETTING:={v}"):
+                with self.subTest(form=form, value=v):
+                    self.assertEqual(spans(form.format(v=v)), [])
+
+
+def service_account_json(r: random.Random) -> str:
+    """A service-account key file of the real key set, with a generated PKCS#8 body of a 2048-bit RSA key's size."""
+    dashes, kind = "-" * 5, "PRIVATE KEY"
+    body = base64.b64encode(b"\x30\x82\x04\xbc" + bytes(r.randrange(256) for _ in range(1212))).decode()
+    pem = "".join([dashes, "BEGIN ", kind, dashes, "\n", "\n".join(body[i:i + 64] for i in range(0, len(body), 64)),
+                   "\n", dashes, "END ", kind, dashes, "\n"])
+    project = "test-project-" + "".join(r.choice(string.digits) for _ in range(6))
+    email = f"svc-test@{project}.iam.gserviceaccount.com"
+    fields = {"type": "service" + "_account", "project_id": project,
+              "private_key_id": "".join(r.choice("0123456789abcdef") for _ in range(40)), "private" + "_key": pem,
+              "client_email": email, "client_id": "".join(r.choice(string.digits) for _ in range(21)),
+              "auth_uri": "https://accounts.google.com/o/oauth2/auth", "token_uri": "https://oauth2.googleapis.com/token",
+              "auth_provider_x509_cert_url": "https://www.googleapis.com/oauth2/v1/certs",
+              "client_x509_cert_url": "https://www.googleapis.com/robot/v1/metadata/x509/" + email.replace("@", "%40")}
+    import json
+    return json.dumps(fields, indent=2) + "\n"
+
+
+class RecordGzipPoolTests(unittest.TestCase):
+    """#116: a record scan (leaves.findings_by_leaf) decodes each record with its own Budget, so a gzip run in base64
+    expanded to MAX_DECODED in each record (100 records of 140 characters: 5.5 s of CPU, KEY=<run>: 10.4 s). The gzip
+    output above GZIP_OWN per encoded character now comes from one pool per call; plain base64 shares nothing."""
+
+    BOMB = base64.b64encode(gzip.compress(b"a" * 70000)).decode()
+
+    def setUp(self):
+        from maisecrets.detection import Active, Detector
+        self.detector = Detector(regions=Active(regions=("generic", "de"), languages=("en", "de"), source="pool test"))
+
+    def _inflated(self, obj) -> tuple:
+        """The bytes every gzip inflate of one record scan made (also those of a broken stream or a refused output),
+        the number of inflates, and the findings."""
+        got = []
+        real = normalise._inflate
+
+        def spy(*a):
+            out = real(*a)
+            got.append(out[1])
+            return out
+        with mock.patch.object(normalise, "_inflate", spy):
+            found = leaves.findings_by_leaf(self.detector, obj, channel="tool")
+        return sum(got), len(got), found
+
+    def test_a_record_scan_inflates_its_gzip_runs_from_one_pool(self):
+        alone, _n, _f = self._inflated({"f": self.BOMB})
+        self.assertGreaterEqual(alone, 60000, "premise: one text inflates the run to its own MAX_DECODED")
+        for form in ("{}", "KEY={}", "KEY=" + ESC + "[0m{}" + ESC + "[0m"):
+            with self.subTest(form=form):
+                obj = [{"f": form.format(self.BOMB)} for _ in range(100)]
+                total, calls, _found = self._inflated(obj)
+                # once per record: the second copy of a coloured line (decodes) does not inflate the run again
+                self.assertEqual(calls, 100, "premise: each record opens its run once")
+                chars = sum(len(r["f"]) for r in obj)
+                self.assertLessEqual(total, 65_536 + 4 * chars, "the stated bound, in numbers")
+        with normalise.one_gzip_pool():   # a nested pool: the outer one holds
+            with normalise.one_gzip_pool():
+                normalise.normalise(self.BOMB + " " + self.BOMB, ("decode",))
+            self.assertLess(len(normalise.normalise(self.BOMB, ("decode",)).text), 10_000,
+                            "the inner pool did not refill the outer one")
+
+    def test_a_run_whose_output_is_refused_does_not_inflate(self):
+        """63 text runs take the candidates of a record; the gzip run then takes the last for its bytes, and the take
+        of its output would refuse it. The inflate must not run, or each record inflates without paying the pool. The
+        count is zlib's own output, not the charge the code reports."""
+        texts = " ".join([b64("abcdefghijklmnopqr")] * (normalise.MAX_CANDIDATES - 1))
+        cases = {"refused": [{"f": texts + " " + self.BOMB} for _ in range(100)],
+                 "plain": [{"f": self.BOMB} for _ in range(100)]}
+        real = normalise.zlib.decompressobj
+        for name, obj in cases.items():
+            made = []
+
+            class Counted:
+                def __init__(self, *a):
+                    self._d = real(*a)
+
+                def decompress(self, *a):
+                    got = self._d.decompress(*a)
+                    made.append(len(got))
+                    return got
+
+                def __getattr__(self, attr):
+                    return getattr(self._d, attr)
+            with self.subTest(case=name), mock.patch.object(normalise.zlib, "decompressobj", Counted):
+                leaves.findings_by_leaf(self.detector, obj, channel="tool")
+                if name == "plain":
+                    self.assertGreater(sum(made), 60_000, "premise: the counter sees the inflate")
+                self.assertLessEqual(sum(made), 65_536 + 4 * sum(len(r["f"]) for r in obj))
+
+    def test_an_earlier_gzip_string_of_a_tool_result_hides_no_later_gzip_key_in_the_hook(self):
+        """The result hook scans each string with its own budget and no shared pool (Gate B, round 2): a pool there let
+        one ordinary gzip blob of 332 characters hide a compressed token in a later string of the same result. The
+        hook cost of many gzip strings is #119."""
+        from maisecrets import hooks
+        token = "gh" + "p_" + "".join("abcdefghijklmnopqrstuvwxyz0123456789"[(i * 7) % 36] for i in range(36))
+        log = "".join(f"2026-11-29 10:{i % 60:02d}:00 INFO request served in 12 ms\n" for i in range(220))
+        key = base64.b64encode(gzip.compress((log + f"GITHUB_TOKEN={token}\n").encode())).decode()
+        blob = base64.b64encode(gzip.compress(b"0" * 76000)).decode()
+        self.assertGreater(len(log) // len(key), normalise.GZIP_OWN, "premise: the log compresses more than 4:1")
+        payload = {"session_id": "s-gzip-hook", "hook_event_name": "PostToolUse", "tool_name": "mcp__x__list",
+                   "tool_use_id": "t-gzip-hook", "tool_input": {}, "tool_response": {"items": [blob, key]}}
+        out = json.dumps(hooks.post_tool(payload))
+        self.assertIn("updatedToolOutput", out, "the key string is masked")
+        self.assertNotIn(key[:40], out)
+
+    def test_a_gzip_run_with_a_broken_trailer_pays_the_pool(self):
+        """zlib checks the trailer after the inflate: a run whose check fails did the work and must pay for it, or each
+        record inflates up to MAX_DECODED again (#116, Gate A)."""
+        raw = bytearray(gzip.compress(b"a" * 60000))
+        raw[-8] ^= 0xFF   # the CRC-32 of the trailer
+        run = base64.b64encode(bytes(raw)).decode()
+        self.assertIsNone(normalise.decode_run(run), "premise: the broken run decodes to nothing")
+        with normalise.one_gzip_pool():
+            normalise.normalise(run, ("decode",))
+            left = normalise._POOL.get()[0]
+        self.assertLessEqual(left, normalise.MAX_DECODED - (60000 - normalise.GZIP_OWN * len(run)))
+        broken = base64.b64encode(bytes(gzip.compress(b"x")[:10]) + b"\xff" * 22).decode()   # breaks in its first block
+        with normalise.one_gzip_pool():
+            normalise.normalise(broken, ("decode",))
+            self.assertGreaterEqual(normalise._POOL.get()[0], normalise.MAX_DECODED - (normalise._PIECE + 1) * 1032,
+                                    "a stream that breaks at once pays one piece, not the whole pool")
+
+    def test_a_record_that_empties_the_pool_keeps_no_key_of_a_later_record_from_being_decoded(self):
+        """An attacker who writes the first records spends the whole pool. A key in a later record is still decoded:
+        plain base64 takes nothing from the pool, and a gzip key inflates to less than GZIP_OWN per encoded
+        character."""
+        sa = service_account_json(random.Random(101))
+        plain = b64(sa)
+        zipped = base64.b64encode(gzip.compress(sa.encode())).decode()
+        bombs = [{"f": "KEY=" + self.BOMB} for _ in range(20)]
+        with normalise.one_gzip_pool():   # the outer pool holds, so the test can read it after the bombs
+            leaves.findings_by_leaf(self.detector, bombs, channel="tool")
+            self.assertLess(normalise._POOL.get()[0], 100, "premise: the bombs spend the pool")
+            # the decode itself: a rule can take the encoded run by chance (generic-api-key, #113), and the bytes of
+            # gzip.compress differ between zlib builds, so the mask alone does not show that the run was decoded
+            for run in (zipped, plain):
+                self.assertIn('"service_account"', normalise.normalise("GCP_KMS_CREDENTIALS=" + run, ("decode",)).text)
+            found = leaves.findings_by_leaf(
+                self.detector, [{"env": "GCP_KMS_CREDENTIALS=" + zipped}, {"env": "GCP_KMS_CREDENTIALS=" + plain}],
+                channel="tool")
+        masked = {leaf.value[m.start:m.end] for leaf, m in found if leaf is not None and m.type == "SECRET"}
+        self.assertIn(zipped, masked, "the gzip key after a spent pool")
+        self.assertIn(plain, masked, "the base64 key after a spent pool")
+
+
 class NormaliseTests(unittest.TestCase):
+    def test_a_run_starts_after_one_equals_that_follows_a_name(self):
+        """#113: KEY=<run> and KEY:=<run> start a run. The padding at a run's end, a run after "==", a run after an
+        "=" at the text start and a run after "+=" or "/=" stay as before. Two runs joined by one "=" now decode the
+        second run: the first is a name to the pattern, as in KEY=<run>."""
+        body = base64.b64encode(bytes(range(42))).decode()
+        padded = base64.b64encode(bytes(range(40))).decode()
+        self.assertTrue(padded.endswith("=="))
+
+        def runs(text):
+            return [m.group(0) for m in normalise.RUN_RE.finditer(text)]
+        self.assertEqual(runs("KEY=" + body), [body])
+        self.assertEqual(runs("KEY:=" + body), [body])
+        self.assertEqual(runs("export KEY=" + body + "\nNEXT=1"), [body])
+        self.assertEqual(runs(padded), [padded], "the padding stays part of the run")
+        self.assertEqual(runs("KEY=" + padded + " x"), [padded])
+        self.assertEqual(runs(body + "=" + body), [body])
+        for text in ("X==" + body, "=" + body, "==" + body, "a+=" + body, "/=" + body, "-=" + body):
+            with self.subTest(text=text[:4]):
+                self.assertEqual(runs(text), [])
+
+    def test_a_run_of_no_text_gives_back_its_budget_and_a_gzip_run_keeps_its_charge(self):
+        """#113: base64 bytes that are no text give back the candidate and the bytes they took. A gzip run keeps both,
+        also when its inflate is refused, so the gzip work stays bounded."""
+        r = random.Random(17)
+        noise = base64.b64encode(b"\x00\xff" + bytes(r.randrange(256) for _ in range(4000))).decode()
+        budget = normalise.Budget()
+        self.assertIsNone(normalise.decode_run(noise, budget=budget))
+        self.assertEqual((budget.candidates, budget.decoded), (normalise.MAX_CANDIDATES, normalise.MAX_DECODED))
+        # more bytes of noise than MAX_DECODED, then a text run: the text run is still decoded
+        runs = [base64.b64encode(bytes(r.randrange(256) for _ in range(4000))).decode() for _ in range(20)]
+        out = normalise.normalise(" ".join(runs + [b64(f"password={PASSWORD}")]), ("decode",)).text
+        self.assertIn(f"password={PASSWORD}", out)
+        bomb = base64.b64encode(gzip.compress(bytes(r.randrange(256) for _ in range(2000)))).decode()
+        budget = normalise.Budget()
+        self.assertIsNone(normalise.decode_run(bomb, budget=budget))
+        self.assertLess(budget.candidates, normalise.MAX_CANDIDATES, "a gzip run keeps its charge")
+        budget.candidates = 1   # the run takes the last candidate, so the inflate is refused
+        self.assertIsNone(normalise.decode_run(bomb, budget=budget))
+        self.assertEqual(budget.candidates, 0, "a refused inflate gives nothing back")
+
     def test_an_unchanged_text_is_the_same_object(self):
         text = "plain ascii text with no disguise"
         self.assertIs(normalise.normalise(text).text, text)

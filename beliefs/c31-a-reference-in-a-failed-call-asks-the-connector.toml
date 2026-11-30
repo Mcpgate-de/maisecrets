@@ -1,0 +1,13 @@
+# c31-a-reference-in-a-failed-call-asks-the-connector: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c31-a-reference-in-a-failed-call-asks-the-connector"
+control = "C31"
+serves = []
+statement = "A reference in the error row of a failed call (the raw output: no hook replaces it) asks the claude.ai connector that showed it for its gateway at the end of the turn, before Python masks the row (#91)."
+runner = ["tests/hub.test.ts::a connector reference in the error row of a failed call asks the connector too"]
+
+[proof]
+file = "claude-mod/maisecrets-mod.mjs"
+find = '''    if (content[i]?.is_error === true) try { noteReferences({ tool }, resultTexts(content[i]).join('\n')) } catch { /* no offer */ }
+'''
+replace = '''
+'''

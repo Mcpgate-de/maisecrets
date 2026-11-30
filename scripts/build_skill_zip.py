@@ -25,6 +25,8 @@ DETECTOR = ("maisecrets/__init__.py", "maisecrets/detection/__init__.py", "maise
             "maisecrets/detection/text_index.py", "maisecrets/detection/encoded_mail.py",
             "maisecrets/detection/fields.py", "maisecrets/detection/prefilter.py", "maisecrets/detection/lazy_regex.py",
             "maisecrets/detection/keyword_tail.py", "maisecrets/detection/deadline.py",
+            "maisecrets/detection/export_cells.py", "maisecrets/detection/timing.py",
+            "maisecrets/detection/presidio_regex.py",
             "maisecrets/detection/card_shape.py", "maisecrets/detection/label_number.py",
             "maisecrets/detection/public_values.py", "maisecrets/detection/wordlists.py",
             "maisecrets/detection/vendored_patches.py",

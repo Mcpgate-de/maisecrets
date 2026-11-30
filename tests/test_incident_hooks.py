@@ -137,7 +137,7 @@ class RecordAfterTheAnswerTests(_Clean):
 
     def test_the_fail_closed_line_names_the_report_for_each_client(self):
         claude = hooks._fail_closed("pre-tool", CLAUDE, "x")["hookSpecificOutput"]["permissionDecisionReason"]
-        self.assertIn("Type /maisecrets report incident", claude)
+        self.assertIn("Type maisecrets: report incident as your prompt", claude)
         codex = hooks._fail_closed("pre-tool", CODEX, "x")["hookSpecificOutput"]["permissionDecisionReason"]
         self.assertIn(hooks._run_sh() + " report incident", codex)
         self.assertTrue(os.path.isabs(hooks._run_sh()))
@@ -204,7 +204,7 @@ class WatchdogTests(_Clean):
             return {}
         out = self.run_main("user-prompt", dict(CLAUDE, prompt="hello"), handler=slow, watchdog=0.2)
         self.assertIn("took longer", out["reason"])
-        self.assertTrue((HOME / (incidents.MARKER_PREFIX + "hook.user-prompt.watchdog")).is_dir())
+        self.assertEqual(incidents.unfolded_markers(HOME), ["hook.user-prompt.watchdog"])
         self.assertNotIn("store.decrypt/other", incidents.load()[0])
 
     def test_post_answer_work_that_hangs_still_ends_at_the_deadline(self):
@@ -224,8 +224,7 @@ class WatchdogTests(_Clean):
             hooks.main(["hook", "user-prompt"])
         self.assertEqual(exits, [0], "the losing watchdog still ends the process")
         self.assertEqual(json.loads(buf.getvalue()), {})
-        self.assertFalse((HOME / (incidents.MARKER_PREFIX + "hook.user-prompt.watchdog")).exists(),
-                         "a losing watchdog leaves no marker")
+        self.assertEqual(incidents.unfolded_markers(HOME), [], "a losing watchdog leaves no marker")
         self.assertLess(time.monotonic() - started, 3)
 
 

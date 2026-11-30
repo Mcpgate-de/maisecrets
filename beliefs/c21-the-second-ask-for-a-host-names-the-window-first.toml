@@ -1,0 +1,11 @@
+# c21-the-second-ask-for-a-host-names-the-window-first: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-the-second-ask-for-a-host-names-the-window-first"
+control = "C21"
+serves = ["M3.4"]
+statement = "With ssh_consent on, from the second ask for the same host in a session of the main thread the question starts with the count and the typed sentence that opens the 8-hour window; the count grants nothing and keeps no host, command or session in clear text (#117)."
+runner = ["tests/test_ssh_consent.py::ConsentFlowTests::test_from_the_second_ask_for_a_host_the_question_names_the_window_first"]
+
+[proof]
+file = "maisecrets/consent_store.py"
+find = "    if n >= 2:"
+replace = "    if n >= 99:"

@@ -1,0 +1,13 @@
+# c1-a-gzip-run-keeps-its-decode-charge: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c1-a-gzip-run-keeps-its-decode-charge"
+control = "C1"
+serves = ["M1.3"]
+statement = "A gzip run in base64 keeps the decode budget it took, also when its inflate is refused, so the inflate work of one text stays bounded by MAX_CANDIDATES and MAX_DECODED."
+runner = ["tests/test_tool_channel_normaliser.py::NormaliseTests::test_a_run_of_no_text_gives_back_its_budget_and_a_gzip_run_keeps_its_charge"]
+
+[proof]
+file = "maisecrets/detection/normalise.py"
+find = '''        if raw[:2] != b"\x1f\x8b":
+            budget.give_back(len(raw))'''
+replace = '''        if True:
+            budget.give_back(len(raw))'''

@@ -8,6 +8,30 @@ was measured or documented. The controls and where each one ends are in [THREAT-
 What the plugin does not protect. Each item is a limit of the mechanism, not
 a to-do.
 
+- **Code that the agent runs as the person can call maisecrets (#98).** A shell
+  command that imports a module of maisecrets is refused, in its own text and in the
+  file that Python runs (a script, a module of the folder by `-m`, code on its input).
+  Not read: a script that builds the module name at run time or loads another file,
+  the tests that pytest or `unittest discover` finds by itself and pytest's `conftest.py`, a folder that looks
+  like a maisecrets checkout or skill, a `cd` inside a subshell, `pushd`, `env -C`, a
+  glob, Python started by another program, and in PowerShell a script path
+  written with backslashes (the check reads the line as Bash does). Inline code such as `python3 -c` is
+  refused also inside a maisecrets checkout. Such
+  code runs with the person's rights and can reach the store and bind a connector
+  directly; only a sandbox of the client stops it (C22). The pairing nonce that
+  Python makes for each login is depth, not a boundary.
+- **With ssh consent on, a remote read of content runs without a question (#117).** `cat`, `grep`, `tail`,
+  `docker logs`, `docker exec` of a read and `git show REV:path` of a path that the name list `_SENSITIVE` does not name
+  put the file into the tool result. maisecrets masks that result as every result (C2): a credential in a form its
+  rules do not know, or under a name the list misses, reaches the model. A read that exits with an error shows its
+  output unmasked on Claude Code without the mod (anthropics/claude-code#97278). A read of a FIFO consumes it. A plain `sudo` before a read, where the host asks for a password, fails
+  at once without a terminal and writes a line to the host's auth log; a PAM module that does not read the
+  terminal (a push approval) can still make it wait, and so can `RequestTTY` in an ssh_config, which the hook
+  does not read: the call then waits until it times out. A credential file under sudo that the name list misses
+  (a system file of a service maisecrets does not know) reaches the result, and C2 does not mask a password hash
+  or a Wi-Fi key that stands without a label. `git log` over `ssh -t` starts the host's pager, which waits until the call
+  times out, and with `log.showSignature` in the host's git configuration it starts gpg. A question before
+  such a read gave no protection of the output either: the person approves the command, not what it prints.
 - **The status knows the mod only from its rows in `hooks.log`.** The mod
   writes one at the session start, for each prompt it checks, and once per new
   session id one second after its first prompt (after `/clear` or a resume).
@@ -46,16 +70,13 @@ a to-do.
   Anthropic's servers. The same holds for a prompt that you type on another device in Remote Control. In Claude
   Code on your own computer the hook rewrites the prompt before it leaves the computer. See the threat model,
   "Network paths".
-- **The note "Its hooks on session.compact, http.fetch{origin=engine} do not
-  run here" on the plugin page (`/plugin`) concerns only the demo.** Claude
-  Code shows it where an organization manages Claude Code (managed settings,
-  or a Team or Enterprise organization). maisecrets uses these two hooks only
-  in the demo mode, to keep `/compact` and the requests that Claude Code
-  makes on its own (`/rename`, `/btw`, `/recap`, the next-prompt suggestion)
-  away from the AI. Outside the demo, no protection changes. In the demo,
-  these requests can still go to the AI, with placeholders only. You cannot
-  change this yourself; an administrator can
-  ([ADMIN.md](ADMIN.md#the-demo-where-an-organization-manages-claude-code)).
+- **In the demo, `/compact` and the side requests go to the AI.** The mod answers each model step
+  itself, so no turn goes out. But it has no hook on `/compact` and on the requests that Claude Code makes on its
+  own (`/rename`, `/btw`, `/recap`): where an organization manages Claude Code, it passes over such hooks of a plugin
+  you installed and says so on `/plugin` and at the session start (#112). These requests carry the conversation as
+  it is: the prompts with placeholders and the demo lines, never a stored value. The mod switches the next-prompt
+  suggestion off in the demo.
+
 - **Text without a placeholder is text the AI knows.** maisecrets masks what
   reaches the AI through a prompt, a tool call or a tool result. It does not
   see these channels: the AI's own reply, the instruction and memory files
@@ -73,16 +94,16 @@ a to-do.
   in a result. When the mod's own Python fails too, the AI gets no output, but
   the tool's own record of it stays in the transcript on disk. The second net
   does not keep a value in a test file as a fixture, as the hook does. Each
-  result that the hook did not check costs one Python start (about 0.05 to
-  0.1 s, measured on one Mac). In Code Mode the mod does not see the answer
-  of the REPL's own result hook, so each REPL result costs that start. An
-  error that another mod answers itself, without the tool, passes as a
-  refusal. While a result hook runs, a command that another tool call
-  starts at the same time inherits the variable `MAISECRETS_MOD_NET=on`; it is a flag, the proof is a keyed
-  hash, and its key stays in the maisecrets home. maisecrets refuses the
-  commands that name the key and masks it in tool output, and the mod
-  makes it new at each session start. An agent that hides the name of
-  the command on purpose can still read it and then write a proof line.
+  result that has no receipt of the hook costs one Python start (about 0.05 to
+  0.1 s, measured on one Mac): a failed call, a tool whose stored form the
+  receipt does not know (Grep, Glob, WebFetch and others; Bash, Read, MCP
+  tools and a plain text output are known), a row that Claude Code cut, and
+  each REPL result of Code Mode. An error of a call that a permission check beneath the mod denied
+  passes as it is. The receipt is a keyed hash, and its key stays in the
+  maisecrets home. maisecrets refuses the commands that name the key and
+  masks it in tool output, and the mod makes it new at each session start.
+  An agent that hides the name of the command on purpose can still read it
+  and then write a receipt for an output it made itself.
 - **The hooks watch tells, it does not block.** It needs the mod. When the
   hook cannot write `hooks.log` (a full disk, a home it cannot write), the
   line says that the hooks did not run although they did. Any program of yours
@@ -119,6 +140,17 @@ a to-do.
   only where the file holds its bytes uncompressed at an offset that is a
   multiple of 3 (no OCR, no decompression, by design). The same holds for a
   Bash output that Claude Code sends as an image.
+- **Many small gzip runs in one tool result cost the hook seconds (#119).** The
+  hook decodes each string of a tool result with its own budget, so 100 strings
+  of base64 gzip runs can cost about 16 s of CPU. The watchdog then withholds the
+  whole result: slow, but nothing passes. A budget shared by the strings would
+  let one ordinary gzip string hide a compressed key in a later string.
+- **After the gzip budget of a record scan is spent, highly compressed text is
+  read only in part (#116).** The library's record scan (`findings_by_leaf`)
+  shares 64 KB of gzip output across the records of one call. After that, each
+  gzip run is read to 4 bytes per encoded character: a key file (about 1 byte)
+  is read whole, but a token at the end of a log that compresses more than 4:1
+  is not found.
 - **`@file` mentions** inline a file outside the hook pipeline. The prompt
   hook blocks them when the path exists; ask Claude to read the file instead.
   An `@` before slashes alone, as in the sed expression `s/=.*@/x/`, names no

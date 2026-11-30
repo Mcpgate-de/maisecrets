@@ -7,5 +7,5 @@ runner = ["tests/test_mcp_task_results.py::FallbackTests::test_a_password_export
 
 [proof]
 file = "maisecrets/hooks.py"
-find = "    matches = _wr().hits(prompt) if note else _prompt_hits(prompt)\n"
+find = "    matches = _np.hits(prompt) if note else _prompt_hits(prompt)\n"
 replace = "    matches = _prompt_hits(prompt)\n"

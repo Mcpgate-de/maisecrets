@@ -72,7 +72,9 @@ keeps its hooks. The install from this repository (`main`) keeps the refusal.
   run, or started and died), the guard blocks the prompt, denies
   the tool call or withholds the result. Without a sign of an update it asks to
   run the call again first, so an agent that works alone goes on; after an update
-  it names `/reload-plugins` and the restart command. It stays
+  it names `/reload-plugins` and the restart command. When a synced copy did not
+  run in this session at all (or not for 2 days), it names `/login` first: Claude Code may not load
+  the plugins of an organization while the login is expired. It stays
   silent for an account without maisecrets, for a plugin you switched off, and
   for Codex. Measured with the real client: `plugin_folder_moved_guarded` (the
   command does not run) and `bash_rehydrate_guarded` (a healthy session passes).
@@ -136,10 +138,10 @@ For development:
 ```bash
 claude --plugin-dir /path/to/maisecrets                 # one session, straight from the checkout
 python3 -m unittest discover -s tests -v               # about 30 seconds
-python3 harness/run.py                                 # 86 scenarios against a fake upstream (4 for the PowerShell tool of Windows, 9 in Code Mode)
-python3 harness/codex.py [--real]                      # 20 scenarios through codex exec (five need --real)
-python3 scripts/replay_can_fail.py                     # 675 proofs: each control's test, and each path of the 18 invariant beliefs, goes red without its guard
-python3 scripts/derived_counts.py                      # the numbers in the docs, measured again
+python3 harness/run.py                                 # the Claude Code scenarios against a fake upstream (some for the PowerShell tool of Windows and Code Mode)
+python3 harness/codex.py [--real]                      # the Codex scenarios through codex exec (some need --real)
+python3 scripts/replay_can_fail.py                     # each belief's proof: each control's test, and each path of an invariant belief, goes red without its guard
+python3 scripts/derived_counts.py                      # prints the counts of scenarios and beliefs; the docs state none
 python3 scripts/lint_plugin.py                         # frontmatter YAML, manifests, hook paths (pre-commit, CI)
 scripts/install-hooks.sh                               # git pre-commit / pre-push
 ```
@@ -237,36 +239,30 @@ hook run (time, event, client, session, tool, decision, duration; no value and
 no command), so "the plugin did nothing" can be told from "the hook did not
 run".
 
-### The demo where an organization manages Claude Code
+### Where an organization manages Claude Code
 
-Claude Code 2.1.327 and later run a built-in security plugin (`sec-default`) on a machine with managed
-settings and for Team and Enterprise organizations. It lets the hooks of a plugin that a person installed
-run on most events, but not on two of them. For maisecrets, the plugin page (`/plugin`) says:
+Claude Code 2.1.327 and later run a built-in security plugin (`cc-plugin-sec-default`) on a machine with managed
+settings and for Team and Enterprise organizations. For a plugin that a person installed, it passes over the mod
+hooks on some events: every `classic.*` hook, `session.compact`, `http.fetch`, `session.append` at the doors
+`attachment`, `hook-context` and `compaction`, and some prompt and settings events (the list of 2.1.332). It then
+shows a note on the plugin page (`/plugin`) and a line at the session start (`its session.append hook was skipped`),
+which reads as if the protection were off. A plugin from the organization library on claude.ai counts as a plugin the
+person installed too (measured on 2.1.332 in a Team organization).
 
-> Its hooks on session.compact, http.fetch{origin=engine} do not run here: where an organization manages
-> Claude Code, these events pass over the plugins you install. Only a plugin that counts as your
-> organization's own runs hooks on these events. An administrator sets that up in managed settings.
+From 0.9.36 maisecrets registers none of these hooks (#112), so neither the note nor the line appears, and nothing
+needs an administrator:
 
-maisecrets has these two hooks only for the demo mode (`/maisecrets demo on`). In the demo they stop
-`/compact` and the requests Claude Code makes on its own (`/rename`, `/btw`, `/recap`, the next-prompt
-suggestion). Where they do not run, these requests go to the AI. They carry the conversation as it is: the
-prompts with placeholders and the demo lines, never a stored value. The turns of the demo stay local,
-because the `turn.step` hook still runs. The prompt rewrite (`prompt.submit`) and all other protection do
-not change. A plugin cannot see that its hooks are passed over, so the demo start says it as a condition.
+- The second net of the mod knows a checked tool result by the receipt that the result hook writes into the
+  maisecrets home, not by a `classic.PostToolUse` hook, which it reads with `$.fs.read`. Whether an organization
+  lets a mod of a plugin the person installed read that file is not measured yet; if it does not, every result
+  costs a Python check, as before.
+- The hooks watch starts from the mod's own prompt hook.
+- The demo has no `session.compact` and no `http.fetch` hook. In the demo, `/compact` and the requests that Claude
+  Code makes on its own (`/rename`, `/btw`, `/recap`) go to the AI. They carry the conversation as it is: the
+  prompts with placeholders and the demo lines, never a stored value. The turns of the demo stay local, because the
+  `turn.step` hook still runs.
 
-To make maisecrets the organization's own plugin, so that these hooks run:
-
-1. In the managed settings, enable it: `"enabledPlugins": {"maisecrets@<your marketplace>": true}`.
-2. In the managed settings, declare that marketplace under `extraKnownMarketplaces` with the source the
-   machines install from. Use a local directory whose `marketplace.json` lists maisecrets by a relative
-   path, or a remote source. Claude Code takes a copy from a remote source as the organization's only when
-   the copy matches a recorded hash.
-3. Start a new session and open `/plugin`. The note above is gone for maisecrets. If it is still there,
-   the debug log (`claude --debug`) names the reason in a line that starts with
-   `maisecrets@<your marketplace> is enabled by managed settings, but`.
-
-Read from the Claude Code 2.1.327 and 2.1.328 binaries (the text of the plugin page and the code that selects
-the plugins). Not yet tested in a managed organization.
+Measured with maisecrets 0.9.35 in a Team organization on Claude Code 2.1.332: the note named six hooks of the mod.
 
 ### Settings in config.json only
 
@@ -297,19 +293,37 @@ maisecrets reads every ssh-family call (`ssh`, `scp`, `sftp`, `rsync` to a
 host, `sshfs`, `ssh-copy-id`, `mosh`, `autossh`), also behind `cd …&&`,
 `timeout`, `nohup`, `env`, `sudo` and `perl -e 'alarm N; exec @ARGV'`:
 
-- **A read runs.** A remote command that prints only metadata about the host,
-  from a short list with named options (`uptime`, `df -h`, `free`, `uname`,
-  `ls`, `du`, `wc` of a literal absolute path, `systemctl is-active`), with no
-  expansion and no redirect except `2>&1` and `>/dev/null` (any other
-  redirect asks, also a local one: the hook cannot tell a quoted `">"` that
-  ssh hands to the remote shell from a local one). The content of a
-  file, a log or a process list (`cat`, `grep`, `journalctl`, `ps`,
-  `systemctl status`) is a write: it can carry a credential. Paths like
-  `/etc/shadow`, `.env`, `id_*`, `*.pem`, `/proc` or `/root` are never a read;
-  that check is a heuristic, not a guarantee.
-- **Every write asks.** Any other remote command, a login shell, `sudo`,
-  `docker`, a copy, a port forward or tunnel (`-L`, `-R`, `-D`, `-w`), or local
-  data on stdin. A yes allows that one command; the next write asks again.
+- **A read runs.** A remote command that only reads, from a list with named
+  options and literal absolute paths, with no expansion and no redirect except
+  `2>&1` and `>/dev/null` (any other redirect asks, also a local one: the hook
+  cannot tell a quoted `">"` that ssh hands to the remote shell from a local
+  one): host metadata (`uptime`, `df -h`, `free`, `uname`, `ls`, `du`, `wc`,
+  `stat`, `systemctl is-active`), and since #117 the reads of content: `cat`,
+  `head`, `tail` (not `-f`), `grep` (not `-r`, `-d` or `-f`), `sha256sum`,
+  `find` without an action, `sort`, `uniq`, `cut` and `tr` in a pipe, `cd`
+  and `&&` between them, `docker ps`, `docker logs` (not `-f`), `docker
+  inspect -f '{{.State.Status}}'` with a template of named fields, `docker
+  exec CONTAINER <one of these reads>`, the same through `docker compose`,
+  and `git log` (no patch), `git rev-parse` and `git show REV:path` (with `-C
+  PATH`, and the whole path must pass the check below; not `git diff` or `git
+  status`: they run programs the host's git configuration names). `sudo -n`
+  or `sudo` may stand before a read, with the same path rule (the
+  maintainer's decision of 2026-11-29: reading is always fine, since
+  maisecrets masks the output); plain `sudo` asks when the ssh command line
+  asks for a terminal (`-t`, `-tt`, `-o RequestTTY`), since with one it can
+  wait for a password until the call times out, and git under sudo asks.
+  maisecrets masks the output of these reads as it masks
+  every output (C2), with or without a question. Paths like `/etc/shadow`,
+  `.env`, `id_*`, `*.pem`, `/proc`, `/root`, `/var/lib/docker`, a `shadow` file,
+  NetworkManager and netplan files,
+  `/etc/mysql`, a shell history, `~/.config`, `~/.local/share` or a name with `secret`, `password` or `token`
+  are never a read; that check is a heuristic, not a guarantee.
+- **Every write asks.** Any other remote command (`ps`, `journalctl`,
+  `systemctl status`, `env`, `sh -c`, `python3 -c`, `docker exec … sh -c`), a
+  login shell, `sudo` with another option or over `ssh -t`, a copy, a port forward or tunnel (`-L`,
+  `-R`, `-D`, `-w`), or local data on stdin. A yes allows that one command; the
+  next write asks again. From the second question for a host in a session, the
+  question starts with the sentence that opens the 8-hour window.
 - **A host you trust for a while: type it.** Send `maisecrets: allow ssh web1`
   as your own prompt (the question names the exact sentence). Writes to that
   host, and to the hosts of its group in `"ssh_host_groups": {"web": ["web1",
@@ -913,8 +927,9 @@ resolve, output that prints the value shows the reference instead.
    connector you added that is not your gateway can name your gateway's URL,
    so a gateway whose metadata names `sensitive_references.pairing_endpoint`
    binds only after a proof: when your typed login for the connector
-   succeeded, the mod sends the connector a fresh random nonce (its only
-   argument), and the connector answers with a proof that only your account
+   succeeded, the mod sends the connector a fresh random nonce that
+   maisecrets made for that login (its only argument; any other nonce binds
+   nothing), and the connector answers with a proof that only your account
    at that gateway can give. maisecrets asks the gateway for the proof of
    your own login (the same token as for a resolve) and compares the two in
    constant time; only a match within 15 minutes of the login binds, and

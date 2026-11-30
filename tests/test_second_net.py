@@ -1,4 +1,4 @@
-"""The second net of the mod in Python (maisecrets/second_net.py): the marker of the tool-result hooks, and
+"""The second net of the mod in Python (maisecrets/second_net.py): the receipt of the PostToolUse hook, its key, and
 mask_result's note on names that the name service did not check.
 
 Run: python3 -m unittest tests.test_second_net -v
@@ -15,10 +15,12 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _isolate  # noqa: E402,F401  first: a temp vault home, never the real one
 
 from maisecrets import second_net  # noqa: E402
+from maisecrets.hooks import client_of  # noqa: E402
 
 
-KEY = bytes(range(32))          # a synthetic key of the marker; the real one lies in the home (net_key)
+KEY = bytes(range(32))          # a synthetic key of the receipts; the real one lies in the home (net_key)
 CALL = "toolu_01Synthetic"      # a tool_use_id of the form Claude Code gives
+SESSION = "sess-synthetic"
 
 
 def setUpModule():
@@ -27,69 +29,247 @@ def setUpModule():
     remote_layer.NER_DOWN["band"] = None
 
 
-def mac(kind, digest="", rest="", call=CALL, key=KEY):
-    """The MAC as the mod computes it (claude-mod/maisecrets-mod.mjs markMac), written out here on its own."""
-    import hashlib
-    import hmac
-    return hmac.new(key, "\n".join((kind, call, digest, rest)).encode(), hashlib.sha256).hexdigest()[:32]
+PH = "⟦" + "SECRET" + "_c1" + "⟧"     # a placeholder built at run time
 
 
-class MarkTests(unittest.TestCase):
-    def test_the_marker_carries_the_mac_of_the_call_and_for_masked_the_hash_of_the_output(self):
-        self.assertEqual(second_net.mark({}, "post-tool", KEY, CALL)["hookSpecificOutput"],
-                         {"hookEventName": "PostToolUse",
-                          "additionalContext": f"[maisecrets: result checked {mac('checked')}]"})
-        out = {"stdout": "a", "stderr": ""}
-        h = second_net.output_hash(out)
-        masked = second_net.mark({"hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedToolOutput": out,
-                                                         "additionalContext": "note"}}, "post-tool", KEY, CALL)
-        self.assertEqual(masked["hookSpecificOutput"]["additionalContext"],
-                         f"note\n\n[maisecrets: result masked {mac('masked', h)} {h}]")
-        self.assertEqual(second_net.mark({"decision": "block", "reason": "r"}, "post-tool", KEY, CALL),
-                         {"decision": "block", "reason": "r"}, "a Codex answer stays as it is")
-        self.assertEqual(second_net.mark({}, "pre-tool", KEY, CALL), {}, "only the tool-result events")
+class ReceiptTests(unittest.TestCase):
+    """The receipt of the PostToolUse hook (make_receipt): what the mod needs to pass a stored row unscanned."""
 
-    def test_the_mac_binds_the_key_the_call_the_kind_and_the_hash(self):
-        # a marker of another call, another key or another kind is another MAC: the mod counts it as none
-        line = second_net.mark({}, "post-tool", KEY, CALL)["hookSpecificOutput"]["additionalContext"]
-        for other in (second_net.mark({}, "post-tool", KEY, "toolu_01Other"),
-                      second_net.mark({}, "post-tool", bytes(32), CALL)):
-            self.assertNotEqual(other["hookSpecificOutput"]["additionalContext"], line)
-        # the fixed vector of tests/mod.test.ts (PY_VECTOR): the mod's WebCrypto HMAC gives the same
-        self.assertEqual(second_net.mac(KEY, "checked", CALL, "", ""), "43b2b70e03ea8ac3e769b2f0310bc432")
-        self.assertNotEqual(mac("checked"), mac("masked"))
-        self.assertNotEqual(mac("masked", "0" * 16), mac("masked", "1" * 16))
-        self.assertNotIn(KEY.hex(), line)
-        self.assertNotIn(KEY.hex()[:32], line)
+    def payload(self, response="x", tool="Bash", call=CALL, session=SESSION):
+        return {"tool_response": response, "tool_name": tool, "tool_use_id": call, "session_id": session}
 
-    def test_a_call_without_a_well_formed_id_gets_no_marker(self):
+    def test_the_vectors(self):
+        # the fixed vectors of tests/mod.test.ts (PY_ROW, PY_MAC): the mod's WebCrypto code gives the same
+        self.assertEqual(second_net.row_digest(["out x end"]), "30a9addfbbb2646dc554d3dcd0d28cc3")
+        r = {"v": 1, "session": "sess-v", "id": "toolu_01Synthetic", "at": 1000, "kind": "checked", "rest": "",
+             "sref": False, "tool": "Bash", "digests": ["30a9addfbbb2646dc554d3dcd0d28cc3"]}
+        self.assertEqual(second_net.receipt_mac(KEY, r), "da159d885972f2e16d3f60cd06d78d59")
+
+    def test_the_row_forms_measured_on_claude_code(self):
+        # harness bash_echo, read_env, mcp_rehydrate on Claude Code 2.1.332: the stored row for each output
+        self.assertEqual(second_net.row_texts("Bash", {"stdout": "TOKEN=a", "stderr": "", "interrupted": False,
+                                                       "isImage": False}), [["TOKEN=a"]])
+        self.assertEqual(second_net.row_texts("Read", {"type": "text", "file": {"content": "A\nB\n", "startLine": 1,
+                                                                                "filePath": "/p"}}),
+                         [["1\tA\n2\tB\n3\t"]])
+        self.assertEqual(second_net.row_texts("Read", {"type": "text", "file": {"content": "C", "startLine": 7}}),
+                         [["7\tC"]])
+        self.assertEqual(second_net.row_texts("Bash", {"stdout": "a", "stderr": "b"}), [["a\nb"]])
+        self.assertEqual(second_net.row_texts("Bash", {"stdout": "", "stderr": "b"}), [["b"]])
+        self.assertEqual(second_net.row_texts("mcp__s__t", [{"type": "text", "text": "Echo: a"}]), [["Echo: a"]])
+        self.assertEqual(second_net.row_texts("mcp__s__t", {"content": [{"type": "text", "text": "a"}]}), [["a"]])
+        # a form the receipt does not know gives none: the mod scans that row
+        for tool, out in (("Grep", {"mode": "content", "content": "x"}),
+                          ("Bash", {"stdout": "a", "stderr": "b", "interrupted": True}),
+                          ("mcp__s__t", [{"type": "image", "data": "AA"}]), ("Read", {"type": "image"})):
+            with self.subTest(tool=tool):
+                self.assertEqual(second_net.row_texts(tool, out), [])
+
+    def test_a_receipt_binds_the_key_the_session_the_call_the_time_and_the_digests(self):
+        r = second_net.make_receipt(KEY, self.payload(), {}, 1000.5)
+        self.assertEqual({k: r[k] for k in ("v", "session", "id", "at", "kind", "rest", "sref", "tool")},
+                         {"v": 1, "session": SESSION, "id": CALL, "at": 1000, "kind": "checked", "rest": "",
+                          "sref": False, "tool": "Bash"})
+        self.assertEqual(r["digests"], [second_net.row_digest(["x"])])
+        self.assertEqual(r["mac"], second_net.receipt_mac(KEY, r))
+        for field, value in (("session", "other"), ("id", "toolu_01Other"), ("at", 1001), ("kind", "masked"),
+                             ("rest", "70 rules"), ("sref", True), ("tool", "Read"), ("digests", ["0" * 32])):
+            with self.subTest(field=field):
+                self.assertNotEqual(second_net.receipt_mac(KEY, {**r, field: value}), r["mac"])
+        self.assertNotEqual(second_net.receipt_mac(bytes(32), r), r["mac"])
+        self.assertNotIn(KEY.hex()[:32], repr(r))
+
+    def test_a_masked_receipt_names_the_output_the_hook_made_not_the_raw_one(self):
+        answer = {"hookSpecificOutput": {"hookEventName": "PostToolUse",
+                                         "updatedToolOutput": {"stdout": "a " + PH, "stderr": ""}}}
+        r = second_net.make_receipt(KEY, self.payload({"stdout": "a TOKENWORD", "stderr": ""}), answer, 1000)
+        self.assertEqual(r["kind"], "masked")
+        self.assertEqual(r["digests"], [second_net.row_digest(["a " + PH])])
+        self.assertNotIn(second_net.row_digest(["a TOKENWORD"]), r["digests"])
+
+    def test_no_receipt_for_a_codex_answer_a_block_a_bad_id_or_an_unknown_form(self):
+        self.assertIsNone(second_net.make_receipt(KEY, self.payload(), {"decision": "block", "reason": "r"}, 1))
+        self.assertIsNone(second_net.make_receipt(KEY, self.payload(), {"continue": False}, 1))
         for call in (None, "", 7, "toolu_1\nchecked", "x" * 129, "toolu 1"):
             with self.subTest(call=call):
-                self.assertEqual(second_net.mark({}, "post-tool", KEY, call), {})
+                self.assertIsNone(second_net.make_receipt(KEY, self.payload(call=call), {}, 1))
+        self.assertIsNone(second_net.make_receipt(KEY, self.payload(session="a\nb"), {}, 1))
+        self.assertIsNone(second_net.make_receipt(KEY, self.payload(response={"mode": "x"}, tool="Grep"), {}, 1))
 
-    def test_the_marker_of_a_result_with_a_rest_carries_the_share_and_the_mode_only(self):
-        # #105, B11: the mod's band reads them; a failed call never carries a rest of an earlier result
+    def test_the_receipt_carries_the_rest_of_the_name_check_and_a_reference_of_the_raw_result(self):
+        # #105, B11: the mod's band reads the share and the mode, no text; #91: a reference the hook masked whole
         from maisecrets import remote_layer
         with mock.patch.dict(remote_layer.NER_DOWN, {"band": (70, "rules")}):
-            self.assertEqual(second_net.mark({}, "post-tool", KEY, CALL)["hookSpecificOutput"]["additionalContext"],
-                             f"[maisecrets: result checked {mac('checked', '', '70 rules')} rest 70 rules]")
-            out = {"stdout": "a"}
-            h = second_net.output_hash(out)
-            masked = second_net.mark({"hookSpecificOutput": {"updatedToolOutput": out}}, "post-tool", KEY, CALL)
-            self.assertEqual(masked["hookSpecificOutput"]["additionalContext"],
-                             f"[maisecrets: result masked {mac('masked', h, '70 rules')} {h} rest 70 rules]")
-            self.assertEqual(second_net.mark({}, "post-tool-failure", KEY, CALL)["hookSpecificOutput"]
-                             ["additionalContext"], f"[maisecrets: result checked {mac('checked')}]")
+            self.assertEqual(second_net.make_receipt(KEY, self.payload(), {}, 1)["rest"], "70 rules")
         with mock.patch.dict(remote_layer.NER_DOWN, {"band": None}):
-            self.assertEqual(second_net.mark({}, "post-tool", KEY, CALL)["hookSpecificOutput"]["additionalContext"],
-                             f"[maisecrets: result checked {mac('checked')}]")
+            self.assertEqual(second_net.make_receipt(KEY, self.payload(), {}, 1)["rest"], "")
+        raw = [{"type": "text", "text": "key: ⟦" + "sref:secret:abc" + "⟧"}]
+        answer = {"hookSpecificOutput": {"updatedMCPToolOutput": [{"type": "text", "text": "key: [masked whole]"}]}}
+        r = second_net.make_receipt(KEY, self.payload(raw, tool="mcp__claude_ai_GW__read"), answer, 1)
+        self.assertTrue(r["sref"])
+        self.assertEqual(r["digests"], [second_net.row_digest(["key: [masked whole]"])])
 
-    def test_the_hash_takes_the_strings_and_keys_in_a_fixed_order(self):
-        # the mod computes the same (tests/mod.test.ts hashOf): keys sorted, each before its value, NUL between
-        import hashlib
-        want = hashlib.sha256("a\0x\0b\0y".encode()).hexdigest()[:16]
-        self.assertEqual(second_net.output_hash({"b": "y", "a": ["x", 1, None]}), want)
-        self.assertNotEqual(second_net.output_hash("x"), second_net.output_hash("y"))
+
+class NoteReceiptsTests(unittest.TestCase):
+    """note_receipts: the PostToolUse hook writes the receipt after its answer, only for the handler's timely one."""
+
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        self.home = Path(tempfile.mkdtemp(prefix="ms-receipts-"))
+        patcher = mock.patch("maisecrets.home.HOME", self.home)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        import shutil
+        self.addCleanup(shutil.rmtree, self.home, True)
+        self.dir = self.home / second_net.RECEIPTS
+
+    def hooks(self, raise_=False, watchdog=False, answer=None):
+        import threading
+        test = self
+
+        class Hooks:
+            seen: list = []
+            order: list = []
+            client_of = staticmethod(client_of)
+
+            @staticmethod
+            def _out(obj):
+                Hooks.seen.append(obj)
+                Hooks.order.append(("answer", (test.dir / f"{CALL}.json").exists()))
+
+            @staticmethod
+            def post_tool(payload):
+                if raise_:
+                    raise RuntimeError("crash")
+                if watchdog:                       # the thread watchdog answers, not the handler
+                    t = threading.Thread(target=lambda: Hooks._out(answer or {}))
+                    t.start()
+                    t.join()
+                    return {}
+                Hooks._out({})
+                return {}
+        return Hooks
+
+    def payload(self, **more):
+        return {"tool_response": {"stdout": "x", "stderr": ""}, "tool_name": "Bash", "tool_use_id": CALL,
+                "session_id": SESSION, "prompt_id": "p", **more}
+
+    def test_the_receipt_comes_after_the_answer_and_the_answer_is_unchanged(self):
+        import json
+        with mock.patch.object(second_net, "net_key", return_value=KEY):
+            h = self.hooks()
+            second_net.note_receipts(h)
+            h.post_tool(self.payload())
+        self.assertEqual(h.seen, [{}], "nothing for the mod goes into the answer")
+        self.assertEqual(h.order, [("answer", False)], "the answer is written before the receipt")
+        r = json.loads((self.dir / f"{CALL}.json").read_text())
+        self.assertEqual(r["mac"], second_net.receipt_mac(KEY, r))
+        self.assertEqual(r["digests"], [second_net.row_digest(["x"])])
+        if os.name == "posix":
+            self.assertEqual(os.stat(self.dir / f"{CALL}.json").st_mode & 0o777, 0o600)
+            self.assertEqual(os.stat(self.dir).st_mode & 0o777, 0o700)
+
+    def test_a_crash_s_answer_leaves_no_receipt(self):
+        with mock.patch.object(second_net, "net_key", return_value=KEY):
+            crash = self.hooks(raise_=True)
+            second_net.note_receipts(crash)
+            with self.assertRaises(RuntimeError):
+                crash.post_tool(self.payload())
+            crash._out({})                         # the crash answer, after the handler raised
+        self.assertFalse(self.dir.exists())
+
+    def test_the_watchdog_s_answer_gets_no_receipt(self):
+        # the thread watchdog answers while the handler runs: it writes no file before its exit (a stalled home must
+        # not keep the hook past the client's timeout), and the mod scans the withheld text
+        withheld = {"hookSpecificOutput": {"hookEventName": "PostToolUse",
+                                           "updatedToolOutput": {"stdout": "[withheld]", "stderr": ""}}}
+        with mock.patch.object(second_net, "net_key", return_value=KEY):
+            h = self.hooks(watchdog=True, answer=withheld)
+            second_net.note_receipts(h)
+            h.post_tool(self.payload())
+        self.assertEqual(h.seen, [withheld])
+        self.assertFalse(self.dir.exists())
+
+    def test_no_key_means_no_receipt(self):
+        with mock.patch.object(second_net, "net_key", side_effect=OSError("no home")):
+            h = self.hooks()
+            second_net.note_receipts(h)
+            h.post_tool(self.payload())
+        self.assertEqual(h.seen, [{}])
+        self.assertFalse(self.dir.exists())
+
+    def test_the_key_is_read_before_the_handler_runs_never_at_the_answer(self):
+        # the watchdog's answer and a crash's do no key work: the key is read once, when the payload comes
+        calls = []
+        seen_by_handler = []
+
+        def key():
+            calls.append(1)
+            return KEY
+        with mock.patch.object(second_net, "net_key", side_effect=key):
+            h = self.hooks()
+            inner = h.post_tool
+
+            def handler(payload):
+                seen_by_handler.append(len(calls))
+                with mock.patch.object(second_net, "net_key", side_effect=AssertionError("key work at the answer")):
+                    return inner(payload)
+            h.post_tool = staticmethod(handler)
+            second_net.note_receipts(h)
+            h.post_tool(self.payload())
+        self.assertEqual(seen_by_handler, [1], "the key was read before the handler ran")
+        self.assertEqual(len(calls), 1)
+        self.assertTrue((self.dir / f"{CALL}.json").exists())
+
+    def test_a_codex_payload_gets_no_receipt_and_reads_no_key(self):
+        # Codex has no mod: no receipt file, and no key made for it
+        asked = []
+        with mock.patch.object(second_net, "net_key", side_effect=lambda: asked.append(1) or KEY):
+            h = self.hooks()
+            second_net.note_receipts(h)
+            payload = self.payload(turn_id="t1", model="gpt")
+            del payload["prompt_id"]
+            h.post_tool(payload)
+        self.assertEqual(h.seen, [{}])
+        self.assertEqual(asked, [], "no key is read or made for a Codex payload")
+        self.assertFalse(self.dir.exists())
+
+    def test_a_receipt_folder_that_others_may_open_gets_mode_700_and_a_link_there_is_refused(self):
+        if os.name != "posix":
+            self.skipTest("modes and links of POSIX")
+        self.dir.mkdir(mode=0o777)
+        os.chmod(self.dir, 0o777)
+        with mock.patch.object(second_net, "net_key", return_value=KEY):
+            h = self.hooks()
+            second_net.note_receipts(h)
+            h.post_tool(self.payload())
+        self.assertEqual(os.stat(self.dir).st_mode & 0o777, 0o700)
+        import shutil
+        import tempfile
+        shutil.rmtree(self.dir)
+        elsewhere = tempfile.mkdtemp(prefix="ms-receipts-elsewhere-")
+        self.addCleanup(shutil.rmtree, elsewhere, True)
+        os.symlink(elsewhere, self.dir)
+        with mock.patch.object(second_net, "net_key", return_value=KEY):
+            h = self.hooks()
+            second_net.note_receipts(h)
+            h.post_tool(self.payload())
+        self.assertEqual(os.listdir(elsewhere), [], "no receipt through a link")
+
+    def test_old_receipts_go_at_the_next_write(self):
+        import time
+        self.dir.mkdir(mode=0o700, parents=True)
+        old = self.dir / "toolu_old.json"
+        old.write_text("{}")
+        past = time.time() - second_net.RECEIPT_AGE_S - 5
+        os.utime(old, (past, past))
+        with mock.patch.object(second_net, "net_key", return_value=KEY):
+            h = self.hooks()
+            second_net.note_receipts(h)
+            h.post_tool(self.payload())
+        self.assertFalse(old.exists())
+        self.assertTrue((self.dir / f"{CALL}.json").exists())
 
 
 class KeyTests(unittest.TestCase):
@@ -143,19 +323,32 @@ class KeyTests(unittest.TestCase):
         with self.assertRaises(OSError):
             second_net.net_key()
 
-    def test_the_key_goes_into_no_answer_of_a_hook(self):
-        # the hooks write the MAC only; mod-result gives the key on stdout to the mod alone. That no log holds it is
+    def test_the_key_goes_into_no_answer_of_a_hook_and_no_receipt(self):
+        # the hook writes the MAC only; mod-result gives the key on stdout to the mod alone. That no log holds it is
         # checked where real hooks write their logs: test_cli_matrix (the dispatcher) and the harness (hooks.log, the
         # client's debug log, every request body)
         key = second_net.net_key()
-        with mock.patch.dict(os.environ, {second_net.ENV: second_net.ON}):
-            h = MarkAnswersTests.hooks(None)
-            second_net.mark_answers(h, "post-tool")
-            h.post_tool({"tool_response": "x", "tool_use_id": CALL})
-        text = repr(h.seen)
-        self.assertIn("[maisecrets: result checked", text)
-        self.assertNotIn(key.hex(), text)
-        self.assertNotIn(key.hex()[:32], text)
+        seen = []
+
+        class Hooks:
+            client_of = staticmethod(client_of)
+
+            @staticmethod
+            def _out(obj):
+                seen.append(obj)
+
+            @staticmethod
+            def post_tool(payload):
+                Hooks._out({})
+                return {}
+        second_net.note_receipts(Hooks)
+        Hooks.post_tool({"tool_response": "x", "tool_name": "Bash", "tool_use_id": CALL, "session_id": SESSION,
+                         "prompt_id": "p"})
+        receipt = (self.home / second_net.RECEIPTS / f"{CALL}.json").read_text()
+        self.assertIn('"mac"', receipt)
+        for text in (repr(seen), receipt):
+            self.assertNotIn(key.hex(), text)
+            self.assertNotIn(key.hex()[:32], text)
 
     def test_a_new_key_replaces_the_old_one(self):
         # the mod asks for a new key at each session start: a key that leaked into the last session counts no more
@@ -201,73 +394,6 @@ class KeyTests(unittest.TestCase):
         text = repr(out)
         self.assertNotIn(key, text.lower())
         self.assertIn(second_net.KEY_WITHHELD, out["hookSpecificOutput"]["updatedToolOutput"]["stdout"])
-
-
-class MarkAnswersTests(unittest.TestCase):
-    def hooks(self):
-        class Hooks:
-            seen: list = []
-
-            @staticmethod
-            def _out(obj):
-                Hooks.seen.append(obj)
-
-            @staticmethod
-            def post_tool(payload):
-                Hooks._out({})
-                return {}
-        return Hooks
-
-    def test_only_the_mod_switches_the_marker_on_with_its_literal_value(self):
-        for value in ("", "1", "ON", "zz" * 16, "0123456789abcdef" * 2):
-            with self.subTest(value=value), mock.patch.dict(os.environ, {second_net.ENV: value}), \
-                    mock.patch.object(second_net, "net_key", return_value=KEY):
-                h = self.hooks()
-                second_net.mark_answers(h, "post-tool")
-                h.post_tool({"tool_response": "x", "tool_use_id": CALL})
-                self.assertEqual(h.seen, [{}])
-
-    def test_a_payload_with_no_result_or_no_id_gets_no_marker(self):
-        with mock.patch.dict(os.environ, {second_net.ENV: second_net.ON}), \
-                mock.patch.object(second_net, "net_key", return_value=KEY):
-            empty = self.hooks()
-            second_net.mark_answers(empty, "post-tool")
-            empty.post_tool({"session_id": "S1", "tool_use_id": CALL})
-            self.assertEqual(empty.seen, [{}], "no tool_response: nothing was scanned")
-            no_id = self.hooks()
-            second_net.mark_answers(no_id, "post-tool")
-            no_id.post_tool({"tool_response": "x"})
-            self.assertEqual(no_id.seen, [{}], "no tool_use_id: no call to bind the MAC to")
-            full = self.hooks()
-            second_net.mark_answers(full, "post-tool")
-            full.post_tool({"tool_response": "x", "tool_use_id": CALL})
-            self.assertEqual(full.seen[0]["hookSpecificOutput"]["additionalContext"],
-                             f"[maisecrets: result checked {mac('checked')}]")
-
-    def test_the_key_is_read_before_the_handler_runs_never_at_the_answer(self):
-        # the watchdog's answer and a crash's do no file work: the key is read once, when the hook process starts
-        calls = []
-
-        def key():
-            calls.append(1)
-            return KEY
-        with mock.patch.dict(os.environ, {second_net.ENV: second_net.ON}), \
-                mock.patch.object(second_net, "net_key", side_effect=key):
-            h = self.hooks()
-            second_net.mark_answers(h, "post-tool")
-            self.assertEqual(len(calls), 1)
-            with mock.patch.object(second_net, "net_key", side_effect=AssertionError("file work at the answer")):
-                h.post_tool({"tool_response": "x", "tool_use_id": CALL})
-            self.assertEqual(h.seen[0]["hookSpecificOutput"]["additionalContext"],
-                             f"[maisecrets: result checked {mac('checked')}]")
-
-    def test_no_key_means_no_marker(self):
-        with mock.patch.dict(os.environ, {second_net.ENV: second_net.ON}), \
-                mock.patch.object(second_net, "net_key", side_effect=OSError("no home")):
-            h = self.hooks()
-            second_net.mark_answers(h, "post-tool")
-            h.post_tool({"tool_response": "x", "tool_use_id": CALL})
-            self.assertEqual(h.seen, [{}])
 
 
 class MaskResultTests(unittest.TestCase):

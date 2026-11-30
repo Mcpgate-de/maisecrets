@@ -53,7 +53,11 @@ from . import public_values as _pv
 from .card_shape import _card_shaped
 from .lazy_regex import LazyRx as _LazyRx
 from .keyword_tail import _KeywordTail, _HeadTail  # noqa: F401
+from .export_cells import _EXPORT_DELIMITERS, _csv_cells, _export_column, _not_a_cell_value
+from .presidio_regex import PRESIDIO_NOT_AFTER_PLUS, PRESIDIO_LEFT_SUBFIELD, PRESIDIO_CARD_FIRST  # noqa: F401
+from .presidio_regex import _label_consumed, _presidio_regex
 from . import deadline as _deadline
+from . import timing as _timing
 from .deadline import ScanIncomplete  # noqa: F401  the library's name: maisecrets.detection.ScanIncomplete
 from . import registry as _registry
 from . import fields as _fields
@@ -722,9 +726,6 @@ PRESIDIO_ALWAYS_CONTEXT = {"de-tax-id", "de-tax-number", "de-bsnr", "de-lanr", "
 CARD_ALONE_IN_TOOL = _prefilter.CARD_ALONE_IN_TOOL
 # a Presidio pattern with no boundary: PESEL's eleven digits matched inside a longer digit run
 PRESIDIO_DIGIT_BOUNDED = {"pl-pesel"}
-# the digits of a phone number after its +: a licence or passport pattern took them from the phone rule. A + right
-# after a letter or a digit is a separator (EDIFACT segments), and a number after it stays a document number
-PRESIDIO_NOT_AFTER_PLUS = {"us-license", "us-passport"}
 # Presidio runs the `regex` package; these patterns start with a look-behind of variable width over their label
 # ("claim number: "), which Python's `re` refuses (their other patterns have none). The label becomes a consumed
 # group before the value, and the hit is the value group (2.2.365: the scan raised on every text and the whole suite
@@ -859,81 +860,6 @@ def presidio_region(rec_id: str) -> str:
         return REGION_OF_ID[rec_id]
     head = rec_id.split("-", 1)[0]
     return head if len(head) == 2 and rec_id.count("-") >= 1 else "generic"
-
-
-# an IBAN after a subfield code of an MT940 bank statement export (`:86:...?31DE89...?32NAME`): Presidio's left
-# boundary refuses a digit before the country code, so the counterparty IBAN reached the model. From a fork
-# (danszymkowiak/maisecrets 8c943ee, Apache-2.0); the subfield code is `?` and two digits
-_IBAN_LEFT = "(?<![A-Z0-9])"
-PRESIDIO_LEFT_SUBFIELD = {"iban": "(?:(?<![A-Z0-9])|(?<=\\?[0-9]{2}))"}
-
-
-# Presidio's card pattern takes the first digits 1, 3, 4, 5 and 6, so a Mastercard of the 2-series (2221 to 2720,
-# issued since 2017) and a 15-digit JCB (2131) never reached the Luhn check. Benchmark V1, Mendeley: 681 such card
-# numbers, all Luhn-valid, were covered only by chance, by the us-bank rule (2026-10-19). The first group takes those
-# two ranges too; the correction applies only to the upstream text it expects.
-_CARD_FIRST_UPSTREAM = r"((4\d{3})|(5[0-5]\d{2})|"
-_AFTER_UUID = r"(?<![0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-)"
-PRESIDIO_CARD_FIRST = {"credit-card": r"((4\d{3})|(5[0-5]\d{2})|(2(?:22[1-9]|2[3-9]\d|[3-6]\d\d|7[01]\d|720))|(2131)|"}
-
-
-# Presidio's IPv6 pattern refuses a colon before the address and a digit after a dot behind it, so `peer :<v6>`,
-# `host=[x]:<v6>`, `<v6>.443` and `<v6>.53.1` (a port or a field after a dot, as tcpdump and some logs print it) left a
-# routable address in the clear (ai-gateway #1764, comment 112503). A colon still may not follow a word character or
-# another colon (`a:b::c` is no address after `a:`). Three dotted numbers behind it are an embedded IPv4, which the
-# pattern IPv4_embedded takes whole: its prefix alone is no address (`::ffff:127.0.0.1`, as Node logs a client, gave
-# the hit `::ffff:127` while the whole address is private; Opus review). The correction applies only to the upstream
-# text it expects
-_IPV6_LEFT_UPSTREAM, _IPV6_RIGHT_UPSTREAM = r"(?<![\w:])(?:(?:[0-9A-Fa-f]{1,4}:){7}", r"(?![\w:]|\.\d)"
-_IPV6_LEFT = r"(?:(?<![\w:])|(?<=[^\w:]:)|(?<=^:))(?:(?:[0-9A-Fa-f]{1,4}:){7}"
-_IPV4_UPSTREAM = r"\b(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(?:25[0-5]"
-_IPV6_RIGHT = r"(?![\w:])(?!(?:\.\d{1,3}){3}(?!\d))"
-
-
-def _label_consumed(regex: str) -> tuple[str, int]:
-    """`(?<=LABEL)VALUE` as `(?i:LABEL)(VALUE)` and the number of the value group."""
-    depth, i, in_class = 1, 4, False
-    while depth:
-        c = regex[i]
-        if c == "\\":
-            i += 1
-        elif in_class:
-            in_class = c != "]"
-        elif c == "[":
-            in_class = True
-        elif c == "(":
-            depth += 1
-        elif c == ")":
-            depth -= 1
-        i += 1
-    label = regex[4:i - 1]   # Presidio matches with IGNORECASE: Claim number, CLAIM NUMBER
-    return f"(?i:{label})({regex[i:]})", re.compile(label).groups + 1
-
-
-def _presidio_regex(rec_id: str, regex: str) -> str:
-    left = PRESIDIO_LEFT_SUBFIELD.get(rec_id)
-    if left and regex.startswith(_IBAN_LEFT):
-        regex = left + regex[len(_IBAN_LEFT):]
-        sep = PRESIDIO_GROUP_SEP.get(rec_id)
-        return regex.replace(_IBAN_GROUP_SEP_UPSTREAM, sep) if sep else regex
-    first = PRESIDIO_CARD_FIRST.get(rec_id)
-    if first and regex.count(_CARD_FIRST_UPSTREAM) == 1:
-        # a Visa number of 19 digits (ISO/IEC 7812 allows 13, 16 and 19): Presidio's groups end at 17 digits, and
-        # Mendeley's 2,081 such numbers (Luhn-valid, each after a card word) stayed in the clear (2026-10-20). It
-        # keeps the rule's Luhn check and its card word: alone in a tool result the issuer check takes 16 digits only
-        # never from the last group of a UUID: there the card pattern took its 12 hex digits and the first group of a
-        # card right after it, Luhn refused that span, and the scan went on behind the card's start, so the card stayed
-        # in the clear (ai-gateway #1764: "<UUID> 4508 …")
-        return _AFTER_UUID + "(?:(?:" + regex.replace(_CARD_FIRST_UPSTREAM, first) + r")|\b4\d{18}\b)"
-    if rec_id == "ip" and regex.startswith(_IPV4_UPSTREAM):
-        # name@[<v4>] is the e-mail rule's address, which runs after this rule; any other @[ keeps the IP rule
-        return r"(?!(?<=[\w.+-]@\[)(?:\d{1,3}\.){3}\d{1,3}\])" + regex
-    if rec_id == "ip" and regex.startswith(_IPV6_LEFT_UPSTREAM) and regex.endswith(_IPV6_RIGHT_UPSTREAM):
-        return _IPV6_LEFT + regex[len(_IPV6_LEFT_UPSTREAM):-len(_IPV6_RIGHT_UPSTREAM)] + _IPV6_RIGHT
-    if rec_id in PRESIDIO_NOT_AFTER_PLUS:
-        # a + after a letter or a digit is a field separator (EDIFACT: NAD+XX+<number>), not a phone number's
-        return r"(?:(?<!\+)|(?<=[A-Za-z0-9]\+))(?:" + regex + ")"
-    return regex
 
 
 def _load_presidio(regions: tuple[str, ...] = DEFAULT_PII_REGIONS) -> list[Rule]:
@@ -1746,9 +1672,10 @@ class Detector(_LabelNumbers):
                  deadline=None) -> list[Match]:
         """The matches without the fixtures of a pasted test (detect.findings). `fields`: see scan(). `deadline`: a
         time.monotonic() value; past it the scan raises ScanIncomplete with the matches so far."""
-        if fields is None and deadline is None:
-            return self._run(findings, text, channel, path)
-        return self._run(findings, text, channel, path, fields=fields, deadline=deadline)
+        with _timing.rules(text, deadline):   # where the time went (#114)
+            if fields is None and deadline is None:
+                return self._run(findings, text, channel, path)
+            return self._run(findings, text, channel, path, fields=fields, deadline=deadline)
 
     def findings_with(self, text: str, channel: str = "prompt", path: str = "", *, fields=None, remote=None,
                       deadline: float | None = None):
@@ -1759,10 +1686,12 @@ class Detector(_LabelNumbers):
         own timeout (one budget for several texts); for a long text the one end of all its pieces, each of which waits
         at most the detector's timeout."""
         from .remote import OFF, Result
-        found = self.findings(text, channel, path, fields=fields, deadline=deadline)
-        if remote is None:
-            return Result(found, OFF)
-        spans, status = remote.ask(text, [(m.start, m.end) for m in found], deadline)
+        with _timing.counted(text) as done:   # where the time went (#114)
+            found = self.findings(text, channel, path, fields=fields, deadline=deadline)
+            if remote is None:
+                return Result(found, done(len(text)) or OFF)
+            spans, status = remote.ask(text, [(m.start, m.end) for m in found], deadline)
+            done(getattr(status, "checked_to", 0))   # a remote of the caller may give its own status
         allowed = self.allow_list()[0] if spans else ()   # an exact value of the allow list, as for a rule
         extra = [Match("remote:" + remote.format, t, text[s:e], s, e, score) for s, e, t, score in spans
                  if text[s:e] not in allowed]
@@ -2531,76 +2460,6 @@ EXPORT_KEY = "export:" + EXPORT_RULE    # its key in maisecrets/detection/regist
 # KeePass and KeePassXC, Dashlane, and any table whose name says passwords
 _EXPORT_NAME_RE = _LazyRx(r"(?i)(?:passw|kennw|logins?\b|bitwarden|1password|lastpass|keepass|dashlane|enpass"
                              r"|nordpass|roboform)[^/\\]*\.(?:csv|tsv|txt)$")
-# a header names what its cells hold by its words (camelCase, _ - . and spaces split them): the last word, or the
-# last two together. A flag (is_secret, has_password) holds no value; `token` alone is often an NLP column
-_HEADER_WORD_RE = _LazyRx(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
-_EXPORT_SECRET_WORDS = _words("passwords/export-secret-columns")
-_EXPORT_SECRET_PAIRS = _words("passwords/export-secret-column-pairs")
-_EXPORT_ID_WORDS = _words("passwords/export-login-columns")
-_EXPORT_DELIMITERS = (",", ";", "\t")
-
-
-def _header_words(cell: str) -> list:
-    return [w.lower() for w in _HEADER_WORD_RE.findall(cell.strip().strip("\"'"))]
-
-
-def _export_column(cell: str) -> str:
-    """SECRET for a header whose cells are passwords, TOTP seeds or keys; ID for one that names an entry or its
-    login; "" for any other."""
-    w = _header_words(cell)
-    if not w or w[0] in ("is", "has"):
-        return ""
-    if w[-1] in _EXPORT_SECRET_WORDS or "".join(w[-2:]) in _EXPORT_SECRET_PAIRS:
-        return "SECRET"
-    if w[-1] in _EXPORT_ID_WORDS or "".join(w[-2:]) in _EXPORT_ID_WORDS:
-        return "ID"
-    return ""
-
-
-_CELL_MAX = 8192   # a quote that no quote closes within this many characters opens no cell: the cell ends its line
-
-
-def _csv_cells(text: str, pos: int, delim: str):
-    """The cells of the CSV row that starts at pos, as (start, end) of each cell's content (its quotes excluded), and
-    the start of the next row. A quoted cell may hold the delimiter, a doubled quote and a line break."""
-    cells = []
-    n = len(text)
-    i = pos
-    while True:
-        q = -1
-        if i < n and text[i] == '"':
-            j = i + 1
-            limit = min(n, i + _CELL_MAX)
-            while True:
-                q = text.find('"', j, limit)
-                if q < 0 or not text.startswith('""', q):
-                    break
-                j = q + 2
-            if q >= 0 and q + 1 < n and text[q + 1] not in delim + "\r\n":
-                q = -1   # no cell ends so: the quote opened no cell, and the cell ends its line
-        if q >= 0:
-            cells.append((i + 1, q))
-            i = q + 1
-        else:
-            j = i
-            while j < n and text[j] not in delim + "\r\n":
-                j += 1
-            cells.append((i, j))
-            i = j
-        if i < n and text[i] == delim:
-            i += 1
-            continue
-        if i < n and text[i] == "\r":
-            i += 1
-        if i < n and text[i] == "\n":
-            i += 1
-        return cells, i
-
-
-# what a cell of a schema, a form or a masked export holds instead of a password
-_NOT_A_CELL_VALUE = _words("passwords/not-a-password-cell")
-
-
 def _outside_placeholders(text: str, a: int, b: int) -> list:
     """The parts of text[a:b] outside complete references (References.cell_spans), each trimmed: a reference is no
     value."""
@@ -2618,11 +2477,6 @@ def _outside_placeholders(text: str, a: int, b: int) -> list:
         if pb > pa:
             out.append((pa, pb))
     return out
-
-
-def _not_a_cell_value(v: str) -> bool:
-    low = v.strip().lower()
-    return low in _NOT_A_CELL_VALUE or (len(set(low)) == 1 and low[0] in "*\u2022x#.")
 
 
 # a header row starts at the start of its line (code is indented) and each cell is a column name: up to four words,
@@ -2696,6 +2550,16 @@ def _export_hits(text: str, low: str, path: str = "") -> list:
 def _scan(text: str, enabled: set[str] | None = None, _copy: bool = False,
           rule_list: list[Rule] | None = None, channel: str = "prompt", path: str = "") -> list[Match]:
     """_copy: the text is the normaliser's cleaned copy of a tool result, which is not cleaned again."""
+    lap = _timing.lap(_STEP_NAMES)   # the slowest step (#118); None without a record: no clock read
+    if lap is None:
+        return _scan_steps(text, enabled, _copy, rule_list, channel, path, None)
+    try:
+        return _scan_steps(text, enabled, _copy, rule_list, channel, path, lap)
+    finally:
+        lap.close(time.monotonic())   # also when a deadline or an error ends the step
+
+
+def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: str, lap) -> list[Match]:
     if not text:
         return []
     low = _lower(text)
@@ -2728,15 +2592,23 @@ def _scan(text: str, enabled: set[str] | None = None, _copy: bool = False,
         found.append(m)
     if channel == "tool" and not _copy and (enabled is None or EXPORT_RULE in enabled or EXPORT_KEY in enabled):
         # first: a cell of a password export is a value as a whole, and no other rule claims a part of it
+        if lap:
+            lap("export", time.monotonic())
         for m in _export_hits(text, low, path):
             take(m)
+        if lap:
+            lap(None, time.monotonic())
     keywords_in: dict = {}      # keyword -> whether the text holds it: the 652 keywords of the rules are 519 texts
     until = _deadline.current()
     order = rule_list if rule_list is not None else (
         _response_rules(text) or _prefilter.alphabet_order(_det(), _in_scan_order(rules()), text, low))
     for rule in order:
-        if until is not None and time.monotonic() > until:
-            raise ScanIncomplete(list(found))     # between rules: what the rules before found, in this text's offsets
+        if until is not None or lap:
+            now = time.monotonic()
+            if lap:
+                lap(rule, now)
+            if until is not None and now > until:
+                raise ScanIncomplete(list(found))   # between rules: the hits so far, in this text's offsets
         if rule is _PERSONAL:
             # the personal data of 0.6.21 and the cleaned copy of the tool channel run after every built-in rule and
             # before the rules of your own: a rule of your own never takes a span that a built-in step would have
@@ -3051,6 +2923,7 @@ _PERSONAL = object()             # the place of _personal_hits in the scan order
 _PHONE_EXTENSION_RE = _LazyRx(r"(?i)[ ]?(?:x|ext\.?|extension)[ ]?\d{1,6}(?![\w.]?\d)")
 _TERMS = object()                # the place of _term_hits: registry phase "terms", after the rules of your own
 _IMPORTS = object()              # the place of _import_hits: registry phase "imports", after the terms
+_STEP_NAMES = {_PERSONAL: "personal", _TERMS: "terms", _IMPORTS: "imports"}   # their names in ScanTiming.slowest_rule
 
 
 _runs_after_personal = _registry.runs_after_personal
@@ -3228,7 +3101,7 @@ _WINDOW_BEFORE = 2048  # context a rule may read before a value: a label 200, a 
 _WINDOW_AFTER = 512    # four lines of 400 before its secret (aws-secret-after-access-key); after it: a context word 40
 
 
-def _changed_windows_scan(text: str, norm, enabled, channel: str = "prompt", path: str = "") -> list:
+def _changed_windows_scan(text: str, norm, enabled, channel: str = "prompt", path: str = "", keep=None) -> list:
     """The hits of the cleaned copy, scanned only around its changed lines: each changed line with the whole lines
     that hold the _WINDOW_BEFORE characters before it and the _WINDOW_AFTER characters after it, windows that touch
     merged. A line the stages left alone holds the hits the raw scan already has, and a rescan of the whole text
@@ -3244,7 +3117,7 @@ def _changed_windows_scan(text: str, norm, enabled, channel: str = "prompt", pat
         # its edges and a line that only deleted characters held count as a change (Gate A, round 2)
         oa = ends[a - 1] if a > 0 else 0
         ob = starts[b] if b < n else len(text)
-        if ob - oa != b - a or text[oa:ob] != copy[a:b]:
+        if (ob - oa != b - a or text[oa:ob] != copy[a:b]) and (keep is None or keep(copy[a:b])):
             wa = copy.rfind("\n", 0, max(0, a - _WINDOW_BEFORE)) + 1 if a > _WINDOW_BEFORE else 0
             wb = copy.find("\n", min(n, b + _WINDOW_AFTER))
             wb = n if wb < 0 else wb
@@ -3268,7 +3141,7 @@ def _scan_cleaned_copy(text: str, enabled, found: list, taken_starts: list, take
     redacts its original range, hidden characters included. The raw text's own hits came first and keep their spans,
     except a part of a value that the copy sees whole: the whole replaces the part, or the rest reaches the model."""
     try:
-        from .normalise import normalise
+        from .normalise import decodes, normalise, without_decode
     except ImportError:   # a copy of detect.py without its sibling modules: the raw scan alone
         return
     norm = normalise(text)
@@ -3279,8 +3152,14 @@ def _scan_cleaned_copy(text: str, enabled, found: list, taken_starts: list, take
     if enabled is None or EXPORT_RULE in enabled or EXPORT_KEY in enabled:
         # a header in colour or in entities: the table is read whole in the copy, not only around changed lines
         copy_hits = _export_hits(norm.text, _lower(norm.text), path) + copy_hits
-    for m in copy_hits:
-        start, end = norm.span(m.start, m.end)
+    plain = without_decode(text, norm)
+
+    def hits():   # lazy: a deadline in the second scan keeps the hits of the first
+        yield from ((norm, m) for m in copy_hits)
+        if plain is not None:
+            yield from ((plain, m) for m in _changed_windows_scan(text, plain, enabled, channel, path, keep=decodes))
+    for n, m in hits():
+        start, end = n.span(m.start, m.end)
         lo = bisect.bisect_left(taken_starts, start)
         if lo > 0 and taken_ends[lo - 1] > start:
             lo -= 1

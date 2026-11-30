@@ -1,0 +1,11 @@
+# c21-a-read-of-content-runs-and-a-recursive-read-asks: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-a-read-of-content-runs-and-a-recursive-read-asks"
+control = "C21"
+serves = ["M3.4"]
+statement = "With ssh_consent on, a remote read of content (cat, head, tail, grep, a checksum, find without an action, docker logs, docker exec of a read, git log and git show REV:path) of a literal path that names no sensitive file runs without a question; a recursive grep, a follow, git diff and git status, a redirect, a write verb in a pipe and a code runner still ask (#117)."
+runner = ["tests/test_ssh_consent.py::ClassifierMatrixTests::test_each_command_has_its_kind"]
+
+[proof]
+file = "maisecrets/ssh_consent.py"
+find = "_GREP_FLAGS = re.compile(r\"^-[iIvnclLhHwxFEGPosqZ]+$\")"
+replace = "_GREP_FLAGS = re.compile(r\"^-[iIvnclLhHwxFEGPosqZrR]+$\")"

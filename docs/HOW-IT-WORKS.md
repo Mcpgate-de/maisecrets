@@ -268,8 +268,8 @@ The section is in the README: [What the Claude Code mod does](../README.md#what-
 
 Two parts of the mod work next to the hooks, not in their place:
 
-- **The second net for tool results.** Claude Code gives the mod each tool result before it keeps it and sends it. When the tool-result hook did not mask the result (the hook crashed or timed out, the command failed, or no hook ran), the mod asks the plugin's Python (`dispatch.py mod-result`) to mask it the same way. A result that the hook masked goes on unchanged, with no Python call. The mod knows that the hook checked a result from the hook's own answer: with the mod running, the hook adds a short marker, and the mod takes it out again before the AI reads the answer. A result without the marker is masked. When the Python gives no answer, the mod puts a short note in place of the output ("the output is withheld"). The turn goes on, so the session never locks.
-- **The hooks watch.** After a prompt of yours that went to the AI, the mod checks that the prompt hook left its row in `hooks.log`. When it did not, the mod shows one line: `maisecrets hooks did not run in this session: values are not protected; run /maisecrets status`. It shows the line once per session, and not in Cowork.
+- **The second net for tool results.** Claude Code gives the mod each tool result before it keeps it and sends it. When the tool-result hook did not mask the result (the hook crashed or timed out, the command failed, or no hook ran), the mod asks the plugin's Python (`dispatch.py mod-result`) to mask it the same way. A result that the hook masked goes on unchanged, with no Python call. The mod knows that the hook checked a result from a receipt: after its answer the hook writes a small file into the maisecrets home with a keyed hash of the result as Claude Code stores it, and the mod reads it there. Nothing goes into the hook's answer, so the AI never reads it. A result without a receipt that fits it is masked, and so is the output of a failed call. When the Python gives no answer, the mod puts a short note in place of the output ("the output is withheld"). The turn goes on, so the session never locks.
+- **The hooks watch.** After a prompt of yours that the mod passed on to the AI, the mod checks that the prompt hook left its row in `hooks.log`. When it did not, the mod shows one line: `maisecrets hooks did not run in this session: values are not protected; run /maisecrets status`. It shows the line once per session, and not in Cowork.
 
 ## Invisible characters
 
@@ -313,7 +313,11 @@ a run inside the text is decoded once more). A hit in the copy redacts the origi
 characters with it; a value in a decoded run takes the whole run, as in a Kubernetes Secret or a
 docker `auth` field. The copy is only scanned around the lines that changed. Bounds: a text over 1
 MB is not cleaned, a run over 16,384 characters (an image) is not decoded, and at most 64 runs,
-64 KB of decoded bytes per text. The bounds count work, not time, so a busy machine decodes the
+64 KB of decoded bytes per text. The records of a JSON object that the library scans record by
+record (`findings_by_leaf`) share one pool of 64 KB for their gzip output; each gzip run may also
+inflate 4 bytes per character of its own encoding. A key file inflates to about 1 byte per
+character, so records that spend the pool do not hide it; text that compresses more than 4:1 is
+read only to that point then. The hooks scan each string with its own budget. The bounds count work, not time, so a busy machine decodes the
 same. A text whose every line changes (a log in colour) is scanned twice, which about doubles its
 time. The typed prompt is scanned as it is, so a block there needs the value in the clear.
 

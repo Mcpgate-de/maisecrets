@@ -1,0 +1,11 @@
+# c1-a-record-scan-shares-one-gzip-pool: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c1-a-record-scan-shares-one-gzip-pool"
+control = "C1"
+serves = ["M1.3"]
+statement = "A record scan (findings_by_leaf) inflates the gzip runs of all its records from one pool, so the gzip output of one call stays under MAX_DECODED plus GZIP_OWN bytes per encoded character, not MAX_DECODED per record."
+runner = ["tests/test_tool_channel_normaliser.py::RecordGzipPoolTests::test_a_record_scan_inflates_its_gzip_runs_from_one_pool"]
+
+[proof]
+file = "maisecrets/detection/leaves.py"
+find = '''        with one_gzip_pool():'''
+replace = '''        with contextlib.nullcontext():'''

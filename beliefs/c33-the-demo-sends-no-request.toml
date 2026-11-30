@@ -2,11 +2,13 @@
 belief = "c33-the-demo-sends-no-request"
 control = "C33"
 serves = ["M6.2"]
-statement = "In a session in the demo, the mod's http.fetch hook refuses every request Claude Code sends, with a body or without, and the request never goes out."
-runner = ["tests/fetch.test.ts::in a demo session every engine request is refused, with a body or without"]
+statement = "In a session in the demo, the mod's turn.step hook answers every model step itself, so no turn goes to the AI; /compact and the side requests a client command makes are the client's own and carry placeholders only (#112)."
+runner = ["tests/mod.test.ts::a session the mod has not seen asks at the step: in the demo no request goes out"]
 
 [proof]
 file = "claude-mod/maisecrets-mod.mjs"
-find = '''    if (await inDemo($) === false) return next(e)
-    return { deny: DEMO_DENY }'''
-replace = '''    return next(e)'''
+find = '''    if (await inDemo($) === false) return yield * next(e)
+    return yield * demoAnswer($, e)
+  }).catch'''
+replace = '''    return yield * next(e)
+  }).catch'''

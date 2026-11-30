@@ -808,18 +808,19 @@ SCENARIOS = {
         "expect_placeholders": ["\u27e6SECRET_c"],
     },
     # the hooks watch of the mod: the prompt hook is not registered (a copy without it), so the prompt goes to the model
-    # and leaves no row in hooks.log. The mod says it in one line. The Bash call keeps the session open past the watch
+    # and leaves no row in hooks.log. The mod says it in one line. The Bash call keeps the session open past the watch:
+    # its first ask at 1.5 s and its second at 9.5 s (WATCH_AGAIN_MS, after the prompt hook's watchdog of 7 s, #112)
     "hooks_watch_prompt_hook_missing": {
         "prompt": "wait a moment",
         "plugin_copy": True, "drop_hook_event": "UserPromptSubmit",
-        "turns": [{"tool": "Bash", "input": {"command": "sleep 4; echo waited"}}, {"text": "done"}],
+        "turns": [{"tool": "Bash", "input": {"command": "sleep 12; echo waited"}}, {"text": "done"}],
         "expect_requests": 2,
         "expect_debug": ["maisecrets hooks did not run in this session: values are not protected"],
     },
     # the same with every hook registered: no line (no false alarm)
     "hooks_watch_quiet": {
         "prompt": "wait a moment",
-        "turns": [{"tool": "Bash", "input": {"command": "sleep 4; echo waited"}}, {"text": "done"}],
+        "turns": [{"tool": "Bash", "input": {"command": "sleep 12; echo waited"}}, {"text": "done"}],
         "expect_requests": 2,
         "expect_no_debug": ["maisecrets hooks did not run in this session"],
     },
