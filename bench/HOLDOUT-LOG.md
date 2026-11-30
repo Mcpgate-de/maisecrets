@@ -205,3 +205,4 @@ are not published: the numbers of record come from the release baseline (`script
 | 2026-11-19 | maisecrets 0.9.17+e90cdbc4 e90cdbc4f1aa983a1526fcbea812478bfb30f8e1 | holdout-v2 | 872 | 0.6594 | 0.9972 | 2 |
 | 2026-11-20 | maisecrets 0.9.20+7e12c222 7e12c222d0d4c0f0a74a82de6fb575e2bfe95cc5 | holdout-v2 | 872 | 0.6594 | 0.9972 | 2 |
 | 2026-11-22 | maisecrets 0.9.21+7c4ca008 7c4ca008629b8b8e9a3799a2ae5a084f953ed87d | holdout-v2 | 872 | 0.6594 | 0.9972 | 2 |
+| 2026-11-30 | maisecrets 0.9.35+5649da32 5649da323da495084aec226d239c98caafde8b0c | holdout-v2 | 872 | 0.6594 | 0.9972 | 2 |
