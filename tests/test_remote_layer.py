@@ -89,6 +89,21 @@ class RemoteLayerTests(unittest.TestCase):
         self.assertEqual(v.get(key, "S1"), (NAME, "ok"), "stored: the agent can write the name back")
         self.assertTrue(v._index["entries"][key]["weak"], "never hunted in other texts")
 
+    def test_the_first_request_of_a_hook_process_gets_its_whole_wait(self):
+        # Gate B of #129: http.client and the connection classes are made at the first request of a hook process;
+        # their making must not take the time of the request (a timeout would withhold the name, the rate learns it)
+        from unittest import mock
+        from maisecrets.detection import remote as rm
+        saved = dict(rm._CONNECTIONS)
+        self.addCleanup(lambda: (rm._CONNECTIONS.clear(), rm._CONNECTIONS.update(saved)))
+        rm._CONNECTIONS.clear()
+        make = rm._connection_classes
+        self.on(timeout_ms=300)
+        with mock.patch.object(rm, "_connection_classes", lambda: (__import__("time").sleep(0.4), make())[1]):
+            out = _out(_post({"stdout": f"please ask {NAME} today\n", "stderr": ""}))
+        self.assertNotIn(NAME, json.dumps(out))
+        self.assertTrue(KEY.search(out["stdout"]), "the first request lost its wait to the making of the classes")
+
     def test_a_name_the_model_found_is_not_hunted_in_a_later_result(self):
         self.on()
         _post({"stdout": f"please ask {NAME} today\n", "stderr": ""})

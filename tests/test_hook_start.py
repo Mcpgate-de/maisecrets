@@ -79,6 +79,110 @@ class ImportCompilesLittleTests(unittest.TestCase):
         self.assertEqual(r.stdout.strip(), "[]")
 
 
+# the network modules a hook process loads at its start: urllib.request, http.client, ssl and the email parser cost
+# about 10 ms of each hook call (#129); a hook loads them only when a source is set and it asks or prepares it
+_NETWORK = r"""
+import sys
+sys.path.insert(0, sys.argv[1])
+import maisecrets.hooks, maisecrets.settings, maisecrets.remote_layer  # noqa: E401,F401
+print(" ".join(m for m in ("http.client", "urllib.request", "ssl", "email.parser") if m in sys.modules))
+"""
+
+
+class ImportLoadsNoNetworkModuleTests(unittest.TestCase):
+    def test_the_import_of_the_hooks_loads_no_network_module(self):
+        r = subprocess.run([sys.executable, "-c", _NETWORK, str(ROOT)], capture_output=True, text=True, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+        self.assertEqual(r.stdout.strip(), "", "a module-level import of a network module is back")
+
+    def test_the_connection_classes_are_made_at_their_first_use_and_a_patch_wins(self):
+        import http.client
+        import unittest.mock
+        from maisecrets.detection import remote
+        pinned = remote._PinnedConnection
+        self.assertTrue(issubclass(pinned, http.client.HTTPConnection))
+        self.assertIs(remote._conn("_PinnedConnection"), pinned)
+        self.assertTrue(issubclass(remote._conn("_UnixConnection"), http.client.HTTPConnection))
+        stand_in = type("StandIn", (), {})
+        with unittest.mock.patch.object(remote, "_PinnedConnection", stand_in):
+            self.assertIs(remote._conn("_PinnedConnection"), stand_in)
+        with unittest.mock.patch.object(remote, "_PinnedConnection", None):
+            self.assertIsNone(remote._conn("_PinnedConnection"), "a patch to None wins too")
+        self.assertIs(remote._conn("_PinnedConnection"), pinned)
+        with self.assertRaises(AttributeError):
+            remote._NoSuchConnection  # noqa: B018
+        import pickle
+        self.assertIs(pickle.loads(pickle.dumps(pinned)), pinned)
+
+    def test_first_probes_in_threads_build_one_opener(self):
+        import threading
+        import time
+        import unittest.mock
+        from maisecrets import ner_setup
+        saved = list(ner_setup._OPENERS)
+        self.addCleanup(lambda: (ner_setup._OPENERS.clear(), ner_setup._OPENERS.extend(saved)))
+        ner_setup._OPENERS.clear()
+        made, real = [], ner_setup._new_opener
+
+        def slow():
+            time.sleep(0.05)
+            made.append(1)
+            return real()
+        from concurrent.futures import ThreadPoolExecutor
+        gate = threading.Barrier(6)
+
+        def first(_i):
+            gate.wait()
+            return ner_setup._opener()
+        with unittest.mock.patch.object(ner_setup, "_new_opener", slow), ThreadPoolExecutor(6) as pool:
+            seen = list(pool.map(first, range(6)))       # a failed worker raises here
+        self.assertEqual(len(seen), 6)
+        self.assertEqual(len(made), 1)
+        self.assertEqual(len({id(o) for o in seen}), 1)
+        import urllib.request
+        redirect = [h for h in seen[0].handlers if isinstance(h, urllib.request.HTTPRedirectHandler)]
+        self.assertEqual(len(redirect), 1)
+        self.assertIsNone(redirect[0].redirect_request(None, None, 302, "Found", {}, "http://127.0.0.1:9/x"))
+        # a proxy of the environment would come in through the default ProxyHandler: the opener has the empty one
+        with unittest.mock.patch.object(urllib.request, "getproxies", lambda: {"http": "http://192.0.2.1:3128"}):
+            opener = ner_setup._new_opener()
+        proxies = [h.proxies for h in opener.handlers if isinstance(h, urllib.request.ProxyHandler) and h.proxies]
+        self.assertEqual(proxies, [], "the probe goes through a proxy")
+
+    def test_first_requests_in_threads_and_a_patch_before_the_first_use_get_one_class(self):
+        # Gates of #129: two first requests made two classes, and a patch before the first use left a new class behind
+        r = subprocess.run([sys.executable, "-c", _FIRST_USE, str(ROOT)], capture_output=True, text=True, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+        self.assertEqual(r.stdout.split(), ["True", "1", "True"])
+
+
+_FIRST_USE = r"""
+import sys, threading, unittest.mock
+sys.path.insert(0, sys.argv[1])
+from maisecrets.detection import remote
+assert "http.client" not in sys.modules
+patcher = unittest.mock.patch.object(remote, "_UnixConnection", object)
+patcher.start()
+original = patcher.temp_original           # the class the patch found: the first use
+patcher.stop()
+# after the patch the module gives that same class, by name and through _conn
+print(remote._UnixConnection is original and remote._conn("_UnixConnection") is original)
+remote._CONNECTIONS.clear()            # the first use again, with a wide window: each maker sleeps
+make = remote._connection_classes
+remote._connection_classes = lambda: (__import__("time").sleep(0.05), make())[1]
+from concurrent.futures import ThreadPoolExecutor
+gate = threading.Barrier(8)
+
+def first(_i):
+    gate.wait()
+    return remote._conn("_PinnedConnection")
+with ThreadPoolExecutor(8) as pool:
+    seen = list(pool.map(first, range(8)))   # a failed worker raises here
+assert len(seen) == 8
+print(len(set(map(id, seen))), remote._PinnedConnection is seen[0])
+"""
+
+
 class LazyRxTests(unittest.TestCase):
     def test_it_acts_as_the_pattern_and_compiles_once(self):
         from unittest import mock
