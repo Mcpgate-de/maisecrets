@@ -25,7 +25,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _isolate  # noqa: E402,F401  first: a temp vault home, never the real one
 
 from maisecrets.detection import (  # noqa: E402
-    NO_REFERENCES, NO_SOURCES, Active, Detector, Host, ScanIncomplete, ScanTiming, leaves, scan_timing)
+    NO_REFERENCES, NO_SOURCES, Active, Detector, Host, References, ScanIncomplete, ScanTiming, Sources, leaves,
+    scan_timing)
 from maisecrets.detection import remote as rm  # noqa: E402
 from maisecrets.detection import core, timing  # noqa: E402
 
@@ -60,7 +61,7 @@ class RulesTests(unittest.TestCase):
     def assert_numbers_only(self, rec: ScanTiming):
         d = rec.as_dict()
         self.assertEqual(set(d), {"rules_ms", "ner_ms", "ner_calls", "ner_chunks", "ner_wait_ms", "chars_scanned",
-                                  "chars_total", "stopped_in"})
+                                  "chars_total", "stopped_in", "slowest_rule", "slowest_rule_ms"})
         dumped = json.dumps(d) + repr(rec)
         for v in values_of(self.t):
             self.assertNotIn(v, dumped)
@@ -86,9 +87,22 @@ class RulesTests(unittest.TestCase):
         with mock.patch.object(time, "monotonic", counted):
             D.findings(self.t, channel="tool")
         self.assertEqual(reads, [], "a plain scan reads no clock")
-        with mock.patch.object(time, "monotonic", counted), scan_timing():
+        laps = []
+        real_lap, real_init = timing._Lap.__call__, timing._Lap.__init__
+
+        def lap_call(lap, step, now):
+            laps.append(1)
+            return real_lap(lap, step, now)
+
+        def lap_init(lap, *a):
+            laps.append(1)
+            return real_init(lap, *a)
+        with mock.patch.object(time, "monotonic", counted), scan_timing(), \
+                mock.patch.object(timing._Lap, "__call__", lap_call), \
+                mock.patch.object(timing._Lap, "__init__", lap_init):
             D.findings(self.t, channel="tool")
-        self.assertEqual(len(reads), 2, "a timed scan reads the clock at its start and its end")
+        self.assertGreater(len(laps), 2, "premise: the scan has steps")
+        self.assertEqual(len(reads), 2 + len(laps), "start, end, and one read per step start or end, no more")
 
     def test_scans_in_several_threads_under_one_record_each_count(self):
         results = []
@@ -128,7 +142,9 @@ class RulesTests(unittest.TestCase):
         self.assertIsNotNone(begun)
         self.assertIsNone(timing.rules_begin(rec), "the outer findings() counts the time once")
         timing.rules_end(rec, begun)
-        self.assertIsNotNone(timing.rules_begin(rec), "after the end a new findings() counts again")
+        again = timing.rules_begin(rec)
+        self.assertIsNotNone(again, "after the end a new findings() counts again")
+        timing.rules_end(rec, again)   # a begin left open would time the steps of every later scan of this thread
 
     def test_a_record_opened_inside_a_scan_counts_its_own_characters(self):
         with timing.entry(True) as (outer_rec, first):
@@ -314,6 +330,70 @@ class NameServiceTests(unittest.TestCase):
         self.assertEqual((r.remote.state, r.remote.reason), ("unavailable", "timeout"))
         self.assertEqual(rec.stopped_in, "ner_request")
 
+    def timed_out(self, timeout: float, parallel: int = 1, error=TimeoutError, reason: str = "timeout"):
+        det = rm.RemoteDetector("http://127.0.0.1:9/", timeout=timeout, max_chars=300, parallel=parallel)
+
+        def at_once(body, cap, gate=None):
+            if error is None:
+                return b"[]"
+            raise error   # the socket wait ended (or the service refused); the clock is not read
+        with mock.patch.object(det, "_request", at_once), scan_timing() as rec:
+            r = D.findings_with(prose(150), channel="tool", remote=det, deadline=time.monotonic() + 30.0)
+        self.assertEqual((r.remote.state, r.remote.reason), ("unavailable", reason))
+        return rec.stopped_in
+
+    def test_a_request_whose_cap_is_the_deadline_names_the_stage_on_any_clock(self):
+        self.assertEqual(self.timed_out(60.0), "ner_request", "one piece at a time, its cap is the deadline")
+        self.assertEqual(self.timed_out(60.0, parallel=3), "ner_request", "pieces at once wait to the deadline")
+
+    def test_a_request_that_ends_at_its_own_cap_names_no_stage(self):
+        self.assertIsNone(self.timed_out(5.0), "the request's own timeout, not the deadline")
+        self.assertIsNone(self.timed_out(60.0, error=rm._Unauthorized(401, ""), reason="unauthorized"),
+                          "a refusal at a cap that is the deadline")
+        self.assertIsNone(self.timed_out(60.0, error=rm._HttpStatus(504, ""), reason="timeout"),
+                          "the service's own 504 at a cap that is the deadline")
+
+    def test_a_merge_that_times_out_at_the_deadline_names_the_merge(self):
+        def late(keeper, spans, cap):
+            raise TimeoutError   # the merge passed its cap, and the thread ended before join() returned
+        with mock.patch.object(rm._Keeper, "add", late):
+            self.assertEqual(self.timed_out(60.0, error=None), "ner_merge")
+
+    def test_a_retry_after_a_busy_answer_takes_the_cap_of_its_own_request(self):
+        det = rm.RemoteDetector("http://127.0.0.1:9/", timeout=1.0)
+        calls = []
+
+        def busy_then_timeout(body, cap, gate=None):
+            calls.append(cap)
+            if len(calls) == 1:
+                e = rm._HttpStatus(429, "busy")
+                e.retry_after = 0.4
+                raise e
+            raise TimeoutError
+        deadline = time.monotonic() + 1.2   # after the wait the request's own cap (began + 1.0) is past it
+        with mock.patch.object(det, "_request", busy_then_timeout), scan_timing() as rec:
+            D.findings_with(prose(20), channel="tool", remote=det, deadline=deadline)
+        self.assertEqual(len(calls), 2, "premise: a retry")
+        self.assertLess(calls[0], deadline, "premise: the first cap is the request's own")
+        self.assertEqual(calls[1], deadline, "premise: the second cap is the deadline")
+        self.assertEqual(rec.stopped_in, "ner_request")
+
+    def test_a_proof_that_times_out_at_the_deadline_names_the_stage(self):
+        det = rm.RemoteDetector("http://127.0.0.1:9/", timeout=60.0, secret="test-" + rnd(40))
+
+        def slow_proof(cap, gate=None):
+            raise TimeoutError
+        with mock.patch.object(det, "_prove", slow_proof), scan_timing() as rec:
+            r = D.findings_with(prose(20), channel="tool", remote=det, deadline=time.monotonic() + 30.0)
+        self.assertEqual((r.remote.state, rec.stopped_in), ("unavailable", "ner_request"))
+
+    def test_an_answer_that_never_comes_names_the_stage(self):
+        class Silent(rm.queue.Queue):
+            def get(self, block=True, timeout=None):
+                raise rm.queue.Empty
+        with mock.patch.object(rm.queue, "Queue", Silent):
+            self.assertEqual(self.timed_out(60.0, error=None), "ner_request")
+
     def test_a_deadline_while_the_answers_are_sorted_out_names_the_merge(self):
         svc = Service()
         self.addCleanup(svc.close)
@@ -361,6 +441,205 @@ class NameServiceTests(unittest.TestCase):
         r = D.findings_with(prose(20), channel="tool", remote=rm.RemoteDetector(svc.url, timeout=2.0))
         self.assertEqual(r.remote.state, "ok")
         self.assertIsNone(timing.current())
+
+
+class SlowReferences(References):
+    """A References whose question about a hit takes `pause` seconds for a value that starts with `prefix`."""
+
+    def __init__(self, prefix: str):
+        self.prefix, self.pause, self.only_clean = prefix, 0.0, False
+
+    def hit_is_a_reference(self, text, start, secret):
+        if secret.startswith(self.prefix) and not (self.only_clean and "\x1b" in text):
+            time.sleep(self.pause)
+        return False
+
+
+class SlowTerms(Sources):
+    def __init__(self):
+        self.pause = 0.0
+
+    def term_matches(self, text):
+        time.sleep(self.pause)
+        return []
+
+
+class SlowestRuleTests(unittest.TestCase):
+    """#118: the record names the step of the rule pass that took the time."""
+
+    def setUp(self):
+        self.prefix = "gh" + "p_"
+        self.t = text(3)
+        self.refs = SlowReferences(self.prefix)
+        self.d = Detector(regions=Active(regions=["generic"], languages=["en"], source="timing"), sources=NO_SOURCES,
+                          references=self.refs, host=Host(user="", year=2026))
+        found = self.d.findings(self.t)   # loads the rules before a clock counts
+        kinds = {m.kind for m in found if m.value.startswith(self.prefix)}
+        self.assertEqual(len(kinds), 1, "premise: one rule finds the tokens")
+        self.kind = kinds.pop()
+        self.assertEqual(sum(m.value.startswith(self.prefix) for m in found), 3, "premise: three tokens")
+
+    def test_a_slow_references_callback_names_the_rule_that_asked_it(self):
+        self.refs.pause = 0.05
+        with scan_timing() as rec:
+            self.d.findings(self.t)
+        self.assertEqual(rec.slowest_rule, self.kind)
+        self.assertGreaterEqual(rec.slowest_rule_ms, 120.0, "three hits of 50 ms each, in one step")
+        self.assertLessEqual(rec.slowest_rule_ms, rec.rules_ms)
+        self.assertEqual(rec.as_dict()["slowest_rule"], self.kind)
+
+    def test_a_rule_in_the_cleaned_copy_of_a_tool_result_is_named_not_its_step(self):
+        colour = "\x1b[32m" + self.t.replace("\n", "\x1b[0m\n\x1b[32m") + "\x1b[0m"
+        found = self.d.findings(colour, channel="tool")
+        self.assertEqual(sum(m.value.startswith(self.prefix) for m in found), 3, "premise: the copy finds the tokens")
+        self.refs.pause, self.refs.only_clean = 0.05, True   # only the cleaned copy (no escape code) is slow
+        with scan_timing() as rec:
+            self.d.findings(colour, channel="tool")
+        self.assertEqual(rec.slowest_rule, self.kind, "the rule in the copy, not the step personal around it")
+        self.assertGreaterEqual(rec.slowest_rule_ms, 120.0)
+
+    def test_the_work_before_the_first_rule_is_no_step(self):
+        real = core._prefilter.alphabet_order
+
+        def slow(*a, **kw):
+            time.sleep(0.2)
+            return real(*a, **kw)
+        for channel in ("tool", "prompt"):
+            with mock.patch.object(core._prefilter, "alphabet_order", slow), scan_timing() as rec:
+                self.d.findings(self.t, channel=channel)
+            self.assertLessEqual(rec.slowest_rule_ms, rec.rules_ms - 150.0, channel)
+
+    def test_a_scan_cut_in_a_slow_step_names_that_step(self):
+        self.refs.pause = 0.3
+        with self.assertRaises(ScanIncomplete) as cm:
+            self.d.findings(self.t, deadline=time.monotonic() + 0.2)
+        rec = cm.exception.timing
+        self.assertEqual(rec.stopped_in, "rules")
+        self.assertEqual(rec.slowest_rule, self.kind, "the step the deadline cut is closed at the end of the pass")
+        self.assertGreaterEqual(rec.slowest_rule_ms, 250.0)
+
+    def test_a_step_that_is_no_rule_has_its_name(self):
+        terms = SlowTerms()
+        d = Detector(regions=Active(regions=["generic"], languages=["en"], source="timing"), sources=terms,
+                     references=NO_REFERENCES, host=Host(user="", year=2026))
+        d.findings(self.t)
+        terms.pause = 0.2
+        with scan_timing() as rec:
+            d.findings(self.t)
+        self.assertEqual((rec.slowest_rule, rec.slowest_rule_ms >= 150.0), ("terms", True))
+
+    def test_scans_in_copied_contexts_during_a_pass_share_only_the_record(self):
+        self.refs.pause = 0.02
+        errors, results = [], []
+
+        def scan():
+            try:
+                results.append(self.d.findings(self.t))
+            except Exception as e:  # noqa: BLE001 - the test reports it
+                errors.append(e)
+        with scan_timing() as rec, timing.rules(self.t, None):
+            threads = [threading.Thread(target=contextvars.copy_context().run, args=(scan,)) for _ in range(4)]
+            for th in threads:
+                th.start()
+            self.d.findings(self.t)
+            for th in threads:
+                th.join()
+        self.assertEqual((errors, len(results)), ([], 4))
+        self.assertEqual(rec.slowest_rule, self.kind)
+        self.assertGreaterEqual(rec.slowest_rule_ms, 50.0)
+
+    def test_the_export_cells_are_a_step_of_their_own(self):
+        real = core._export_hits
+
+        def slow(*a, **kw):
+            time.sleep(0.2)
+            return real(*a, **kw)
+        with mock.patch.object(core, "_export_hits", slow), scan_timing() as rec:
+            self.d.findings(self.t, channel="tool")
+        self.assertEqual((rec.slowest_rule, rec.slowest_rule_ms >= 150.0), ("export", True))
+
+    def test_a_step_ends_when_its_scan_ends_not_at_the_end_of_the_pass(self):
+        rule = next(r for r in self.d.rules() if r.id == self.kind)
+        self.refs.pause = 0.02   # the step lasts many ticks of a coarse clock
+        with scan_timing() as rec, timing.rules(self.t, None):
+            self.assertTrue(self.d._run(core._scan, self.t, rule_list=[rule]), "premise: the rule finds the tokens")
+            time.sleep(0.2)   # the pass goes on after the scan: no step of the scan runs now
+        self.assertEqual(rec.slowest_rule, self.kind)
+        self.assertLessEqual(rec.slowest_rule_ms, rec.rules_ms - 150.0, "the sleep after the scan is no part of it")
+
+    def test_a_step_that_an_error_ends_is_closed_by_its_own_scan(self):
+        rule = next(r for r in self.d.rules() if r.id == self.kind)
+
+        def fail(text, start, secret):
+            time.sleep(0.05)   # the step lasts many ticks of a coarse clock
+            raise RuntimeError("a callback of the caller fails")
+        with scan_timing() as rec, timing.rules(self.t, None):
+            with mock.patch.object(self.refs, "hit_is_a_reference", fail), self.assertRaises(RuntimeError):
+                self.d._run(core._scan, self.t, rule_list=[rule])
+            time.sleep(0.2)   # the caller caught the error and goes on
+        self.assertEqual(rec.slowest_rule, self.kind)
+        self.assertLessEqual(rec.slowest_rule_ms, rec.rules_ms - 150.0, "the step ended with the error")
+
+    def lap_of(self, rec):
+        begun = timing.rules_begin(rec)
+        self.addCleanup(timing.rules_end, rec, begun)
+        return timing.lap({})
+
+    def test_a_step_does_not_lose_the_time_of_a_nested_scan_of_the_step_before(self):
+        rec = ScanTiming()
+        lap = self.lap_of(rec)
+        lap("a", 0.0)
+        lap.inner = 0.5                 # a nested scan of 0.5 s inside step a
+        lap("b", 1.0)
+        lap(None, 2.0)
+        self.assertEqual((rec.slowest_rule, round(rec.slowest_rule_ms)), ("b", 1000))
+
+    def test_a_nested_scan_gives_back_the_open_lap(self):
+        rec = ScanTiming()
+        outer = self.lap_of(rec)
+        inner = timing.lap({})
+        self.assertIs(inner.parent, outer)
+        inner.close(inner.born + 1.0)
+        self.assertIs(timing._LAP.get(), outer)
+        self.assertAlmostEqual(outer.inner, 1.0)
+
+    def test_on_a_coarse_clock_a_pass_still_names_a_step(self):
+        rec = ScanTiming()
+        lap = self.lap_of(rec)
+        lap("a", 5.0)
+        lap("b", 5.0)
+        lap(None, 5.0)
+        self.assertEqual((rec.slowest_rule, rec.slowest_rule_ms), ("a", 0.0))
+
+    def test_a_nested_scan_in_another_thread_or_record_takes_no_time_from_the_step(self):
+        rec = ScanTiming()
+        outer = self.lap_of(rec)
+
+        def other_thread():
+            timing.lap({}).close(time.monotonic() + 5)
+        th = threading.Thread(target=contextvars.copy_context().run, args=(other_thread,))
+        th.start()
+        th.join()
+        self.assertEqual(outer.inner, 0.0, "a copied context in another thread")
+        own = ScanTiming()
+        with scan_timing():
+            begun = timing.rules_begin(own)
+            timing.lap({}).close(time.monotonic() + 5)
+            timing.rules_end(own, begun)
+        self.assertEqual(outer.inner, 0.0, "a record of its own")
+
+    def test_without_a_record_no_step_is_timed(self):
+        self.refs.pause = 0.01
+        reads = []
+        real = time.monotonic
+
+        def counted():
+            reads.append(1)
+            return real()
+        with mock.patch.object(time, "monotonic", counted):
+            self.d.findings(self.t)
+        self.assertEqual(reads, [], "a slow step without a record reads no clock")
+        self.assertIsNone(timing.lap({}), "outside a rule pass there is no lap")
 
 
 if __name__ == "__main__":

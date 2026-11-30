@@ -54,6 +54,8 @@ from .card_shape import _card_shaped
 from .lazy_regex import LazyRx as _LazyRx
 from .keyword_tail import _KeywordTail, _HeadTail  # noqa: F401
 from .export_cells import _EXPORT_DELIMITERS, _csv_cells, _export_column, _not_a_cell_value
+from .presidio_regex import PRESIDIO_NOT_AFTER_PLUS, PRESIDIO_LEFT_SUBFIELD, PRESIDIO_CARD_FIRST  # noqa: F401
+from .presidio_regex import _label_consumed, _presidio_regex
 from . import deadline as _deadline
 from . import timing as _timing
 from .deadline import ScanIncomplete  # noqa: F401  the library's name: maisecrets.detection.ScanIncomplete
@@ -724,9 +726,6 @@ PRESIDIO_ALWAYS_CONTEXT = {"de-tax-id", "de-tax-number", "de-bsnr", "de-lanr", "
 CARD_ALONE_IN_TOOL = _prefilter.CARD_ALONE_IN_TOOL
 # a Presidio pattern with no boundary: PESEL's eleven digits matched inside a longer digit run
 PRESIDIO_DIGIT_BOUNDED = {"pl-pesel"}
-# the digits of a phone number after its +: a licence or passport pattern took them from the phone rule. A + right
-# after a letter or a digit is a separator (EDIFACT segments), and a number after it stays a document number
-PRESIDIO_NOT_AFTER_PLUS = {"us-license", "us-passport"}
 # Presidio runs the `regex` package; these patterns start with a look-behind of variable width over their label
 # ("claim number: "), which Python's `re` refuses (their other patterns have none). The label becomes a consumed
 # group before the value, and the hit is the value group (2.2.365: the scan raised on every text and the whole suite
@@ -861,81 +860,6 @@ def presidio_region(rec_id: str) -> str:
         return REGION_OF_ID[rec_id]
     head = rec_id.split("-", 1)[0]
     return head if len(head) == 2 and rec_id.count("-") >= 1 else "generic"
-
-
-# an IBAN after a subfield code of an MT940 bank statement export (`:86:...?31DE89...?32NAME`): Presidio's left
-# boundary refuses a digit before the country code, so the counterparty IBAN reached the model. From a fork
-# (danszymkowiak/maisecrets 8c943ee, Apache-2.0); the subfield code is `?` and two digits
-_IBAN_LEFT = "(?<![A-Z0-9])"
-PRESIDIO_LEFT_SUBFIELD = {"iban": "(?:(?<![A-Z0-9])|(?<=\\?[0-9]{2}))"}
-
-
-# Presidio's card pattern takes the first digits 1, 3, 4, 5 and 6, so a Mastercard of the 2-series (2221 to 2720,
-# issued since 2017) and a 15-digit JCB (2131) never reached the Luhn check. Benchmark V1, Mendeley: 681 such card
-# numbers, all Luhn-valid, were covered only by chance, by the us-bank rule (2026-10-19). The first group takes those
-# two ranges too; the correction applies only to the upstream text it expects.
-_CARD_FIRST_UPSTREAM = r"((4\d{3})|(5[0-5]\d{2})|"
-_AFTER_UUID = r"(?<![0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-)"
-PRESIDIO_CARD_FIRST = {"credit-card": r"((4\d{3})|(5[0-5]\d{2})|(2(?:22[1-9]|2[3-9]\d|[3-6]\d\d|7[01]\d|720))|(2131)|"}
-
-
-# Presidio's IPv6 pattern refuses a colon before the address and a digit after a dot behind it, so `peer :<v6>`,
-# `host=[x]:<v6>`, `<v6>.443` and `<v6>.53.1` (a port or a field after a dot, as tcpdump and some logs print it) left a
-# routable address in the clear (ai-gateway #1764, comment 112503). A colon still may not follow a word character or
-# another colon (`a:b::c` is no address after `a:`). Three dotted numbers behind it are an embedded IPv4, which the
-# pattern IPv4_embedded takes whole: its prefix alone is no address (`::ffff:127.0.0.1`, as Node logs a client, gave
-# the hit `::ffff:127` while the whole address is private; Opus review). The correction applies only to the upstream
-# text it expects
-_IPV6_LEFT_UPSTREAM, _IPV6_RIGHT_UPSTREAM = r"(?<![\w:])(?:(?:[0-9A-Fa-f]{1,4}:){7}", r"(?![\w:]|\.\d)"
-_IPV6_LEFT = r"(?:(?<![\w:])|(?<=[^\w:]:)|(?<=^:))(?:(?:[0-9A-Fa-f]{1,4}:){7}"
-_IPV4_UPSTREAM = r"\b(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(?:25[0-5]"
-_IPV6_RIGHT = r"(?![\w:])(?!(?:\.\d{1,3}){3}(?!\d))"
-
-
-def _label_consumed(regex: str) -> tuple[str, int]:
-    """`(?<=LABEL)VALUE` as `(?i:LABEL)(VALUE)` and the number of the value group."""
-    depth, i, in_class = 1, 4, False
-    while depth:
-        c = regex[i]
-        if c == "\\":
-            i += 1
-        elif in_class:
-            in_class = c != "]"
-        elif c == "[":
-            in_class = True
-        elif c == "(":
-            depth += 1
-        elif c == ")":
-            depth -= 1
-        i += 1
-    label = regex[4:i - 1]   # Presidio matches with IGNORECASE: Claim number, CLAIM NUMBER
-    return f"(?i:{label})({regex[i:]})", re.compile(label).groups + 1
-
-
-def _presidio_regex(rec_id: str, regex: str) -> str:
-    left = PRESIDIO_LEFT_SUBFIELD.get(rec_id)
-    if left and regex.startswith(_IBAN_LEFT):
-        regex = left + regex[len(_IBAN_LEFT):]
-        sep = PRESIDIO_GROUP_SEP.get(rec_id)
-        return regex.replace(_IBAN_GROUP_SEP_UPSTREAM, sep) if sep else regex
-    first = PRESIDIO_CARD_FIRST.get(rec_id)
-    if first and regex.count(_CARD_FIRST_UPSTREAM) == 1:
-        # a Visa number of 19 digits (ISO/IEC 7812 allows 13, 16 and 19): Presidio's groups end at 17 digits, and
-        # Mendeley's 2,081 such numbers (Luhn-valid, each after a card word) stayed in the clear (2026-10-20). It
-        # keeps the rule's Luhn check and its card word: alone in a tool result the issuer check takes 16 digits only
-        # never from the last group of a UUID: there the card pattern took its 12 hex digits and the first group of a
-        # card right after it, Luhn refused that span, and the scan went on behind the card's start, so the card stayed
-        # in the clear (ai-gateway #1764: "<UUID> 4508 …")
-        return _AFTER_UUID + "(?:(?:" + regex.replace(_CARD_FIRST_UPSTREAM, first) + r")|\b4\d{18}\b)"
-    if rec_id == "ip" and regex.startswith(_IPV4_UPSTREAM):
-        # name@[<v4>] is the e-mail rule's address, which runs after this rule; any other @[ keeps the IP rule
-        return r"(?!(?<=[\w.+-]@\[)(?:\d{1,3}\.){3}\d{1,3}\])" + regex
-    if rec_id == "ip" and regex.startswith(_IPV6_LEFT_UPSTREAM) and regex.endswith(_IPV6_RIGHT_UPSTREAM):
-        return _IPV6_LEFT + regex[len(_IPV6_LEFT_UPSTREAM):-len(_IPV6_RIGHT_UPSTREAM)] + _IPV6_RIGHT
-    if rec_id in PRESIDIO_NOT_AFTER_PLUS:
-        # a + after a letter or a digit is a field separator (EDIFACT: NAD+XX+<number>), not a phone number's
-        return r"(?:(?<!\+)|(?<=[A-Za-z0-9]\+))(?:" + regex + ")"
-    return regex
 
 
 def _load_presidio(regions: tuple[str, ...] = DEFAULT_PII_REGIONS) -> list[Rule]:
@@ -2626,6 +2550,16 @@ def _export_hits(text: str, low: str, path: str = "") -> list:
 def _scan(text: str, enabled: set[str] | None = None, _copy: bool = False,
           rule_list: list[Rule] | None = None, channel: str = "prompt", path: str = "") -> list[Match]:
     """_copy: the text is the normaliser's cleaned copy of a tool result, which is not cleaned again."""
+    lap = _timing.lap(_STEP_NAMES)   # the slowest step (#118); None without a record: no clock read
+    if lap is None:
+        return _scan_steps(text, enabled, _copy, rule_list, channel, path, None)
+    try:
+        return _scan_steps(text, enabled, _copy, rule_list, channel, path, lap)
+    finally:
+        lap.close(time.monotonic())   # also when a deadline or an error ends the step
+
+
+def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: str, lap) -> list[Match]:
     if not text:
         return []
     low = _lower(text)
@@ -2658,15 +2592,23 @@ def _scan(text: str, enabled: set[str] | None = None, _copy: bool = False,
         found.append(m)
     if channel == "tool" and not _copy and (enabled is None or EXPORT_RULE in enabled or EXPORT_KEY in enabled):
         # first: a cell of a password export is a value as a whole, and no other rule claims a part of it
+        if lap:
+            lap("export", time.monotonic())
         for m in _export_hits(text, low, path):
             take(m)
+        if lap:
+            lap(None, time.monotonic())
     keywords_in: dict = {}      # keyword -> whether the text holds it: the 652 keywords of the rules are 519 texts
     until = _deadline.current()
     order = rule_list if rule_list is not None else (
         _response_rules(text) or _prefilter.alphabet_order(_det(), _in_scan_order(rules()), text, low))
     for rule in order:
-        if until is not None and time.monotonic() > until:
-            raise ScanIncomplete(list(found))     # between rules: what the rules before found, in this text's offsets
+        if until is not None or lap:
+            now = time.monotonic()
+            if lap:
+                lap(rule, now)
+            if until is not None and now > until:
+                raise ScanIncomplete(list(found))   # between rules: the hits so far, in this text's offsets
         if rule is _PERSONAL:
             # the personal data of 0.6.21 and the cleaned copy of the tool channel run after every built-in rule and
             # before the rules of your own: a rule of your own never takes a span that a built-in step would have
@@ -2981,6 +2923,7 @@ _PERSONAL = object()             # the place of _personal_hits in the scan order
 _PHONE_EXTENSION_RE = _LazyRx(r"(?i)[ ]?(?:x|ext\.?|extension)[ ]?\d{1,6}(?![\w.]?\d)")
 _TERMS = object()                # the place of _term_hits: registry phase "terms", after the rules of your own
 _IMPORTS = object()              # the place of _import_hits: registry phase "imports", after the terms
+_STEP_NAMES = {_PERSONAL: "personal", _TERMS: "terms", _IMPORTS: "imports"}   # their names in ScanTiming.slowest_rule
 
 
 _runs_after_personal = _registry.runs_after_personal

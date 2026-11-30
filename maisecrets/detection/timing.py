@@ -23,6 +23,7 @@ _CURRENT: contextvars.ContextVar = contextvars.ContextVar("maisecrets_scan_timin
 # per context, not on the record: a copied context (asyncio.to_thread, a task) shares the record, not these two
 _DEPTH: contextvars.ContextVar = contextvars.ContextVar("maisecrets_scan_timing_depth", default=(None, 0))
 _IN_RULES: contextvars.ContextVar = contextvars.ContextVar("maisecrets_scan_timing_rules", default=None)
+_LAP: contextvars.ContextVar = contextvars.ContextVar("maisecrets_scan_timing_lap", default=None)   # the open _Lap
 # one lock for the counters of every record, not a field: a record (and a ScanIncomplete that carries it) stays
 # picklable and copyable; an add holds it for microseconds
 _LOCK = threading.Lock()
@@ -38,7 +39,10 @@ class ScanTiming:
     Retry-After before it asked again. chars_total: the characters of the texts the scan was given (for a record, the
     texts of its segments). chars_scanned: those that every stage of the scan checked to its end. stopped_in: the stage
     where the deadline stopped the scan ("rules", "ner_request", "ner_wait", "ner_merge"), None when nothing stopped it.
-    Scans of one record in several threads add their times: a sum, not the time on the clock."""
+    slowest_rule: the step of the rule pass with the longest time on one text, its regex, its checks and its hits (a
+    slow References callback included): a rule id, or "export", "personal", "terms", "imports"; None before a rule
+    pass. slowest_rule_ms: its time. Scans of one record in several threads add their times: a sum, not the time on the
+    clock (slowest_rule is the longest single step of all of them)."""
     rules_ms: float = 0.0
     ner_ms: float = 0.0
     ner_calls: int = 0
@@ -47,6 +51,9 @@ class ScanTiming:
     chars_scanned: int = 0
     chars_total: int = 0
     stopped_in: str | None = None
+    slowest_rule: str | None = None
+    slowest_rule_ms: float = 0.0
+
     def add(self, **counts) -> None:
         """Add to the counters, under the lock: scans in several threads can share one record."""
         with _LOCK:
@@ -56,10 +63,11 @@ class ScanTiming:
     def as_dict(self) -> dict:
         """The public fields, rounded to 0.1 ms, for a log line."""
         out = {}
-        for f in fields(self):
-            if not f.name.startswith("_"):
-                v = getattr(self, f.name)
-                out[f.name] = round(v, 1) if isinstance(v, float) else v
+        with _LOCK:   # slowest_rule and its time from one writer
+            values = [(f.name, getattr(self, f.name)) for f in fields(self)]
+        for name, v in values:
+            if not name.startswith("_"):
+                out[name] = round(v, 1) if isinstance(v, float) else v
         return out
 
 
@@ -153,6 +161,44 @@ def rules_end(rec, begun) -> None:
     if begun is not None:
         _IN_RULES.reset(begun[0])
         rec.add(rules_ms=(time.monotonic() - begun[1]) * 1000)
+
+
+def lap(names: dict):
+    """For the rule loop of one scan: a _Lap, or None outside the rule pass of a record (then it reads no clock).
+    `names` names a step that is no rule (an object of the scan order)."""
+    rec = _IN_RULES.get()
+    return None if rec is None else _Lap(rec, names)
+
+
+class _Lap:
+    """lap(step, now): `step` starts at `now`, and the step before ends there; step None ends the last one. A step is a
+    rule, a key of `names`, or a str that names itself. The longest one goes to the record as slowest_rule. One scan
+    owns its lap and ends it with close() in a finally; only the record is shared, and it changes under the lock.
+    The time of a scan inside a step (the cleaned copy in "personal") is its own steps, not the step around it."""
+    __slots__ = ("rec", "names", "step", "t0", "inner", "parent", "token", "born", "thread")
+
+    def __init__(self, rec, names):
+        self.rec, self.names, self.step, self.t0, self.inner = rec, names, None, 0.0, 0.0
+        self.parent, self.thread, self.born = _LAP.get(), threading.get_ident(), time.monotonic()
+        self.token = _LAP.set(self)
+
+    def close(self, now: float) -> None:
+        self(None, now)
+        _LAP.reset(self.token)
+        p = self.parent   # the same record in the same thread: not a block of its own, not a copied context
+        if p is not None and p.rec is self.rec and p.thread == self.thread:
+            p.inner += now - self.born
+
+    def __call__(self, step, now: float) -> None:
+        rec = self.rec
+        if self.step is not None:
+            ms = (now - self.t0 - self.inner) * 1000
+            if ms > rec.slowest_rule_ms or rec.slowest_rule is None:   # a coarse clock gives 0 ms for a fast step
+                name = getattr(self.step, "id", None) or self.names.get(self.step, self.step)
+                with _LOCK:
+                    if ms > rec.slowest_rule_ms or rec.slowest_rule is None:
+                        rec.slowest_rule, rec.slowest_rule_ms = name, ms
+        self.step, self.t0, self.inner = step, now, 0.0
 
 
 def stop(stage: str, rec=None) -> None:
