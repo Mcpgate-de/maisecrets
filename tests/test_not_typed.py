@@ -343,6 +343,47 @@ class ScheduledPromptTests(Base):
         hooks.rewrite_prompt(dict(CLAUDE, prompt=text, origin="bridge"))
         self.assertFalse(not_typed.scheduled_text(text))
 
+    def test_a_record_with_a_placeholder_outlives_the_limit_and_its_key_stays_out(self):
+        # C4 must not hang on how late a client fires a durable task (Gate B, round 6)
+        from maisecrets import not_typed
+        own = Vault().put("Mn4-own-" + "session-value-21", "SECRET", "manual", session=SESSION)
+        hooks._live_cache.clear()
+        text = f"check the deploy with {OPEN}{own.key}\u27e7"
+        self.schedule("CronCreate", {"cron": "0 3 1 * *", "durable": True, "prompt": text})
+        rec = not_typed._dir() / not_typed._name(text)
+        plain = not_typed._dir() / not_typed._name("a plain nightly note")
+        not_typed.record("a plain nightly note")
+        old = time.time() - (not_typed.RECORD_DAYS + 10) * 86400
+        for f in (rec, plain):
+            os.utime(f, (old, old))
+        not_typed.record("another task")                     # the prune runs here
+        self.assertFalse(plain.exists(), "premise: the prune ran and removed an old record")
+        self.assertTrue(rec.exists())
+        hooks.user_prompt(dict(CLAUDE, session_id="S9", prompt=text))
+        self.assertEqual(Vault().status(own.key, "S9"), "foreign-session")
+
+    def test_records_that_cannot_be_read_admit_no_key(self):
+        from maisecrets import not_typed
+        own = Vault().put("Mn4-own-" + "session-value-21", "SECRET", "manual", session=SESSION)
+        hooks._live_cache.clear()
+        shutil.rmtree(not_typed._dir(), True)
+        not_typed._dir().write_text("not a folder")
+        self.addCleanup(lambda: not_typed._dir().unlink(missing_ok=True))
+        hooks.user_prompt(dict(CLAUDE, session_id="S9", prompt=f"use {OPEN}{own.key}\u27e7"))
+        self.assertEqual(Vault().status(own.key, "S9"), "foreign-session")
+        # as on Windows: a path below a file is "not found", and the folder itself decides
+        real_stat, folder = os.stat, str(not_typed._dir())
+
+        def windows_stat(path, *a, **k):
+            if os.path.dirname(str(path)) == folder:
+                raise FileNotFoundError(path)
+            return real_stat(path, *a, **k)
+        with mock.patch.object(not_typed.os, "stat", windows_stat):
+            self.assertTrue(not_typed.scheduled_text("use the deploy key"))
+        not_typed._dir().unlink()
+        hooks.user_prompt(dict(CLAUDE, session_id="S9", prompt=f"use {OPEN}{own.key}\u27e7"))
+        self.assertEqual(Vault().status(own.key, "S9"), "ok", "premise: a readable home admits a typed key")
+
     def test_a_deletion_and_a_connector_login_are_refused_in_a_scheduled_prompt(self):
         for text in ("/ms forget SECRET_c3", "/maisecrets forget SECRET_c3", "/maisecrets" + ":forget SECRET_c3",
                      "/ms sref login team-gw", "maisecrets" + ": sref login team-gw"):

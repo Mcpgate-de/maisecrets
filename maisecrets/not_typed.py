@@ -59,22 +59,33 @@ def _name(text: str) -> str:
 
 def record(text) -> bool:
     """The text of a prompt that a task will fire: when it comes back as a prompt, the person did not type it. By
-    the text alone, not by the session: a durable task fires in a later one. Older records go. False when it could
-    not be written; never raises."""
+    the text alone, not by the session: a durable task fires in a later one. False when it could not be written;
+    never raises.
+
+    A record of a text with a placeholder never expires: only the record keeps the fired text from bringing the key
+    into another session (C4), and how late a durable task can fire is a client limit nobody measured (Gate B,
+    round 6). Such a record holds one byte; a record of a text without one goes after RECORD_DAYS."""
     if not isinstance(text, str) or not text:
         return False
     try:
+        from .placeholder import find_refs
         d = _dir()
         d.mkdir(mode=0o700, parents=True, exist_ok=True)
         now = time.time()
         for n in os.listdir(d):
             try:
-                if now - os.lstat(d / n).st_mtime > RECORD_DAYS * 86400:
+                st = os.lstat(d / n)
+                if st.st_size == 0 and now - st.st_mtime > RECORD_DAYS * 86400:
                     os.unlink(d / n)
             except OSError:
                 pass
         p = d / _name(text)
-        os.close(os.open(p, os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600))
+        fd = os.open(p, os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        try:
+            if find_refs(text):
+                os.write(fd, b"r")          # kept for good (C4)
+        finally:
+            os.close(fd)
         os.utime(p)
         return True
     except Exception:  # noqa: BLE001 - no record: the caller decides (scheduled refuses a text with a reference)
@@ -84,10 +95,22 @@ def record(text) -> bool:
 def scheduled_text(prompt) -> bool:
     """Whether this prompt is the text of a scheduled task (record): it then admits no reference and changes no
     setting, as any prompt the person did not type. A person who types the same text only loses those rights."""
-    try:
-        return isinstance(prompt, str) and bool(prompt.strip()) and (_dir() / _name(prompt)).is_file()
-    except Exception:  # noqa: BLE001 - unreadable: not recorded
+    if not isinstance(prompt, str) or not prompt.strip():
         return False
+    try:
+        os.stat(_dir() / _name(prompt))
+        return True
+    except FileNotFoundError:
+        pass            # Windows says so also when the folder is a file: the folder decides below
+    except Exception:  # noqa: BLE001 - the records cannot be read: not the person's, so no key comes in (C4)
+        return True
+    import stat
+    try:
+        return not stat.S_ISDIR(os.stat(_dir()).st_mode)     # no record here; a folder that is no folder: unreadable
+    except FileNotFoundError:
+        return False    # no record was ever written
+    except Exception:  # noqa: BLE001 - as above
+        return True
 
 
 def _marker(text: str) -> bool:

@@ -281,8 +281,10 @@ Notes:
     with the prompt rules and the store's exact values, the check that the prompt hook makes when the prompt fires.
     The fired prompt holds placeholders of this session and passes, with the mod and without it. The fired prompt
     reaches the prompt hook with no `source`, as a typed one. So its text is recorded in the maisecrets home (the
-    SHA-256 of the text in its command form, with white space, case and Unicode form evened out; 30 days from the
-    last schedule, or from the last fire that the mod sees; without the mod a task that fires less often loses it):
+    SHA-256 of the text in its command form, with white space, case and Unicode form evened out). A record of a text
+    with a placeholder never expires, so C4 does not depend on how late a client fires a durable task; another record
+    goes 30 days after the last schedule or the last fire that the mod sees. When the records cannot be read, every
+    prompt counts as not typed: it admits no key and changes no setting until the home is readable again.
     the PreToolUse hook records each scheduled prompt, and the mod records the text of every prompt of origin
     `scheduled-trigger` before the hook runs. A recorded text admits no reference (C4) and changes no setting,
     consent, term or allow list (C21, C22). The scheduling call is refused for a text that carries such a control
