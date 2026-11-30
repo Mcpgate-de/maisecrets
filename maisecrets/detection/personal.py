@@ -25,6 +25,7 @@ import re
 from pathlib import Path as _Path
 
 from . import deadline as _deadline
+from . import anchor_lines as _anchor_lines   # a US address regex tried on its anchor's lines (#129)
 from .lazy_regex import LazyRx as _LazyRx
 from .street_forms import street_number_last
 from .id_labels import _ID_DATE_RE, _ID_RE, _ID_WORDS
@@ -2516,7 +2517,7 @@ def hits(text: str, channel: str, regions: tuple, company: list | None = None) -
                 continue
             out.append((m.start(1), m.end(1), "user-in-home-path", USERNAME))
     if "address-us-two-lines" in want and "\n" in text and "us" in regions:
-        for m in _US_TWO_LINES_RE.finditer(text):
+        for m in _anchor_lines.finditer(_US_TWO_LINES_RE, text, 1):
             line = text.rfind("\n", 0, m.start()) + 1
             lo = max(_block_back(text, line), m.start() - 160, field_start(text, m.start()))
             # a company, an office or a public place on the lines above or before it keeps the address text
@@ -2526,7 +2527,7 @@ def hits(text: str, channel: str, regions: tuple, company: list | None = None) -
             else:
                 out.append((m.start(), m.end(), "address-us-two-lines", ADDRESS))
     if "address-us-one-line" in want and "us" in regions and ", " in text:
-        for m in _US_ONE_LINE_RE.finditer(text):
+        for m in _anchor_lines.finditer(_US_ONE_LINE_RE, text, 0):
             line = text.rfind("\n", 0, m.start()) + 1
             lo = max(_block_back(text, line), m.start() - 160, field_start(text, m.start()))
             # "at the Harbor View Inn, 12 …": a named place before the address, as a venue's name on the line above
