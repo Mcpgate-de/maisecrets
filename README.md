@@ -183,6 +183,9 @@ In Claude Code, maisecrets also loads a mod, `claude-mod/maisecrets-mod.mjs`. Th
   (a title by `/rename`, `/btw`, `/recap`) still go to the AI, with placeholders only, never a stored value: the mod
   has no hook on them, because an organization passes over such hooks. When the plugin's Python gives no answer, the
   model step is answered by the mod too, so nothing goes out by mistake.
+- **The panel:** the `ui.close` hook notes that the `/maisecrets` settings panel closed, so the mod stops drawing
+  it. It passes the event on unchanged and changes no call. The mod itself closes only its own panel
+  (`$.ui.close` with the panel's id).
 - **Prompt suggestions in the demo:** the mod sets `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION` off for the demo, and
   after it back to the default of Claude Code (not to a value you set). If that reset fails, suggestions stay off
   until the next session.
