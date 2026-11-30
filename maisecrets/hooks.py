@@ -1191,7 +1191,9 @@ def _serve_value_later(fifo: str, value: str, seconds: float = 120.0, approve: s
     the user allowed holds that name (ssh_approval.py). With ``sref``, the child resolves a Sensitive
     Reference only once a reader opened the FIFO: a command the client refuses never starts, so it costs
     no resolve (prod run, 2026-11-03), and the child, not the sandboxed command, reaches the store and the
-    gateway. A failed resolve writes nothing; the prelude refuses an empty value."""
+    gateway. A failed resolve writes nothing; the prelude refuses an empty value. The name goes as soon as the reader
+    is in, before the write: a second reader that opened the name after the close and before a later unlink waited
+    for a writer for good (a re-run of the command; test_gates hung 900 s in CI three times in 14 days, #122)."""
     code = (
         "import json,os,sys,time\n"
         f"SREF_REFUSED = {SREF_REFUSED!r}\n"
@@ -1211,6 +1213,10 @@ def _serve_value_later(fifo: str, value: str, seconds: float = 120.0, approve: s
         "        time.sleep(0.05)\n"
         "if fd is not None:\n"
         "    os.set_blocking(fd, True)\n"
+        "    try:\n"
+        "        os.unlink(spec['fifo'])\n"
+        "    except OSError:\n"
+        "        pass\n"
         "    if spec.get('sref'):\n"
         "        try:\n"
         "            sys.path.insert(0, spec['root'])\n"

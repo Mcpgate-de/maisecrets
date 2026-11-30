@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -796,6 +797,40 @@ class RunDirTests(unittest.TestCase):
                         self.assertEqual(f.read(), PLAIN)
                 self.assertEqual(children[-1].wait(timeout=2), 0)
                 self.assertFalse(os.path.exists(fifo))
+
+    @unittest.skipIf(os.name == "nt", "POSIX FIFO path")
+    def test_the_name_of_a_served_fifo_is_gone_before_the_value_arrives(self):
+        """A second reader (the same command run again) that opened the name after the child closed it and before
+        the child unlinked it waited for a writer for good: test_gates hung 900 s in CI three times in 14 days (#122).
+        The child now removes the name once the first reader is in, before it writes. A value larger than the pipe
+        buffer holds the child in its write while this test reads the first part, so the order is checked, not a
+        race."""
+        children = []
+        real = subprocess.Popen
+
+        def keep(*a, **kw):
+            children.append(real(*a, **kw))
+            return children[-1]
+        self.addCleanup(lambda: [(c.kill(), c.wait()) for c in children if c.poll() is None])
+        value = "v" * (1 << 20)
+        fifo = hooks._fifo_path(hooks.key_nonce())
+        with mock.patch.object(hooks.subprocess, "Popen", keep):
+            self.assertTrue(hooks._serve_value_later(fifo, value, seconds=30.0))
+        # the open waits for the writer: a child that never opens fails this test in 10 s, not after the file's guard
+        opened = []
+        opener = threading.Thread(target=lambda: opened.append(open(fifo, encoding="utf-8")), daemon=True)
+        opener.start()
+        opener.join(10)
+        if not opened:
+            os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))     # let the open in the thread end
+            self.fail("the serving child never opened the FIFO for writing")
+        with opened[0] as f:
+            first = f.read(1024)
+            self.assertEqual(first, value[:1024], "premise: the value is arriving")
+            self.assertIsNone(children[-1].poll(), "premise: the child still writes the rest")
+            self.assertFalse(os.path.exists(fifo), "a second reader would wait for a writer that never comes")
+            self.assertEqual(first + f.read(), value)
+        self.assertEqual(children[-1].wait(timeout=5), 0)
 
 
 # ------------------------------------------------------ payload shape matrix --
