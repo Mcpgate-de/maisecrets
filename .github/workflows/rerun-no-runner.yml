@@ -1,0 +1,45 @@
+# A job of the matrix that GitHub never gave a runner ("The job was not acquired by Runner of type hosted") ran no
+# step and tested nothing. This workflow runs the failed jobs of such a run once more, by themselves (#122: 13 such
+# jobs in 14 days, each one a red GitLab pipeline). It acts only when every failed job of the first attempt had no
+# runner and no step: a test that failed stays red, and a second miss is not run again (run_attempt 1 only).
+# GitHub runs a workflow_run workflow from the default branch of the repository, so it needs this file on main there.
+name: rerun-no-runner
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+# the run's own token: it may run jobs again in this repository, and read nothing else
+permissions:
+  actions: write
+jobs:
+  rerun:
+    # a run without a runner ends as "failure" (all 13 of 14 days); a newer push ends the older run as "cancelled", and
+    # that one stays as it is
+    if: ${{ github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt == 1 }}
+    # one helper per run at a time: a second one waits and then finds attempt 2
+    concurrency:
+      group: rerun-no-runner-${{ github.event.workflow_run.id }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: run the jobs without a runner once more
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.event.workflow_run.id }}
+        run: |
+          gh api "repos/$REPO/actions/runs/$RUN/attempts/1/jobs?per_page=100" > jobs.json
+          verdict=$(python3 - jobs.json <<'VERDICT'
+          # the jobs of attempt 1: "missed" when every failed job had no runner and no step (tests/test_github_matrix.py
+          # runs this text)
+          import json, sys
+          jobs = json.load(open(sys.argv[1]))["jobs"]
+          failed = [j for j in jobs if j.get("conclusion") not in ("success", "skipped")]
+          print("none" if not failed else "missed" if all(not j.get("runner_id") and not j.get("steps") for j in failed)
+                else "failed")
+          VERDICT
+          )
+          echo "run $RUN attempt 1: $verdict"
+          # the run as it is now, not as the event saw it: a rerun of this helper must not start a third attempt
+          now=$(gh api "repos/$REPO/actions/runs/$RUN" --jq .run_attempt)
+          if [ "$verdict" = "missed" ] && [ "$now" = "1" ]; then gh run rerun "$RUN" --failed -R "$REPO"; fi

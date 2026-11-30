@@ -97,6 +97,7 @@ and OpenAI plugin directories.
   it. The mirror job runs the same check before it skips the push. The tree matches when the MR was
   up to date with `main` at its last pipeline and nothing else merged before it. No match, or no
   answer from GitHub, is the push and the wait as before.
+- A runner miss: a matrix job that GitHub never gave a runner ("not acquired": no runner, no step) runs once more by itself (`.github/workflows/rerun-no-runner.yml`, the run's own token with `actions: write`), and the GitLab wait waits up to 5 minutes for that attempt to start and then follows it. A test that failed and a second miss stay red. GitHub runs a `workflow_run` workflow from the default branch, so the file must be on `main` of the CI repository too.
 - Matrix by hand: push the commit to the GitHub branch `ci-check` (pushed over each time; the rulesets
   protect only `main`, `release` and the tags `v*`; `release-claude` and `release-codex` must join them before a marketplace file names them). `.github/workflows/ci.yml` runs on it. No draft pull request
   and no new branch name: GitHub keeps listing a deleted pull-request branch.
