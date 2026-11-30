@@ -34,6 +34,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import tomllib
 from contextlib import contextmanager
 from pathlib import Path
@@ -71,58 +72,173 @@ def unittest_id(test_id: str) -> str:
     return module + ("." + rest.replace("::", ".") if rest else "")
 
 
-def _drop_cache(cache: str, ended: float) -> bool:
-    """Remove the bytecode cache of one run; True when a process still wrote into it after the runner ended (a test
-    that left a child process running). Never raises: a leaking test is a warning, not the end of the replay (CI job
-    of !600: `OSError: Directory not empty` in the cleanup of a TemporaryDirectory stopped the whole replay)."""
-    import shutil
+# the longest one test run may take; then the runner and every process of its group are killed
+RUN_TIMEOUT = 600
+_CACHES: dict[str, str] = {}
+_CACHES_LOCK = threading.Lock()
+
+
+def _pyc_cache(root: Path) -> str:
+    """The bytecode cache (PYTHONPYCACHEPREFIX) of every test run in one tree, made at the first run and kept until the
+    replay ends.
+
+    A run used to get an empty cache of its own, so each run compiled every module it imported again (0.2 to 0.4 s
+    of a run of about 1 s, 2026-11-30). The replay changes one file at a time, the mutated one, and each write of it
+    gets a time stamp that the file never had (_fresh_stamp), so no time-stamp .pyc of an earlier content looks
+    current for it, in this cache or in the tree's __pycache__. A hash-based .pyc that a test writes
+    without the check (unchecked-hash) is not covered; no test here writes one."""
+    import atexit
+    import tempfile
+    key = str(root)
+    with _CACHES_LOCK:
+        if key not in _CACHES:
+            cache = tempfile.mkdtemp(prefix="maisecrets-pyc-")
+            atexit.register(shutil.rmtree, cache, True)
+            _CACHES[key] = cache
+        return _CACHES[key]
+
+
+# the last stamp given to each path; one worker writes the files of its own tree copy
+_GIVEN: dict[str, int] = {}
+
+
+def _fresh_stamp(path: Path) -> int:
+    """A time stamp in whole seconds that this file never had: later than now and than its own stamp, 2 s apart (a
+    FAT file system keeps a time stamp in steps of 2 s). A time-stamp .pyc holds the whole seconds and the size of
+    the source it was compiled from; a mutation of the same length written in the same second as an earlier compile
+    matched it, and the tests ran the unmutated code and stayed green (2026-09-27).
+
+    Each write of the replay, the mutation and the restore, gets one, so each stamp the file has is later than every
+    stamp it had before, and no .pyc of an earlier content matches, whichever Python wrote it and wherever (a child
+    started with -I ignores PYTHONPYCACHEPREFIX and writes into the tree's __pycache__). A .pyc that a process left
+    behind by a test compiles from a stamp it saw and bytes it read a moment later matches no later stamp either. A
+    stamp in the future, not in the past: an older content of a file in the working tree had a past stamp. After a
+    replay in the working tree (--jobs 1) a mutated file keeps a stamp some minutes in the future; its content is
+    the one it had."""
     import time
-    time.sleep(0.3)
-    late = False
-    for top, _dirs, files in os.walk(cache):
-        for f in files:
-            try:
-                late = late or os.path.getmtime(os.path.join(top, f)) > ended
-            except OSError:
-                late = True
     try:
-        shutil.rmtree(cache)
-    except OSError:
-        late = True
-        shutil.rmtree(cache, ignore_errors=True)
-    return late
+        own = int(path.stat().st_mtime)
+    except FileNotFoundError:
+        own = 0
+    # and later than every stamp the replay gave this path: a file that a test removed has no stamp to read
+    key = os.path.abspath(path)
+    stamp = max(int(time.time()), own, _GIVEN.get(key, 0)) + 2
+    _GIVEN[key] = stamp
+    return stamp
+
+
+_RUNNERS: set[int] = set()
+# reentrant: _on_signal takes it in the main thread, which may hold it at that moment (a serial run)
+_RUNNERS_LOCK = threading.RLock()
+_STOP = threading.Event()
+
+
+def _stop_all() -> None:
+    """End the replay's test runs: no new run starts, and each running runner and its group are killed. A signal
+    reaches only the main thread, and each runner has a session of its own (run_tests), so neither a SIGTERM of a
+    cancelled job nor a Ctrl-C reaches a runner of a worker thread by itself."""
+    _STOP.set()
+    with _RUNNERS_LOCK:
+        pids = list(_RUNNERS)
+    for pid in pids:
+        try:
+            os.killpg(pid, signal.SIGKILL)
+        except OSError:
+            pass
+
+
+def _on_signal(signum, _frame):
+    _stop_all()
+    if signum == getattr(signal, "SIGINT", None):
+        raise KeyboardInterrupt
+    raise SystemExit(128 + signum)
+
+
+def _group_alive(pgid: int) -> bool:
+    """True while a process of the group ``pgid`` other than a zombie still runs."""
+    if sys.platform.startswith("linux"):
+        # a zombie keeps its group until its parent reaps it; in a container nobody may reap it
+        for entry in os.listdir("/proc"):
+            if not entry.isdigit():
+                continue
+            try:
+                with open(f"/proc/{entry}/stat", encoding="utf-8", errors="replace") as fh:
+                    fields = fh.read().rpartition(")")[2].split()
+            except OSError:
+                continue
+            if len(fields) > 2 and fields[2] == str(pgid) and fields[0] != "Z":
+                return True
+        return False
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _left_behind(pgid: int, wait: float = 0.3) -> bool:
+    """True when a process of the test run's group still runs ``wait`` seconds after the runner ended: a test left a
+    child process behind. The replay waited a fixed 0.3 s after each run and then looked for files a process wrote
+    into the run's bytecode cache; this returns as soon as the group is empty, which is the common case. A child that
+    started a session of its own (setsid) is not in the group and is missed; outside Linux a zombie counts as
+    running."""
+    import time
+    end = time.monotonic() + wait
+    while _group_alive(pgid):
+        if time.monotonic() >= end:
+            return True
+        time.sleep(0.02)
+    return False
 
 
 def run_tests(ids: list[str], root: Path = ROOT, belief: str = "") -> tuple[int, dict[str, str]]:
     """Run the owning tests once; return the exit code and each test's outcome.
 
-    Each run gets a fresh bytecode cache. A mutation of the same length written in the same
-    second as the green run's compile left a .pyc that Python took for current (size and mtime
-    match), so the tests ran the unmutated code and stayed green (2026-09-27)."""
+    The runner starts in a process group of its own (POSIX), so a process a test left behind is found by its group.
+    Every run of one tree shares one bytecode cache (_pyc_cache); each mutation has a time stamp of its own."""
     import json
     import tempfile
-    import time
     if any(is_mod_test(t) for t in ids):
         return run_mod_tests(ids, root)
-    cache = tempfile.mkdtemp(prefix="maisecrets-pyc-")
-    ended = time.time()
-    try:
-        report = os.path.join(cache, "outcomes.json")
+    posix = os.name == "posix"
+    if _STOP.is_set():
+        raise SystemExit("the replay was stopped")
+    with tempfile.TemporaryDirectory(prefix="maisecrets-run-", ignore_cleanup_errors=True) as tmp:
+        report = os.path.join(tmp, "outcomes.json")
         cmd = [sys.executable, str(root / "scripts" / "_run_tests_json.py"), report] + [unittest_id(t) for t in ids]
-        env = dict(os.environ, PYTHONPYCACHEPREFIX=cache)
-        r = subprocess.run(cmd, cwd=root, capture_output=True, text=True, timeout=600, env=env)
-        ended = time.time()
+        env = dict(os.environ, PYTHONPYCACHEPREFIX=_pyc_cache(root))
+        # the outcomes come from the report, not from the output; with pipes, a child that a test left behind holds
+        # them open, and the replay waited until that child ended
+        proc = subprocess.Popen(cmd, cwd=root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env,
+                                start_new_session=posix)
+        with _RUNNERS_LOCK:
+            _RUNNERS.add(proc.pid)
+        try:
+            proc.wait(timeout=RUN_TIMEOUT)
+        except BaseException:
+            # a timeout, a SIGTERM of a cancelled job (restored_on_any_exit raises SystemExit), Ctrl-C: the whole
+            # group, so no test runs on while the file is restored and the next run starts. The runner's own session
+            # keeps it from a signal to the replay's group. On Windows only the runner, as before.
+            try:
+                os.killpg(proc.pid, signal.SIGKILL) if posix else proc.kill()
+            except OSError:
+                proc.kill()
+            proc.wait()
+            raise
+        finally:
+            with _RUNNERS_LOCK:
+                _RUNNERS.discard(proc.pid)
+        if posix and _left_behind(proc.pid):
+            print(f"[WARN] {belief or ', '.join(ids)}: a process of its tests still ran after the test runner ended; "
+                  "a test leaves a child process behind", file=sys.stderr, flush=True)
         try:
             with open(report, encoding="utf-8") as fh:
                 outcomes = json.load(fh)
         except (OSError, ValueError):
             # the runner itself died (the mutation broke an import); every test counts as red
             outcomes = {unittest_id(t): "broken" for t in ids}
-    finally:
-        if _drop_cache(cache, ended):
-            print(f"[WARN] {belief or ', '.join(ids)}: a process of its tests still ran after the test runner ended "
-                  "(it wrote into the bytecode cache of the run); a test leaves a child process behind",
-                  file=sys.stderr, flush=True)
     # a skipped owning test is no evidence either way: without git in the CI image the skill's
     # tests were skipped, the replay read the skip as green and failed C17 for the wrong reason,
     # and read it as "green before the mutation" too (2026-09-27)
@@ -130,7 +246,7 @@ def run_tests(ids: list[str], root: Path = ROOT, belief: str = "") -> tuple[int,
         return SKIPPED, outcomes
     if "broken" in outcomes.values():
         return BROKEN, outcomes
-    return (1 if "fail" in outcomes.values() or r.returncode else 0), outcomes
+    return (1 if "fail" in outcomes.values() or proc.returncode else 0), outcomes
 
 
 SKIPPED = -1
@@ -193,14 +309,47 @@ def anchor_count(text: str, find: str) -> int:
     return text.count(in_line_ends_of(text, find))
 
 
+def _write_stamped(target: Path, data: bytes, mode: int | None = None) -> None:
+    """Put ``data`` into ``target`` with a fresh time stamp (_fresh_stamp) in one step: written to a file beside it
+    and renamed over it, so no process sees the new content under the stamp of the moment of the write. The file
+    keeps its mode (a mutated shell script stays executable); a file that a test removed comes back."""
+    import stat
+    if mode is None:
+        mode = stat.S_IMODE(target.stat().st_mode)
+    tmp = target.with_name(f".{target.name}.replay-{os.getpid()}-{threading.get_ident()}")
+    try:
+        tmp.write_bytes(data)
+        os.chmod(tmp, mode)
+        stamp = _fresh_stamp(target)
+        os.utime(tmp, (stamp, stamp))
+        os.replace(tmp, target)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+
+
 @contextmanager
 def restored_on_any_exit(target: Path, original: str):
     """Put the file back on every exit: a SIGTERM from a cancelled CI job would otherwise
-    leave the mutation in the tree, indistinguishable from an edit."""
+    leave the mutation in the tree, indistinguishable from an edit. The restored file gets a fresh time stamp too."""
+    import stat
     previous = {}
+    mode = stat.S_IMODE(target.stat().st_mode)
+
+    def put_back():
+        # with the mode it had at the start: a test may have removed the file
+        _write_stamped(target, original.encode("utf-8"), mode)
+        # a .pyc of a mutation in the tree's own __pycache__ (a child started with -I) goes too: after a replay in the
+        # working tree, an edit within the minutes the stamps run ahead could meet the stamp of a mutation
+        if target.suffix == ".py":
+            for pyc in (target.parent / "__pycache__").glob(f"{target.stem}.*.pyc"):
+                try:
+                    pyc.unlink()
+                except OSError:
+                    pass
 
     def restore_and_die(signum, _frame):
-        target.write_bytes(original.encode("utf-8"))
+        put_back()
         signal.signal(signum, previous.get(signum, signal.SIG_DFL))
         raise SystemExit(128 + signum)
     # SIGHUP does not exist on Windows
@@ -212,7 +361,7 @@ def restored_on_any_exit(target: Path, original: str):
     try:
         yield
     finally:
-        target.write_bytes(original.encode("utf-8"))
+        put_back()
         for sig, handler in previous.items():
             signal.signal(sig, handler)
 
@@ -270,7 +419,7 @@ def _replay_one(belief: dict, proof: dict, root: Path = ROOT) -> tuple[bool, str
     with restored_on_any_exit(target, original):
         mutated = original.replace(in_line_ends_of(original, proof["find"]),
                                    in_line_ends_of(original, proof["replace"]), 1)
-        target.write_bytes(mutated.encode("utf-8"))
+        _write_stamped(target, mutated.encode("utf-8"))
         bad = _check_mutation(target, mutated)
         if bad:
             return False, bad, set()
@@ -454,6 +603,19 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--jobs", type=int, default=None, help="parallel workers (default: one per usable CPU, up to 8)")
     ap.add_argument("--mod", action="store_true", help="only the beliefs whose tests are the mod's (*.test.ts)")
     args = ap.parse_args(argv)
+    previous = {}
+    _STOP.clear()
+    if os.name == "posix" and threading.current_thread() is threading.main_thread():
+        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            previous[sig] = signal.signal(sig, _on_signal)
+    try:
+        return _main(args)
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+
+
+def _main(args) -> int:
     beliefs = load()
     left = []
     if args.belief:
