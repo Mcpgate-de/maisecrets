@@ -182,6 +182,8 @@ def _get(url: str, tries: int = 3) -> dict | list:
                 return json.load(r)
         except (urllib.error.URLError, TimeoutError, OSError, ValueError) as e:
             last = e
+            if isinstance(e, urllib.error.HTTPError) and e.code in (403, 429):
+                break          # the rate limit of the address: another try in 20 s only spends it (#122)
             if i + 1 < tries:
                 time.sleep(20)
     raise RuntimeError(f"github api {url}: {type(last).__name__}: {last}")
