@@ -1,7 +1,9 @@
 """scripts/replay_can_fail.py mutates a file, runs the owning tests and puts the file back. A file with CRLF line ends
 (the Windows launcher hooks/run.cmd) must come back byte for byte: read as text and written back, it came back with
 LF ends after a replay in the work tree."""
+import os
 import shutil
+import signal
 import sys
 import tempfile
 import unittest
@@ -138,6 +140,355 @@ class ModGreenRunTests(unittest.TestCase):
                 verdicts, runs = self.replay(jobs, claude=None)
                 self.assertEqual(verdicts, {"one": (False, broken), "two": (False, broken)})
                 self.assertEqual(runs, [])
+
+
+GUARD = "LIMIT = 1\n"
+GUARD_TEST = '''import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+HERE = str(Path(__file__).resolve().parent.parent)
+sys.path.insert(0, HERE)
+import guard  # noqa: E402
+
+
+class T(unittest.TestCase):
+    def test_limit_here(self):
+        self.assertEqual(guard.LIMIT, 1)
+
+    def test_limit_in_a_child(self):
+        # -I ignores PYTHONPYCACHEPREFIX: this child reads and writes the tree's own __pycache__
+        code = "import sys; sys.path.insert(0, sys.argv[1]); import guard; print(guard.LIMIT)"
+        out = subprocess.run([sys.executable, "-I", "-c", code, HERE], capture_output=True, text=True).stdout
+        self.assertEqual(out.strip(), "1")
+'''
+LEAVER_TEST = '''import os
+import subprocess
+import sys
+import unittest
+
+
+class T(unittest.TestCase):
+    def test_leaves_a_child(self):
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        with open(os.environ["LEAVER_PID"], "w") as fh:
+            fh.write(str(child.pid))
+
+    def test_leaves_nothing(self):
+        pass
+
+    def test_hangs_with_a_child(self):
+        self.test_leaves_a_child()
+        import time
+        time.sleep(30)
+'''
+
+
+def _tree(test_text: str, name: str) -> Path:
+    root = Path(tempfile.mkdtemp(prefix="maisecrets-replay-cache-"))
+    (root / "scripts").mkdir()
+    shutil.copyfile(ROOT / "scripts" / "_run_tests_json.py", root / "scripts" / "_run_tests_json.py")
+    (root / "tests").mkdir()
+    (root / "tests" / name).write_text(test_text, encoding="utf-8")
+    return root
+
+
+@unittest.skipIf(tomllib is None, "tomllib is Python 3.11+, like the replay")
+class SharedCacheTests(unittest.TestCase):
+    """Every test run of one tree shares one bytecode cache (#122): an empty cache per run compiled every module
+    again, 0.2 to 0.4 s of a run of about 1 s. A mutation of the same length keeps the size of the source, so only a
+    time stamp of its own keeps a .pyc of the unmutated code from looking current (2026-09-27): in the shared cache,
+    and in the tree's __pycache__ that a child started with -I uses."""
+
+    def setUp(self):
+        self.root = _tree(GUARD_TEST, "test_guard.py")
+        self.addCleanup(shutil.rmtree, self.root, True)
+        (self.root / "guard.py").write_text(GUARD, encoding="utf-8")
+        self.stamp = (self.root / "guard.py").stat().st_mtime_ns
+
+    def belief(self, test: str, *replacements: str) -> dict:
+        proofs = [{"file": "guard.py", "find": "LIMIT = 1", "replace": r, "path": r} for r in replacements]
+        runner = [f"tests/test_guard.py::T::{test}"]
+        if len(proofs) == 1:
+            return {"belief": test, "control": "C1", "runner": runner, "proof": proofs[0]}
+        return {"belief": test, "control": "C1", "kind": "invariant", "runner": runner, "proof": proofs}
+
+    def assert_restored(self):
+        import replay_can_fail as R
+        self.assertEqual((self.root / "guard.py").read_text(encoding="utf-8"), GUARD)
+        self.assertGreater((self.root / "guard.py").stat().st_mtime_ns, self.stamp,
+                           "the restored file gets a stamp it never had, later than its own")
+        for test in ("test_limit_here", "test_limit_in_a_child"):
+            self.assertEqual(R.run_tests(self.belief(test, "LIMIT = 2")["runner"], self.root)[0], 0,
+                             f"{test}: the restored file runs green, no .pyc of a mutation is left")
+
+    def test_a_mutation_of_the_same_length_turns_the_test_red_in_this_process_and_in_a_child(self):
+        import replay_can_fail as R
+        for test in ("test_limit_here", "test_limit_in_a_child"):
+            with self.subTest(test):
+                # the green run compiles guard.py; the mutation keeps its size
+                ok, why = R.replay(self.belief(test, "LIMIT = 2"), self.root)
+                self.assertTrue(ok, why)
+                self.assert_restored()
+
+    def test_each_mutation_of_one_file_is_compiled_again(self):
+        import replay_can_fail as R
+        # an invariant: two mutations of the same length in the same file, one after the other
+        for test in ("test_limit_here", "test_limit_in_a_child"):
+            with self.subTest(test):
+                ok, why = R.replay(self.belief(test, "LIMIT = 2", "LIMIT = 3"), self.root)
+                self.assertTrue(ok, why)
+                self.assert_restored()
+
+    def test_a_mutation_that_changes_nothing_stays_green_right_after_one_that_did(self):
+        import replay_can_fail as R
+        # an invariant runs its mutations one after the other, with no run of the restored file between them: a .pyc
+        # of the first must not answer for the second, which would prove the belief by a false red
+        for test in ("test_limit_here", "test_limit_in_a_child"):
+            with self.subTest(test):
+                ok, why = R.replay(self.belief(test, "LIMIT = 2", "LIMIT =+1"), self.root)
+                self.assertFalse(ok, "the same value, written otherwise, keeps the test green")
+                self.assertIn("LIMIT =+1 (guard.py): the owning tests stayed GREEN", why)
+                self.assert_restored()
+
+    def test_a_file_with_a_time_stamp_in_the_future_gets_a_later_one_for_its_mutation(self):
+        from unittest import mock
+        import replay_can_fail as R
+        import time
+        # the file's own stamp lies ahead of the clock by exactly what the replay adds to the clock
+        now = int(time.time())
+        os.utime(self.root / "guard.py", (now + 2, now + 2))
+        self.stamp = (self.root / "guard.py").stat().st_mtime_ns
+        with mock.patch("time.time", return_value=float(now)):
+            ok, why = R.replay(self.belief("test_limit_in_a_child", "LIMIT = 2"), self.root)
+        self.assertTrue(ok, why)
+        self.assert_restored()
+
+    def test_no_pyc_of_a_mutation_stays_in_the_trees_own_cache(self):
+        import replay_can_fail as R
+        ok, why = R.replay(self.belief("test_limit_in_a_child", "LIMIT = 2"), self.root)
+        self.assertTrue(ok, why)
+        self.assertEqual(list((self.root / "__pycache__").glob("guard.*.pyc")), [],
+                         "the -I child's .pyc of the mutation was removed with the restore")
+
+    def test_a_mutated_file_that_a_test_removes_comes_back_with_its_mode_and_a_later_stamp(self):
+        from unittest import mock
+        import replay_can_fail as R
+        import time
+        (self.root / "tests" / "test_remover.py").write_text(
+            "import os\nimport unittest\nfrom pathlib import Path\n\n"
+            "GUARD = Path(__file__).resolve().parent.parent / 'guard.py'\n\n\n"
+            "class T(unittest.TestCase):\n    def test_removes(self):\n"
+            "        if 'LIMIT = 2' in GUARD.read_text():\n"
+            "            Path(os.environ['SEEN_STAMP']).write_text(str(GUARD.stat().st_mtime_ns))\n"
+            "            GUARD.unlink()\n            self.fail('mutated')\n",
+            encoding="utf-8")
+        (self.root / "guard.py").chmod(0o750)
+        seen = self.root / "seen"
+        belief = {"belief": "b", "control": "C1", "runner": ["tests/test_remover.py::T::test_removes"],
+                  "proof": {"file": "guard.py", "find": "LIMIT = 1", "replace": "LIMIT = 2"}}
+        # the clock stands still: the restore of a removed file must still get a stamp the mutation did not have
+        with mock.patch.dict(os.environ, {"SEEN_STAMP": str(seen)}), \
+                mock.patch("time.time", return_value=float(int(time.time()))):
+            ok, why = R.replay(belief, self.root)
+        self.assertTrue(ok, why)
+        guard = self.root / "guard.py"
+        self.assertEqual(guard.read_text(encoding="utf-8"), GUARD)
+        if os.name == "posix":
+            self.assertEqual(guard.stat().st_mode & 0o777, 0o750, "the mode it had before the test removed it")
+        self.assertGreater(guard.stat().st_mtime_ns, int(seen.read_text()), "a later stamp than the mutation's")
+
+    @unittest.skipUnless(os.name == "posix", "the executable bit is POSIX")
+    def test_a_mutated_file_keeps_its_mode(self):
+        import replay_can_fail as R
+        tool = self.root / "tool.sh"
+        tool.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+        tool.chmod(0o755)
+        (self.root / "tests" / "test_tool.py").write_text(
+            "import os\nimport unittest\nfrom pathlib import Path\n\n\nclass T(unittest.TestCase):\n"
+            "    def test_runs(self):\n"
+            "        self.assertTrue(os.access(Path(__file__).resolve().parent.parent / 'tool.sh', os.X_OK))\n",
+            encoding="utf-8")
+        belief = {"belief": "b", "control": "C1", "runner": ["tests/test_tool.py::T::test_runs"],
+                  "proof": {"file": "tool.sh", "find": "echo ok", "replace": "echo no"}}
+        ok, why = R.replay(belief, self.root)
+        # the test checks the mode alone: a mutation of the text must leave it green, not red by a lost mode
+        self.assertFalse(ok)
+        self.assertIn("stayed GREEN", why)
+        self.assertEqual(tool.stat().st_mode & 0o777, 0o755)
+        self.assertEqual(sorted(p.name for p in self.root.iterdir() if p.name.startswith(".")), [],
+                         "no file of the replay is left beside the mutated one")
+
+
+@unittest.skipIf(tomllib is None, "tomllib is Python 3.11+, like the replay")
+@unittest.skipUnless(os.name == "posix", "the runner's process group is POSIX")
+class LeftBehindTests(unittest.TestCase):
+    """The replay found a process a test left behind by waiting 0.3 s after each run and looking for files written
+    into the run's bytecode cache. The runner now starts a process group of its own; the replay asks the group."""
+
+    def run_one(self, test: str) -> tuple[str, float]:
+        import contextlib
+        import io
+        import time
+        from unittest import mock
+        import replay_can_fail as R
+        root = _tree(LEAVER_TEST, "test_leaver.py")
+        self.addCleanup(shutil.rmtree, root, True)
+        pidfile = root / "pid"
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, {"LEAVER_PID": str(pidfile)}), contextlib.redirect_stderr(err):
+            t0 = time.monotonic()
+            rc, _out = R.run_tests([f"tests/test_leaver.py::T::{test}"], root, "b")
+            spent = time.monotonic() - t0
+        self.assertEqual(rc, 0)
+        if pidfile.exists():
+            pid = int(pidfile.read_text())
+            self.addCleanup(lambda: _kill(pid))
+        return err.getvalue(), spent
+
+    def test_a_child_left_behind_is_named(self):
+        err, spent = self.run_one("test_leaves_a_child")
+        self.assertIn("still ran after the test runner ended", err)
+        self.assertLess(spent, 10, "the replay does not wait for the child (it sleeps 30 s)")
+
+    def test_a_run_that_times_out_ends_its_children_too(self):
+        import subprocess
+        from unittest import mock
+        import replay_can_fail as R
+        root = _tree(LEAVER_TEST, "test_leaver.py")
+        self.addCleanup(shutil.rmtree, root, True)
+        pidfile = root / "pid"
+        with mock.patch.dict(os.environ, {"LEAVER_PID": str(pidfile)}), mock.patch.object(R, "RUN_TIMEOUT", 3):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                R.run_tests(["tests/test_leaver.py::T::test_hangs_with_a_child"], root, "b")
+        pid = int(pidfile.read_text())
+        self.addCleanup(lambda: _kill(pid))
+        self.assertFalse(_alive(pid), "the child of the test was killed with the runner")
+
+    def test_a_replay_that_is_stopped_ends_the_run_and_its_children(self):
+        # a cancelled CI job sends SIGTERM (restored_on_any_exit turns it into SystemExit), a person types Ctrl-C:
+        # the runner has a session of its own, so the signal does not reach it, and the replay must end it
+        import subprocess
+        import time
+        from unittest import mock
+        import replay_can_fail as R
+        root = _tree(LEAVER_TEST, "test_leaver.py")
+        self.addCleanup(shutil.rmtree, root, True)
+        pidfile = root / "pid"
+        real_wait = subprocess.Popen.wait
+        runners = []
+
+        def wait(proc, timeout=None):
+            if timeout is None:
+                return real_wait(proc)
+            runners.append(proc.pid)
+            deadline = time.monotonic() + 20
+            while not pidfile.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            raise KeyboardInterrupt
+        with mock.patch.dict(os.environ, {"LEAVER_PID": str(pidfile)}), \
+                mock.patch.object(subprocess.Popen, "wait", wait):
+            with self.assertRaises(KeyboardInterrupt):
+                R.run_tests(["tests/test_leaver.py::T::test_hangs_with_a_child"], root, "b")
+        child = int(pidfile.read_text())
+        self.addCleanup(lambda: _kill(child))
+        self.assertFalse(_alive(runners[0]), "the runner was ended")
+        self.assertFalse(_alive(child), "the child of the test was ended")
+
+    def test_a_signal_ends_the_runs_of_the_worker_threads(self):
+        # a signal reaches only the main thread; the runners of the workers have sessions of their own
+        import subprocess
+        import threading
+        import time
+        from unittest import mock
+        import replay_can_fail as R
+        self.addCleanup(R._STOP.clear)
+        root = _tree(LEAVER_TEST, "test_leaver.py")
+        self.addCleanup(shutil.rmtree, root, True)
+        pidfile = root / "pid"
+        runners = []
+        real_popen = subprocess.Popen
+
+        def popen(*a, **kw):
+            proc = real_popen(*a, **kw)
+            runners.append(proc.pid)
+            return proc
+        done = {}
+        with mock.patch.dict(os.environ, {"LEAVER_PID": str(pidfile)}), mock.patch.object(R.subprocess, "Popen", popen):
+            worker = threading.Thread(target=lambda: done.setdefault(
+                "rc", R.run_tests(["tests/test_leaver.py::T::test_hangs_with_a_child"], root, "b")[0]))
+            worker.start()
+            deadline = time.monotonic() + 20
+            while not pidfile.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            child = int(pidfile.read_text())
+            self.addCleanup(lambda: _kill(child))
+            with self.assertRaises(SystemExit) as stop:
+                R._on_signal(signal.SIGTERM, None)
+            self.assertEqual(stop.exception.code, 128 + signal.SIGTERM)
+            worker.join(20)
+        self.assertFalse(worker.is_alive(), "the worker's run ended at once")
+        self.assertFalse(_alive(runners[0]), "the runner was ended")
+        self.assertFalse(_alive(child), "the child of the test was ended")
+        with self.assertRaises(SystemExit):
+            R.run_tests(["tests/test_leaver.py::T::test_leaves_nothing"], root, "b")
+        with self.assertRaises(KeyboardInterrupt):
+            R._on_signal(signal.SIGINT, None)
+
+    def test_a_stop_while_the_main_thread_holds_the_runner_lock_does_not_hang(self):
+        import threading
+        import replay_can_fail as R
+        self.addCleanup(R._STOP.clear)
+
+        def stop_inside():
+            with R._RUNNERS_LOCK:
+                R._stop_all()
+        worker = threading.Thread(target=stop_inside, daemon=True)
+        worker.start()
+        worker.join(5)
+        self.assertFalse(worker.is_alive(), "a signal in the middle of a serial run must not wait for itself")
+
+    def test_each_replay_starts_without_the_stop_of_an_earlier_one(self):
+        import contextlib
+        import io
+        import replay_can_fail as R
+        R._STOP.set()
+        self.addCleanup(R._STOP.clear)
+        with contextlib.redirect_stdout(io.StringIO()):
+            R.main(["--belief", "no-such-belief"])
+        self.assertFalse(R._STOP.is_set())
+
+    def test_a_run_without_a_child_is_quiet(self):
+        err, _spent = self.run_one("test_leaves_nothing")
+        self.assertNotIn("still ran", err)
+
+
+def _alive(pid: int) -> bool:
+    import time
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        try:
+            # a killed child that nobody reaps (PID 1 of a container) stays a zombie: dead too
+            with open(f"/proc/{pid}/stat", encoding="utf-8") as fh:
+                if fh.read().rpartition(")")[2].split()[0] == "Z":
+                    return False
+        except OSError:
+            pass
+        time.sleep(0.05)
+    return True
+
+
+def _kill(pid: int) -> None:
+    import signal
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except OSError:
+        pass
 
 
 if __name__ == "__main__":
