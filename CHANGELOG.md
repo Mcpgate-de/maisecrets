@@ -2,6 +2,44 @@
 
 ## Unreleased
 
+## [0.9.36] - 2026-11-30
+
+### API
+
+- ScanTiming and scan_timing(); ScanIncomplete.timing (provisional, as deadline=) (cd656dc)
+
+### Features
+
+- the timing record of a scan names the rule that took the time (91d5c29)
+- a scan that stops at its deadline tells where its time went, and a caller can ask the same of a complete scan (cd656dc)
+
+### Fixes
+
+- a name service request that times out at the deadline names its stage also on a coarse clock (6b01095)
+- a prompt that times out names the step that took the time, and the report command it names works (9316700)
+- a name service cut at the deadline names its stage also when a coarse clock ends the wait a tick early (4f955cc)
+- findings_with keeps working with a name service of the caller that gives its own status (1024688)
+- a JSON object with many small gzip runs no longer costs seconds to scan (8647a63)
+- ssh consent lets sudo reads run too, and asks only when sudo could wait for a password (75b8a23)
+- ssh consent lets reads of logs, files and containers run, and names the 8-hour window from the second ask (3f9404e)
+- beliefs in the invariant form, the result hook event outside the command scan, a shorter README (68d27ba)
+- the watchdog writes no receipt, and the hooks watch asks again before it tells (a7d1866)
+- a refusal passes once in its own session, a used receipt stays used, receipts only for Claude Code (c0fa79c)
+- in an organization, Claude Code no longer says that maisecrets hooks were skipped, and tool results are fast again (7a9e89e)
+- the copy without the decode stage is read only on lines with a decoded run (566f289)
+- a disguised AUTH=<base64> stays masked, and a gzip run keeps its decode charge (df9c904)
+- a base64 key in an unquoted .env line (KEY=<base64>) is decoded and masked (d1a3acd)
+- a command that carries a settings or not-a-secret change keeps its own reason (35a566e)
+- the login text never asks to run a tool again that already ran; a new home stays private (2208ecc)
+- name /login when an organization's maisecrets did not start in the session (11911d8)
+
+### Security
+
+- a search that runs a program, uv run -m and Python's input by 0< are no way around the import check (6f58f8f)
+- a module started with -m and code fed to Python are read for a maisecrets import too (366bb55)
+- a claude.ai connector is paired only with the nonce that maisecrets made for your login (f4737a6)
+- a shell command that imports maisecrets code is refused (1be7b6c)
+
 ## [0.9.35] - 2026-11-27
 
 ### Fixes
