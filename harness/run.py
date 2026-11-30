@@ -1242,7 +1242,10 @@ def run_scenario(name: str, sc: dict, update_golden: bool) -> list[str]:
     # escapes (measured on a GitLab-hosted Windows runner, 2026-09-29)
     def _js(p) -> str:
         return json.dumps(Path(p).as_posix())[1:-1]
-    turns = json.loads(json.dumps(sc["turns"]).replace("{cwd}", _js(cwd)).replace("{root}", _js(ROOT))
+    # {root} is the plugin folder the client loads (a slot's copy when the scenarios run side by side); a scenario
+    # that moves or changes its own copy names that one {plugin}, and {root} stays the checkout
+    root = ROOT if sc.get("plugin_copy") else plugin
+    turns = json.loads(json.dumps(sc["turns"]).replace("{cwd}", _js(cwd)).replace("{root}", _js(root))
                        .replace("{plugin}", _js(plugin)))
     env.update(sc.get("env", {}))
     # dump hook: records every payload so golden keys can be verified
