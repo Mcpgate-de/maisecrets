@@ -603,16 +603,19 @@ def _selected(beliefs: list[dict], base: str, kind: str) -> list[dict]:
     try:
         changed = replay_select.changed_files(base, ROOT)
     except (OSError, subprocess.SubprocessError) as exc:
-        print(f"selection M1+: every belief: no list of the changes since {base[:12]} ({type(exc).__name__})")
+        print(f"selection M1+: every belief: no list of the changes since {base[:12]} ({type(exc).__name__})",
+              flush=True)
         return beliefs
     chosen, why, every = replay_select.select(beliefs, changed, ROOT)
     if every:
-        print(f"selection M1+: every {kind} belief ({len(beliefs)}): {every}")
+        print(f"selection M1+: every {kind} belief ({len(beliefs)}): {every}", flush=True)
         return beliefs
     print(f"selection M1+: {len(chosen)} of {len(beliefs)} {kind} beliefs; {len(changed)} file(s) changed since "
           f"{base[:12]}")
     for b in chosen:
         print(f"  {b['belief']}: {'; '.join(why[b['belief']])}")
+    # at once: a job that is cancelled or times out keeps its log only up to the last flush
+    sys.stdout.flush()
     return chosen
 
 
@@ -665,7 +668,7 @@ def _main(args) -> int:
         beliefs = [b for b in beliefs if not is_mod_belief(b)]
     total = len(beliefs)
     if args.changed_since and not args.belief:
-        beliefs = _selected(beliefs, args.changed_since, "the mod's" if args.mod else "Python")
+        beliefs = _selected(beliefs, args.changed_since, "mod" if args.mod else "Python")
     kind = "mod" if args.mod else "python"
     full = not args.belief and len(beliefs) == total
     if args.list:
