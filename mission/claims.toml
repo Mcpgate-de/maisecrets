@@ -284,3 +284,8 @@ quote = "**A Python script that a shell command runs:**"
 kind = "promise"
 mission = "M6"
 
+
+[[claim]]
+source = "README.md"
+quote = "**Its other hooks:**"
+kind = "feature"

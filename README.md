@@ -155,19 +155,16 @@ In Claude Code, maisecrets also loads a mod, `claude-mod/maisecrets-mod.mjs`. Th
 
 - **What it reads:** the prompts you send (to put placeholders in place of values), each tool result before
   Claude Code keeps it (to mask what the hook missed), and the messages and tool rows that Claude Code draws on your
-  screen (to show you the values). What it draws on the screen never goes to the model. It also reads the session id and the working directory of the session, and the kind of screen and
-  whether a message is in view (to draw values only there). It keeps one counter of its own in the Claude Code
-  store of the plugin: how often it showed its hint about values on the screen. The screen facts and the counter
+  screen (to show you the values). What it draws on the screen never goes to the model. It also reads the session id, the working directory, the kind of screen and whether a
+  message is in view (to draw values only there). It keeps one counter in the plugin's Claude Code store
+  (how often it showed its screen hint). The screen facts and the counter
   stay on this computer.
 - **What it starts:** the mod itself starts only the plugin's `hooks/dispatch.py`, in the plugin folder, with a
   fixed command line: `python3 hooks/dispatch.py mod-prompt` (or `mod-values`, `mod-reveal`, `mod-demo`,
-  `mod-settings`, `mod-result`). On Windows it tries `py -3`, then `python`, with the same arguments, because
-  Windows often has no `python3`. It does not start a shell. One panel action starts more: for the local name
-  service in the `/maisecrets` panel, that Python starts another Python, which starts its container with Docker or
-  Podman.
+  `mod-settings`, `mod-result`). On Windows it tries `py -3`, then `python`, with the same arguments. It does not start a shell. For the local name service of the panel, that Python
+  starts another Python, which starts its container with Docker or Podman.
 - **What it sends:** the text of the question (a prompt, a tool result, the keys or references to show, a panel
-  action), with the
-  session id and, for a prompt, the working directory and where the prompt came from (the prompt box or
+  action), with the session id and, for a prompt, the working directory and where the prompt came from (the prompt box or
   Remote Control), goes to that local Python process on stdin, as JSON. The mod itself makes no network request.
   The Python process sends text off this computer only to a service you set up: the name service of
   `/maisecrets ner`, or a server you added that offers vault references or Sensitive References
@@ -176,13 +173,14 @@ In Claude Code, maisecrets also loads a mod, `claude-mod/maisecrets-mod.mjs`. Th
 - **The hooks on results and prompts:** `session.append` masks a tool result that the maisecrets result hook did
   not check, before Claude Code keeps it; if that fails, it withholds the output. It knows a checked result by the
   receipt that the result hook leaves in the maisecrets home (a hash of the result with a keyed proof). `tool.check` notes a call that never ran, so its refusal reaches the AI. The mod
-  registers no `classic.*` hook: where an organization manages Claude Code, those of a plugin you installed are
-  passed over, and Claude Code then says that maisecrets hooks were skipped.
-- **The demo** (`/maisecrets demo on`): in a session in the demo, each model step gets one line from the mod
-  instead of a request, so no turn goes to the AI. `/compact` and the side requests that Claude Code makes on its own
+  registers no `classic.*` hook, because an organization passes over those of a plugin you installed.
+- **The demo** (`/maisecrets demo on`): each model step gets one line from the mod instead of a request. `/compact` and the side requests that Claude Code makes on its own
   (a title by `/rename`, `/btw`, `/recap`) still go to the AI, with placeholders only, never a stored value: the mod
-  has no hook on them, because an organization passes over such hooks. When the plugin's Python gives no answer, the
-  model step is answered by the mod too, so nothing goes out by mistake.
+  has no hook on them, because an organization passes over such hooks. Without an answer from the plugin's Python, the
+  mod answers the step too, so nothing goes out by mistake.
+- **Its other hooks:** `prompt.submit` (placeholders in your prompt), `ui.render` and `ui.close` (drawing on your
+  screen), `session.start` (the screen key), `command.run` (`/maisecrets` without a model turn), `turn.step`
+  (the demo), `tool.call` (refuses a call with a pairing nonce) and `turn.complete` (panel status).
 - **Prompt suggestions in the demo:** the mod sets `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION` off for the demo, and
   after it back to the default of Claude Code (not to a value you set). If that reset fails, suggestions stay off
   until the next session.
