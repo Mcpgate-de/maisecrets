@@ -3,21 +3,22 @@
 In Claude Code a PostToolUse hook that fails does not withhold the output, and a failed command takes the
 PostToolUseFailure path, whose answer cannot replace it. The mod sees each row before the client stores and sends it.
 
-The mod decides from positive evidence only. While the settings hooks of a tool result run, the mod sets
-MAISECRETS_MOD_NET to `on`, and the tool-result hooks then end their additionalContext with a marker line
-(mark_answers): `[maisecrets: result masked MAC HASH]` when the answer replaces the output (HASH: of the texts of that
-output, output_hash), else `[maisecrets: result checked MAC]`, and only after the handler scanned a result. MAC is an
-HMAC-SHA256 (net_key: a key of 32 random bytes in the maisecrets home, mode 600) of the kind, the call's tool_use_id,
-the hash and the rest. The mod gets the key once from `hooks/dispatch.py mod-result` (the request `{"net_key": true}`)
-and accepts the marker only as the last line of an entry with the MAC it computes for that call, and `masked` only
-when the output that reaches it has the same hash; it takes the marker out, so it never reaches the model. A result
-without such a marker goes to mask_result (`hooks/dispatch.py mod-result`).
+The mod decides from positive evidence only. The PostToolUse hook leaves a receipt for each result it checked
+(note_receipts): a file `<id>.json` in RECEIPTS of the maisecrets home, written after its answer, with the SHA-256 of
+the texts the stored row may hold (row_digests: the output as Claude Code renders it for Bash, Read and an MCP tool),
+bound by an HMAC-SHA256 (the key of 32 random bytes in the maisecrets home, mode 600) to the session, the call's
+tool_use_id and the time. The mod gets the key and the folder once from `hooks/dispatch.py mod-result` (the request
+`{"net_key": true}`) and passes a row unscanned only when a receipt of that call verifies and one of its digests
+equals the digest of the row's texts. Any other row goes to mask_result (`hooks/dispatch.py mod-result`). The hook
+writes nothing into its answer for the mod: the mod registers no classic hook, so Claude Code in an organization
+passes over none of its hooks (#112).
 """
 from __future__ import annotations
 
 import base64
 import hashlib
 import hmac
+import json
 import os
 import re
 import secrets
@@ -25,12 +26,15 @@ import stat
 
 from .placeholder import KEY_RE
 
-ENV = "MAISECRETS_MOD_NET"
-ON = "on"                    # the mod's literal value while the tool-result hooks run (no other value counts)
 KEY_NAME = "second_net.key"  # in the maisecrets home: a Read tool or a Bash command that names it is refused (C8)
 _KEY_HEX = re.compile(r"[0-9a-f]{64}")
 _CALL_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
-_EVENTS = {"post-tool": "PostToolUse", "post-tool-failure": "PostToolUseFailure"}
+RECEIPTS = "net-receipts"     # in the maisecrets home: one receipt per checked tool result
+RECEIPT_AGE_S = 300          # older receipts go at the next write; the mod takes none older than RECEIPT_USE_S
+RECEIPT_USE_S = 120
+RECEIPTS_MAX = 400
+_SESSION = re.compile(r"[A-Za-z0-9_-]{1,128}")
+_TOOL = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 _KEY = re.compile("\u27e6(" + KEY_RE + ")(?::[^\u27e7\n]{0,80})?\u27e7")
 _AGENT = re.compile(r"[A-Za-z0-9_-]{1,64}")
 # The mod waits RESULT_MS (20 s) for mask_result (claude-mod/maisecrets-mod.mjs). Inside it the name check of a tool
@@ -38,26 +42,6 @@ _AGENT = re.compile(r"[A-Za-z0-9_-]{1,64}")
 # pieces of a long text shared the wait of one piece and the text ended `partial` after the first. 16 s leaves 4 s for
 # the Python start, the masking and the answer; the store calls end a second before the window (vault.hook_deadline)
 WINDOW_S = 16.0
-
-
-def _texts_of(node, out: list) -> list:
-    """The strings of an output in a fixed order (an object's keys sorted, each key before its value); numbers and the
-    rest are left out, because JSON gives them no single written form in both languages."""
-    if isinstance(node, str):
-        out.append(node)
-    elif isinstance(node, list):
-        for x in node:
-            _texts_of(x, out)
-    elif isinstance(node, dict):
-        for k in sorted(node, key=str):
-            out.append(str(k))
-            _texts_of(node[k], out)
-    return out
-
-
-def output_hash(output) -> str:
-    """The first 16 hex digits of the SHA-256 of an output's strings joined by NUL: the mod computes the same."""
-    return hashlib.sha256("\0".join(_texts_of(output, [])).encode("utf-8", "surrogatepass")).hexdigest()[:16]
 
 
 def band() -> dict | None:
@@ -196,67 +180,184 @@ def hide_counted(text: str, forms: list[str], hit: dict, values: list) -> str:
     return text
 
 
-def mac(key: bytes, kind: str, call_id: str, digest: str, rest: str) -> str:
-    """The proof of a marker: the first 32 hex digits of HMAC-SHA256(key, kind, tool_use_id, output hash, rest), one
-    line each. The mod computes the same (claude-mod/maisecrets-mod.mjs, markMac)."""
-    text = "\n".join((kind, call_id, digest, rest))
+def row_digest(texts: list) -> str:
+    """The first 32 hex digits of the SHA-256 of a row's texts: their number, then each text, NUL between them. The mod
+    computes the same over the texts of a stored tool_result (claude-mod/maisecrets-mod.mjs, rowDigest)."""
+    joined = "\0".join([str(len(texts)), *texts])
+    return hashlib.sha256(joined.encode("utf-8", "surrogatepass")).hexdigest()[:32]
+
+
+_NO_OUTPUT = "(Bash completed with no output)"
+
+
+def _text_blocks(blocks) -> list | None:
+    if isinstance(blocks, list) and blocks and all(isinstance(b, dict) and b.get("type") == "text"
+                                                    and isinstance(b.get("text"), str) for b in blocks):
+        return [b["text"] for b in blocks]
+    return None
+
+
+def row_texts(tool: str, output) -> list:
+    """The texts that Claude Code stores in the tool_result row for this output, one list for each form it may take.
+    Measured on Claude Code 2.1.332 (harness bash_echo, read_env, mcp_rehydrate): an MCP tool's row holds the text
+    blocks as they are, Bash's row the stdout, Read's row the file's lines numbered from startLine with a tab. Any other
+    tool or shape gives no form: no receipt, and the mod scans the row."""
+    if isinstance(output, str):
+        return [[output]]
+    texts = _text_blocks(output)
+    if texts is not None:
+        return [texts]
+    if not isinstance(output, dict):
+        return []
+    if tool.startswith("mcp__"):
+        texts = _text_blocks(output.get("content"))
+        return [texts] if texts is not None else []
+    if tool == "Bash":
+        out, err = output.get("stdout"), output.get("stderr")
+        if not isinstance(out, str) or not isinstance(err, str) or output.get("isImage") or output.get("interrupted"):
+            return []
+        if not out and not err:
+            return [[_NO_OUTPUT]]
+        if not err:
+            return [[out]]
+        return [[f"{out}\n{err}" if out else err]]
+    if tool == "Read" and output.get("type") == "text" and isinstance(output.get("file"), dict):
+        f = output["file"]
+        content, start = f.get("content"), f.get("startLine", 1)
+        if not isinstance(content, str) or not isinstance(start, int) or isinstance(start, bool):
+            return []
+        return [["\n".join(f"{start + n}\t{line}" for n, line in enumerate(content.split("\n")))]]
+    return []
+
+
+def receipt_mac(key: bytes, r: dict) -> str:
+    """The proof of a receipt: the first 32 hex digits of HMAC-SHA256 over its fields, one line each. The mod computes
+    the same (claude-mod/maisecrets-mod.mjs, receiptMac)."""
+    text = "\n".join(("receipt", "1", r["session"], r["id"], str(r["at"]), r["kind"], r["rest"],
+                      "1" if r["sref"] else "0", r["tool"], ",".join(r["digests"])))
     return hmac.new(key, text.encode("utf-8"), hashlib.sha256).hexdigest()[:32]
 
 
-def mark(obj: dict, event: str, key: bytes, call_id) -> dict:
-    """The answer of a tool-result hook with the marker line of maisecrets at the end of its additionalContext, its MAC
-    bound to this call (``call_id``: the payload's tool_use_id). A Codex answer (a decision), an event that is no
-    tool-result event and a call without a well-formed id stay as they are. Holds no value and not the key."""
-    name = _EVENTS.get(event)
-    if not name or not isinstance(obj, dict) or "decision" in obj or not isinstance(call_id, str) \
-            or not _CALL_ID.fullmatch(call_id):
-        return obj
-    hso = dict(obj.get("hookSpecificOutput") or {})
-    hso["hookEventName"] = name
+def receipt_dir():
+    from .home import HOME, _check_home
+    _check_home()
+    return HOME / RECEIPTS
+
+
+def make_receipt(key: bytes, payload: dict, answer: dict, at: int):
+    """The receipt of a PostToolUse answer, or None: a Codex answer (a decision), a block, a call without a well-formed
+    id or session, or an output whose stored form is not known gets none, and the mod scans that row."""
+    if not isinstance(answer, dict) or "decision" in answer or answer.get("continue") is False:
+        return None
+    call, session, tool = payload.get("tool_use_id"), payload.get("session_id"), payload.get("tool_name")
+    if not (isinstance(call, str) and _CALL_ID.fullmatch(call) and isinstance(session, str)
+            and _SESSION.fullmatch(session) and isinstance(tool, str) and _TOOL.fullmatch(tool)):
+        return None
+    hso = answer.get("hookSpecificOutput") or {}
+    if not isinstance(hso, dict):
+        return None
     out = next((k for k in ("updatedToolOutput", "updatedMCPToolOutput") if k in hso), None)
-    rest = _rest() if event == "post-tool" else ""
-    kind, digest = ("masked", output_hash(hso[out])) if out else ("checked", "")
-    proof = mac(key, kind, call_id, digest, rest[len(" rest "):])
-    tag = f"[maisecrets: result {kind} {proof}{' ' + digest if digest else ''}{rest}]"
-    ctx = hso.get("additionalContext")
-    hso["additionalContext"] = f"{ctx}\n\n{tag}" if isinstance(ctx, str) and ctx else tag
-    return {**obj, "hookSpecificOutput": hso}
-
-
-def mark_answers(hooks_module, event: str) -> None:
-    """Every answer this hook process writes after its handler scanned a result (the handler's, the watchdog's, a
-    crash's) carries the marker: they all go out through hooks._out. Only while the mod waits for it (ENV is `on`):
-    without the mod the text would reach the model. A payload with no result to scan or without a tool_use_id gets
-    no marker, and so does every answer when the key cannot be read: the mod then masks the result."""
-    if os.environ.get(ENV) != ON or event not in _EVENTS:
-        return
-    # the key is read here, before the handler runs and outside the lock of the answer: the watchdog's answer and a
-    # crash's do no file work. No key: no marker
+    output = hso[out] if out else payload.get("tool_response")
+    digests = sorted({row_digest(t) for t in row_texts(tool, output)})
+    if not digests:
+        return None
+    raw = payload.get("tool_response")
     try:
-        key = net_key()
-    except Exception:  # noqa: BLE001 - no key: no marker, and the mod masks the result
-        return
-    scanned = {"v": False, "id": None}
-    name = "post_tool" if event == "post-tool" else "post_tool_failure"
-    handler = getattr(hooks_module, name)
+        sref = "⟦sref:" in (raw if isinstance(raw, str) else json.dumps(raw, ensure_ascii=False))
+    except (TypeError, ValueError):
+        sref = False
+    r = {"v": 1, "session": session, "id": call, "at": int(at), "kind": "masked" if out else "checked",
+         "rest": _rest()[len(" rest "):], "sref": sref, "tool": tool, "digests": digests}
+    r["mac"] = receipt_mac(key, r)
+    return r
+
+
+def write_receipt(r: dict) -> None:
+    """The receipt as `<id>.json` (mode 600, written whole before it gets its name, no link followed), and the old ones
+    out. Raises on a failure: then the mod scans the row."""
+    folder = receipt_dir()
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    st = os.lstat(folder)
+    if not stat.S_ISDIR(st.st_mode):
+        raise OSError("the receipt folder is no folder")
+    if os.name == "posix":
+        if st.st_uid != os.getuid():
+            raise OSError("the receipt folder is not the person's own")
+        if st.st_mode & 0o077:
+            os.chmod(folder, 0o700)
+    tmp = folder / f".{r['id']}.{os.getpid()}.{secrets.token_hex(4)}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        os.write(fd, json.dumps(r, separators=(",", ":")).encode("utf-8"))
+    finally:
+        os.close(fd)
+    os.replace(tmp, folder / f"{r['id']}.json")
+    _prune(folder, r["at"])
+
+
+def _prune(folder, now: float) -> None:
+    try:
+        entries = []
+        for e in os.scandir(folder):
+            try:
+                entries.append((e.stat(follow_symlinks=False).st_mtime, e.path))
+            except OSError:
+                pass
+        entries.sort()
+        old = [p for m, p in entries if now - m > RECEIPT_AGE_S]
+        old += [p for m, p in entries[:max(0, len(entries) - RECEIPTS_MAX)] if p not in old]
+        for p in old:
+            try:
+                os.unlink(p)
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
+def note_receipts(hooks_module) -> None:
+    """The PostToolUse hook leaves a receipt for the mod after its answer (make_receipt, write_receipt): only for the
+    answer that the handler writes in its own thread, written and flushed before the receipt. The watchdog's answer
+    (another thread) gets none, so the watchdog does no file work before its exit (hooks.py), and a crash's answer
+    comes after the handler raised and gets none. The receipt names the output of that
+    answer by its digests, so a row the client built from anything else (an answer it dropped as too late, another
+    hook's output) does not match it. Only a Claude Code payload gets one (Codex has no mod). The key is read when the
+    payload comes, before the handler runs: no key, no receipt. Nothing goes into the answer itself."""
+    import threading
+    import time
+    state = {"payload": None, "done": False, "key": None, "thread": None}
+    handler = hooks_module.post_tool
 
     def watched(payload, *args, **kwargs):
-        if isinstance(payload, dict) and (payload.get("tool_response") is not None if event == "post-tool" else
-                                          isinstance(payload.get("error"), str) and payload.get("error")):
-            scanned["v"] = True
-            scanned["id"] = payload.get("tool_use_id")
-        return handler(payload, *args, **kwargs)
-    setattr(hooks_module, name, watched)
+        if isinstance(payload, dict) and payload.get("tool_response") is not None \
+                and hooks_module.client_of(payload) == "claude":
+            try:
+                state["key"] = net_key()
+                state["payload"] = payload
+                state["thread"] = threading.current_thread()
+            except Exception:  # noqa: BLE001 - no key: no receipt, and the mod scans the result
+                state["payload"] = None
+        try:
+            return handler(payload, *args, **kwargs)     # its answer goes out through _out, here or after the return
+        except BaseException:
+            state["payload"] = None                      # the crash's answer gets no receipt
+            raise
+    setattr(hooks_module, "post_tool", watched)
     write = hooks_module._out
 
-    def marked(obj):
-        if not scanned["v"]:
-            return obj
+    def out(obj):
+        write(obj)
+        payload = state["payload"]
+        if payload is None or state["done"] or threading.current_thread() is not state["thread"]:
+            return
+        state["done"] = True
         try:
-            return mark(obj, event, key, scanned["id"])
-        except Exception:  # noqa: BLE001 - no marker, and the mod masks the result
-            return obj
-    hooks_module._out = lambda obj: write(marked(obj))
+            r = make_receipt(state["key"], payload, obj, time.time())
+            if r is not None:
+                write_receipt(r)
+        except Exception:  # noqa: BLE001 - no receipt: the mod scans the result
+            pass
+    hooks_module._out = out
 
 
 def _keys(text: str) -> set:

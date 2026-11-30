@@ -405,7 +405,7 @@ def store_verdict() -> Check:
     except ConfigError:
         raise                         # the command prints the configuration error alone (cli.main)
     except Exception as exc:  # noqa: BLE001 - the verdict names the failure; the details say more
-        return Check("FAIL", "store", "no answer", "/maisecrets report incident",
+        return Check("FAIL", "store", "no answer", "maisecrets: report incident",
                      f"the store did not answer a read ({type(exc).__name__}); every prompt with a value is blocked "
                      "until it does")
     name = {"KeychainBackend": "macOS keychain", "WindowsVaultBackend": "Windows Credential Locker",
@@ -421,7 +421,7 @@ def incidents_verdict() -> Check:
     groups, damaged = incidents.load()
     days = incidents.WINDOW_DAYS
     if damaged:
-        return Check("warn", "incidents", "record damaged", "/maisecrets report incident",
+        return Check("warn", "incidents", "record damaged", "maisecrets: report incident",
                      "the incident record is damaged")
     closed = sum(int(g.get("count", 0)) for g in groups.values() if g.get("class") == "fail-closed")
     other = sum(int(g.get("count", 0)) for g in groups.values() if g.get("class") != "fail-closed")
@@ -435,7 +435,7 @@ def incidents_verdict() -> Check:
         parts.append(f"{other} times a side step failed (a cleanup or a record)")
     if markers:
         parts.append(f"{markers} not yet counted")
-    return Check("warn", "incidents", f"{closed + other + markers} in {days} days", "/maisecrets report incident",
+    return Check("warn", "incidents", f"{closed + other + markers} in {days} days", "maisecrets: report incident",
                  "; ".join(parts))
 
 
@@ -448,7 +448,7 @@ def _guarded(fn, *args) -> Check:
         raise
     except Exception as exc:  # noqa: BLE001 - one line that fails must not hide the others
         name = getattr(fn, "__name__", "check").replace("_verdict", "")
-        return Check("warn", name if name in NAMES else "check", "not checked", "/maisecrets report incident",
+        return Check("warn", name if name in NAMES else "check", "not checked", "maisecrets: report incident",
                      f"could not be checked ({type(exc).__name__})")
 
 

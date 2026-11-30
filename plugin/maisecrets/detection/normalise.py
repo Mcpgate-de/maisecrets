@@ -10,9 +10,11 @@ whole run.
 
 Only the tool channel uses it (detect.scan with channel "tool"): a typed prompt keeps its decisions. Bounded: a text
 longer than MAX_TEXT is not cleaned, a run longer than MAX_RUN is not decoded (a whole file, an image), at most
-MAX_CANDIDATES runs and MAX_DECODED bytes per text. The bounds count work, not time: a time slice (20 ms until
-0.6.24) let a busy machine skip a run, and the key it held reached the model (1 of 503,860 fingerprint lines, under
-load). The work is linear in the text: under MAX_TEXT, 1 MB of runs costs about 25 ms of CPU with or without it.
+MAX_CANDIDATES runs that decode to text or gzip and MAX_DECODED bytes of them per text. In one_gzip_pool (a record scan:
+leaves.findings_by_leaf) the gzip output of all its texts shares one pool (#116). The bounds count work, not
+time: a time slice (20 ms until 0.6.24) let a busy machine skip a run, and the key it held reached the model (1 of
+503,860 fingerprint lines, under load). The work is linear in the text: under MAX_TEXT, 1 MB of runs costs about 25 ms
+of CPU with or without it.
 
 Adapted from a public fork of maisecrets (Apache License 2.0, see NOTICE). Changed: six stages (no carriage return,
 gutter, escape or unwrap stage), one module, a budget per call. The standard library only.
@@ -21,6 +23,8 @@ from __future__ import annotations
 
 import base64
 import binascii
+import contextlib
+import contextvars
 import html
 import re
 import zlib
@@ -60,11 +64,21 @@ MAX_DECODED = 65_536        # bytes per text, over every run and depth: the copy
 MAX_CANDIDATES = 64         # runs per text
 MAX_TEXT = 1_000_000        # characters: a larger text is not decoded (its offset map alone would cost more)
 MAX_DEPTH = 2
+# a record scan decodes each record with its own Budget, so a gzip run in base64 expanded to MAX_DECODED in each record:
+# 100 records of 140 characters cost 5.5 s (#116). In one_gzip_pool a gzip run may inflate GZIP_OWN bytes per encoded
+# character of its own; more comes from one pool of MAX_DECODED bytes for all texts. A record that empties the pool
+# leaves a later gzip run its own part: a key file inflates to about one byte per encoded character (a service-account
+# JSON: 1.06), but text that compresses more than 4:1 is read only to that point. Plain base64 shares nothing
+GZIP_OWN = 4
+_POOL: contextvars.ContextVar = contextvars.ContextVar("maisecrets_gzip_pool", default=None)
 PRINTABLE = 0.9
 
 # a run of the base64 alphabets (standard and URL-safe) with its padding; hex is a subset and is told apart in _bytes.
-# The padding counts toward MIN_B64: 16 bytes are 22 characters and "=="
-RUN_RE = re.compile(r"(?<![A-Za-z0-9+/=_-])[A-Za-z0-9+/_-]{%d,}={0,2}(?![A-Za-z0-9+/=_-])" % (MIN_B64 - 2))
+# The padding counts toward MIN_B64: 16 bytes are 22 characters and "==". A run starts after no run character, or
+# after one "=" that follows a name or ":" (KEY=<run>, KEY:=<run>, an unquoted .env line, #113); after "==" or at a
+# text start after "=" it does not start
+RUN_RE = re.compile(r"(?:(?<![A-Za-z0-9+/=_-])|(?<=[A-Za-z0-9_:]=))[A-Za-z0-9+/_-]{%d,}={0,2}"
+                    r"(?![A-Za-z0-9+/=_-])" % (MIN_B64 - 2))
 _HEX_RE = re.compile(r"(?:[0-9a-fA-F]{2})+")
 
 
@@ -201,6 +215,10 @@ class Budget:
         self.decoded -= n_bytes
         return True
 
+    def give_back(self, n_bytes: int) -> None:
+        self.candidates += 1
+        self.decoded += n_bytes
+
 
 def _bytes(run: str):
     if len(run) >= MIN_HEX and _HEX_RE.fullmatch(run):
@@ -229,14 +247,59 @@ def _text(raw: bytes):
     return s if good >= PRINTABLE * len(s) else None
 
 
-def _gunzip(raw: bytes, budget: Budget):
-    if raw[:2] != b"\x1f\x8b":
-        return None
+@contextlib.contextmanager
+def one_gzip_pool():
+    """The texts normalised inside share one pool for the gzip output above GZIP_OWN per encoded character. Nested:
+    the outer pool holds."""
+    if _POOL.get() is not None:
+        yield
+        return
+    token = _POOL.set([MAX_DECODED])
     try:
-        out = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(raw, max(budget.decoded, 1))
+        yield
+    finally:
+        _POOL.reset(token)
+
+
+_PIECE = 4   # input bytes per inflate step; deflate makes at most 1032 bytes of one input byte
+
+
+def _inflate(raw: bytes, cap: int):
+    """(the gzip output up to cap or None when the stream is broken, the bytes inflated). A broken stream is inflated
+    again in small pieces, so a stream that breaks late (a wrong trailer) counts the work before the break; the output
+    of the piece that breaks is lost, and counts at its most (deflate gives at most 1032 bytes per input byte; one
+    more for the bits zlib holds). So a broken stream is inflated twice and counted once."""
+    try:
+        got = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(raw, cap)
+        return got, len(got)
     except zlib.error:
+        pass
+    d = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    out = bytearray()
+    i, tail = 0, b""
+    try:
+        while (tail or i < len(raw)) and not d.eof and len(out) < cap:
+            out += d.decompress(tail + raw[i:i + _PIECE], cap - len(out))
+            i += _PIECE
+            tail = d.unconsumed_tail
+    except zlib.error:
+        return None, len(out) + min(cap - len(out), (_PIECE + 1) * 1032)
+    return bytes(out), len(out)
+
+
+def _gunzip(raw: bytes, budget: Budget, own: int):
+    if raw[:2] != b"\x1f\x8b" or budget.candidates <= 0:
+        return None   # no candidate left: the take after the inflate would refuse its output
+    pool = _POOL.get()
+    cap = budget.decoded if pool is None else min(budget.decoded, own + pool[0])
+    if cap <= 0:
         return None
-    return out if budget.take(len(out)) else None
+    out, n = _inflate(raw, cap)
+    if pool is not None:   # the work, also of a broken stream (its trailer fails after the inflate)
+        pool[0] -= max(0, n - own)
+    if out is None or not budget.take(len(out)):
+        return None
+    return out
 
 
 def decode_run(run: str, depth: int = MAX_DEPTH, budget=None):
@@ -248,11 +311,18 @@ def decode_run(run: str, depth: int = MAX_DEPTH, budget=None):
     if raw is None or not budget.take(len(raw)):
         return None
     if depth > 1:
-        inner = _gunzip(raw, budget)
+        inner = _gunzip(raw, budget, GZIP_OWN * len(run))
         if inner is not None:
             return _text(inner)
     s = _text(raw)
-    if s is None or depth <= 1:
+    if s is None:
+        # base64 or hex bytes that are no text and no gzip join no copy: they give back what they took, so 64 random
+        # tokens of an .env file (KEY=<token>) do not use up the budget before a base64 key further down (#113). A gzip
+        # run keeps its charge, also when its inflate was refused: its decompressed bytes cost the work
+        if raw[:2] != b"\x1f\x8b":
+            budget.give_back(len(raw))
+        return None
+    if depth <= 1:
         return s
     return _decode_text(s, depth - 1, budget)
 
@@ -331,3 +401,22 @@ def normalise(text: str, stages=STAGES) -> Normalised:
             starts, ends = [starts[i] for i in s], [ends[j - 1] for j in e]
         cur = new
     return Normalised(cur, starts, ends)
+
+
+def without_decode(text: str, full: Normalised):
+    """The copy of text without the decode stage, or None when it equals text or the full copy. A decoded run replaces
+    its encoding in the full copy, so a value that only the other stages show and a rule takes in its encoding
+    (AUTH=<base64> in colour) is read in this copy (#113, Gate B)."""
+    plain = normalise(text, tuple(s for s in STAGES if s != "decode"))
+    return None if plain.text is text or plain.text == full.text else plain
+
+
+def decodes(line: str) -> bool:
+    """Whether the decode stage changes the line: the second copy reads only such lines (a coloured log line without a
+    run holds the hits of the full copy). A line with a gzip run counts without an inflate: the full copy inflated the
+    run already, and a second inflate would take the run's own gzip part twice (#116, Gate A)."""
+    for m in RUN_RE.finditer(line):
+        raw = _bytes(m.group(0)) if len(m.group(0)) <= MAX_RUN else None
+        if raw is not None and raw[:2] == b"\x1f\x8b":
+            return True
+    return normalise(line, ("decode",)).text is not line

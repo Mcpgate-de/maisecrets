@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 
 from .lazy_regex import LazyRx as _LazyRx
 
@@ -1265,3 +1266,253 @@ def only_mentions(command: str, found) -> bool:
 def _parse_for_consent(text: str):
     ctxs = _shell_contexts(text)
     return _segments(text, ctxs), ctxs
+
+
+# #98: a shell command that imports a module of maisecrets runs code that only the client and the person's commands
+# start (a binding of a connector, the hub, the store). A text match like C8: a backstop for the forms an agent writes,
+# not a boundary (C22). Only import positions count, so a commit message or the contract name `maisecrets.detect/1`
+# in a request body is no import. Allowed: the package itself (it reads its version), the library API `detection`
+# with its old names, and the CLI started as a program (`-m maisecrets.cli`), which the launchers run too and whose
+# reads C8 refuses by their words; imported, the CLI hands over its Vault (Gate A of #98), so an import of it counts.
+CODE_ALLOWED = frozenset({"detection", "detect", "checksums", "lazy_regex", "normalise", "personal", "regions",
+                          "rule_filter", "registry", "rulespec"})
+_IMPORT_FROM_RE = _LazyRx(r"\bfrom\s+maisecrets((?:\s*\.\s*\w+)*)\s+import\s+(\([^)]*\)|[^\n;#]+)")
+_IMPORT_RE = _LazyRx(r"(?<![\w.])import\s+([^\n;#]+)")
+# a module by its name: importlib, __import__, runpy (also as a keyword argument) and a lookup in sys.modules
+_IMPORT_CALL_RE = _LazyRx(r"(?:(?:import_module|__import__|run_module)\s*\(\s*(?:(?:name|mod_name)\s*=\s*)?"
+                          r"|modules\s*(?:\[|\.\s*get\s*\()\s*)[rbuRBU]?[\"']maisecrets\s*\.\s*(\w+)")
+_RUN_MODULE_RE = _LazyRx(r"-m\s*maisecrets\s*\.\s*(\w+)")
+# __import__("maisecrets", fromlist=["hub"]) and import_module(".hub", "maisecrets") (Gate B of #98)
+_FROMLIST_RE = _LazyRx(r"__import__\s*\(\s*[rbuRBU]?[\"']maisecrets[\"'][^)]*?fromlist\s*=\s*[\[(]([^\])]*)")
+_IMPORT_PACKAGE_RE = _LazyRx(r"__import__\s*\(\s*[rbuRBU]?[\"']maisecrets[\"']")
+_RELATIVE_RE = _LazyRx(r"import_module\s*\(\s*[rbuRBU]?[\"']\.(\w+)[\"']\s*,\s*(?:package\s*=\s*)?"
+                       r"[rbuRBU]?[\"']maisecrets[\"']")
+# programs that search or show a text and run none: an import that stands only in their quoted data is a mention
+_SEARCHERS = frozenset({"grep", "egrep", "fgrep", "rg", "cat", "head", "tail", "wc", "ls"})
+_GIT_READS = frozenset({"grep", "log", "show", "diff", "blame"})
+SCRIPT_MAX_BYTES = 256 * 1024
+RUNS_CODE = ("maisecrets: this command runs maisecrets code ({what}), which only the client and the person's "
+             "/maisecrets commands start. The library maisecrets.detection and the CLI as a program (python3 -m "
+             "maisecrets.cli) are allowed. "
+             "The command did not run.")
+
+
+def _package_modules() -> frozenset:
+    """The module and package names of this maisecrets (a stem of a .py file, a folder with __init__.py)."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    try:
+        names = os.listdir(here)
+    except OSError:
+        return frozenset()
+    return frozenset(n[:-3] for n in names if n.endswith(".py") and n != "__init__.py") | frozenset(
+        n for n in names if os.path.isfile(os.path.join(here, n, "__init__.py")))
+
+
+def imported_modules(text: str) -> list[str]:
+    """The modules of maisecrets that `text` imports outside CODE_ALLOWED, in import positions only."""
+    real = _package_modules()
+    text = re.sub(r"\\\r?\n", " ", text)            # `from maisecrets import \` and the name on the next line
+    found = []
+    for m in _FROMLIST_RE.finditer(text):
+        found += re.findall(r"\w+", m.group(1))
+    for m in _IMPORT_PACKAGE_RE.finditer(text):         # __import__("maisecrets", globals(), locals(), ["hub"])
+        listed = re.match(r"[^\n\[]{0,200}\[([^\]]*)\]", text[m.end():])
+        found += re.findall(r"\w+", listed.group(1)) if listed else []
+    found += [m.group(1) for m in _RELATIVE_RE.finditer(text)]
+    for m in _IMPORT_FROM_RE.finditer(text):
+        sub = re.sub(r"\s", "", m.group(1)).lstrip(".")
+        if sub:
+            found.append(sub.split(".")[0])
+        else:
+            # `from maisecrets import detection, vault_refs`: each name, also in a list in parentheses
+            # the name alone: a quote or a parenthesis that closes the code may follow it (`… import vault'`)
+            found += [w.group(0) for n in m.group(2).split(",") if (w := re.search(r"\w+", n))]
+    for m in _IMPORT_RE.finditer(text):
+        for n in m.group(1).split(","):
+            w = re.match(r"\s*maisecrets\s*\.\s*(\w+)", n)
+            if w:
+                found.append(w.group(1))
+    found += [m.group(1) for m in _IMPORT_CALL_RE.finditer(text)]
+    found += [m.group(1) for m in _RUN_MODULE_RE.finditer(text) if m.group(1) != "cli"]   # the CLI as a program
+    return list(dict.fromkeys(n for n in found if n in real and n not in CODE_ALLOWED))
+
+
+def _a_checkout(path: str) -> bool:
+    """A file inside a maisecrets checkout, plugin folder or unpacked secret-hygiene skill (an ancestor holds
+    maisecrets/hooks.py or the skill's copy maisecrets/detection/core.py): their own scripts import maisecrets. A folder
+    the agent made to look like one is the same-user limit of C22."""
+    d = os.path.dirname(path)
+    while True:
+        if os.path.isfile(os.path.join(d, "maisecrets", "hooks.py")) or \
+                os.path.isfile(os.path.join(d, "maisecrets", "detection", "core.py")):
+            return True
+        up = os.path.dirname(d)
+        if up == d:
+            return False
+        d = up
+
+
+_PYTHON_RE = _LazyRx(r"python(?:\d(?:\.\d+)?)?|pypy3?")
+_PROJECT_RUNNERS = ("uv", "poetry", "pipenv", "pdm", "hatch")
+_RUN_OPTIONS_WITH_A_VALUE = frozenset({"--with", "--with-requirements", "--with-editable", "-p", "--python",
+                                       "--directory", "--project", "--group", "--extra", "--env-file", "--index",
+                                       "--package", "--from", "-e", "--env"})
+
+
+_STDIN = "-"                    # _script_words: Python reads its code from its input
+
+
+def _module_files(name: str) -> list[str]:
+    """The files `python3 -m NAME` may run from the folder it starts in: NAME.py, NAME/__main__.py, NAME/__init__.py."""
+    if not re.fullmatch(r"\w+(?:\.\w+)*", name):
+        return []
+    base = name.replace(".", "/")
+    return [base + ".py", base + "/__main__.py", base + "/__init__.py"]
+
+
+def _script_words(words: list[str]) -> list[str]:
+    """What a runner's command line runs from a file: python's script after its options (also a cluster such as -Im
+    and the value of -W, -X, --check-hash-based-pycs), the files of a module started with -m (a local one, the test
+    modules of unittest, the files of pytest), each .py file of pytest, the command after `run` of a project runner,
+    and _STDIN when Python reads its code from its input. Empty for code in the text (-c): the text check reads it."""
+    cmd, rest = os.path.basename(words[0]), words[1:]
+    if cmd in _PROJECT_RUNNERS:
+        rest = rest[rest.index("run") + 1:] if "run" in rest else []
+        i = 0
+        while i < len(rest) and rest[i].startswith("-"):
+            if rest[i] in ("-m", "--module") and i + 1 < len(rest):
+                return _module_files(rest[i + 1])
+            i += 2 if rest[i] in _RUN_OPTIONS_WITH_A_VALUE else 1
+        first = rest[i] if i < len(rest) else ""
+        if first.endswith(".py"):
+            return [first]
+        if _PYTHON_RE.fullmatch(os.path.basename(first)) or os.path.basename(first) == "pytest":
+            return _script_words(rest[i:])
+        return []                       # another tool (uv run ruff check x.py): its files are no script
+    if cmd == "pytest":
+        # a file, also as a node id (tests/test_x.py::test_a)
+        return [w.split("::")[0] for w in rest if w.split("::")[0].endswith(".py") and not w.startswith("-")]
+    if not _PYTHON_RE.fullmatch(cmd):
+        return []
+    i = 0
+    while i < len(rest):
+        w = rest[i]
+        # no script before a redirection, or the input as the script: the code comes on the input
+        if w in ("-", "/dev/stdin", "/dev/fd/0") or re.match(r"\d*[<>]", w):
+            return [_STDIN]
+        if w.startswith("--"):
+            i += 2 if w == "--check-hash-based-pycs" else 1
+            continue
+        if w.startswith("-"):
+            flags = w[1:]
+            at = next((k for k, ch in enumerate(flags) if ch in "cmWX"), None)
+            if at is None:
+                i += 1
+                continue
+            value = flags[at + 1:] or (rest[i + 1] if i + 1 < len(rest) else "")
+            nxt = i + 1 if flags[at + 1:] else i + 2
+            if flags[at] == "c":
+                return []
+            if flags[at] in "WX":
+                i = nxt
+                continue
+            after = rest[nxt:]                      # -m MODULE and its arguments
+            if value == "pytest":
+                return _script_words(["pytest"] + after)
+            if value == "unittest":
+                if "discover" in after:
+                    return []           # unittest finds its own tests, as pytest does: not read (KNOWN-GAPS)
+                return [f for a in after if not a.startswith("-") for f in
+                        ([a] if a.endswith(".py") else _module_files(a))]
+            return _module_files(value)
+        return [w]
+    return [_STDIN]
+
+
+def _scripts_run(command: str, cwd: str | None) -> list[str]:
+    """The files a Python runner of the command runs (_script_words), as real paths: relative to the folder of a `cd`
+    before it, with ~, a variable the line assigns and one of the environment put in; for code on Python's input, the
+    file of a `<` redirection or of a `cat` that pipes into it. A word that keeps a `$` is not read (a name built at run
+    time, C22), nor a pytest that finds its own tests."""
+    out: list[str] = []
+    here = cwd or os.getcwd()
+    assigned: dict[str, str] = {}
+    last_cat: list[str] = []
+
+    def expand(w: str) -> str:
+        w = re.sub(r"\$(?:\{(\w+)\}|(\w+))", lambda m: assigned.get(m.group(1) or m.group(2),
+                                                               os.environ.get(m.group(1) or m.group(2), m.group(0))), w)
+        return os.path.expanduser(w)
+    for sg in _segments(command, _shell_contexts(command)):
+        try:
+            raw = shlex.split(command[sg["start"]:sg["end"]])
+        except ValueError:
+            raw = []
+        for w in raw[1:] if raw[:1] == ["export"] else raw:
+            m = re.fullmatch(r"([A-Za-z_]\w*)=(.*)", w, re.S)
+            if not m:
+                break
+            assigned[m.group(1)] = expand(m.group(2))
+        words = sg.get("words") or []
+        cat, last_cat = last_cat, []
+        if not words:
+            continue
+        if sg.get("cmd") == "cd":
+            target = expand(words[1]) if len(words) > 1 else os.path.expanduser("~")
+            here = os.path.join(here, target)
+            continue
+        if sg.get("cmd") == "cat":
+            last_cat = [w for w in words[1:] if not w.startswith("-")]
+            continue
+        files = _script_words(words)
+        if files == [_STDIN]:
+            redirect = [raw[k + 1] for k, w in enumerate(raw[:-1]) if re.fullmatch(r"0?<", w)] + \
+                [m.group(1) for w in raw if (m := re.fullmatch(r"0?<([^<].*)", w))]
+            files = redirect or (cat if sg.get("piped") else [])
+        for w in files:
+            p = expand(w)
+            if "$" not in p:
+                out.append(os.path.realpath(p if os.path.isabs(p) else os.path.join(here, p)))
+    return out
+
+
+def _searched(command: str) -> bool:
+    """Every import in the command stands in data (quotes, a comment) and each of its programs only searches or shows
+    a text (_SEARCHERS, git grep/log/show/diff/blame): `rg 'import maisecrets.hooks'` and `git log -S '…'` (Gate B of
+    #98). False when unsure."""
+    code = _code_of(command)
+    if code is None or imported_modules(code):
+        return False
+    for sg in _segments(command, _shell_contexts(command)):
+        words, cmd = sg.get("words") or [], sg.get("cmd") or ""
+        if not words:
+            continue
+        if re.match(r"\s*(?:export\s+)?[A-Za-z_]\w*=", command[sg["start"]:sg["end"]]):
+            return False                # GIT_EXTERNAL_DIFF=… git diff: a variable can name a program (re-review)
+        if any(w.startswith("-") and imported_modules(w) for w in words):
+            return False                # git grep -O'…', --open-files-in-pager=…: an option that runs its value
+        sub = next((w for w in words[1:] if not w.startswith("-")), "")
+        if not (cmd in _SEARCHERS or (cmd == "git" and words[0] == "git" and sub in _GIT_READS)):
+            return False
+    return True
+
+
+def runs_maisecrets_code(command: str, cwd: str | None = None) -> str | None:
+    """RUNS_CODE when a shell command imports maisecrets code outside CODE_ALLOWED: in its own text (`python3 -c`,
+    `-m`, a heredoc or a pipe into Python), or in a script file of at most SCRIPT_MAX_BYTES that a Python runner
+    starts by path, outside a maisecrets checkout. A command that only mentions such an import (only_mentions) runs
+    nothing. A name built at run time, or a script that loads another file, is the same-user limit of C22."""
+    mods = imported_modules(command)
+    if mods and not only_mentions(command, lambda t: bool(imported_modules(t))) and not _searched(command):
+        return RUNS_CODE.format(what=", ".join(f"maisecrets.{n}" for n in mods))
+    for path in _scripts_run(command, cwd):
+        try:
+            if _a_checkout(path) or not os.path.isfile(path) or os.path.getsize(path) > SCRIPT_MAX_BYTES:
+                continue
+            with open(path, encoding="utf-8", errors="replace") as f:
+                mods = imported_modules(f.read(SCRIPT_MAX_BYTES))
+        except OSError:
+            continue
+        if mods:
+            return RUNS_CODE.format(what=", ".join(f"maisecrets.{n}" for n in mods) + " in " + os.path.basename(path))
+    return None

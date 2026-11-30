@@ -263,7 +263,13 @@ class _Lock:
         return ctx()
 
     def enter(self, timeout: float | None = None):
-        """Take the lock, waiting at most `timeout` seconds (None: LOCK_DEADLINE). Raises LockTimeout."""
+        """Take the lock, waiting at most `timeout` seconds (None: LOCK_DEADLINE). Raises LockTimeout. Its wait counts
+        as the stage `lock` of a hook (maisecrets/hook_stages.py, #120)."""
+        from .hook_stages import timed
+        with timed("lock"):
+            return self._enter(timeout)
+
+    def _enter(self, timeout: float | None):
         wait = max(0.0, self.LOCK_DEADLINE if timeout is None else timeout)
         deadline = time.time() + wait
         if not self._owner.acquire(timeout=wait):
