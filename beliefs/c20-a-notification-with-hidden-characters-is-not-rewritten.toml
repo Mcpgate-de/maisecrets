@@ -1,0 +1,11 @@
+# c20-a-notification-with-hidden-characters-is-not-rewritten: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c20-a-notification-with-hidden-characters-is-not-rewritten"
+control = "C20"
+serves = ["M3.7"]
+statement = "The mod does not rewrite a notification of the client that holds invisible characters: it goes on as it came, and the prompt hook blocks it (#123)."
+runner = ["tests/test_not_typed.py::NotificationTests::test_a_notification_with_hidden_characters_goes_on_as_it_came"]
+
+[proof]
+file = "maisecrets/not_typed.py"
+find = "    if not isinstance(prompt, str) or wr.hidden(prompt):\n"
+replace = "    if not isinstance(prompt, str):\n"

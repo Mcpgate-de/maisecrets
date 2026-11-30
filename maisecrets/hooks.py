@@ -776,7 +776,7 @@ def rewrite_prompt(payload: dict) -> dict:
     if payload.get("fill_check") is True:
         return _pc().fill_check(payload)     # a command the mod puts into the box: its values masked, nothing run
     if payload.get("ticket_only") is True:
-        return _np.ticket(payload)           # a notification of the client: its ticket, nothing else (#120)
+        return _np.ticket(payload)           # the ticket alone: the call of an older mod (#120)
     if payload.get("via_ms") is True and _pc().foreign_ms():
         return {}            # the mod read `/ms NAME` as the entry, but the person's /ms is a command of their own
     payload = _pc().with_canonical(payload)     # `/maisecrets status` and `/ms status` read as `/maisecrets:status`
@@ -809,8 +809,11 @@ def rewrite_prompt(payload: dict) -> dict:
         if payload.get("origin") != "task-notification" or "<task-notification>" not in prompt:
             return {}
         out = _wr().rewrite(payload, session)
-        if isinstance(out.get("text"), str):         # the masked text the hook sees; never the raw result (#120)
-            _np.mark(session, [out["text"]])
+        if not isinstance(out.get("text"), str):
+            from .not_typed import notification          # #123: any other one enters masked too
+            out = notification(payload, cfg, session)
+        # the ticket (#120) is for the text the hook sees: the masked one, never the raw text it replaced
+        _np.mark(session, [out["text"] if isinstance(out.get("text"), str) else prompt])
         return out
     # /maisecrets:term add|remove carries a name: the hook answers it, and the mod must not rewrite the name first
     if term_files.parse_command(prompt) or value_files.parse_removal(prompt) or not_a_secret.parse(prompt):
@@ -2503,6 +2506,9 @@ def _pre_tool(payload: dict) -> dict:
         return _pre_file_tool(payload, cfg, tool, tool_input, str(payload.get("cwd") or ""))
     if tool == "SendMessage":
         return _pre_send_message(payload, cfg, tool_input)
+    if tool in ("CronCreate", "ScheduleWakeup"):
+        from .not_typed import scheduled         # #123: the prompt fires with placeholders, not with a block
+        return scheduled(payload, cfg, tool_input)
     if tool.startswith("mcp__"):
         from . import sref_hooks
         refused = sref_hooks.pairing_call_refusal(payload)
