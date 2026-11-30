@@ -386,8 +386,8 @@ def _report_incident(kind: str, selector: str | None) -> int:
         print(incidents.USAGE)
         return 0
     if not sys.stdout.isatty():
-        print("maisecrets: the incident report is shown to a person only: type /maisecrets report incident in "
-              "Claude Code, or run this command in a terminal.")
+        print("maisecrets: the incident report is shown to a person only: type maisecrets: report incident "
+              "as your prompt in Claude Code, or run this command in a terminal.")
         return 0
     if kind == "clear":
         n = incidents.clear()
@@ -638,7 +638,8 @@ def cmd_status(args: list[str]) -> int:
     groups, damaged = incidents.load()
     markers = incidents.unfolded_markers()
     print(f"incidents: {len(groups)} group(s)" + (f", {len(markers)} not yet folded" if markers else "")
-          + (", the record is damaged" if damaged else "") + "; /maisecrets report incident shows them")
+          + (", the record is damaged" if damaged else "")
+          + "; maisecrets: report incident, typed as your prompt, shows them")
     return 0
 
 

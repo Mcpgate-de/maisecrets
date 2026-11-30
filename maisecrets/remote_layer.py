@@ -246,8 +246,15 @@ def share(status) -> int:
     return max(1, min(99, int(100 * getattr(status, "checked_to", 0) / total)))
 
 
-def prepare(cfg: dict, strings: list, scan, protect=None, use_fallback: bool = True,
-            kind: str = "tool", deadline: float | None = None) -> Layer | None:
+def prepare(*args, **kw) -> Layer | None:
+    """_prepare, its time counted as the stage `names` of a hook (maisecrets/hook_stages.py, #120)."""
+    from .hook_stages import timed
+    with timed("names"):
+        return _prepare(*args, **kw)
+
+
+def _prepare(cfg: dict, strings: list, scan, protect=None, use_fallback: bool = True,
+             kind: str = "tool", deadline: float | None = None) -> Layer | None:
     """One request for all strings of a tool result. `scan(text)` gives the rules' findings of a string; `protect(text)`
     the (start, end) of the stored values in it, which go out as filler like the findings and take no name. None when
     no remote detector is set. A service that fails leaves each string with the rules' findings. When the service
