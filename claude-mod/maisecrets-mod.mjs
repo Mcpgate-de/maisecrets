@@ -558,6 +558,12 @@ async function taskResult($, e, next) {
   return next(a && typeof a.text === 'string' ? { ...e, text: a.text } : e)
 }
 
+// #120: the ticket of a notification of the client (hooks.rewrite_prompt, ticket_only); its answer changes nothing
+async function ticket($, e) {
+  await runDispatch($, JSON.stringify({ prompt: e.text, session_id: await $.session.id(), cwd: await $.session.cwd(),
+                                         origin: e.origin.kind, ticket_only: true }))
+}
+
 // a parsed answer of mod-prompt for this session: what the steps below read, or null
 function takeAnswer(answer, session) {
   if (!answer || answer.maisecrets !== MARK) return null
@@ -691,8 +697,6 @@ async function * demoAnswer($, e) {
   return { turnId: e.turnId, index: e.index, answer: text, toolUses: [], stopReason: 'end_turn', usage: null }
 }
 
-const COMPACT_SKIP = 'maisecrets demo: the conversation stays as it is, nothing goes to the AI'
-
 // the client's guess at the next prompt is a model request of its own (a forked agent, source prompt_suggestion,
 // measured on Claude Code 2.1.326), with no hook of the mods API before it: in a session in the demo it is switched off
 // for this process. Once a prompt of a session out of the demo comes, it is set to '' (only when this module switched
@@ -715,41 +719,11 @@ async function loudAgain($) {
   } catch { /* suggestions stay off until the next session */ }
 }
 
-const DEMO_DENY = 'maisecrets demo: nothing goes to the AI. /clear to switch it off.'
-
 function registerDemo(on) {
-  // Where an organization manages Claude Code (2.1.327 and later), the http.fetch{origin=engine} and session.compact
-  // hooks of a plugin the person installed do not run: /compact and the side requests then go out, with placeholders
-  // only. on() gives no sign of it, so the demo start says it as a condition (maisecrets/demo.py ORG_NOTE, ADMIN.md)
-  // every request the engine sends raises http.fetch (origin "engine"): the turns, and each side request a client
-  // command makes outside a turn (/btw side_question, /rename, /recap away_summary, the title, the next-prompt guess,
-  // measured on Claude Code 2.1.326). In a session in the demo none goes out, with a body or without (a URL can carry
-  // text too); no answer from Python refuses it too
-  on('http.fetch', async ($, e, next) => {
-    if (next.origin?.plugin !== 'engine') return next(e)
-    if (await inDemo($) === false) return next(e)
-    return { deny: DEMO_DENY }
-  }).catch(async ($, e, next) => {
-    // the request went out and then failed: its failure stands, it is never sent a second time
-    if (next.called) throw next.error ?? new Error('maisecrets: the request failed')
-    if (next.origin?.plugin !== 'engine') return next(e)
-    let id = null
-    try { id = await $.session.id() } catch { id = null }
-    if (id !== null && demo.get(id) === false) return next(e)
-    return { deny: DEMO_DENY }
-  })
-  // a compaction is a model request of its own (/compact made 2 in a demo session, Claude Code 2.1.326) and no
-  // turn.step: in the demo it is skipped, and the conversation stays as it is
-  on('session.compact', async ($, e, next) => {
-    if (await inDemo($) === false) return next(e)
-    return { skip: COMPACT_SKIP }
-  }).catch(async ($, e, next) => {
-    if (next.called) return next(e)
-    let id = null
-    try { id = await $.session.id() } catch { id = null }
-    if (id !== null && demo.get(id) === false) return next(e)
-    return { skip: COMPACT_SKIP }
-  })
+  // The demo registers no http.fetch and no session.compact hook: where an organization manages Claude Code, the
+  // hooks of a plugin the person installed on these events are passed over, and the client tells the person and the
+  // model so (#112). In the demo, /compact and the side requests a client command makes (/btw, /rename, /recap, the
+  // title) therefore go to the AI, with placeholders only (maisecrets/demo.py DEMO_SIDE_NOTE). The turns stay local:
   // every loop, main's and a subagent's: a step sends its request only for a session Python said is not in the demo.
   // No answer, a malformed one or a timeout answers the step itself (fail closed, Gate A of the demo turn)
   on('turn.step', async function * ($, e, next) {
@@ -1032,21 +1006,8 @@ const PAIR_DENY = 'maisecrets: this call carried the nonce of a running pairing,
 // one the gateway gives that login (sref_hooks.pair_connector). The nonce goes to the connector and to Python only
 const PAIR_MS = 20000           // Python's discovery and one request to the gateway (PAIR_DISCOVERY_S, PAIR_REQUEST_S)
 const PAIR_KEY = /^[A-Za-z0-9_-]{1,64}$/
-const B64URL = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
-
-// 32 random bytes in base64url without padding (43 characters); no source of randomness: no nonce, no pairing
-function pairingNonce() {
-  const b = new Uint8Array(32)
-  globalThis.crypto.getRandomValues(b)
-  let s = ''
-  for (let i = 0; i < b.length; i += 3) {
-    const n = (b[i] << 16) | ((b[i + 1] ?? 0) << 8) | (b[i + 2] ?? 0)
-    s += B64URL[(n >> 18) & 63] + B64URL[(n >> 12) & 63]
-    if (i + 1 < b.length) s += B64URL[(n >> 6) & 63]
-    if (i + 2 < b.length) s += B64URL[n & 63]
-  }
-  return s
-}
+// #98: the nonce of a pairing comes from Python (sref_hooks.pair_due), which takes back only the one it made
+const PAIR_NONCE = /^[A-Za-z0-9_-]{43}$/
 
 async function pairConnector($, key) {
   if (!PAIR_KEY.test(key)) return
@@ -1054,9 +1015,10 @@ async function pairConnector($, key) {
   if (due && due.due !== true) return          // no proposal waits for a proof (a gateway without pairing bound it)
   let line = null
   let why = 'its proof could not be checked'
-  if (due) {
+  if (due && !PAIR_NONCE.test(String(due.nonce ?? ''))) why = 'maisecrets made no nonce for it'
+  else if (due) {
     try {
-      const nonce = pairingNonce()
+      const nonce = due.nonce
       const p = { key, tainted: false }
       pairings.set(nonce, p)
       let r = null
@@ -1905,12 +1867,14 @@ function registerSettingsPane(on) {
   // a tool call or a turn of this session runs the hooks: the open panel asks for the status again. Neither hook
   // changes the call or the answer, and a failure of its own never reaches them
   on('tool.call', async ($, e, next) => {
-    try { noteCalled(e) } catch { /* no note: an error of this call is masked */ }
     // a pairing runs: its nonce in any call but the mod's own taints it, and that call never runs (#91)
     if (pairings.size > 0) {
       let hit = true
       try { hit = notePairingUse(JSON.stringify(e ?? null), e) } catch { hit = true }
-      if (hit) return { deny: PAIR_DENY }
+      if (hit) {
+        try { await noteDenied($, e?.tool_use_id) } catch { /* no note: the error is masked */ }
+        return { deny: PAIR_DENY }
+      }
     }
     let start = null
     try { start = (await $.clock.now()) / 1000 } catch { start = null }
@@ -1972,61 +1936,64 @@ function registerSettingsPane(on) {
 // hooks never run masks nothing. The mod sees each row before it is stored and sent (session.append, the door
 // tool-result) and masks a result that no PostToolUse hook of maisecrets checked, through dispatch.py mod-result.
 //
-// It decides from positive evidence only. While the settings hooks of PostToolUse and PostToolUseFailure run, the mod
-// sets MAISECRETS_MOD_NET to `on`; the maisecrets tool-result hook then ends its additionalContext with a marker line
-// (maisecrets/second_net.py): `masked MAC HASH` when it replaced the output (HASH: of that output's texts), else
-// `checked MAC`, and only after it scanned a result. MAC is an HMAC-SHA256 with the key of the maisecrets home
-// (second_net.net_key, mode 600; the mod gets it once from mod-result) over the kind, the call's tool_use_id, the hash
-// and the rest. The mod reads the marker in the classic answer (classic.PostToolUse, which runs the settings hooks as
-// `next`): only as the last line of an entry and only with the MAC it computes for that call, so a copied text, a
-// marker of another call or another plugin's entry cannot stand in. It takes every marker line out, so none reaches
-// the model. Per call:
-//   masked:  the masked marker, no block, and the output that reaches the mod has the hash the hook gave: as it is
-//   checked: the checked marker, no block, no replaced output: as it is, no Python
-//   every other answer is masked: no marker (no maisecrets hook ran for this call), a block (a failed hook), a replaced
-//   output with another hash or with the checked marker (another plugin's hook replaced it), PostToolUseFailure (its
-//   answer cannot replace the output, anthropics/claude-code#97278), and a call with no state at all (a mod reload, a
-//   hook of its own that threw, the REPL of Code Mode, which raises no classic hook or tool.call here)
-//   refused: an error of a call whose start this mod saw (tool.call) and for which neither classic.PostToolUse nor
-//   classic.PostToolUseFailure came: the call never ran (a PreToolUse refusal, a rule, the person's no, the engine's
-//   onFailure block, this mod's pairing guard), so the row holds no output of a tool, and it goes on as it is (the
-//   engine's text of a moved plugin folder and the guard's reason must reach the model when no Python can run). A call
-//   that ran raises one of the two, also when the maisecrets command hooks crash, are missing or cannot start (the
-//   harness: failed_output_*); its error takes the strict path. tool.call alone cannot tell: a refusal beneath it
-//   returns the same { result, isError } as a tool that ran and failed (claude plugin test, Claude Code 2.1.331).
-//   Limit: an error that another mod answers itself in place of the tool (its tool.call or tool.run below this one)
-//   raises no classic event and passes as a refusal here
+// It decides from positive evidence only, and it registers no classic hook: where an organization manages Claude Code
+// (cc-plugin-sec-default), every classic.* hook of a plugin the person installed is passed over, and the client tells
+// the person and the model so (#112). The evidence is a receipt: the PostToolUse hook writes `<id>.json` into the
+// receipt folder of the maisecrets home after its answer (maisecrets/second_net.py note_receipts), with the SHA-256 of
+// the texts the stored row may hold (rowDigest: Bash's stdout, Read's numbered lines, an MCP tool's text blocks, as
+// Claude Code 2.1.332 stores them), bound by an HMAC-SHA256 with the key of the home (mode 600; the mod gets the key
+// and the folder once from mod-result) to the session, the call's tool_use_id and the time. Per block:
+//   passes:  no error, text only, a receipt of this call and session that verifies, is at most RECEIPT_USE_MS old, was
+//            not used before in this process, and one of its digests equals the digest of the block's texts. So a row
+//            that another hook changed, or that the client built from an answer it dropped, has another digest
+//   refused: an error of a call whose permission check (tool.check, below this mod) answered deny, or that this mod's
+//            pairing guard denied: the call never ran, the row holds no output of a tool, and it goes on as it is (the
+//            engine's text of a moved plugin folder and the guard's reason must reach the model when no Python can run)
+//   every other block goes to Python: an error of a call that ran (PostToolUseFailure cannot replace its output,
+//   anthropics/claude-code#97278), a result with no receipt (no maisecrets hook ran, it ran late, a tool whose stored
+//   form the receipt does not know, a cut row), and a call this mod never saw. An error block with content other than
+//   text is withheld whole: the scan reads text only
 //
 // Fail closed without a lock: when Python gives no well-formed answer, or this hook fails, the row is stored with the
 // text WITHHELD in place of each unchecked result. The row is always stored and the turn goes on, so the session never
 // waits on maisecrets for more than RESULT_MS, and the next call is checked again. Placeholders stay as they are:
 // Python's masking leaves them, and a result PostToolUse masked never reaches Python.
 const RESULT_MS = 20000
-const POSTS_MAX = 500
-const posts = new Map()        // tool_use_id -> state: what the tool-result hooks answered, the oldest first
-// The form of a marker line; it counts only with the MAC of the call (verifyMark). The key lies in the maisecrets home
-// and is made anew at each start of the mod. The hooks refuse a tool call that names the home, the key, its module or
-// mod-result (C8, C22), and the result hook masks the key wherever it stands in a tool result, so a tool's text that
-// an ordinary agent caused carries no valid marker. Limits (docs/THREAT-MODEL.md, C2 and C22): an agent that evades
-// on purpose (a name built at run time, `M=mod-result; dispatch.py $M`) can read the key, and so can another plugin's
-// hook, a program that runs as the person; either could then write a marker that passes.
-// ` rest SHARE MODE`: the name check left a rest of this result (#105, B11), for the band below; no text of the result
-const MARK_RE = /^\[maisecrets: result (checked|masked) ([0-9a-f]{32})(?: ([0-9a-f]{16}))?(?: rest (\d{1,2}) (rules|cut|whole|long))?\]$/
+const CALLS_MAX = 500
 const CALL_ID = /^[A-Za-z0-9_-]{1,128}$/
 const KEY_MS = 5000
-const PASSES = new Set(['masked', 'checked'])
-// tool_use_ids of the calls whose start this mod saw (tool.call), the oldest first
-const calls = new Set()
+const RECEIPT_USE_MS = 120000
+const DIGEST = /^[0-9a-f]{32}$/
+// the calls that never ran (tool.check denied them, or this mod's pairing guard), as `session NUL tool_use_id`, the
+// oldest first; a refusal row passes once, in the session of its call
+const denied = new Set()
+// tool_use_ids whose receipt passed a row in this process -> the time it passed: a receipt counts once, and an entry
+// goes only when the receipt is too old to count anyway (RECEIPT_USE_MS)
+const usedReceipts = new Map()
 
-function noteCalled(e) {
-  const id = e?.tool_use_id
+async function noteDenied($, id) {
   if (typeof id !== 'string' || !id) return
-  calls.delete(id)
-  calls.add(id)
-  if (calls.size > POSTS_MAX) calls.delete(calls.values().next().value)
+  let session = null
+  try { session = await $.session.id() } catch { session = null }
+  if (typeof session !== 'string' || !session) return
+  const k = `${session}\0${id}`
+  denied.delete(k)
+  denied.add(k)
+  if (denied.size > CALLS_MAX) denied.delete(denied.values().next().value)
+}
+function noteUsed(id, now) {
+  for (const [old, at] of usedReceipts) {
+    if (now - at <= 2 * RECEIPT_USE_MS) break
+    usedReceipts.delete(old)
+  }
+  usedReceipts.set(id, now)
 }
 
-const refused = (b) => b.is_error === true && calls.has(b.tool_use_id) && !posts.has(b.tool_use_id)
+// an error row of a call that never ran, in its own session: it passes once
+function refused(session, b) {
+  if (b.is_error !== true || typeof session !== 'string') return false
+  return denied.delete(`${session}\0${b.tool_use_id}`)
+}
 // an error result (is_error): the call may never have run (a refusal), so its text says nothing of a run
 const WITHHELD_ERROR = '[maisecrets: the tool call ended with an error, but maisecrets could not check the error text, ' +
   'so it is withheld. /maisecrets status shows why.]'
@@ -2037,29 +2004,22 @@ const MASKED_NOTE = '[maisecrets masked values in this tool result (its result h
 const MASKED_TOAST = 'maisecrets masked values in a tool result that its result hook did not check. ' +
   '/maisecrets status shows why.'
 
-function notePost(e, state) {
-  const id = e?.tool_use_id
-  if (typeof id !== 'string' || !id) return
-  posts.delete(id)
-  posts.set(id, state)
-  if (posts.size > POSTS_MAX) posts.delete(posts.keys().next().value)
-}
-
-// The key of the marker: from Python (mod-result), 32 bytes. At each session start the mod asks for a new one
-// (renewKey, the request {"net_key": "new"}), then for the current one ({"net_key": true}) when a marker does not
-// verify. It stays in this process: no log, no state, no text of the model. No answer: null, and the next marker asks
-// again (until then every result goes to the second net)
-let netKey = null              // a promise of the key bytes or null
+// The key of the receipts and their folder: from Python (mod-result). At each session start the mod asks for a new key
+// (renewKey, the request {"net_key": "new"}), then for the current one ({"net_key": true}) when a receipt does not
+// verify. It stays in this process: no log, no state, no text of the model. No answer: null, and the next receipt asks
+// again (until then every result goes to Python)
+let netKey = null              // a promise of { key, dir } or null
 async function fetchKey($, fresh = false) {
   try {
     const r = await runResult($, JSON.stringify({ net_key: fresh ? 'new' : true }), KEY_MS)
     const a = r ? JSON.parse(r.stdout) : null
-    if (!a || a.maisecrets !== 'mod-result' || typeof a.net_key !== 'string' || !/^[0-9a-f]{64}$/.test(a.net_key)) {
+    if (!a || a.maisecrets !== 'mod-result' || typeof a.net_key !== 'string' || !/^[0-9a-f]{64}$/.test(a.net_key) ||
+        typeof a.receipts !== 'string' || !/^(\/|[A-Za-z]:[\\/])/.test(a.receipts)) {
       return null
     }
     const raw = new Uint8Array(32)
     for (let i = 0; i < 32; i++) raw[i] = parseInt(a.net_key.slice(2 * i, 2 * i + 2), 16)
-    return raw
+    return { key: raw, dir: a.receipts.replace(/[\\/]+$/, '') }
   } catch {
     return null
   }
@@ -2088,96 +2048,18 @@ async function hmacSha256(key, message) {
   outer.set(await sha256(inner), 64)
   return sha256(outer)
 }
+const hex = (bytes, n) => [...bytes.slice(0, n)].map(x => x.toString(16).padStart(2, '0')).join('')
 
-// maisecrets/second_net.py mac: the first 32 hex digits of HMAC-SHA256(key, kind, tool_use_id, hash, rest), one line each
-async function markMac(key, kind, id, hash, rest) {
-  const sig = await hmacSha256(key, new TextEncoder().encode([kind, id, hash, rest].join('\n')))
-  return [...sig.slice(0, 16)].map(n => n.toString(16).padStart(2, '0')).join('')
-}
-
-// a marker line (MARK_RE's match) of the call `id`: true only with the MAC of that call under the key of the home. A
-// wrong MAC drops the key of this process, so a key the home made anew is asked for again at the next marker
-async function verifyMark($, id, m) {
-  if (typeof id !== 'string' || !CALL_ID.test(id)) return false
-  const p = keyOf($)
-  const key = await p
-  if (!key) {
-    if (netKey === p) netKey = null     // no answer: the next marker asks again
-    return false
-  }
-  const want = await markMac(key, m[1], id, m[3] ?? '', m[4] === undefined ? '' : `${m[4]} ${m[5]}`)
-  if (want === m[2]) return true
-  if (netKey === p) netKey = null
-  return false
+// maisecrets/second_net.py receipt_mac: the first 32 hex digits of HMAC-SHA256 over the fields, one line each
+async function receiptMac(key, r) {
+  const text = ['receipt', '1', r.session, r.id, String(r.at), r.kind, r.rest, r.sref ? '1' : '0', r.tool,
+    r.digests.join(',')].join('\n')
+  return hex(await hmacSha256(key, new TextEncoder().encode(text)), 16)
 }
 
-// the marker of maisecrets in a classic answer: the last line of an entry that `verify` accepts (the MAC of this call).
-// Every marker line goes out of the answer, a forged one too, so none reaches the model; only a verified one counts
-async function readMarks(r, verify) {
-  const ctx = r && typeof r === 'object' ? r.additionalContext : undefined
-  const list = Array.isArray(ctx) ? ctx : typeof ctx === 'string' ? [ctx] : []
-  let tag = null
-  const kept = []
-  for (const c of list) {
-    const cut = typeof c === 'string' ? c.lastIndexOf('\n') : -1
-    const line = typeof c === 'string' ? c.slice(cut + 1) : null
-    const m = line === null ? null : MARK_RE.exec(line)
-    if (!m) { kept.push(c); continue }
-    let ok = false
-    try { ok = tag === null && verify !== null && await verify(m) } catch { ok = false }
-    if (ok) tag = { kind: m[1], hash: m[3] ?? null, rest: m[4] === undefined ? null : { share: Number(m[4]), mode: m[5] } }
-    const before = cut < 0 ? '' : c.slice(0, cut).replace(/\n+$/, '')
-    if (before !== '') kept.push(before)
-  }
-  if (ctx === undefined) return { tag, rest: r }
-  const rest = { ...r }
-  if (kept.length) rest.additionalContext = Array.isArray(ctx) ? kept : kept.join('\n\n')
-  else delete rest.additionalContext
-  return { tag, rest }
-}
-
-// the strings of an output in a fixed order, as maisecrets/second_net.py output_hash takes them
-function textsOf(node, out) {
-  if (typeof node === 'string') out.push(node)
-  else if (Array.isArray(node)) for (const x of node) textsOf(x, out)
-  else if (node && typeof node === 'object') {
-    for (const k of Object.keys(node).sort()) { out.push(k); textsOf(node[k], out) }
-  }
-  return out
-}
-
-async function outputHash(output) {
-  const bytes = new TextEncoder().encode(textsOf(output, []).join('\0'))
-  const digest = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', bytes))
-  return [...digest.slice(0, 8)].map(n => n.toString(16).padStart(2, '0')).join('')
-}
-
-// masked: the output that reaches the mod is the one the maisecrets hook made (its hash); checked: no hook replaced it
-async function postState(tag, r) {
-  if (!tag || !r || typeof r !== 'object' || r.block !== undefined) return 'unchecked'
-  const updated = r.updatedToolOutput !== undefined ? r.updatedToolOutput : r.updatedMCPToolOutput
-  if (tag.kind === 'checked') return updated === undefined ? 'checked' : 'unchecked'
-  if (updated === undefined || !tag.hash) return 'unchecked'
-  return (await outputHash(updated)) === tag.hash ? 'masked' : 'unchecked'
-}
-
-// `on` goes to the hooks only while the settings hooks of a tool result run (calls run in parallel: it stays set while
-// any of them runs). It is a flag only: the proof is the MAC under the key of the home (see MARK_RE for its limits)
-let marksOpen = 0
-async function openMarks($) {
-  marksOpen += 1
-  try { void keyOf($) } catch { /* asked again at the marker */ }
-  if (marksOpen === 1) await $.env.set('MAISECRETS_MOD_NET', 'on')
-}
-async function closeMarks($) {
-  marksOpen = Math.max(0, marksOpen - 1)
-  if (marksOpen === 0) await $.env.set('MAISECRETS_MOD_NET', '')
-}
-async function withMarks($, run) {
-  try { await openMarks($) } catch { /* no marker: the second net masks the result */ }
-  try { return await run() } finally {
-    try { await closeMarks($) } catch { /* the next close tries again */ }
-  }
+// maisecrets/second_net.py row_digest: the number of texts, then each text, NUL between them
+async function rowDigest(texts) {
+  return hex(await sha256(new TextEncoder().encode([String(texts.length), ...texts].join('\0'))), 16)
 }
 
 // the texts of one tool_result block, in order: its content string, or the text of each text block in it
@@ -2186,6 +2068,8 @@ function resultTexts(block) {
   if (!Array.isArray(block.content)) return []
   return block.content.filter(c => c?.type === 'text' && typeof c.text === 'string').map(c => c.text)
 }
+// true when the block holds anything but text (an image, a document): the scan reads text only
+const hasMedia = (block) => Array.isArray(block.content) && block.content.some(c => c?.type !== 'text')
 
 function withTexts(block, texts, note) {
   if (typeof block.content === 'string') return { ...block, content: (note ? note + '\n\n' : '') + texts[0] }
@@ -2197,14 +2081,37 @@ function withTexts(block, texts, note) {
 // an unchecked result: the text WITHHELD alone, its media dropped too (a media block may be dropped, not changed)
 const withheld = (block) => ({ ...block, content: block?.is_error === true ? WITHHELD_ERROR : WITHHELD })
 
-// the tool_result blocks of a row that must go to Python: every one but those with positive evidence
-function dueBlocks(e) {
-  const content = Array.isArray(e?.message?.content) ? e.message.content : []
-  const due = []
-  content.forEach((b, i) => {
-    if (b?.type === 'tool_result' && !PASSES.has(posts.get(b.tool_use_id)) && !refused(b)) due.push(i)
-  })
-  return due
+// the receipt of this block when it passes (see the comment at the top), else null. A receipt that does not verify
+// drops the held key, so a key the home made anew is asked for again at the next receipt
+async function passingReceipt($, session, block) {
+  const id = block?.tool_use_id
+  if (block?.is_error === true || hasMedia(block) || typeof id !== 'string' || !CALL_ID.test(id) ||
+      usedReceipts.has(id) || typeof session !== 'string' || !session) {
+    return null
+  }
+  const p = keyOf($)
+  const held = await p
+  if (!held) {
+    if (netKey === p) netKey = null       // no answer: the next receipt asks again
+    return null
+  }
+  let r
+  try { r = JSON.parse(await $.fs.read(`${held.dir}/${id}.json`)) } catch { return null }
+  if (!r || typeof r !== 'object' || r.v !== 1 || r.id !== id || r.session !== session || !Number.isInteger(r.at) ||
+      typeof r.kind !== 'string' || typeof r.rest !== 'string' || typeof r.sref !== 'boolean' ||
+      typeof r.tool !== 'string' || !Array.isArray(r.digests) || !r.digests.every(d => typeof d === 'string' &&
+      DIGEST.test(d)) || typeof r.mac !== 'string') {
+    return null
+  }
+  if (await receiptMac(held.key, r) !== r.mac) {
+    if (netKey === p) netKey = null
+    return null
+  }
+  let now = 0
+  try { now = await $.clock.now() } catch { return null }
+  if (now - r.at * 1000 > RECEIPT_USE_MS || r.at * 1000 - now > RECEIPT_USE_MS) return null
+  if (!r.digests.includes(await rowDigest(resultTexts(block)))) return null
+  return { ...r, checkedAt: now }
 }
 
 // One Python start per row. The next interpreter only when this one cannot start (a rejection that names a missing
@@ -2243,15 +2150,38 @@ async function askResult($, session, cwd, tool, agent, texts) {
   return { texts: a.texts, changed: a.changed === true, note: typeof a.note === 'string' ? a.note : '', rest }
 }
 
+// a passed receipt: its rest for the band, and a reference that only the raw result showed (#91: the hook masks a
+// reference of a server that is not bound yet whole, and the connector that showed it must still be asked)
+function usePassed($, r, now) {
+  noteUsed(r.id, now)
+  const m = /^(\d{1,2}) (rules|cut|whole|long)$/.exec(r.rest)
+  if (m) addRest($, { share: Number(m[1]), mode: m[2] })
+  if (r.sref) try { noteReferences({ tool: r.tool }, '\u27e6sref:') } catch { /* no offer */ }
+}
+
 async function secondNet($, e, next) {
-  const due = dueBlocks(e)
-  if (!due.length) return next(e)
+  const content = Array.isArray(e?.message?.content) ? [...e.message.content] : []
   let session = null
   try { session = await $.session.id() } catch { session = null }
+  const due = []
+  let passed = 0
+  for (let i = 0; i < content.length; i++) {
+    const b = content[i]
+    if (b?.type !== 'tool_result' || refused(session, b)) continue
+    let r = null
+    try { r = await passingReceipt($, session, b) } catch { r = null }
+    if (r) { usePassed($, r, r.checkedAt); passed += 1; continue }
+    due.push(i)
+  }
+  if (passed) try { $.ui.log(`maisecrets second net: ${passed} result(s) passed by receipt`, { to: 'debug' }) } catch { /* no log */ }
+  if (!due.length) return next(e)
   let cwd = ''
   try { cwd = await $.session.cwd() } catch { cwd = '' }
   const tool = typeof e?.origin?.tool === 'string' ? e.origin.tool : 'tool'
-  const content = [...e.message.content]
+  // an error row is the output as the tool gave it (no hook replaced it): a reference in it asks its connector (#91)
+  for (const i of due) {
+    if (content[i]?.is_error === true) try { noteReferences({ tool }, resultTexts(content[i]).join('\n')) } catch { /* no offer */ }
+  }
   const parts = due.map(i => resultTexts(content[i]))
   let a = null
   let t0 = 0
@@ -2270,6 +2200,7 @@ async function secondNet($, e, next) {
     if (a === null || a.withheld === true) { content[i] = withheld(content[i]); return }
     const texts = a.texts.slice(at, at + parts[n].length)
     at += parts[n].length
+    if (content[i]?.is_error === true && hasMedia(content[i])) { content[i] = withheld(content[i]); return }
     const changed = texts.some((t, k) => t !== parts[n][k])
     if (changed) masked = true
     const note = [changed ? MASKED_NOTE : '', a.note].filter(Boolean).join('\n\n')
@@ -2339,13 +2270,16 @@ function registerBand(on) {
   })
 }
 
-// The hooks watch: the mod runs without the hooks. A person's prompt that the settings hooks of UserPromptSubmit let
-// through (classic.UserPromptSubmit, which runs them as `next`, so only a prompt the hook gets: no slash command the
-// hook does not see, no /clear, no prompt the mod dropped or answered) must leave a row of the prompt hook in hooks.log.
-// WATCH_MS later the mod asks Python (status_verdict.hooks_watch). No row: one line, once per session. No answer, or
-// Cowork: nothing. A session whose row came is not asked again. A row any program wrote silences the watch, never the
-// second net above: that reads the marker of the hook itself
+// The hooks watch: the mod runs without the hooks. A person's prompt that this mod passes on to the model (toModel: no
+// slash line, no prompt the mod dropped or answered, no demo turn) reaches the prompt hook, which leaves a row in
+// hooks.log, also when it blocks the prompt. WATCH_MS later the mod asks Python (status_verdict.hooks_watch). No row:
+// one line, once per session. No answer, or Cowork: nothing. A session whose row came is not asked again. A row any
+// program wrote silences the watch, never the second net above: that reads the receipt of the hook itself. It starts
+// from prompt.submit, not from a classic hook, which an organization passes over (#112)
 const WATCH_MS = 1500
+// the prompt hook writes its row in hooks.log after its answer, and the watch starts before the hook runs: a "no row"
+// counts only when a second ask after the hook's watchdog time (7 s) says no row too
+const WATCH_AGAIN_MS = 8000
 const HOOKS_LINE = 'maisecrets hooks did not run in this session: values are not protected; run /maisecrets status'
 const promptHookSeen = new Set()
 const watchTold = new Set()
@@ -2356,82 +2290,40 @@ function watchHooks($, session, since) {
     const a = await askEntry($, { action: 'hooks_ran', session_id: session, since })
     if (a?.ran === true) { promptHookSeen.add(session); return }
     if (a?.ran !== false || watchTold.has(session)) return
-    watchTold.add(session)
-    try { $.ui.log(HOOKS_LINE) } catch { /* a line for the person only */ }
+    $.clock.after(WATCH_AGAIN_MS, async () => {
+      const b = await askEntry($, { action: 'hooks_ran', session_id: session, since })
+      if (b?.ran === true) { promptHookSeen.add(session); return }
+      if (b?.ran !== false || watchTold.has(session)) return
+      watchTold.add(session)
+      try { $.ui.log(HOOKS_LINE) } catch { /* a line for the person only */ }
+    })
   })
 }
 
-// A hook answer the classic chain of the mod does not see (measured on 2.1.330: in Code Mode the REPL's own
-// PostToolUse) reaches the session as a context row (door hook-context, name hook_additional_context) with the marker
-// in it: the marker line, and the label it alone filled, go out of each such row, so the model never reads it. The
-// REPL's result then has no state and is masked
-const unmarkedLine = (l) => !MARK_RE.test(l.replace(/^[^\n]{0,80} hook additional context: /, ''))
-const hasMark = (t) => t.includes('[maisecrets: result ') && !t.split('\n').every(unmarkedLine)
-const unmarked = (t) => {
-  if (!hasMark(t)) return t
-  return t.split('\n').filter(unmarkedLine).join('\n').replace(/\n{3,}/g, '\n\n').replace(/^\n+|\n+$/g, '')
-}
-
-function contextWithoutMarks(e, next) {
-  const content = Array.isArray(e?.message?.content) ? e.message.content : null
-  if (e?.message?.name !== 'hook_additional_context' || !content ||
-      !content.some(b => b?.type === 'text' && typeof b.text === 'string' && hasMark(b.text))) {
-    return next(e)
-  }
-  const kept = content.map(b => (b?.type === 'text' && typeof b.text === 'string') ? { ...b, text: unmarked(b.text) } : b)
-  return next({ ...e, message: { ...e.message, content: kept } })
-}
-
-// a classic hook of the mod only reads: when it fails, what the settings hooks answered stands, without the marker.
-// Not called yet: the settings hooks run now, once, with the flag; called: next(e) replays what they answered (no
-// second run). Either way the call keeps no state, so the second net masks its result
-async function relayClassic($, e, next) {
-  const r = next.called ? await next(e) : await withMarks($, () => next(e))
-  return (await readMarks(r, null)).rest
-}
-
-// the result as the tool gave it, before the maisecrets hook masked it: a reference of a server that is not bound yet
-// is masked whole there (placeholder.whole_references), and the connector that showed it must still be asked (#91).
-// A string test only; a failure of its own never reaches the answer
-function referencesOf(e, output) {
-  try { noteReferences({ tool: e?.tool_name }, output) } catch { /* no offer */ }
-}
-
 function registerSecondNet(on) {
-  on('classic.PostToolUse', async ($, e, next) => {
-    referencesOf(e, e?.tool_response)
-    const r = await withMarks($, () => next(e))
-    const { tag, rest } = await readMarks(r, (m) => verifyMark($, e?.tool_use_id, m))
-    try {
-      const state = await postState(tag, r)
-      notePost(e, state)
-      // a result that passes: its own rest, or none; any other goes to the second net, whose answer sets the band
-      if (PASSES.has(state)) addRest($, tag.rest)
-    } catch { /* no state: the row is masked */ }
-    return rest
-  }).catch(relayClassic)
-  on('classic.PostToolUseFailure', async ($, e, next) => {
-    referencesOf(e, e?.error)
-    const r = await withMarks($, () => next(e))
-    try { notePost(e, 'failure') } catch { /* no state: the row is masked */ }
-    return (await readMarks(r, null)).rest
-  }).catch(relayClassic)
+  // the permission check below this mod: a deny means the call never runs (a PreToolUse refusal, the engine's
+  // onFailure block of a hook that cannot start, a rule), so its error row holds no output of a tool. Measured on
+  // Claude Code 2.1.332 (harness plugin_folder_moved: decision deny; bash_failed_output: decision allow). It changes
+  // nothing, and a failure of its own never reaches the call
+  on('tool.check', async ($, e, next) => {
+    const r = await next(e)
+    try { if (r?.decision === 'deny') await noteDenied($, e?.tool_use_id) } catch { /* no note: the error is masked */ }
+    return r
+  })
   on('session.append', { door: 'tool-result' }, secondNet).catch(async ($, e, next) => {
     // the hook threw or ran out of its budget: a row it passed on stays; one it did not goes on withheld
     if (next.called) return next(e)
     const content = Array.isArray(e?.message?.content) ? e.message.content : []
     return next({ ...e, message: { ...e.message, content: content.map(b => b?.type === 'tool_result' ? withheld(b) : b) } })
   })
-  on('session.append', { door: 'hook-context' }, async ($, e, next) => contextWithoutMarks(e, next))
-    .catch(async ($, e, next) => next(e))
-  on('classic.UserPromptSubmit', async ($, e, next) => {
-    let at = null
-    try { at = (await $.clock.now()) / 1000 } catch { at = null }
-    const r = await next(e)
-    // a blocked prompt went nowhere, and the person sees the block
-    try { if (at !== null && (!r || r.block === undefined)) watchHooks($, e?.session_id, at) } catch { /* no line */ }
-    return r
-  }).catch(relayClassic)
+}
+
+// a person's prompt goes on to the prompt hook and the model: the hooks watch starts (see watchHooks)
+async function toModel($, e, next, ev, at) {
+  try {
+    if (at !== null) void $.session.id().then(id => watchHooks($, id, at)).catch(() => {})
+  } catch { /* no line */ }
+  return next(ev)
 }
 
 export function register(on) {
@@ -2449,6 +2341,8 @@ export function register(on) {
   registerShowValues(on)
   registerSettingsPane(on)
   on('prompt.submit', async ($, e, next) => {
+    let at = null
+    try { at = (await $.clock.now()) / 1000 } catch { at = null }
     noteSession($)          // before every check below: a slash line and another origin count too
     // a pairing runs: its nonce in any prompt taints it (#91)
     if (pairings.size > 0) try { notePairingUse(String(e?.text ?? ''), null) } catch { /* the pairing goes on */ }
@@ -2467,8 +2361,12 @@ export function register(on) {
     // a demo answer Python gave for an earlier prompt is never shown for this one (the hook may block this prompt, and
     // no step then takes it): only this prompt's answer sets it again below
     try { demoShow.delete(await $.session.id()) } catch { /* the step shows the demo line */ }
-    if (!person && e.origin?.kind === 'task-notification' && String(e.text ?? '').includes('<summary>MCP task ')) {
-      return await taskResult($, e, next)
+    if (!person && e.origin?.kind === 'task-notification' && String(e.text ?? '').includes('<task-notification>')) {
+      if (String(e.text).includes('<summary>MCP task ')) return await taskResult($, e, next)
+      // any other notification of the client: Python leaves its ticket, which lets it pass with the rules alone when
+      // the prompt hook runs out of time (#120, maisecrets/notification_pass.py); the text goes on unchanged
+      try { await ticket($, e) } catch { /* no ticket: the prompt hook stays strict */ }
+      return next(e)
     }
     if (!person) return next(e)
     afterPrompt($, own)
@@ -2536,7 +2434,7 @@ export function register(on) {
     try { if (demo.get(await $.session.id()) === false) await loudAgain($) } catch { /* it stays off */ }
     // a drop (a damaged demo state): never sent
     if (answer && typeof answer.drop === 'string') return { drop: answer.drop }
-    if (!answer || typeof answer.text !== 'string') return next(e)
+    if (!answer || typeof answer.text !== 'string') return toModel($, e, next, e, at)
     // the demo: the masked prompt enters as the person's row; its model steps are answered above, none is sent
     if (answer.demo === true) {
       await quietForTheDemo($)
@@ -2559,7 +2457,7 @@ export function register(on) {
     } catch {
       // a line for the person only; the rewrite does not depend on it
     }
-    return next({ ...e, text: answer.text })
+    return toModel($, e, next, { ...e, text: answer.text }, at)
   }).catch(async ($, e, next) => {
     // the hook above threw or timed out before it passed the prompt on: the prompt goes on unchanged,
     // to the settings hook, which decides it as without the mod. A person's check is never passed on

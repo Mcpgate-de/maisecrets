@@ -34,6 +34,11 @@ a person or a data-protection officer can check it against the source.
   (`~/Library/Preferences/.GlobalPreferences.plist`), to choose the label languages and the
   national identifiers. The environment variable `MAISECRETS_LOCALE` replaces this read.
 
+- **A Python script that a shell command runs:** when a command makes Python run a file (`python3 tool.py`,
+  a module of the folder with `python3 -m tool`, `python3 < tool.py`, the files named to pytest), the hook
+  reads that file (up to 256 KB) and looks only for an import of maisecrets code. A command that imports it
+  is refused.
+
 It reads no other file of yours, except through a tool call that you or the agent makes.
 
 ## What it stores, and where
@@ -46,7 +51,9 @@ It reads no other file of yours, except through a tool call that you or the agen
 - `~/.maisecrets/audit.log` holds one line per resolve (time, session, key, tool, the
   command with placeholders; for a Sensitive Reference also the gateway's audit id of the release, when the
   gateway sends one of 1 to 128 characters of `A-Z a-z 0-9 . _ -` that holds none of the values this gateway released). `events.log` holds the last detections (rule and type).
-  `hooks.log` holds one line per hook run. `pending/` holds a blocked prompt with
+  `hooks.log` holds one line per hook run. `net-receipts/` holds one receipt per tool result that the result hook
+  checked: a SHA-256 hash of the result with a keyed proof, never a text of it. Receipts older than five minutes go
+  at the next tool result. `pending/` holds a blocked prompt with
   placeholders for 15 minutes. `withheld/` holds, for an hour, the task id and the server and tool
   name of an MCP result the prompt hook blocked, so the AI learns of it once. `incidents.json` and the `incident-marker.*` folders hold
   maisecrets' own internal failures as closed codes (code, cause, client, tool class, a

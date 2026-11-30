@@ -2,6 +2,9 @@
 """Single entry point for every hook event; the launcher run.sh picks the interpreter."""
 import os
 import sys
+import time
+
+_BEGAN = time.perf_counter()     # the stage `start` of a watchdog answer (maisecrets/hook_stages.py, #120)
 
 if len(sys.argv) == 2 and sys.argv[1] == "mod-prompt" and sys.version_info < (3, 9):
     sys.exit(3)   # the mod then tries its next Python (claude-mod/maisecrets-mod.mjs); run.sh checks 3.9 for the hooks
@@ -165,12 +168,13 @@ if len(sys.argv) == 2 and sys.argv[1] == "mod-result":
     try:
         if os.environ.get("MAISECRETS_TEST_FAULT") == "mod-result":   # harness: post_tool_crash_mod_fails
             raise RuntimeError("fault injected for the harness")
-        from maisecrets.second_net import mask_result, net_key, new_net_key  # noqa: E402
+        from maisecrets.second_net import mask_result, net_key, new_net_key, receipt_dir  # noqa: E402
         payload = json.load(sys.stdin)
         if isinstance(payload, dict) and payload.get("net_key") in (True, "new"):
-            # the key of the hooks' marker, for the mod alone (the same refusal keeps a tool call from this entry);
-            # "new": the mod starts, and the key of the last session goes
-            answer = {"net_key": (new_net_key() if payload["net_key"] == "new" else net_key()).hex()}
+            # the key of the hooks' receipts and their folder, for the mod alone (the same refusal keeps a tool call
+            # from this entry); "new": the mod starts, and the key of the last session goes
+            answer = {"net_key": (new_net_key() if payload["net_key"] == "new" else net_key()).hex(),
+                      "receipts": str(receipt_dir())}
         else:
             answer = mask_result(payload if isinstance(payload, dict) else {})
     except Exception:  # noqa: BLE001 - no traceback, no value in an error text
@@ -265,9 +269,15 @@ if len(sys.argv) == 2 and sys.argv[1] == "session-start":
         return any(k.startswith("CODEX_") for k in os.environ)
     codex = _is_codex()
     import time
-    from maisecrets.hooks import session_context  # noqa: E402
+    from maisecrets.hooks import _heartbeat, session_context  # noqa: E402
     from maisecrets.vault import ConfigError, load_config  # noqa: E402
     HOME.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not codex:
+        # the session mark (".m") before the first prompt: the guard tells "maisecrets never started in this
+        # session" (a synced copy without a valid login) from "it started late" (hooks/guard.py LOGIN). The
+        # prompt id is no real call, so the start mark of it waits for no answer and goes in 10 minutes. After the
+        # mkdir above: the heartbeat's own mkdir would give a missing home the default mode
+        _heartbeat("user-prompt", dict(payload, prompt_id="session-start"))
     try:
         cfg = load_config()
     except ConfigError as exc:
@@ -554,13 +564,13 @@ if len(sys.argv) == 2 and sys.argv[1] == "session-start":
     print(json.dumps(out))
     sys.exit(0)
 
-# the mod's second net (maisecrets/second_net.py): with the mod running, every answer of a tool-result hook carries
-# the marker that it ran, the crash and watchdog answers too
-if len(sys.argv) == 2 and sys.argv[1] in HOOK_EVENTS:      # mark_answers takes the two tool-result events alone
+# the mod's second net (maisecrets/second_net.py): the PostToolUse hook leaves a receipt of the result it checked, for
+# the mod alone, after its answer
+if len(sys.argv) == 2 and sys.argv[1] in HOOK_EVENTS[2:3]:      # the result hook alone: an event, no command
     try:
         import maisecrets.hooks as _hooks  # noqa: E402
-        from maisecrets.second_net import mark_answers  # noqa: E402
-        mark_answers(_hooks, sys.argv[1])
-    except Exception:  # noqa: BLE001 - no marker: the mod masks the result itself
+        from maisecrets.second_net import note_receipts  # noqa: E402
+        note_receipts(_hooks)
+    except Exception:  # noqa: BLE001 - no receipt: the mod scans the result itself
         pass
 sys.exit(main(["hook", sys.argv[1] if len(sys.argv) == 2 else ""]))

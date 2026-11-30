@@ -1,8 +1,9 @@
-"""/maisecrets demo on (Codex: `maisecrets: demo on`): the person tries maisecrets with real data, and nothing goes to
+"""/maisecrets demo on (Codex: `maisecrets: demo on`): the person tries maisecrets with real data, and no turn goes to
 the AI. In a session in the demo each prompt takes the normal way of a prompt: maisecrets stores its values and puts
 placeholders in place of them, and in Claude Code the mod lets the masked prompt enter, so the person's row shows as
-on a sent prompt (show_values draws the values with a lock). No model request goes out: the mod answers each step of
-the turn itself (`turn.step`, claude-mod/maisecrets-mod.mjs) with one line, DEMO_LINE. Where the mod did not let the
+on a sent prompt (show_values draws the values with a lock). No turn goes to the AI: the mod answers each step of
+the turn itself (`turn.step`, claude-mod/maisecrets-mod.mjs) with one line, DEMO_LINE. /compact and the side requests
+a client command makes still go out, with placeholders only (DEMO_SIDE_NOTE, #112). Where the mod did not let the
 prompt enter (Codex, a client without mods, a mod that failed), the prompt hook blocks it with the same line.
 
 Only the person's typed prompt switches it on, as a setting (C22): a subagent, a program (`claude -p`, the Agent
@@ -41,15 +42,13 @@ DEMO_LINE_COWORK = "Demo mode: nothing was sent to the AI. Start a new task to s
 # the row that enters a Cowork demo session for the person's own command, so that the demo answer can show its output
 # (Cowork shows no dropped prompt); it carries no command, so the prompt hook reads none in it
 COWORK_ROW = "(maisecrets answered this in the demo)"
-# Claude Code 2.1.327 and later: where an organization manages Claude Code, the hooks of a plugin the person installed
-# do not run on session.compact and on the engine's http.fetch (the plugin page says so). The mod then cannot stop
-# /compact and the side requests; they carry only placeholders. docs/ADMIN.md, "The demo where an organization manages
-# Claude Code". A mod cannot learn that its hooks are passed over (on() returns no state), so the sentence is always
-# there, as a condition
-ORG_NOTE = ("If an organization manages this Claude Code, /compact and side requests (a title by /rename, "
-            "/btw, /recap, suggestions) can still go to the AI, with placeholders only; an administrator stops "
-            "them by installing maisecrets as the organization's own plugin.")
-ON = "Demo mode is on: what you send stays here, no prompt goes to the AI. /clear switches it off. " + ORG_NOTE
+# The mod registers no session.compact and no http.fetch hook, because an organization passes over those hooks of a
+# plugin the person installed, and the client then tells the person and the model that maisecrets hooks were skipped
+# (#112). So in the demo /compact and the side requests a client command makes still go to the AI, with placeholders
+# only; the turns stay local (the mod's turn.step). docs/USING.md, "Demo mode"
+DEMO_SIDE_NOTE = ("/compact and side requests (a title by /rename, /btw, /recap) still go to the AI, with "
+                  "placeholders only.")
+ON = "Demo mode is on: what you send stays here, no prompt goes to the AI. /clear switches it off. " + DEMO_SIDE_NOTE
 ON_CODEX = "Demo mode is on: what you send stays here, nothing goes to the AI. A new session switches it off."
 OFF = "The demo ends with /clear: it starts a new conversation, so the demo lines do not go to the AI."
 OFF_ALREADY = "Demo mode is off in this session. Nothing was changed."
