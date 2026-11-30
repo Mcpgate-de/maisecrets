@@ -594,7 +594,7 @@ _AWK_PRINT = re.compile(r"(?<!\|)\|[ \t]*awk[ \t]+(?:'\{[ \t]*print[ \t]+\$\d{1,
 
 
 def _iptables_ok(args: list[str]) -> bool:
-    actions, k = 0, 0
+    actions, chains, k = 0, 0, 0
     if any("L" in a for a in args if re.fullmatch(r"-[SLnvx]+", a)) and \
             not any("n" in a for a in args if re.fullmatch(r"-[SLnvx]+", a)):
         return False                     # -L only with -n, as the field example: no name lookups
@@ -609,9 +609,9 @@ def _iptables_ok(args: list[str]) -> bool:
         if re.fullmatch(r"-[SLnvx]+", a):
             actions += sum(a.count(c) for c in "SL")
             k += 1
-            if "S" in a or "L" in a:
-                if k < len(args) and _IPT_CHAIN.fullmatch(args[k]) and not args[k].startswith("-"):
-                    k += 1               # the chain to list
+            continue
+        if _IPT_CHAIN.fullmatch(a) and actions and not chains:
+            chains, k = 1, k + 1             # the chain to list, also after -t filter
             continue
         return False
     return actions == 1
@@ -1439,18 +1439,16 @@ _LOOP_RE = re.compile(r"\A\s*for[ \t]+([A-Za-z_]\w{0,31})[ \t]+in((?:[ \t]+[A-Za
 # the loop variable: plain names only. A special name gives another value back (bash: RANDOM, LINENO, SECONDS;
 # zsh: path ties PATH; Gate A of #126)
 _LOOP_VARS = {"h", "host", "hn", "srv", "server", "node", "target", "machine", "box", "m", "s", "i", "ip", "vm", "x"}
-_LOOP_KEYWORDS = re.compile(r"(?<![\w.-])(?:for|while|until|select|do|done|case|esac|function|coproc)(?![\w.-])")
-# commands that set or read a variable by its name, not as $NAME: the host would not be the word of the list
-_SETS_VARS = {"eval", "declare", "typeset", "local", "export", "readonly", "read", "mapfile", "readarray", "let",
-              "source", ".", "getopts", "unset", "alias", "trap", "fc", "builtin", "command", "hash", "cd", "pushd",
-              "popd", "enable", "shopt", "set", "env"}
+# the body runs only these: each pass is read alone, so no part may change the next one (PATH=, hash, cd, a function;
+# a list of such forms was not complete: `! PATH=…`, `{ …; }`, `printf -vPATH`; Gate B round 2)
+_LOOP_BODY_WORDS = {"echo", "ssh", "timeout"}
 
 
 def _fixed_host_loop(command: str, parse: Parser) -> "list[str] | None":
     """The commands a loop over a fixed list of host names runs, one per word, with $VAR put in as bash puts it in:
     outside quotes and in double quotes, not in single quotes. None when the command is not this form, or when the body
-    names the variable another way, sets variables, nests a loop, or has $VAR where this cannot put it in. Then the
-    command is read as it is, and a host from $VAR asks (#126)."""
+    runs anything but echo and ssh, has another $ outside single quotes, redirects, or has $VAR where this cannot put
+    it in. Then the command is read as it is, and a host from $VAR asks (#126)."""
     m = _LOOP_RE.match(command)
     if not m:
         return None
@@ -1462,20 +1460,20 @@ def _fixed_host_loop(command: str, parse: Parser) -> "list[str] | None":
     if any(ctxs[:start]) or any(ctxs[m.end(3):]):
         return None                          # the head, `do` and `done` outside quotes and comments
     body_ctx = ctxs[start:m.end(3)]
-    plain = "".join(ch if cx == "" else " " for ch, cx in zip(body, body_ctx))
-    if _LOOP_KEYWORDS.search(plain):
-        return None                          # a nested loop, or a `done` before the end: not one loop
     segs = parse(body)[0]
-    if any(_base(sg.get("cmd", "")) in _SETS_VARS or _base(sg.get("cmd", "")) == "printf" and "-v" in (
-            sg.get("words") or []) or re.match(r"\s*[A-Za-z_]\w*(?:\[[^]]*\])?\+?=", body[sg["start"]:sg["end"]])
-            for sg in segs) or "(" in plain:
-        return None                          # PATH=… or hash after the call changes the next pass (Gate B)
+    for sg in segs:
+        first = body[sg["start"]:sg["end"]].split(None, 1)[:1]
+        if not first or first[0] not in _LOOP_BODY_WORDS or first == ["timeout"] and sg.get("cmd") != "ssh":
+            return None                      # another program, an assignment, `!`, `{`, a nested loop
     refs = list(re.finditer(r"\$(?:" + var + r"(?!\w)|\{" + var + r"\})", body))
     rest = body
     for r in reversed(refs):
         rest = rest[:r.start()] + " " * (r.end() - r.start()) + rest[r.end():]
-    if re.search(r"(?<![\w.-])" + var + r"(?!\w)", rest):
-        return None                          # ${h:=x}, wait -p h: the variable set or named without $
+    if any(ch in "$`" and cx != "sq" for ch, cx in zip(rest, body_ctx)):
+        return None                          # $((PATH=1)), ${X:=…}, $(…): a $ outside quotes that is not $VAR
+    if re.search(r"[<>]", _HARMLESS_REDIRECT.sub(" ", "".join(ch if cx == "" else " " for ch, cx in
+                                                              zip(body, body_ctx)))):
+        return None                          # echo … > FILE can replace a program the next pass starts
     put: list[tuple[int, int]] = []
     for r in refs:
         cx = body_ctx[r.start()]

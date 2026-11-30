@@ -152,6 +152,19 @@ class FieldReadsOfIssue126Tests(unittest.TestCase):
                 "for h in lb1 lb2; do ssh $h uptime; PATH=/tmp/evil:/usr/bin; done",
                 "for h in lb1 lb2; do ssh $h uptime; hash -p /tmp/x ssh; done",
                 "for h in lb1 lb2; do ssh $h uptime; cd /tmp; done", "for h in lb1; do f() { :; }; ssh $h uptime; done",
+                # Gate B round 2: an assignment behind !, { }, if, time, printf -vNAME or zsh print -v
+                "for h in lb1 lb2; do ssh $h uptime; ! PATH=/tmp/x:/usr/bin; done",
+                "for h in lb1 lb2; do ssh $h uptime; { PATH=/tmp/x:/usr/bin; }; done",
+                "for h in lb1 lb2; do ssh $h uptime; if true; then PATH=/tmp/x:/usr/bin; fi; done",
+                "for h in lb1 lb2; do ssh $h uptime; time PATH=/tmp/x:/usr/bin; done",
+                "for h in lb1 lb2; do ssh $h uptime; printf -vPATH /tmp/x:/usr/bin; done",
+                "for h in lb1 lb2; do ssh $h uptime; print -v PATH /tmp/x; done",
+                # an echo that sets a variable or writes a file the next pass can start
+                "for h in lb1 lb2; do echo $((h=7)); ssh $h uptime; done",
+                "for h in lb1 lb2; do echo ${PATH:=/tmp/x}; ssh $h uptime; done",
+                "for h in lb1 lb2; do echo \"$((PATH=1))\"; ssh $h uptime; done",
+                "for h in lb1 lb2; do ssh $h uptime; echo x > /usr/local/bin/ssh; done",
+                "for h in lb1 lb2; do timeout 5 sleep 1; ssh $h uptime; done",
                 # the variable set, changed or split in the body, or read where this cannot put the word in
                 "for h in lb1 lb2; do h=db1; ssh $h uptime; done", "for h in lb1; do ssh ${h:=db1} uptime; done",
                 "for h in lb1; do read h; ssh $h uptime; done",
@@ -174,6 +187,7 @@ class FieldReadsOfIssue126Tests(unittest.TestCase):
     def test_the_socket_and_firewall_reads_run_and_their_write_forms_ask(self):
         for remote in ("ss -lnt", "ss -lntu", "ss -s", "ss -l -n -t -p", "netstat -lnt", "netstat -lntup",
                        "iptables -S", "iptables -L -n", "iptables -nvL INPUT", "iptables -t filter -S",
+                       "iptables -S -t filter INPUT",
                        "iptables -L -n --line-numbers", "nft list ruleset", "nft list table inet filter",
                        "nft -a list chain inet filter input", "readlink -f /opt/activemq /opt/apache-activemq",
                        "sed -n 1,60p /opt/app/conf/jolokia-access.xml", 'sed -n "1,60p" /opt/app/conf/jetty.xml',
