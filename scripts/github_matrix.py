@@ -20,7 +20,13 @@ Subcommands:
                   runs (#122): the job starts only after its delay.
   reuse <sha>     Mirror job before a release. Prints the URL of a green push run of the matrix whose
                   commit has exactly the git tree of <sha>, exit 0; exit 1 when there is none. The
-                  same tree is the same files, so the run tested what the release ships.
+                  same tree is the same files, so the run tested what the release ships. With a run it
+                  writes release-matrix.json, an artifact: <sha> and the run. Not a dotenv variable: a
+                  pipeline variable outranks one and could release without the matrix.
+  reused <sha>    Release job. Prints the run of release-matrix.json and exits 0 only when the file names
+                  <sha> (the commit of the release checkout) and a run URL of the CI repository or the
+                  mirror; exit 1 otherwise, and the release waits. The mirror job runs the same check
+                  before it skips its push, so the release never waits for a commit nobody pushed.
   unit            GitHub side. Runs the unit suite and writes each failing test as an annotation,
                   which the public API serves without a token (the job log needs one).
 
@@ -52,7 +58,10 @@ MAX_AGE_DAYS = 14
 API = "https://api.github.com"
 _TREE = re.compile(r"[0-9a-f]{40}")
 _SHA = _TREE
+# the html_url of a run in one of the two repositories that find_reuse searches
+_RUN_URL = re.compile(rf"https://github\.com/(?:{re.escape(MIRROR_REPO)}|{re.escape(CI_REPO)})/actions/runs/[0-9]+")
 DECISION = "matrix.json"
+RELEASE_DECISION = "release-matrix.json"
 _SEP_EQ = "=" * 70
 _SEP_DASH = "-" * 70
 _HEADER = re.compile(r"^(FAIL|ERROR|UNEXPECTED SUCCESS): (.+)$")
@@ -212,7 +221,28 @@ def cmd_reuse(sha: str) -> int:
         return 1
     print(f"reuse: run {run['html_url']} tested commit {run['head_sha'][:12]} with the same tree {tree[:12]} "
           f"as {sha[:12]}", file=sys.stderr)
+    with open(RELEASE_DECISION, "w", encoding="utf-8") as f:
+        json.dump({"sha": sha, "reused": run["html_url"]}, f)
     print(run["html_url"])
+    return 0
+
+
+def cmd_reused(sha: str) -> int:
+    """The release job: the reused run of the mirror job, only for the commit that the release checked out."""
+    try:
+        with open(RELEASE_DECISION, encoding="utf-8") as f:
+            decision = json.load(f)
+        named, reused = decision["sha"], decision["reused"]
+    except (OSError, ValueError, TypeError, KeyError) as e:
+        print(f"no {RELEASE_DECISION} from the mirror job ({type(e).__name__}): the release waits for the matrix",
+              file=sys.stderr)
+        return 1
+    if not (isinstance(named, str) and isinstance(reused, str) and _SHA.fullmatch(sha) and named == sha
+            and _RUN_URL.fullmatch(reused)):
+        print(f"{RELEASE_DECISION} names commit {str(named)[:12]!r} and run {str(reused)[:120]!r}, the release is "
+              f"{sha[:12]}: the release waits for the matrix", file=sys.stderr)
+        return 1
+    print(reused)
     return 0
 
 
@@ -315,9 +345,14 @@ def cmd_wait() -> int:
     try:
         with open(DECISION, encoding="utf-8") as f:
             decision = json.load(f)
-        sha, reused = str(decision.get("sha", "")), str(decision.get("reused", ""))
-    except (OSError, ValueError, AttributeError) as e:
+        sha, reused = decision["sha"], decision["reused"]
+        if not isinstance(sha, str) or not isinstance(reused, str):
+            raise TypeError("a field is no string")
+    except (OSError, ValueError, TypeError, KeyError) as e:
         print(f"no {DECISION} from windows_macos ({type(e).__name__}): nothing to wait for, so this job fails")
+        return 1
+    if reused and not _RUN_URL.fullmatch(reused):
+        print(f"windows_macos named no run of the matrix ({reused[:120]!r}), so this job fails")
         return 1
     if reused:
         print(f"the matrix is already green on this tree: {reused}")
@@ -359,6 +394,8 @@ def main(argv: list[str]) -> int:
         return cmd_wait()
     if len(argv) >= 3 and argv[1] == "reuse":
         return cmd_reuse(argv[2])
+    if len(argv) >= 3 and argv[1] == "reused":
+        return cmd_reused(argv[2])
     if len(argv) >= 2 and argv[1] == "unit":
         return cmd_unit()
     print(__doc__)

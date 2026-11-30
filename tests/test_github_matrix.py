@@ -158,10 +158,42 @@ class ReuseCommandTests(unittest.TestCase):
                 raise a
             return a
         out, err = io.StringIO(), io.StringIO()
-        with mock.patch.object(G, "_get", fake_get), mock.patch.object(G, "tree_of", lambda sha: TREE), \
-                redirect_stdout(out), redirect_stderr(err):
-            rc = G.cmd_reuse("4" * 40)
+        with tempfile.TemporaryDirectory() as d:
+            cwd = os.getcwd()
+            os.chdir(d)
+            try:
+                with mock.patch.object(G, "_get", fake_get), mock.patch.object(G, "tree_of", lambda sha: TREE), \
+                        redirect_stdout(out), redirect_stderr(err):
+                    rc = G.cmd_reuse("4" * 40)
+                f = Path(G.RELEASE_DECISION)
+                self.written = json.loads(f.read_text()) if f.exists() else None
+            finally:
+                os.chdir(cwd)
         return rc, out.getvalue(), err.getvalue(), urls
+
+    def test_the_file_of_a_reuse_passes_the_check_of_the_release(self):
+        # the writer and the reader must agree, or the mirror skips its push and the release waits for nothing
+        run = _run(rid=9) | {"html_url": f"https://github.com/{G.CI_REPO}/actions/runs/9"}
+        with tempfile.TemporaryDirectory() as d:
+            cwd = os.getcwd()
+            os.chdir(d)
+            try:
+                with mock.patch.object(G, "_get", lambda url, tries=3: {"workflow_runs": [run]} if "runs?" in url
+                                       else {"jobs": _jobs("success")}), \
+                        mock.patch.object(G, "tree_of", lambda sha: TREE), redirect_stdout(io.StringIO()), \
+                        redirect_stderr(io.StringIO()):
+                    self.assertEqual(G.cmd_reuse("4" * 40), 0)
+                    self.assertEqual(G.cmd_reused("4" * 40), 0)
+                    self.assertEqual(G.cmd_reused("5" * 40), 1)
+            finally:
+                os.chdir(cwd)
+
+    def test_a_reused_run_is_written_for_the_release_with_its_commit(self):
+        rc, _o, _e, _u = self._reuse([{"workflow_runs": [_run(rid=9)]}, {"jobs": _jobs("success")}])
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.written, {"sha": "4" * 40, "reused": "https://github.invalid/runs/9"})
+        rc, _o, _e, _u = self._reuse([{"workflow_runs": []}, {"workflow_runs": []}])
+        self.assertEqual((rc, self.written), (1, None))
 
     def test_the_ci_repository_then_the_mirror_and_stdout_is_the_run_url(self):
         rc, out, err, urls = self._reuse([{"workflow_runs": [_run(tree="3" * 40)]},
@@ -290,10 +322,12 @@ class WaitJobTests(unittest.TestCase):
                 os.chdir(cwd)
 
     def test_a_reused_run_passes_without_a_wait(self):
-        self.assertEqual(self.wait({"sha": "", "reused": "https://github.invalid/runs/1"}), (0, []))
+        self.assertEqual(self.wait({"sha": "", "reused": f"https://github.com/{G.CI_REPO}/actions/runs/1"}), (0, []))
 
     def test_no_commit_fails_and_does_not_wait(self):
-        for decision in (None, "", "not json", [], {"sha": ""}, {"sha": "abc"}, {"sha": "g" * 40}):
+        for decision in (None, "", "not json", [], {"sha": ""}, {"sha": "abc"}, {"sha": "g" * 40},
+                         {"sha": "", "reused": None}, {"sha": "", "reused": True}, {"sha": "", "reused": "None"},
+                         {"sha": "", "reused": "https://github.invalid/runs/1"}, {"sha": None, "reused": ""}):
             with self.subTest(decision=decision):
                 self.assertEqual(self.wait(decision), (1, []))
 
@@ -331,6 +365,76 @@ class WaitJobTests(unittest.TestCase):
                     self.assertEqual(json.loads(Path("matrix.json").read_text()), want)
                 finally:
                     os.chdir(cwd)
+
+
+class ReleaseReadsTheRunTests(unittest.TestCase):
+    """The release job reads the reused run from release-matrix.json, an artifact of the mirror job, and only for the
+    commit of its checkout. A pipeline variable outranks a dotenv variable: with MATRIX_REUSED_RUN as a dotenv
+    variable, a pipeline on main with that variable released without a green Windows and macOS matrix (#122)."""
+
+    def reused(self, decision, sha="5" * 40, env=None):
+        out, err = io.StringIO(), io.StringIO()
+        with tempfile.TemporaryDirectory() as d:
+            cwd = os.getcwd()
+            os.chdir(d)
+            try:
+                if decision is not None:
+                    Path(G.RELEASE_DECISION).write_text(
+                        decision if isinstance(decision, str) else json.dumps(decision))
+                with mock.patch.dict(os.environ, env or {}), redirect_stdout(out), redirect_stderr(err):
+                    return G.main(["github_matrix.py", "reused", sha]), out.getvalue()
+            finally:
+                os.chdir(cwd)
+
+    def test_the_run_of_this_commit_is_reused(self):
+        for run in (f"https://github.com/{G.CI_REPO}/actions/runs/3", f"https://github.com/{G.MIRROR_REPO}/actions/runs/4"):
+            with self.subTest(run=run):
+                self.assertEqual(self.reused({"sha": "5" * 40, "reused": run}), (0, run + "\n"))
+
+    def test_no_file_another_commit_or_no_run_waits(self):
+        run = f"https://github.com/{G.CI_REPO}/actions/runs/3"
+        for decision in (None, "", "not json", [], {}, "null", {"sha": "6" * 40, "reused": run}, {"sha": "5" * 40},
+                         {"sha": "5" * 40, "reused": ""}, {"sha": "5" * 39, "reused": run}, {"reused": run},
+                         {"sha": "5" * 40, "reused": None}, {"sha": "5" * 40, "reused": True},
+                         {"sha": "5" * 40, "reused": [run]}, {"sha": "5" * 40, "reused": " "},
+                         {"sha": "5" * 40, "reused": "u"}, {"sha": "5" * 40, "reused": run + "\n"},
+                         {"sha": "5" * 40, "reused": "https://github.com/other/repo/actions/runs/3"},
+                         {"sha": "5" * 40, "reused": f"https://github.com/{G.CI_REPO}/actions/runs/x"},
+                         {"sha": ["5" * 40], "reused": run}):
+            with self.subTest(decision=decision):
+                self.assertEqual(self.reused(decision), (1, ""))
+        self.assertEqual(self.reused({"sha": "", "reused": run}, sha=""), (1, ""))
+
+    def test_a_variable_cannot_stand_in_for_the_file(self):
+        forged = f"https://github.com/{G.CI_REPO}/actions/runs/7"
+        env = {"MATRIX_REUSED_RUN": forged, "RELEASE_MATRIX": "x", "CI_COMMIT_SHA": "6" * 40}
+        self.assertEqual(self.reused(None, env=env), (1, ""))
+        # the file of another commit stays another commit's, whatever the variables say
+        self.assertEqual(self.reused({"sha": "6" * 40, "reused": forged}, env=env), (1, ""))
+
+    def test_the_mirror_skips_its_push_only_when_the_release_check_passes(self):
+        ci = (ROOT / ".gitlab-ci.yml").read_text(encoding="utf-8")
+        mirror = ci[ci.index("\nmirror:\n"):]
+        mirror = mirror[:mirror.index("\n\n")]
+        self.assertIn('&& python3 scripts/github_matrix.py reused "$(git rev-parse HEAD)" >/dev/null; then', mirror)
+        push = mirror.index("git push ssh://")
+        self.assertIn("rm -f release-matrix.json", mirror[mirror.index("exit 0"):push])
+
+    def test_the_release_reads_the_file_for_its_checkout_and_no_variable(self):
+        ci = (ROOT / ".gitlab-ci.yml").read_text(encoding="utf-8")
+        self.assertNotIn("MATRIX_REUSED_RUN", ci)
+        self.assertNotRegex(ci, r"(?m)^\s*dotenv:")     # no job hands a decision on as a variable
+        release = ci[ci.index("\nrelease:\n"):]
+        release = release[:release.index("\n\n")]
+        self.assertIn('if run=$(python3 scripts/github_matrix.py reused "$(git rev-parse HEAD)"); then', release)
+        self.assertRegex(release, r"needs: \[[^\]]*\bmirror\]")
+        mirror = ci[ci.index("\nmirror:\n"):]
+        mirror = mirror[:mirror.index("\n\n")]
+        self.assertIn("- rm -f release-matrix.json", mirror)
+        self.assertIn('scripts/github_matrix.py reuse "$(git rev-parse HEAD)"', mirror)
+        self.assertIn("paths: [release-matrix.json]", mirror)
+        self.assertEqual(G.RELEASE_DECISION, "release-matrix.json")
+
 
 if __name__ == "__main__":
     unittest.main()

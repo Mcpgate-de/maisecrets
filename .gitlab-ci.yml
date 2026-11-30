@@ -662,10 +662,11 @@ release:
     # The wait ends early when main moved on (rc 0, nothing released here); the release commit
     # must not be made from a superseded SHA.
     # the mirror job found a green matrix run on the same git tree (a merge request run of the same files): the
-    # release reuses it and does not wait (scripts/github_matrix.py reuse, exact tree hash)
+    # release reuses it and does not wait (scripts/github_matrix.py reuse, exact tree hash). The run comes in
+    # release-matrix.json, an artifact for this commit: a pipeline variable outranks a dotenv variable
     - |
-      if [ -n "${MATRIX_REUSED_RUN:-}" ]; then
-        echo "the GitHub matrix is green on the tree of $CI_COMMIT_SHA: $MATRIX_REUSED_RUN (reused, no wait)"
+      if run=$(python3 scripts/github_matrix.py reused "$(git rev-parse HEAD)"); then
+        echo "the GitHub matrix is green on the tree of $CI_COMMIT_SHA: $run (reused, no wait)"
       else
         python3 scripts/wait_for_github_checks.py "$CI_COMMIT_SHA"
       fi
@@ -846,24 +847,28 @@ mirror:
     - apk add --no-cache python3 >/dev/null
     - git checkout -q "$CI_COMMIT_SHA"
     # A release whose exact git tree already has a green matrix run (the run of its merge request, when the
-    # MR was up to date with main) is not pushed to ci again: the release job reuses that run. The URL goes to
-    # the release job as MATRIX_REUSED_RUN; no answer from GitHub is no reuse, and the push goes ahead.
+    # MR was up to date with main) is not pushed to ci again: the release job reuses that run. The run goes to
+    # the release job in release-matrix.json; no answer from GitHub is no reuse, and the push goes ahead.
+    - rm -f release-matrix.json
     - |
       rc=0; python3 scripts/release.py next >/dev/null || rc=$?
       if [ "$rc" = "0" ]; then target=ci
       elif [ "$rc" = "3" ]; then target=main
       else echo "release.py next failed with $rc"; exit 1; fi
-      echo "MATRIX_REUSE_CHECKED=$CI_COMMIT_SHA" > matrix.env
-      if [ "$target" = "ci" ] && run=$(python3 -u scripts/github_matrix.py reuse "$CI_COMMIT_SHA"); then
-        echo "MATRIX_REUSED_RUN=$run" > matrix.env
+      if [ "$target" = "ci" ] && run=$(python3 -u scripts/github_matrix.py reuse "$(git rev-parse HEAD)") \
+          && python3 scripts/github_matrix.py reused "$(git rev-parse HEAD)" >/dev/null; then
         echo "not pushed to ci: $run already tested this tree"
         exit 0
       fi
+      # the release waits for the matrix on this push: no file, so it cannot skip the wait either
+      rm -f release-matrix.json
       git push ssh://git@github.com/Mcpgate-de/maisecrets.git "$CI_COMMIT_SHA:refs/heads/$target"
       echo "mirrored $CI_COMMIT_SHA to github.com/Mcpgate-de/maisecrets $target"
+  # the reused run for the release job: an artifact, because a pipeline variable outranks a dotenv variable. It lives
+  # as long as a retry of the release can come: a retry without it waits for a matrix that nobody pushed
   artifacts:
-    reports:
-      dotenv: matrix.env
+    paths: [release-matrix.json]
+    expire_in: 30 days
 
 mirror_tag:
   <<: *mirror_base
