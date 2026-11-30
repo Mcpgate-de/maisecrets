@@ -1,0 +1,11 @@
+# c4-a-fired-scheduled-text-admits-no-reference: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c4-a-fired-scheduled-text-admits-no-reference"
+control = "C4"
+serves = ["M3.1"]
+statement = "The text of a fired scheduled task (recorded by the mod or by the scheduling call) admits no reference into the session, also a key that another session minted after the task was made (#123)."
+runner = ["tests/test_not_typed.py::ScheduledPromptTests::test_a_fired_text_admits_no_reference_even_when_its_key_came_later"]
+
+[proof]
+file = "maisecrets/hooks.py"
+find = '''([] if _nt().scheduled_text(prompt) else typed)'''
+replace = '''typed'''

@@ -2363,6 +2363,12 @@ export function register(on) {
     if (!person && e.origin?.kind === 'task-notification' && String(e.text ?? '').includes('<task-notification>')) {
       return await notification($, e, next)
     }
+    // a fired scheduled task: Python records its text, so the prompt hook takes it as not typed (no reference admitted,
+    // no setting changed, #123). The text goes on as it came: the client gives the model its own copy of it
+    if (e.origin?.kind === 'scheduled-trigger') {
+      try { await ask($, e.text, await $.session.id(), await $.session.cwd(), e.origin.kind) } catch { /* as before */ }
+      return next(e)
+    }
     if (!person) return next(e)
     afterPrompt($, own)
     const near = meant ? null : nearCommand(e.text)

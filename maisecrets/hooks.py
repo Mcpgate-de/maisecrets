@@ -761,6 +761,11 @@ def _wr():
     return withheld_results
 
 
+def _nt():
+    from . import not_typed
+    return not_typed
+
+
 def _pc():
     """maisecrets/prompt_commands.py: the ms:(…) check, ms:(value) inside a prompt, the mod's own commands."""
     from . import prompt_commands
@@ -775,6 +780,8 @@ def rewrite_prompt(payload: dict) -> dict:
     that turns the rewrite off. The answer carries placeholders, never a value."""
     if payload.get("fill_check") is True:
         return _pc().fill_check(payload)     # a command the mod puts into the box: its values masked, nothing run
+    if payload.get("origin") == "scheduled-trigger":
+        return _nt().mark_fired(payload)     # #123: the text of a fired task counts as not typed
     if payload.get("ticket_only") is True:
         return _np.ticket(payload)           # the ticket alone: the call of an older mod (#120)
     if payload.get("via_ms") is True and _pc().foreign_ms():
@@ -795,7 +802,7 @@ def rewrite_prompt(payload: dict) -> dict:
         return {"drop": " ".join(out["reason"].split())}
     cfg = load_config()
     if not cfg.get("rewrite_prompts", True):
-        return {}
+        return _np.ticket(payload)           # a notification keeps its ticket (#120); nothing is rewritten
     prompt = payload.get("prompt", "")
     session = payload.get("session_id")
     # a minted key resolves only in its session (C4), and the scrub handoff is found by it
@@ -810,8 +817,7 @@ def rewrite_prompt(payload: dict) -> dict:
             return {}
         out = _wr().rewrite(payload, session)
         if not isinstance(out.get("text"), str):
-            from .not_typed import notification          # #123: any other one enters masked too
-            out = notification(payload, cfg, session)
+            out = _nt().notification(payload, cfg, session)     # #123: any other one enters masked too
         # the ticket (#120) is for the text the hook sees: the masked one, never the raw text it replaced
         _np.mark(session, [out["text"] if isinstance(out.get("text"), str) else prompt])
         return out
@@ -1096,7 +1102,7 @@ def user_prompt(payload: dict) -> dict:
     if typed or matches or _has_live(cfg):
         vault = Vault(cfg)
         if settings_mod.peer_sender(prompt) is None and not payload.get("agent_id") and not note:
-            for key, _s, _e in typed:
+            for key, _s, _e in ([] if _nt().scheduled_text(prompt) else typed):      # a fired task's text: none
                 vault.admit(key, session)
     rewritten, entries, values, stored, matches = _take_values_out(prompt, matches, cfg, vault, session)
     entries, values = inline + entries, inline_values + values
@@ -2507,8 +2513,7 @@ def _pre_tool(payload: dict) -> dict:
     if tool == "SendMessage":
         return _pre_send_message(payload, cfg, tool_input)
     if tool in ("CronCreate", "ScheduleWakeup"):
-        from .not_typed import scheduled         # #123: the prompt fires with placeholders, not with a block
-        return scheduled(payload, cfg, tool_input)
+        return _nt().scheduled(payload, cfg, tool_input)     # #123: it fires with placeholders, not a block
     if tool.startswith("mcp__"):
         from . import sref_hooks
         refused = sref_hooks.pairing_call_refusal(payload)

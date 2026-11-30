@@ -48,6 +48,8 @@ def _clean() -> None:
     for name in ("index.json", "vault.json", "audit.log", "events.log", "hooks.log"):
         Path(HOME, name).unlink(missing_ok=True)
     shutil.rmtree(notification_pass._dir(), True)
+    from maisecrets import not_typed
+    shutil.rmtree(not_typed._dir(), True)
     hooks._live_cache.clear()
 
 
@@ -129,6 +131,14 @@ class NotificationTests(Base):
         self.assertTrue(proof.called)
         self.assertEqual(self.tickets(), [notification_pass._name(SESSION, text)])
 
+    def test_with_the_rewrite_off_a_notification_keeps_its_ticket(self):
+        # #120's pass on a timeout needs the ticket; the mod's rewrite call leaves it (Gate B)
+        Path(HOME, "config.json").write_text(json.dumps({"backend": "jsonfile", "allow_plaintext_store": True,
+                                                         "rewrite_prompts": False}))
+        text = report(f"the token is {TOKEN}")
+        self.assertEqual(self.rewrite(text), {})
+        self.assertEqual(self.tickets(), [notification_pass._name(SESSION, text)])
+
     def test_with_the_report_pass_off_a_proven_report_is_masked(self):
         Path(HOME, "config.json").write_text(json.dumps({"backend": "jsonfile", "allow_plaintext_store": True,
                                                          "pass_agent_reports": False}))
@@ -153,6 +163,9 @@ class ScheduledPromptTests(Base):
             self.assertEqual({k: v for k, v in hso["updatedInput"].items() if k != "prompt"}, extra, tool)
             self.assertIn("scheduled prompt holds placeholders", hso["additionalContext"])
             self.assertNotIn("permissionDecision", hso)    # the normal permission rules apply
+            from maisecrets import not_typed
+            self.assertTrue(not_typed.scheduled_text(fired), "the text that fires is recorded, not the raw one")
+            self.assertFalse(not_typed.scheduled_text(prompt))
             hooks._live_cache.clear()
             # the client fires it later as a prompt: the hook lets it through, and the raw text it blocks
             self.assertPasses(fired)
@@ -179,6 +192,39 @@ class ScheduledPromptTests(Base):
         hooks._live_cache.clear()
         out = self.schedule("CronCreate", {"cron": "0 * * * *", "prompt": f"use {OPEN}{own.key}\u27e7 now"})
         self.assertNotEqual(out.get("hookSpecificOutput", {}).get("permissionDecision"), "deny")
+
+    def test_a_key_that_does_not_exist_yet_is_refused_in_both_tools(self):
+        # the model can guess the next key of a counter; the task could fire after another session minted it (Gate B)
+        for tool, extra in (("CronCreate", {"cron": "0 * * * *"}), ("ScheduleWakeup", {"delaySeconds": 600})):
+            out = self.schedule(tool, {**extra, "prompt": f"use {OPEN}SECRET_c977\u27e7 now"})
+            self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny", tool)
+
+    def test_a_fired_text_admits_no_reference_even_when_its_key_came_later(self):
+        # the mod records a fired task's text (also one no CronCreate call of this session made): the hook then
+        # admits none of its references (C4)
+        e = Vault().put(QUIET, "SECRET", "manual", session="S2")
+        hooks._live_cache.clear()
+        fired = f"use {OPEN}{e.key}\u27e7 in the check"
+        self.assertEqual(hooks.rewrite_prompt(dict(CLAUDE, prompt=fired, origin="scheduled-trigger")), {})
+        hooks.user_prompt(dict(CLAUDE, prompt=fired))
+        self.assertEqual(Vault().status(e.key, SESSION), "foreign-session")
+        # premise: the same text, not recorded, admits the key (as a typed prompt does)
+        hooks.user_prompt(dict(CLAUDE, prompt=f"use {OPEN}{e.key}\u27e7 elsewhere"))
+        self.assertEqual(Vault().status(e.key, SESSION), "ok")
+
+    def test_a_scheduled_settings_sentence_changes_nothing_when_it_fires(self):
+        from maisecrets import not_typed
+        from maisecrets.vault import load_config
+        sentence = "maisecrets" + ": set " + "rewrite_prompts off"     # split: the repo's own hook reads commands
+        self.schedule("CronCreate", {"cron": "0 * * * *", "prompt": sentence})
+        out = hooks.user_prompt(dict(CLAUDE, prompt=sentence))
+        self.assertEqual(out["decision"], "block")
+        self.assertIn("scheduled task", out["reason"])
+        self.assertTrue(load_config().get("rewrite_prompts", True))
+        # premise: the same sentence typed by the person changes it
+        shutil.rmtree(not_typed._dir(), True)
+        hooks.user_prompt(dict(CLAUDE, prompt=sentence))
+        self.assertFalse(load_config().get("rewrite_prompts", True))
 
     def test_a_scheduled_prompt_without_a_value_is_left_alone(self):
         self.assertEqual(self.schedule("CronCreate", {"cron": "0 * * * *", "prompt": "check the pipeline"}), {})

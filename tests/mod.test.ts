@@ -106,7 +106,19 @@ test('a prompt that is not a person\'s goes on unchanged and the launcher does n
   for (const kind of ['task-notification', 'channel', 'scheduled-trigger', 'unclassified', 'peer', 'peer-send-message']) {
     expect((await submit($, kind)).text).toBe(TYPED)
   }
-  expect(runs).toBe(0)
+  // a fired scheduled task asks Python once, to record its text (#123); its answer changes nothing
+  expect(runs).toBe(1)
+})
+
+test('a fired scheduled task records its text and goes on as it came (#123)', async ($, on) => {
+  const sent = []
+  common(on, ($, e) => {
+    sent.push(JSON.parse(e.init.stdin))
+    return { value: { exitCode: 0, stderr: '', stdout: JSON.stringify({ maisecrets: 'mod-prompt', text: REWRITTEN }) } }
+  })
+  const r = await submit($, 'scheduled-trigger')
+  expect(r.text).toBe(TYPED)
+  expect(sent).toEqual([{ prompt: TYPED, session_id: 'sess-1', cwd: '/work', origin: 'scheduled-trigger' }])
 })
 
 // #107: the result of an MCP task, sent by the client as a notification: Python masks it when it proves itself
@@ -149,7 +161,7 @@ test('the same text from another origin than the client\'s notification does not
     for (const kind of ['channel', 'peer', 'scheduled-trigger', 'unclassified']) {
       expect((await $.prompt.submit({ text: MCP_TASK, wait: false, origin: { kind } })).text).toBe(MCP_TASK)
     }
-    expect(runs).toBe(0)
+    expect(runs).toBe(1)      // the scheduled task's record (#123), whose answer is not used
   })
 
 test('a subagent\'s report from the client goes to Python, and its masked text replaces it (#123)',
@@ -201,7 +213,7 @@ test('a report text with a person\'s or a program\'s origin does not take the no
     }
     // a person's prompt takes its own path to Python (the rewrite, with its own origin); the others none
     expect(sent.every((x) => x.origin !== 'task-notification' && x.ticket_only === undefined)).toBe(true)
-    expect(sent.map((x) => x.origin)).toEqual(['composer', 'bridge', 'sdk'])
+    expect(sent.map((x) => x.origin)).toEqual(['composer', 'bridge', 'sdk', 'scheduled-trigger'])
     await $.prompt.submit({ text: report, wait: false, origin: { kind: 'task-notification' } })
     expect(sent.at(-1)).toEqual({ prompt: report, session_id: 'sess-1', cwd: '/work', origin: 'task-notification' })
   })

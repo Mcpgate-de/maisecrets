@@ -7,5 +7,5 @@ runner = ["tests/test_not_typed.py::NotificationTests::test_a_report_with_a_valu
 
 [proof]
 file = "maisecrets/hooks.py"
-find = "            out = notification(payload, cfg, session)\n"
-replace = "            out = {}\n"
+find = '''            out = _nt().notification(payload, cfg, session)'''
+replace = '''            out = {}'''

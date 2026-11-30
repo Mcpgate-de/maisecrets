@@ -318,6 +318,21 @@ SCENARIOS = {
         "expect_in_user_text": ["CRON-TICK: check the token \u27e6SECRET_c"],
         "expect_not_in_user_text": [CRON_VALUE],
     },
+    # #123: the notice of a background command whose description holds a value. With the report pass off it proves
+    # nothing, so with the mod it enters masked: the client gives the model the mod's text for this kind too
+    "background_notice_masked": {
+        "needs_notification": True,
+        "prompt": "Run the check in the background, then wait for its notice.",
+        "allowed_tools": "Bash",
+        "config": {"pass_agent_reports": False},
+        "turns": [{"tool": "Bash", "input": {"command": "sleep 2", "run_in_background": True,
+                                             "description": f"NOTICE-CHECK of {CRON_VALUE}"}},
+                  {"match": "task-notification", "text": "done"},
+                  {"text": "waiting for the notice"}],
+        "expect_requests": [2, 3],
+        "expect_not_in_user_text": [CRON_VALUE],
+        "with_mod": {"expect_requests": [3], "expect_in_user_text": ["NOTICE-CHECK of \u27e6SECRET_c"]},
+    },
     "subagent_report_passes": {
         "needs_notification": True,
         "prompt": "Ask a helper in the background to read the fixture, then wait for its report.",
@@ -1215,15 +1230,16 @@ def _client_version() -> tuple:
 
 
 def _user_text(body: Path) -> str:
-    """The text blocks and string contents of the messages in one request body that the model did not write: the
-    user's, and the client's system messages (2.1.332 sends a task notification as one)."""
+    """The text of the messages in one request body that the model did not write: the user's (tool results
+    too), and the client's system messages (2.1.332 sends a task notification as one)."""
     parts = []
     for msg in json.loads(body.read_text()).get("messages", []):
         if msg.get("role") not in ("user", "system"):
             continue
         c = msg.get("content")
-        parts += [c] if isinstance(c, str) else [b.get("text", "") for b in c or []
-                                                  if isinstance(b, dict) and b.get("type") == "text"]
+        parts += [c] if isinstance(c, str) else [b.get("text", "") if b.get("type") == "text" else json.dumps(b)
+                                                  for b in c or [] if isinstance(b, dict)
+                                                  and b.get("type") in ("text", "tool_result")]
     return "\n".join(parts)
 
 
@@ -1691,6 +1707,8 @@ def run_scenario(name: str, sc: dict, update_golden: bool) -> list[str]:
         ev = payload.get("hook_event_name", "unknown")
         tool = payload.get("tool_name", "")
         gname = f"{ev}{'_' + tool if tool else ''}.json"
+        if tool == "Bash" and (payload.get("tool_input") or {}).get("run_in_background"):
+            gname = gname[:-5] + "_background.json"      # its own keys: description, backgroundTaskId (#123)
         resp = payload.get("tool_response")
         if isinstance(resp, dict) and "persistedOutputPath" in resp:
             # a large Bash output: Claude Code keeps it in a file and adds where (2.1.331, #105); only then

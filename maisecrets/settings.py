@@ -196,8 +196,10 @@ def peer_sender(prompt) -> str | None:
 def typed_by_the_person(payload: dict) -> bool:
     """The prompt counts as typed by the person: a `source` the person has, no program started the client, no other
     session sent it, and no subagent (came_from names it; codex review of /maisecrets ner)."""
+    from .not_typed import scheduled_text      # #123: the hook gets no source for a fired task
     return (payload.get("source") in TYPED_SOURCES and nested_program(payload) is None
-            and peer_sender(payload.get("prompt")) is None and not payload.get("agent_id"))
+            and peer_sender(payload.get("prompt")) is None and not payload.get("agent_id")
+            and not scheduled_text(payload.get("prompt")))
 
 
 def not_typed_reason(payload: dict) -> str:
@@ -219,6 +221,9 @@ def came_from(payload: dict) -> str:
         return "another Claude session"
     if payload.get("agent_id"):
         return "a subagent"
+    from .not_typed import scheduled_text
+    if scheduled_text(payload.get("prompt")):
+        return "a scheduled task"
     source = str(payload.get("source") or "").lower()
     if "sdk" in source or nested_program(payload):
         return "a program"
