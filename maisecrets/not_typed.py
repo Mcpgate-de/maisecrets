@@ -54,10 +54,20 @@ def scheduled(payload: dict, cfg: dict, tool_input) -> dict:
     text = tool_input.get("prompt") if isinstance(tool_input, dict) else None
     if not isinstance(text, str) or not text:
         return {}
+    session = payload.get("session_id")
+    # the fired prompt reaches the hook as a typed one and admits each reference it names (C4): a key of another
+    # session, which the model can guess, must not get in that way (Gate A of #123)
+    from .placeholder import find_refs
+    refs = list(dict.fromkeys(k for k, _a, _b in find_refs(text)))
+    if refs:
+        vault = hooks.Vault(hooks.load_config())
+        foreign = [k for k in refs if vault.status(k, session) in ("foreign-session", "no-session")]
+        if foreign:
+            return hooks._deny(f"maisecrets: the scheduled prompt names {', '.join(foreign)}, which this session was "
+                               "not given. The task was not scheduled. Write the prompt without it.")
     matches = hooks._prompt_hits(text)
     if not matches and not hooks._has_live(cfg):
         return {}
-    session = payload.get("session_id")
     rewritten, entries, _values, _stored, _m = hooks._take_values_out(text, matches, cfg, hooks.Vault(cfg), session)
     if rewritten == text:
         return {}

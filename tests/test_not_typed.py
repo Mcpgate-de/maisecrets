@@ -164,6 +164,22 @@ class ScheduledPromptTests(Base):
         fired = self.schedule("CronCreate", {"cron": "0 * * * *", "prompt": f"look at {QUIET}"})
         self.assertNotIn(QUIET, fired["hookSpecificOutput"]["updatedInput"]["prompt"])
 
+    def test_a_placeholder_of_another_session_is_refused_and_never_admitted(self):
+        # the fired prompt admits each reference it names, as a typed one (C4; Gate A of #123)
+        e = Vault().put(QUIET, "SECRET", "manual", session="S2")
+        hooks._live_cache.clear()
+        ref = f"{OPEN}{e.key}\u27e7"
+        self.assertEqual(Vault().status(e.key, SESSION), "foreign-session", "premise")
+        out = self.schedule("CronCreate", {"cron": "0 * * * *", "prompt": f"use {ref} in the check"})
+        self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertIn(e.key, out["hookSpecificOutput"]["permissionDecisionReason"])
+        self.assertEqual(Vault().status(e.key, SESSION), "foreign-session")
+        # a placeholder of this session is left as it is
+        own = Vault().put("Mn4-own-" + "session-value-21", "SECRET", "manual", session=SESSION)
+        hooks._live_cache.clear()
+        out = self.schedule("CronCreate", {"cron": "0 * * * *", "prompt": f"use {OPEN}{own.key}\u27e7 now"})
+        self.assertNotEqual(out.get("hookSpecificOutput", {}).get("permissionDecision"), "deny")
+
     def test_a_scheduled_prompt_without_a_value_is_left_alone(self):
         self.assertEqual(self.schedule("CronCreate", {"cron": "0 * * * *", "prompt": "check the pipeline"}), {})
         self.assertEqual(self.schedule("CronCreate", {"cron": "0 * * * *"}), {})

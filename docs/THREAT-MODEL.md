@@ -279,7 +279,9 @@ Notes:
     prompt hook: the hook saw the placeholder, and the model read the value (harness `scheduled_prompt_masked`,
     measured before this change). So the PreToolUse hook masks the `prompt` of the call when the model schedules it,
     with the prompt rules and the store's exact values, the check that the prompt hook makes when the prompt fires.
-    The fired prompt holds placeholders of this session and passes, with the mod and without it.
+    The fired prompt holds placeholders of this session and passes, with the mod and without it. The fired prompt
+    admits each reference it names, as a typed one, so a call whose prompt names a key that this session was not
+    given is refused (C4).
 
   A typed prompt with the same value is still blocked without the mod, and rewritten by the mod as before. Not
   covered: without the mod a notification with a value is still blocked (the hook has no origin and cannot change a

@@ -1238,6 +1238,7 @@ def _held_run(argv: list, cwd: Path, env: dict, message: str, seconds: float, ou
         time.sleep(1)
     time.sleep(3)                       # the last answer is written, and its hooks ran
     p.stdin.close()
+    p.stdin = None                      # communicate() of 3.9 to 3.11 flushes a stdin it still holds
     try:
         stdout, stderr = p.communicate(timeout=60)
     except subprocess.TimeoutExpired:
