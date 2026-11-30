@@ -29,12 +29,20 @@ Path(_HOME, "config.json").write_text('{"backend": "jsonfile", "allow_plaintext_
 os.environ["MAISECRETS_HOME"] = _HOME
 from maisecrets import detect  # noqa: E402
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _cpus  # noqa: E402
+
 SKIP = {".git", ".claude", "__pycache__", "dist", "node_modules"}
 VENDORED = ("maisecrets/detection/rules/",)   # the rule sets carry secret shapes by design
 # written by Claude Code when it loads the mod from this folder (`claude --plugin-dir`): its API types, ignored by git
 # (.gitignore), so never pushed; their examples carry shapes the scan took for a value (2026-11-14)
 GENERATED = (".claude-plugin/types",)
 
+
+
+def workers() -> int:
+    """One process per usable CPU up to 8: the cgroup quota, not the host's CPUs (#122)."""
+    return min(8, _cpus.usable())
 
 def scan_file(path: str, rel: str) -> tuple:
     """(scanned, [line of each hit]) of one file; a binary file is not scanned."""
@@ -60,7 +68,7 @@ def main(argv: list[str]) -> int:
     # one file per task on every core, the largest first: the same scan of each file, in about a sixth of the time
     # of one core (2026-11-07). Each worker imports the detector itself, in its own temp home
     todo.sort(reverse=True)
-    with ProcessPoolExecutor(max_workers=min(8, os.cpu_count() or 1)) as pool:
+    with ProcessPoolExecutor(max_workers=workers()) as pool:
         results = list(pool.map(scan_file, [p for _s, p, _r in todo], [r for _s, _p, r in todo]))
     files = sum(1 for scanned, _h in results if scanned)
     lines = sorted(h for _s, found in results for h in found)

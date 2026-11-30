@@ -713,14 +713,19 @@ class TranscriptTruthTests(_Base):
         with open(path, "w", encoding="utf-8") as f:
             f.write(block * (50 * 1024 * 1024 // len(block)))
             f.write(json.dumps(_demo_answer_record()) + "\n")
-        times = []
+        # a transcript of one record reads in the same time when the check reads only the end; both in turns, the
+        # fastest of five each, so a load wave hits both (#122). A read of the 50 MB takes tens of ms
+        small = Path(self.tmp()) / "small.jsonl"
+        small.write_text(json.dumps(_demo_answer_record()) + "\n", encoding="utf-8")
+        times, base = [], []
         for _ in range(5):
-            t0 = time.perf_counter()
-            self.assertTrue(demo.has_demo_rows(SESSION, str(path)))
-            times.append(time.perf_counter() - t0)
+            for p, into in ((path, times), (small, base)):
+                t0 = time.perf_counter()
+                self.assertTrue(demo.has_demo_rows(SESSION, str(p)))
+                into.append(time.perf_counter() - t0)
         print(f"\n  demo check on a 50 MB transcript: {min(times) * 1000:.2f} ms (best of 5), "
-              f"{max(times) * 1000:.2f} ms (worst)", file=sys.stderr)
-        self.assertLess(min(times), 0.005)
+              f"{max(times) * 1000:.2f} ms (worst), one record {min(base) * 1000:.2f} ms", file=sys.stderr)
+        self.assertLess(min(times), 3 * min(base) + 0.005)
 
 
 # ------------------------------------------------------------ the status --

@@ -436,19 +436,22 @@ def replay_all(beliefs: list[dict], jobs: int) -> list[tuple[dict, bool, str]]:
 
 
 def default_jobs() -> int:
-    """MAISECRETS_REPLAY_JOBS, else one per CPU up to 8. Each job is one test process at a time."""
+    """MAISECRETS_REPLAY_JOBS, else one per usable CPU up to 8 (the cgroup quota, not the host: _cpus.py). Each job is
+    one test process at a time."""
     import os
     env = os.environ.get("MAISECRETS_REPLAY_JOBS", "")
     if env.isdigit() and int(env) > 0:
         return int(env)
-    return max(1, min(8, os.cpu_count() or 1))
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import _cpus
+    return max(1, min(8, _cpus.usable()))
 
 
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--belief")
     ap.add_argument("--list", action="store_true")
-    ap.add_argument("--jobs", type=int, default=None, help="parallel workers (default: one per CPU, up to 8)")
+    ap.add_argument("--jobs", type=int, default=None, help="parallel workers (default: one per usable CPU, up to 8)")
     ap.add_argument("--mod", action="store_true", help="only the beliefs whose tests are the mod's (*.test.ts)")
     args = ap.parse_args(argv)
     beliefs = load()

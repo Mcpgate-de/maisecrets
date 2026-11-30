@@ -37,7 +37,13 @@ MAIL = "harness.person@beispiel-gmbh.de"   # not example.org: a reserved domain 
 MARK2 = "pa$s'w\"ord`x $(echo no) y\\z"     # no known shape; quotes, $( and spaces
 # another port for a second run on the same machine (two worktrees): MAISECRETS_HARNESS_PORT
 PORT = int(os.environ.get("MAISECRETS_HARNESS_PORT") or 8791)
-FRONT_PORT = 8790   # harness/tls_front.py, for the Code Mode scenarios
+FRONT_PORT = int(os.environ.get("MAISECRETS_HARNESS_FRONT_PORT") or 8790)   # harness/tls_front.py (Code Mode)
+# scenarios side by side (run_side_by_side): each in a child of its own, with the two ports of its slot from here on
+# (10 above PORT, so the override of a second worktree moves them too), and a private copy of the plugin folder: the
+# client writes .claude-plugin/types/ into the folder it loads
+SLOT_PORTS = PORT + 10
+# a child that runs longer ends with its process group, as one failure
+CHILD_TIMEOUT = 900
 CODE_MODE_MODEL = "claude-opus-5-5"   # Code Mode refuses a model older than 5.5 (2.1.330)
 # the shell tool the client offers: Bash, or PowerShell on Windows without Git Bash (the CI of the
 # Windows e2e project sets it per job). A scenario that uses the other shell tool is skipped, and the
@@ -1155,6 +1161,9 @@ def start_server(turns: list, out: Path) -> subprocess.Popen:
     for _ in range(50):
         try:
             urllib.request.urlopen(f"http://127.0.0.1:{PORT}/", timeout=0.2)
+            if p.poll() is not None:
+                # it could not bind: whatever answered on the port is not this scenario's upstream
+                raise RuntimeError(f"fake upstream ended with {p.returncode}; port {PORT} is taken")
             return p
         except Exception:
             time.sleep(0.1)
@@ -1209,7 +1218,7 @@ def run_scenario(name: str, sc: dict, update_golden: bool) -> list[str]:
                 "[Vault().put(v, t, k) for v, t, k in json.load(sys.stdin)]")
         subprocess.run([sys.executable, "-c", code, str(ROOT)], input=json.dumps(sc["preload"]),
                        text=True, check=True, env=env)
-    plugin = ROOT
+    plugin = Path(os.environ.get("MAISECRETS_HARNESS_PLUGIN_DIR") or ROOT)
     if sc.get("plugin_copy"):
         # a copy the scenario may move; the checkout itself is never moved
         plugin = work / "plugin" / "maisecrets"
@@ -1233,7 +1242,10 @@ def run_scenario(name: str, sc: dict, update_golden: bool) -> list[str]:
     # escapes (measured on a GitLab-hosted Windows runner, 2026-09-29)
     def _js(p) -> str:
         return json.dumps(Path(p).as_posix())[1:-1]
-    turns = json.loads(json.dumps(sc["turns"]).replace("{cwd}", _js(cwd)).replace("{root}", _js(ROOT))
+    # {root} is the plugin folder the client loads (a slot's copy when the scenarios run side by side); a scenario
+    # that moves or changes its own copy names that one {plugin}, and {root} stays the checkout
+    root = ROOT if sc.get("plugin_copy") else plugin
+    turns = json.loads(json.dumps(sc["turns"]).replace("{cwd}", _js(cwd)).replace("{root}", _js(root))
                        .replace("{plugin}", _js(plugin)))
     env.update(sc.get("env", {}))
     # dump hook: records every payload so golden keys can be verified
@@ -1283,7 +1295,17 @@ def run_scenario(name: str, sc: dict, update_golden: bool) -> list[str]:
     if sc.get("code_mode"):
         front = subprocess.Popen([sys.executable, str(ROOT / "harness" / "tls_front.py"), str(FRONT_PORT), str(PORT),
                                   str(work / "tls" / "leaf.pem"), str(work / "tls" / "leaf.key")])
-        time.sleep(0.5)
+        # ready when its port takes a connection, while the front still runs (a taken port ends it at once)
+        import socket
+        for _ in range(50):
+            if front.poll() is not None:
+                srv.terminate()
+                raise RuntimeError(f"the Code Mode front ended with {front.returncode}; port {FRONT_PORT} is taken")
+            try:
+                socket.create_connection(("127.0.0.1", FRONT_PORT), timeout=0.2).close()
+                break
+            except OSError:
+                time.sleep(0.1)
     try:
         debug_log = work / "claude-debug.log"
         extra: list[str] = []
@@ -1730,13 +1752,94 @@ def client_config() -> Path:
     return cfg
 
 
+def workers(count: int) -> int:
+    """MAISECRETS_HARNESS_JOBS as given, else 3 clients at once and at most one per usable CPU (the cgroup quota,
+    #122)."""
+    env = os.environ.get("MAISECRETS_HARNESS_JOBS", "")
+    if env.isdigit() and int(env) > 0:
+        return min(int(env), count)
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import _cpus
+    return max(1, min(3, _cpus.usable(), count))
+
+
+def _child(name: str, slot: int, plugin: Path | None = None) -> tuple[str, int]:
+    """One scenario in a child of its own: its own client configuration, fake upstream port, Code Mode front port and
+    plugin folder. The child's lines, and its count of failures: a child that ends without its count, with a count
+    that its exit code contradicts, or after CHILD_TIMEOUT, is one failure at least."""
+    env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CONFIG_DIR"}
+    env.update(MAISECRETS_HARNESS_PORT=str(SLOT_PORTS + 2 * slot),
+               MAISECRETS_HARNESS_FRONT_PORT=str(SLOT_PORTS + 2 * slot + 1), MAISECRETS_HARNESS_CHILD="1")
+    if plugin is not None:
+        env["MAISECRETS_HARNESS_PLUGIN_DIR"] = str(plugin)
+        # an npm cache per slot: two `npx -y` of one package into one cache at once can fail (ENOTEMPTY)
+        env["npm_config_cache"] = str(plugin.parent / "npm")
+    posix = os.name != "nt"
+    child = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), name], stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True, env=env, start_new_session=posix)
+    try:
+        out, err = child.communicate(timeout=CHILD_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        if posix:
+            import signal
+            os.killpg(child.pid, signal.SIGKILL)
+        else:
+            child.kill()
+        out, err = child.communicate()
+        return "\n".join([f"[FAIL] {name}: the child ran over {CHILD_TIMEOUT} s and was ended"] +
+                         out.splitlines()[-20:] + err.splitlines()[-20:]), 1
+    r = subprocess.CompletedProcess(child.args, child.returncode, out, err)
+    lines = [ln for ln in r.stdout.splitlines() if not ln.startswith("client configuration: ")]
+    counts = list(re.finditer(r"^failures: (\d+)$", r.stdout, re.M))
+    m = counts[-1] if counts else None     # the child's own count is its last line
+    if m is None or (r.returncode != 0) != (int(m.group(1)) > 0):
+        lines += [f"[FAIL] {name}: the child ended with {r.returncode} and "
+                  f"{'no count of failures' if m is None else 'the count ' + m.group(1)}"] + r.stderr.splitlines()[-20:]
+        return "\n".join(lines), max(1, int(m.group(1)) if m else 1)
+    lines = [ln for ln in lines if not re.fullmatch(r"\s*failures: \d+", ln)]
+    if r.stderr.strip():
+        lines += r.stderr.rstrip().splitlines()
+    return "\n".join(lines).strip("\n"), int(m.group(1))
+
+
+def run_side_by_side(names: list[str], jobs: int) -> int:
+    """The scenarios in `jobs` children at once; the output in the order of `names`, each scenario's lines together."""
+    import queue
+    from concurrent.futures import ThreadPoolExecutor
+    slots: queue.Queue = queue.Queue()
+    copies = Path(tempfile.mkdtemp(prefix="maisecrets-harness-plugins-"))
+    for i in range(jobs):
+        plugin = copies / f"slot-{i}" / "maisecrets"
+        shutil.copytree(ROOT, plugin, ignore=shutil.ignore_patterns(".git", "__pycache__", ".ruff_cache", "bench"))
+        slots.put((i, plugin))
+
+    def one(name: str) -> tuple[str, int]:
+        slot, plugin = slots.get()
+        try:
+            return _child(name, slot, plugin)
+        finally:
+            slots.put((slot, plugin))
+    total = 0
+    try:
+        with ThreadPoolExecutor(max_workers=jobs) as pool:
+            for text, failed in pool.map(one, names):
+                if text:
+                    print(text, flush=True)
+                total += failed
+    finally:
+        shutil.rmtree(copies, ignore_errors=True)
+    return total
+
+
 def main() -> int:
+    given_config = bool(os.environ.get("CLAUDE_CONFIG_DIR"))
     print(f"client configuration: {client_config()}")
     update = "--update-golden" in sys.argv
     names = [a for a in sys.argv[1:] if not a.startswith("--")] or list(SCENARIOS)
     if shutil.which("claude") is None:
         print("claude not on PATH")
         return 2
+    runnable = []
     total = 0
     for n in names:
         wants = SCENARIOS[n].get("shell_tool") or ("Bash" if any(t.get("tool") == "Bash" for t in SCENARIOS[n]["turns"])
@@ -1755,7 +1858,16 @@ def main() -> int:
             # first: its text reached the model and the new guard was never seen (2026-09-29). CI has none
             print(f"[SKIP] {n}: a guard is installed on this machine and masks the guard under test; CI runs it")
             continue
-        total += len(run_scenario(n, SCENARIOS[n], update))
+        runnable.append(n)
+    # side by side only when each child can have a client configuration of its own (none was given) and no golden
+    # file is written; a child runs its one scenario here
+    jobs = 1 if (update or given_config or os.environ.get("MAISECRETS_HARNESS_CHILD")) else workers(len(runnable))
+    if jobs > 1:
+        print(f"{len(runnable)} scenarios, {jobs} at once")
+        total = run_side_by_side(runnable, jobs)
+    else:
+        for n in runnable:
+            total += len(run_scenario(n, SCENARIOS[n], update))
     print("\nfailures:", total)
     return 1 if total else 0
 

@@ -128,11 +128,10 @@ class GermanCallCueTests(unittest.TestCase):
                 self.assertEqual([h for h in hits(text) if h[0] == "PHONE"], [("PHONE", number)])
 
     def test_a_long_run_of_spaces_after_unter_takes_linear_time(self):
-        # `unter[ \t]*(…)?[ \t]+` matched the same spaces twice: 14 s for 50,000 spaces (Opus review)
-        import time
-        t = time.perf_counter()
-        hits("erreichbar unter" + " " * 50000 + "x")
-        self.assertLess(time.perf_counter() - t, 1.0)
+        # `unter[ \t]*(…)?[ \t]+` matched the same spaces twice: 14 s for 50,000 spaces (Opus review). A bound of 1.0 s
+        # of wall time failed at 1.04 s on a loaded runner (#122): the growth in CPU time, as tests/_timing.py does
+        from _timing import assert_linear
+        assert_linear(self, hits, lambda n: "erreichbar unter" + " " * n + "x", 50000)
 
     def test_two_numbers_after_unter_are_two_hits(self):
         # one span over both numbers left the subscriber digits of the second in the clear

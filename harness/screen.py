@@ -32,6 +32,8 @@ from pathlib import Path
 
 import pyte
 
+from _settle import QUIET, requests_in, settle  # noqa: F401  (hint_screen.py and band_screen.py use them as S.*)
+
 ROOT = Path(__file__).resolve().parent.parent
 TOKEN = "glpat-" + "Sv7kQm2xRt9LpW4nZb8c"   # synthetic: a GitLab token shape, no real token
 PLACEHOLDER = "⟦" + "SECRET_c1" + "⟧"
@@ -112,6 +114,7 @@ def run(layout: str, port: int) -> list[str]:
         srv.terminate()
 
 
+
 def _drive(args, env, cwd, out, cfg, run_dir, layout) -> list[str]:
     pid, fd = pty.fork()
     if pid == 0:
@@ -122,6 +125,7 @@ def _drive(args, env, cwd, out, cfg, run_dir, layout) -> list[str]:
     stream = pyte.ByteStream(scr)
 
     def pump(secs):
+        got = False
         end = time.time() + secs
         while time.time() < end:
             r, _, _ = select.select([fd], [], [], 0.1)
@@ -129,25 +133,33 @@ def _drive(args, env, cwd, out, cfg, run_dir, layout) -> list[str]:
                 try:
                     b = os.read(fd, 65536)
                 except OSError:
-                    return
+                    return None
                 # pyte reads CSI > 4;2 m and CSI < u / > u (key modes) as SGR: drop them
                 stream.feed(re.sub(rb"\x1b\[[<>?][0-9;]*[mu]", b"", b))
+                got = True
+        return got
 
     def screen() -> str:
         return "\n".join("".join(scr.buffer[y][x].data for x in range(scr.columns)) for y in range(scr.lines))
 
-    def typ(s, wait):
+    count = requests_in(out)
+
+    def typ(s, wait, ready=None, requests=1):
         for c in s:
             os.write(fd, c.encode())
             pump(0.02)
         pump(0.4)
+        before = count()
         os.write(fd, b"\r")
-        pump(wait)
+        # each turn of the scenario makes a known number of requests (a tool call: two); the last one ends it
+        settle(pump, wait, ready or (lambda: count() >= before + requests))
 
     failures = []
     try:
-        pump(10)
-        typ(f"Bitte pruefe den Token {TOKEN} im CI", 12)
+        pump(10)   # the start: no sign tells when the client reads keys, so the old fixed wait stays
+        # the first turn keeps its fixed 12 s: the mod draws the values late (a Python start of up to 4 s, three tries),
+        # and the check of the main layout is negative only
+        typ(f"Bitte pruefe den Token {TOKEN} im CI", 12, ready=lambda: False)
         reply = [line for line in screen().split("\n") if "Der Token lautet" in line]
         # the person's own prompt row (UserMessage): the value the person typed, on the fullscreen only
         asked = [line for line in screen().split("\n") if "Bitte pruefe den Token" in line]
@@ -166,10 +178,10 @@ def _drive(args, env, cwd, out, cfg, run_dir, layout) -> list[str]:
         elif layout == "main" and TOKEN in reply[0]:
             failures.append(f"{layout}: the main screen shows the value (scrollback and /export keep it)")
         # after the drawing: a tool result with the value, and one more request that carries all of it
-        typ("zeig die Datei", 15)
-        typ("schreib die Notiz", 15)
+        typ("zeig die Datei", 15, requests=2)
+        typ("schreib die Notiz", 15, requests=2)
         typ("danke", 8)
-        typ("/export export.txt", 5)
+        typ("/export export.txt", 5, lambda: any(f.stat().st_size > 0 for f in cwd.glob("export*.txt")))
         (run_dir / "screen-end.txt").write_text(screen())
     finally:
         for b in (b"\x03", b"\x03"):
