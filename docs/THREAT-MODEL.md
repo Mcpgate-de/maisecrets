@@ -281,14 +281,16 @@ Notes:
     with the prompt rules and the store's exact values, the check that the prompt hook makes when the prompt fires.
     The fired prompt holds placeholders of this session and passes, with the mod and without it. The fired prompt
     reaches the prompt hook with no `source`, as a typed one. So its text is recorded in the maisecrets home (the
-    SHA-256 of the text with white space, case and Unicode form evened out; 30 days from the last schedule or fire):
+    SHA-256 of the text in its command form, with white space, case and Unicode form evened out; 30 days from the
+    last schedule, or from the last fire that the mod sees; without the mod a task that fires less often loses it):
     the PreToolUse hook records each scheduled prompt, and the mod records the text of every prompt of origin
     `scheduled-trigger` before the hook runs. A recorded text admits no reference (C4) and changes no setting,
     consent, term or allow list (C21, C22). The scheduling call is refused for a text that carries such a control
-    (the texts a tool call is refused for, and a check `ms:(…)`), for a key that this session cannot resolve now
+    (the texts a tool call is refused for, a check `ms:(…)`, a `forget` and an `sref` command), for a key that this session cannot resolve now
     (another session's, or one that does not exist yet), and for a text with a placeholder whose record cannot be
     written. A control is refused and not recorded, because a record would also refuse the person's own typed copy;
-    with the mod, a prompt the person types removes a record of the same text. Measured on 2.1.332 (harness
+    with the mod, a prompt the person types removes a record of its text and of the masked text the mod passes on
+    (not for a slash line that is no maisecrets command: the mod sends it on before it asks Python). Measured on 2.1.332 (harness
     `scheduled_prompt_masked_no_mod`): the hook gets exactly the text that the scheduling call recorded.
 
   A typed prompt with the same value is still blocked without the mod, and rewritten by the mod as before. Not

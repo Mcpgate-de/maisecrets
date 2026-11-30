@@ -186,6 +186,28 @@ test('a subagent\'s report from the client goes to Python, and its masked text r
                                                   origin: 'task-notification' })
   })
 
+test('a notification whose rewrite gets no answer still leaves the #120 ticket; an empty answer asks once',
+  async ($, on) => {
+    const report = '<task-notification>\n<task-id>a1</task-id>\n<status>completed</status>\n' +
+      '<summary>Agent "read the fixture" completed</summary>\n<result>done</result>\n</task-notification>'
+    let sent = []
+    let fail = true
+    common(on, ($, e) => {
+      const ask = JSON.parse(e.init.stdin)
+      sent.push(ask)
+      if (fail && ask.ticket_only !== true) return { value: { exitCode: 1, stderr: 'boom', stdout: '' } }
+      return { value: { exitCode: 0, stderr: '', stdout: JSON.stringify({ maisecrets: 'mod-prompt' }) } }
+    })
+    expect((await $.prompt.submit({ text: report, wait: false, origin: { kind: 'task-notification' } })).text)
+      .toBe(report)
+    expect(sent.filter((x) => x.ticket_only === true).length).toBe(1)
+    sent = []
+    fail = false
+    await $.prompt.submit({ text: report, wait: false, origin: { kind: 'task-notification' } })
+    expect(sent.length).toBe(1)
+    expect(sent[0].ticket_only).toBeUndefined()
+  })
+
 test('a report that Python leaves alone goes on unchanged to the settings hook (#123)', async ($, on) => {
   const report = '<task-notification>\n<task-id>a1</task-id>\n<status>completed</status>\n' +
     '<summary>Agent "read the fixture" completed</summary>\n<result>done</result>\n</task-notification>'

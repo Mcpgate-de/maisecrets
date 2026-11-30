@@ -257,14 +257,46 @@ class ScheduledPromptTests(Base):
         self.assertFalse(not_typed.scheduled_text("check the pipeline later"))
         self.assertFalse(not_typed.scheduled_text("   "))
 
-    def test_a_fire_keeps_the_record(self):
+    def test_a_fire_keeps_the_record_and_a_check_does_not(self):
         from maisecrets import not_typed
         not_typed.record("the nightly check")
         p = not_typed._dir() / not_typed._name("the nightly check")
         old = time.time() - 20 * 86400
         os.utime(p, (old, old))
         self.assertTrue(not_typed.scheduled_text("the nightly check"))
-        self.assertGreater(p.stat().st_mtime, time.time() - 60)
+        self.assertLess(p.stat().st_mtime, time.time() - 86400, "the hook's check renews nothing")
+        hooks.rewrite_prompt(dict(CLAUDE, prompt="the nightly check", origin="scheduled-trigger"))
+        self.assertGreater(p.stat().st_mtime, time.time() - 60, "a fire renews it")
+
+    def test_an_entry_form_with_a_key_admits_nothing_in_a_later_session(self):
+        # the hook reads `/ms list X` as `/maisecrets:list X`; the record must match that form (Gate B, round 3)
+        own = Vault().put("Mn4-own-" + "session-value-21", "SECRET", "manual", session=SESSION)
+        hooks._live_cache.clear()
+        for form in ("/ms list", "/maisecrets status", "/MS  list"):
+            text = f"{form} {OPEN}{own.key}\u27e7"
+            out = self.schedule("CronCreate", {"cron": "0 * * * *", "durable": True, "prompt": text})
+            self.assertNotEqual(out.get("hookSpecificOutput", {}).get("permissionDecision"), "deny", form)
+            hooks.user_prompt(dict(CLAUDE, session_id="S9", prompt=text))
+            self.assertEqual(Vault().status(own.key, "S9"), "foreign-session", form)
+        # premise: a typed copy in S9 that is not recorded admits it
+        hooks.user_prompt(dict(CLAUDE, session_id="S9", prompt=f"/ms list {OPEN}{own.key}\u27e7 again"))
+        self.assertEqual(Vault().status(own.key, "S9"), "ok")
+
+    def test_a_deletion_and_a_connector_login_are_refused_in_a_scheduled_prompt(self):
+        for text in ("/ms forget SECRET_c3", "/maisecrets forget SECRET_c3", "/maisecrets" + ":forget SECRET_c3",
+                     "/ms sref login team-gw", "maisecrets" + ": sref login team-gw"):
+            out = self.schedule("CronCreate", {"cron": "0 * * * *", "prompt": text})
+            self.assertEqual(out.get("hookSpecificOutput", {}).get("permissionDecision"), "deny", text)
+
+    def test_the_person_s_typed_copy_with_a_value_removes_the_record_of_its_masked_text(self):
+        from maisecrets import not_typed
+        out = self.schedule("CronCreate", {"cron": "0 * * * *", "prompt": f"deploy with {TOKEN}"})
+        masked = out["hookSpecificOutput"]["updatedInput"]["prompt"]
+        self.assertTrue(not_typed.scheduled_text(masked), "premise")
+        hooks._live_cache.clear()
+        typed = hooks.rewrite_prompt(dict(CLAUDE, prompt=f"deploy with {TOKEN}", origin="composer"))
+        self.assertEqual(typed["text"], masked, "premise: the mod gives the hook the recorded text")
+        self.assertFalse(not_typed.scheduled_text(masked))
 
     def test_a_record_that_cannot_be_written_refuses_a_text_with_a_placeholder(self):
         from maisecrets import not_typed

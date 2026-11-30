@@ -878,6 +878,7 @@ def rewrite_prompt(payload: dict) -> dict:
     from . import events
     events.record("UserPromptSubmit", "claude", entries, outcome="rewritten by the mod")
     # what the person reads: each value taken out, a detected one per place and a stored one per place
+    _nt().forget_typed({**payload, "prompt": rewritten})        # the text the hook gets is the person's too
     answer = {"text": rewritten, "count": len(matches) + stored["n"] + len(inline)}
     tip = unchecked or _check_tip(cfg)
     if tip:

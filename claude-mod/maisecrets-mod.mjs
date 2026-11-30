@@ -558,9 +558,23 @@ async function ask($, prompt, session, cwd, origin) {
 // copy of it, as of a message of another session (measured on 2.1.332, harness scheduled_prompt_masked); its values
 // are masked when the model schedules it (maisecrets/not_typed.py)
 async function notification($, e, next) {
+  let r = null
   let a = null
-  try { a = await ask($, e.text, await $.session.id(), await $.session.cwd(), e.origin.kind) } catch { /* the hook */ }
+  try {
+    const session = await $.session.id()
+    r = await runDispatch($, JSON.stringify({ prompt: e.text, session_id: session, cwd: await $.session.cwd(),
+                                               origin: e.origin.kind }))
+    if (r) a = takeAnswer(JSON.parse(r.stdout), session)
+  } catch { /* the hook */ }
+  // no answer from the rewrite (out of time, failed): the fast call that only leaves the ticket of #120
+  if (!r) try { await ticket($, e) } catch { /* no ticket: the prompt hook stays strict */ }
   return next(a && typeof a.text === 'string' ? { ...e, text: a.text } : e)
+}
+
+// #120: the ticket of a notification of the client (hooks.rewrite_prompt, ticket_only); its answer changes nothing
+async function ticket($, e) {
+  await runDispatch($, JSON.stringify({ prompt: e.text, session_id: await $.session.id(), cwd: await $.session.cwd(),
+                                         origin: e.origin.kind, ticket_only: true }))
 }
 
 // a parsed answer of mod-prompt for this session: what the steps below read, or null

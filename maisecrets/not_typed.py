@@ -39,8 +39,11 @@ def _dir():
 
 
 def _name(text: str) -> str:
-    """The name of a record: the SHA-256 of the text with its white space, case and Unicode form evened out, so a
-    client that trims or rewraps the text it fires still matches (Gate B, round 2)."""
+    """The name of a record: the SHA-256 of the text in its command form (`/ms list` is `/maisecrets:list`, as the
+    hook reads it; Gate B, round 3) with its white space, case and Unicode form evened out, so a client that trims or
+    rewraps the text it fires still matches (Gate B, round 2)."""
+    from .prompt_commands import canonical
+    text = canonical(text)
     even = re.sub(r"\s+", " ", unicodedata.normalize("NFC", text)).strip().casefold()
     return hashlib.sha256(even.encode("utf-8", "surrogatepass")).hexdigest()
 
@@ -73,11 +76,7 @@ def scheduled_text(prompt) -> bool:
     """Whether this prompt is the text of a scheduled task (record): it then admits no reference and changes no
     setting, as any prompt the person did not type. A person who types the same text only loses those rights."""
     try:
-        p = _dir() / _name(prompt) if isinstance(prompt, str) and prompt.strip() else None
-        if p is None or not p.is_file():
-            return False
-        os.utime(p)             # each fire keeps it: a durable task can fire after RECORD_DAYS
-        return True
+        return isinstance(prompt, str) and bool(prompt.strip()) and (_dir() / _name(prompt)).is_file()
     except Exception:  # noqa: BLE001 - unreadable: not recorded
         return False
 
@@ -87,6 +86,9 @@ def _control(text: str) -> bool:
     term, an import or a stored value (not-a-secret), the demo switch, the ssh consent sentence, a check ms:(...). The
     same texts that a tool call is refused for."""
     from . import check_value, demo, not_a_secret, settings, value_files
+    from .prompt_commands import canonical
+    if re.match(r"\s*/maisecrets:(?:forget|sref)\b|\s*maisecrets\s*:\s*(?:forget|sref)\b", canonical(text), re.I):
+        return True             # a deletion and a connector login count only as the person's (C22)
     return bool(settings.IN_A_COMMAND_RE.search(text) or value_files.removal_in_command(text)
                 or not_a_secret.in_a_command(text) or demo.in_a_command(text)
                 or re.search(r"maisecrets:\s*allow\s+ssh\s+\S", text, re.I) or check_value.parse_all(text) is not None)
@@ -106,7 +108,7 @@ def mark_fired(payload: dict) -> dict:
     """The mod's call for a prompt of origin scheduled-trigger: its text counts as not typed, also for a task that
     no CronCreate call of this session made (a task file, another client). Always {}."""
     if payload.get("origin") == "scheduled-trigger":
-        record(payload.get("prompt"))
+        record(payload.get("prompt"))       # each fire renews it: a durable task can fire after RECORD_DAYS
     return {}
 
 
