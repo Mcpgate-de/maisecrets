@@ -286,7 +286,8 @@ Notes:
     the PreToolUse hook records each scheduled prompt, and the mod records the text of every prompt of origin
     `scheduled-trigger` before the hook runs. A recorded text admits no reference (C4) and changes no setting,
     consent, term or allow list (C21, C22). The scheduling call is refused for a text that carries such a control
-    (the texts a tool call is refused for, a check `ms:(…)`, a `forget` and an `sref` command), for a key that this session cannot resolve now
+    (the texts a tool call is refused for, a check `ms:(…)`, a `forget`, `sref` or `term` command and a `{{Name}}`
+    marker), for a key that this session cannot resolve now
     (another session's, or one that does not exist yet), and for a text with a placeholder whose record cannot be
     written. A control is refused and not recorded, because a record would also refuse the person's own typed copy;
     with the mod, a prompt the person types removes a record of its text and of the masked text the mod passes on
@@ -304,4 +305,7 @@ Notes:
   in a notification or a scheduled prompt is not checked (the prompt hook checks none either). Measured with the mod
   on 2.1.332: a subagent's report, a background command's notice and an MCP task's result reach the model as the mod
   passes them on (harness `subagent_report_blocked_when_off`, `background_notice_masked`, `mcp_task_result`); another
-  kind of notification takes the same path but is not measured.
+  kind of notification takes the same path but is not measured. A notification that the mod's Python answers before
+  its rewrite (an incident report, a self-test, a check `ms:(…)`, the demo) gets no #120 ticket and stays strict on a
+  timeout. A scheduled text that starts with `<task-notification>` is masked with the prompt rules only; a value that
+  only the tool channel finds keeps its fire blocked.

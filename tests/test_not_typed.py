@@ -282,6 +282,36 @@ class ScheduledPromptTests(Base):
         hooks.user_prompt(dict(CLAUDE, session_id="S9", prompt=f"/ms list {OPEN}{own.key}\u27e7 again"))
         self.assertEqual(Vault().status(own.key, "S9"), "ok")
 
+    def test_a_rewrapped_entry_form_with_a_key_admits_nothing_in_a_later_session(self):
+        own = Vault().put("Mn4-own-" + "session-value-21", "SECRET", "manual", session=SESSION)
+        hooks._live_cache.clear()
+        ref = f"{OPEN}{own.key}\u27e7"
+        for scheduled, fired in ((f"/ms list {ref}\nplease", f"/ms list {ref} please"),
+                                 (f"/ms list {ref} please", f"/ms list {ref}\nplease")):
+            self.schedule("CronCreate", {"cron": "0 * * * *", "durable": True, "prompt": scheduled})
+            hooks.user_prompt(dict(CLAUDE, session_id="S8", prompt=fired))
+            self.assertEqual(Vault().status(own.key, "S8"), "foreign-session", repr(fired))
+
+    def test_a_term_command_and_a_name_marker_are_refused_in_a_scheduled_prompt(self):
+        from maisecrets import not_typed
+        for text in ("/ms term add Acme Widgets", "maisecrets" + ": term add Acme Widgets",
+                     "/maisecrets" + ":term add Acme Widgets", "write to {{Zorbel Quintavik}} about the invoice"):
+            out = self.schedule("CronCreate", {"cron": "0 * * * *", "prompt": text})
+            self.assertEqual(out.get("hookSpecificOutput", {}).get("permissionDecision"), "deny", text)
+            self.assertFalse(not_typed.scheduled_text(text), text)
+
+    def test_only_the_person_s_prompt_removes_a_record(self):
+        from maisecrets import not_typed
+        text = "the nightly check of the pipeline"
+        not_typed.record(text)
+        for extra in ({"origin": "sdk"}, {"origin": "peer"}, {"origin": "channel"}, {"origin": "unclassified"},
+                      {"origin": None}, {"origin": "task-notification"}, {"origin": "composer", "fill_check": True},
+                      {"origin": "peer-send-message"}):
+            hooks.rewrite_prompt(dict(CLAUDE, prompt=text, **extra))
+            self.assertTrue(not_typed.scheduled_text(text), extra)
+        hooks.rewrite_prompt(dict(CLAUDE, prompt=text, origin="bridge"))
+        self.assertFalse(not_typed.scheduled_text(text))
+
     def test_a_deletion_and_a_connector_login_are_refused_in_a_scheduled_prompt(self):
         for text in ("/ms forget SECRET_c3", "/maisecrets forget SECRET_c3", "/maisecrets" + ":forget SECRET_c3",
                      "/ms sref login team-gw", "maisecrets" + ": sref login team-gw"):

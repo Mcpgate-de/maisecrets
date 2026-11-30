@@ -43,9 +43,12 @@ def _name(text: str) -> str:
     hook reads it; Gate B, round 3) with its white space, case and Unicode form evened out, so a client that trims or
     rewraps the text it fires still matches (Gate B, round 2)."""
     from .prompt_commands import canonical
-    text = canonical(text)
-    even = re.sub(r"\s+", " ", unicodedata.normalize("NFC", text)).strip().casefold()
-    return hashlib.sha256(even.encode("utf-8", "surrogatepass")).hexdigest()
+
+    def even(t: str) -> str:
+        return re.sub(r"\s+", " ", unicodedata.normalize("NFC", t)).strip()
+    # evened first: the command form is read from one line, and a rewrapped entry form must reach the same one
+    # (Gate B, round 4)
+    return hashlib.sha256(even(canonical(even(text))).casefold().encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def record(text) -> bool:
@@ -89,6 +92,9 @@ def _control(text: str) -> bool:
     from .prompt_commands import canonical
     if re.match(r"\s*/maisecrets:(?:forget|sref)\b|\s*maisecrets\s*:\s*(?:forget|sref)\b", canonical(text), re.I):
         return True             # a deletion and a connector login count only as the person's (C22)
+    from . import term_files
+    if term_files.parse_command(canonical(text)) or term_files.marker_forms(text):
+        return True             # a term or a {{Name}} marker: a record would take it from the person's copy
     return bool(settings.IN_A_COMMAND_RE.search(text) or value_files.removal_in_command(text)
                 or not_a_secret.in_a_command(text) or demo.in_a_command(text)
                 or re.search(r"maisecrets:\s*allow\s+ssh\s+\S", text, re.I) or check_value.parse_all(text) is not None)
