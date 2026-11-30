@@ -436,5 +436,123 @@ class ReleaseReadsTheRunTests(unittest.TestCase):
         self.assertEqual(G.RELEASE_DECISION, "release-matrix.json")
 
 
+
+class RunnerMissTests(unittest.TestCase):
+    """A matrix job that GitHub never gave a runner runs once more (.github/workflows/rerun-no-runner.yml), and the
+    GitLab wait follows that second attempt; a test that failed and a second miss stay red (#122)."""
+
+    def verdict(self, jobs):
+        import re
+        wf = (ROOT / ".github" / "workflows" / "rerun-no-runner.yml").read_text(encoding="utf-8")
+        body = re.search(r"<<'VERDICT'\n(.*?)\n\s*VERDICT\n", wf, re.S).group(1)
+        code = textwrap.dedent(body)
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "jobs.json"
+            f.write_text(json.dumps({"jobs": jobs}))
+            return subprocess.run([sys.executable, "-", str(f)], input=code, capture_output=True, text=True,
+                                  check=True).stdout.strip()
+
+    MISS = {"name": "tests (macos-latest)", "conclusion": "cancelled", "runner_id": 0, "steps": []}
+    PASS = {"name": "tests (windows-latest)", "conclusion": "success", "runner_id": 7, "steps": [{}] * 12}
+    RED = {"name": "tests (windows-latest)", "conclusion": "failure", "runner_id": 7, "steps": [{}] * 12}
+
+    def test_the_workflow_runs_again_only_a_run_whose_failures_all_had_no_runner(self):
+        self.assertEqual(self.verdict([self.MISS, self.PASS]), "missed")
+        self.assertEqual(self.verdict([self.MISS, self.RED]), "failed", "a test that failed stays red")
+        self.assertEqual(self.verdict([self.PASS]), "none")
+        cancelled_after_a_step = dict(self.MISS, runner_id=7, steps=[{}])
+        self.assertEqual(self.verdict([cancelled_after_a_step]), "failed")
+
+    def test_the_workflow_acts_once_with_the_runs_own_token(self):
+        wf = (ROOT / ".github" / "workflows" / "rerun-no-runner.yml").read_text(encoding="utf-8")
+        self.assertIn("github.event.workflow_run.run_attempt == 1", wf, "a second miss is not run again")
+        self.assertIn("github.event.workflow_run.conclusion == 'failure'", wf, "a run that a newer push cancelled")
+        self.assertIn('[ "$now" = "1" ]', wf, "the run's attempt now, not in the event")
+        self.assertIn("permissions:\n  actions: write\n", wf)
+        self.assertNotIn("secrets.", wf)
+        self.assertIn('gh run rerun "$RUN" --failed', wf)
+
+    def wait(self, answers, jobs, grace=300, timeout_min=60):
+        w = G.wait_for_github_checks
+        now = [0.0]
+        polls = []
+
+        class _Resp(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        def urlopen(req, timeout=30):
+            polls.append(now[0])
+            return _Resp(json.dumps({"check_runs": answers(now[0])}).encode())
+        with mock.patch.object(w.urllib.request, "urlopen", urlopen), mock.patch.object(w, "RERUN_GRACE_S", grace), \
+                mock.patch.object(w.time, "time", lambda: now[0]), \
+                mock.patch.object(w.time, "sleep", lambda s: now.__setitem__(0, now[0] + s)), \
+                redirect_stdout(io.StringIO()):
+            rc, _runs = w.wait("cafe1234beef", "o/r", timeout_min, poll=20, job_of=lambda i: jobs[i])
+        return rc, len(polls), now[0]
+
+    def check(self, cid, conclusion="failure", status="completed"):
+        return {"id": cid, "name": "tests (macos-latest)", "status": status, "conclusion": conclusion}
+
+    def test_the_wait_follows_the_second_attempt_of_a_miss(self):
+        jobs = {1: {"run_attempt": 1, "conclusion": "cancelled", "runner_id": 0, "steps": []},
+                2: {"run_attempt": 2, "conclusion": "success", "runner_id": 9, "steps": [{}]}}
+        rc, polls, _t = self.wait(lambda t: [self.check(1, "cancelled")] + ([self.check(2, "success")] if t >= 60
+                                                                         else []), jobs)
+        self.assertEqual(rc, 0)
+        self.assertGreater(polls, 1, "premise: it waited for the second attempt")
+
+    def test_a_test_failure_and_a_second_miss_end_the_wait_at_once(self):
+        red = {1: {"run_attempt": 1, "conclusion": "failure", "runner_id": 9, "steps": [{}] * 5}}
+        self.assertEqual(self.wait(lambda t: [self.check(1)], red)[:2], (1, 1))
+        second = {2: {"run_attempt": 2, "conclusion": "cancelled", "runner_id": 0, "steps": []}}
+        self.assertEqual(self.wait(lambda t: [self.check(2, "cancelled")], second)[:2], (1, 1))
+
+    def test_a_job_that_github_does_not_show_now_is_asked_again_and_a_real_failure_still_fails(self):
+        w = G.wait_for_github_checks
+        import urllib.error
+
+        def refused(req, timeout=30):
+            raise urllib.error.HTTPError(req.full_url, 403, "rate limit", {}, None)
+        with mock.patch.object(w.urllib.request, "urlopen", refused):
+            self.assertIsNone(w._job("o/r", 5))
+        answers = iter([None, {"run_attempt": 1, "conclusion": "failure", "runner_id": 9, "steps": [{}]}])
+        now = [0.0]
+
+        class _Resp(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+        body = json.dumps({"check_runs": [self.check(1)]}).encode()
+        with mock.patch.object(w.urllib.request, "urlopen", lambda req, timeout=30: _Resp(body)), \
+                mock.patch.object(w.time, "time", lambda: now[0]), \
+                mock.patch.object(w.time, "sleep", lambda s: now.__setitem__(0, now[0] + s)), \
+                redirect_stdout(io.StringIO()):
+            rc, _runs = w.wait("cafe1234beef", "o/r", 60, poll=20, job_of=lambda i: next(answers))
+        self.assertEqual(rc, 1, "the second answer shows a real failure")
+        self.assertLess(now[0], 300, "it did not wait out the grace for a real failure")
+
+    def test_a_miss_near_the_end_of_the_wait_still_gets_its_grace(self):
+        jobs = {1: {"run_attempt": 1, "conclusion": "cancelled", "runner_id": 0, "steps": []},
+                2: {"run_attempt": 2, "conclusion": "success", "runner_id": 9, "steps": [{}]}}
+        # the miss shows at 30 s of a wait of 60 s, its second attempt is green at 200 s
+        rc, _polls, t = self.wait(lambda t: ([] if t < 30 else [self.check(1, "cancelled")])
+                                  + ([self.check(2, "success")] if t >= 200 else []), jobs, timeout_min=1)
+        self.assertEqual(rc, 0)
+        self.assertGreaterEqual(t, 200)
+
+    def test_a_miss_whose_second_attempt_never_comes_fails_after_the_grace(self):
+        jobs = {1: {"run_attempt": 1, "conclusion": "cancelled", "runner_id": 0, "steps": []}}
+        rc, _polls, t = self.wait(lambda t: [self.check(1, "cancelled")], jobs, grace=120)
+        self.assertEqual(rc, 1)
+        self.assertGreaterEqual(t, 120)
+        self.assertLess(t, 200)
+
+
 if __name__ == "__main__":
     unittest.main()

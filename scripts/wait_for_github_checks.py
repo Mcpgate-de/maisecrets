@@ -28,8 +28,31 @@ def _main_moved(sha: str) -> bool:
         return False
 
 
+# a job that GitHub never gave a runner (runner_id 0, no step) in the first attempt of its run: the workflow
+# rerun-no-runner.yml runs it once more, and the wait follows that attempt for at most this long (#122)
+RERUN_GRACE_S = 300
+
+
+def _job(repo: str, job_id) -> dict | None:
+    """The job behind a check run (the same id): its attempt, runner and steps. None when GitHub does not answer now
+    (a 403 or 429 of the rate limit of 60 requests an hour, a network error): the wait asks again within its grace."""
+    try:
+        req = urllib.request.Request(f"https://api.github.com/repos/{repo}/actions/jobs/{job_id}",
+                                     headers={"Accept": "application/vnd.github+json", "User-Agent": "maisecrets-ci"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return json.load(r)
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+        return None
+
+
+def runner_miss(job: dict) -> bool:
+    """The first attempt of a job that never got a runner: it ran no step and tested nothing."""
+    return (job.get("run_attempt") == 1 and job.get("conclusion") not in ("success", "skipped")
+            and not job.get("runner_id") and not job.get("steps"))
+
+
 def wait(sha: str, repo: str, timeout_min: float, superseded=None, poll: float = 30,
-         superseded_note: str = "superseded") -> tuple[int, list]:
+         superseded_note: str = "superseded", job_of=None) -> tuple[int, list]:
     """Poll the check runs of one commit until all are done. Return (rc, the newest run per name).
 
     rc 0: every check run concluded with success (or skipped), or `superseded()` said the SHA no
@@ -38,6 +61,9 @@ def wait(sha: str, repo: str, timeout_min: float, superseded=None, poll: float =
     """
     url = f"https://api.github.com/repos/{repo}/commits/{sha}/check-runs"
     deadline = time.time() + timeout_min * 60
+    job_of = job_of or (lambda job_id: _job(repo, job_id))
+    missed: dict = {}      # check-run id of a runner miss (or not yet known) -> when the wait saw it
+    confirmed: dict = {}   # check-run id -> whether its job is a first attempt without a runner (once GitHub said)
     while time.time() < deadline:
         if superseded is not None and superseded(sha):
             print(superseded_note)
@@ -75,6 +101,27 @@ def wait(sha: str, repo: str, timeout_min: float, superseded=None, poll: float =
         failed = [c["name"] for c in runs
                   if c["status"] == "completed" and c["conclusion"] not in ("success", "skipped")]
         if failed:
+            bad = [c for c in runs if c["name"] in failed]
+            # every failure is a first attempt that got no runner: its run starts again once (rerun-no-runner.yml);
+            # wait for the newer check run of the same name, at most RERUN_GRACE_S. A test that failed, a second
+            # miss or a grace that ran out is the failure as before. A job that GitHub does not show now (the rate
+            # limit) is asked again within the same grace
+            # a check run without an id names no job to read: it is no miss
+            for c in bad:
+                if c.get("id") is not None and not confirmed.get(c["id"]):
+                    job = job_of(c["id"])
+                    if job is not None:
+                        confirmed[c["id"]] = runner_miss(job)
+            if all(c.get("id") is not None and confirmed.get(c["id"], True) for c in bad):
+                now = time.time()
+                for c in bad:
+                    missed.setdefault(c["id"], now)
+                # the grace holds also when the miss comes near the end of the wait
+                deadline = max(deadline, min(missed[c["id"]] for c in bad) + RERUN_GRACE_S + poll)
+                if now - min(missed[c["id"]] for c in bad) < RERUN_GRACE_S:
+                    print("no runner for", ", ".join(failed), "(not acquired); waiting for its second attempt")
+                    time.sleep(poll)
+                    continue
             print("GitHub Actions failed for", sha[:7], ":", ", ".join(failed))
             return 1, runs
         if not pending:
