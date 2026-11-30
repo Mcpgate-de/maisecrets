@@ -4,7 +4,7 @@
     python scripts/run_tests_parallel.py [-j N] [--log unit.log]
 
 Each tests/test_*.py runs as `python -m unittest discover -s tests -p <file> -v` in its own process (the command of a
-serial run, cut to one file: the same import path and the same test names), N at once (default: one per CPU), the
+serial run, cut to one file: the same import path and the same test names), N at once (default: one per usable CPU), the
 slowest files first. It runs in the current folder, as `unittest discover` does. The log holds every file's -v
 output (its test lines, failures and its own Ran/OK lines) in file order, then one summary for all, so
 scripts/no_unexpected_skips.py and the annotations of scripts/github_matrix.py read it as before. The exit is 1 when
@@ -28,6 +28,9 @@ import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _cpus  # noqa: E402
 
 # the files that took longest on the reference host (2026-11-01, 25 s and more), slowest first: started first, so the
 # run ends with short ones
@@ -63,6 +66,11 @@ def run(name: str, limit: float = FILE_TIMEOUT) -> tuple:
     return name, p.returncode, p.stdout, time.monotonic() - t0, ran
 
 
+def workers(j: int) -> int:
+    """-j when given, else one per usable CPU: the cgroup quota, not the host's CPUs (#122)."""
+    return j if j > 0 else _cpus.usable()
+
+
 def main(argv: list) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("-j", type=int, default=0)
@@ -71,7 +79,7 @@ def main(argv: list) -> int:
     a = ap.parse_args(argv)
     names = sorted(p.stem for p in Path("tests").glob("test_*.py"))
     order = sorted(names, key=lambda n: (SLOW_FIRST.index(n) if n in SLOW_FIRST else len(SLOW_FIRST), n))
-    n = a.j if a.j > 0 else (os.cpu_count() or 1)
+    n = workers(a.j)
     t0 = time.monotonic()
     count = []
 
