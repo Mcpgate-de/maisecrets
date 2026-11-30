@@ -145,6 +145,9 @@ class FieldReadsOfIssue126Tests(unittest.TestCase):
                 "for h in lb*; do ssh $h uptime; done", "for h in lb{1,2}; do ssh $h uptime; done",
                 "for h in $(cat hosts); do ssh $h uptime; done", "for h in lb1 'a b'; do ssh $h uptime; done",
                 "for h in lb1 ~lb2; do ssh $h uptime; done", "for h in `cat hosts`; do ssh $h uptime; done",
+                # a special name gives another value back: bash RANDOM and LINENO, zsh path (Gate A)
+                "for RANDOM in lb1 lb2; do ssh $RANDOM uptime; done", "for LINENO in lb1; do ssh $LINENO uptime; done",
+                "for path in lb1; do ssh $path uptime; done", "for SECONDS in lb1; do ssh $SECONDS uptime; done",
                 # the variable set, changed or split in the body, or read where this cannot put the word in
                 "for h in lb1 lb2; do h=db1; ssh $h uptime; done", "for h in lb1; do ssh ${h:=db1} uptime; done",
                 "for h in lb1; do read h; ssh $h uptime; done",

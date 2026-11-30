@@ -1435,6 +1435,9 @@ def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match",
 # #126: `for h in web1 web2; do … ssh … $h …; done`, the whole command, each word a host name as written
 _LOOP_RE = re.compile(r"\A\s*for[ \t]+([A-Za-z_]\w{0,31})[ \t]+in((?:[ \t]+[A-Za-z0-9][A-Za-z0-9._-]*){1,32})[ \t]*"
                       r"[;\n]\s*do(?=\s)(.*)[;\n]\s*done\s*\Z", re.S)
+# the loop variable: plain names only. A special name gives another value back (bash: RANDOM, LINENO, SECONDS;
+# zsh: path ties PATH; Gate A of #126)
+_LOOP_VARS = {"h", "host", "hn", "srv", "server", "node", "target", "machine", "box", "m", "s"}
 _LOOP_KEYWORDS = re.compile(r"(?<![\w.-])(?:for|while|until|select|do|done|case|esac|function|coproc)(?![\w.-])")
 # commands that set or read a variable by its name, not as $NAME: the host would not be the word of the list
 _SETS_VARS = {"eval", "declare", "typeset", "local", "export", "readonly", "read", "mapfile", "readarray", "let",
@@ -1450,6 +1453,8 @@ def _fixed_host_loop(command: str, parse: Parser) -> "list[str] | None":
     if not m:
         return None
     var, hosts, start = m.group(1), m.group(2).split(), m.start(3)
+    if var not in _LOOP_VARS:
+        return None
     body = m.group(3)
     ctxs = parse(command)[1]
     if any(ctxs[:start]) or any(ctxs[m.end(3):]):
