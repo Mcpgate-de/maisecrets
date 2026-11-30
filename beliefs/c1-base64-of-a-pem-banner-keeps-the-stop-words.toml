@@ -1,0 +1,11 @@
+# c1-base64-of-a-pem-banner-keeps-the-stop-words: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c1-base64-of-a-pem-banner-keeps-the-stop-words"
+control = "C1"
+serves = ["M1.3"]
+statement = "A generic-api-key value over 150 characters that is base64 of a PEM header without key material keeps the stop words, so it stays text as before; base64 of a token or a key file in JSON does not."
+runner = ["tests/test_detect_rules.py::OwnRuleAllowlistTests::test_base64_of_a_pem_banner_still_meets_the_stop_words", "tests/test_detect_rules.py::OwnRuleAllowlistTests::test_a_base64_pem_key_is_no_banner", "tests/test_rules_from_the_catalogs.py::Base64PemTests::test_a_banner_without_key_material_is_no_hit"]
+
+[proof]
+file = "maisecrets/detection/core.py"
+find = '''            and (not long_run or _wordlike(secret) >= 0.5 or _pem_banner(secret))):'''
+replace = '''            and (not long_run or _wordlike(secret) >= 0.5)):'''

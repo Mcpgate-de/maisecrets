@@ -909,6 +909,142 @@ class OwnRuleAllowlistTests(unittest.TestCase):
     def test_a_secret_allowlist_still_sees_only_the_secret(self):
         self.assertEqual(kinds("api§_key = abcdefghijKLMNOPq"), [])       # letters only: `^[a-zA-Z_.-]+$`
 
+    def test_a_stop_word_by_chance_in_a_long_random_value_does_not_drop_it(self):
+        """#115: generic-api-key dropped a long random value when one of its stop words (`crud`, `hash`, `love`)
+        occurred in it by chance: about half of the runs of 3,164 base64 characters. Such a run is no word."""
+        stop = detect._load_own_secret_rules()[0].stopwords
+        values = []
+        for seed in range(40):
+            r = random.Random(seed)
+            v = base64.b64encode(bytes(r.randrange(256) for _ in range(2373))).decode()
+            if v[0].isalnum() and any(s in v.lower() for s in stop):
+                values.append(v)
+        self.assertGreaterEqual(len(values), 10, "the premise: random runs that hold a stop word by chance")
+        for v in values:
+            for text in ("KEY=" + v + "\n", "export SVC_KEY=" + v):
+                with self.subTest(form=text[:8], length=len(v)):
+                    got = [m for m in scan(text, channel="tool") if m.kind == "generic-api-key"]
+                    self.assertEqual([(m.start, m.end) for m in got], [(text.index(v), text.index(v) + len(v))])
+
+    def test_a_long_value_of_words_still_meets_the_stop_words(self):
+        """#115, Gate B: words joined by + or / or in camel case match the base64 branch over 150 characters too. They
+        are no random run, so a stop word still drops them, as before."""
+        words = ("how to configure the authentication service for a production cluster with single sign on and "
+                 "multi factor login for every user of the company network today").split()
+        r = random.Random(5)
+        for name, v in {"plus": "+".join(words), "slash": "/".join(w + str(r.randrange(10)) for w in words),
+                        "camel": "".join(w.capitalize() for w in words + words[:5]) + "V2"}.items():
+            self.assertGreater(len(v), 150, name)
+            self.assertTrue(any(s in v.lower() for s in detect._load_own_secret_rules()[0].stopwords), name)
+            with mock.patch.object(detect, "_wordlike", lambda _v: 0.0):   # the premise: only the stop words drop it
+                self.assertEqual(kinds("KEY=" + v + "\n", channel="tool"), [("generic-api-key", v)], name)
+            with self.subTest(form=name):
+                self.assertEqual(kinds("KEY=" + v + "\n", channel="tool"), [])
+                self.assertEqual(kinds("KEY=" + v + "\n", channel="prompt"), [])
+
+    def test_base64_of_a_pem_banner_still_meets_the_stop_words(self):
+        """#115, CI of MR 731: base64 of a PEM banner without key material is no random run. Its header gives a stop
+        word (`crud`), and it stays text as on the base; a banner with a key in it is the PEM rules' hit."""
+        stop = detect._load_own_secret_rules()[0].stopwords
+        dashes = "-" * 5
+        values = []
+        for i in range(5):
+            prose = f"note {i}: not key material, only a banner in a document " * 6
+            banner = "".join([dashes, "BEGIN PRIVATE KEY", dashes, "\n", prose, "\n",
+                              dashes, "END PRIVATE KEY", dashes])
+            values.append(base64.b64encode(banner.encode()).decode())
+        self.assertTrue(all(len(v) > 150 and any(s in v.lower() for s in stop) for v in values),
+                        "the premise: a long banner run that holds a stop word")
+        for v in values:
+            with self.subTest(length=len(v)):
+                with mock.patch.object(detect, "_pem_banner", lambda _v: False):   # premise: else a hit
+                    self.assertEqual(kinds("KEY=" + v + "\n", channel="prompt"), [("generic-api-key", v)])
+                self.assertEqual(kinds("KEY=" + v + "\n", channel="prompt"), [])
+
+    def test_a_base64_pem_key_is_no_banner(self):
+        """#115: only a header without key material is a banner; a run with a key body keeps generic-api-key's hit."""
+        dashes, r = "-" * 5, random.Random(4)
+        body = base64.b64encode(b"\x30\x82\x04\xbc" + bytes(r.randrange(256) for _ in range(1212))).decode()
+        lines = "\n".join(body[i:i + 64] for i in range(0, len(body), 64))
+        key = "".join([dashes, "BEGIN PRIVATE KEY", dashes, "\n", lines, "\n", dashes, "END PRIVATE KEY", dashes, "\n"])
+        banner = key.replace(lines, "not key material, only a banner in a document " * 6)
+        self.assertFalse(detect._pem_banner(base64.b64encode(key.encode()).decode()))
+        self.assertTrue(detect._pem_banner(base64.b64encode(banner.encode()).decode()))
+        head, foot = dashes + "BEGIN PRIVATE KEY" + dashes, dashes + "END PRIVATE KEY" + dashes
+        pgp = dashes + "BEGIN PGP PRIVATE KEY BLOCK" + dashes
+        forms = {   # Gate B: forms that _base64_pem_ok does not read; a key body in them is no prose
+            "one line": head + body + foot, "spaces": head + " " + lines.replace("\n", " ") + " " + foot,
+            "escaped": head + "\\n" + lines.replace("\n", "\\n") + "\\n" + foot,
+            "indented": head + "\n  " + lines.replace("\n", "\n  ") + "\n" + foot,
+            "header space": head + " \n" + lines + "\n" + foot,
+            "pgp after a certificate": banner.replace("PRIVATE KEY", "CERTIFICATE").replace(
+                "not key material, only a banner in a document " * 6, lines) + "\n" + pgp + "\n\n" + lines}
+        # Gate B rounds 5 and 6: a PGP key with words in its Comment header, in forms the PEM rules do not read
+        r2 = random.Random(9)
+        pbody = "lQ" + "".join(r2.choice(string.ascii_letters + string.digits + "+/") for _ in range(1600))
+        pkey = (pgp + "\nVersion: GnuPG v2\nComment: backup key for the laptop of the build server\n\n"
+                + "\n".join(pbody[i:i + 64] for i in range(0, len(pbody), 64)) + "\n"
+                + dashes + "END PGP PRIVATE KEY BLOCK" + dashes + "\n")
+        forms.update({"pgp spaced": pkey.replace("\n", " "), "pgp escaped": pkey.replace("\n", "\\n"),
+                      "pgp one line": pkey.replace("\n", ""), "pgp indented": pkey.replace("Version", "  Version")})
+        for name, form in forms.items():
+            with self.subTest(form=name):
+                self.assertFalse(detect._pem_banner(base64.b64encode(form.encode()).decode()))
+        notes = "release -----NOTES-----\nthe backup job of the build server runs at night\n-----\n" + lines
+        self.assertFalse(detect._pem_banner(base64.b64encode(notes.encode()).decode()), "no PEM header: no banner")
+        short = key.replace(lines, "a short banner of this document")   # the END line falls inside the head
+        self.assertTrue(detect._pem_banner(base64.b64encode(short.encode()).decode()))
+        self.assertFalse(detect._pem_banner(base64.b64encode(bytes(r.randrange(256) for _ in range(900))).decode()))
+
+    def test_base64_of_a_token_or_a_json_key_is_masked_in_a_prompt(self):
+        """#115, Gate B round 4: base64 of text that is a secret (a token, a key file in JSON) has no decoder in the
+        prompt channel. A stop word in it by chance must not drop it there."""
+        stop = detect._load_own_secret_rules()[0].stopwords
+        values = []
+        for seed in range(60):
+            r = random.Random(seed)
+            token = rnd(r.choice((600, 1800)), AN, r)
+            doc = json.dumps({"type": "service_account", "client_id": rnd(21, "0123456789", r),
+                              "private_key_id": rnd(40, HEX, r), "token": token})
+            for raw in (token, doc):
+                v = base64.b64encode(raw.encode()).decode()
+                if v[0].isalnum() and any(s in v.lower() for s in stop):
+                    values.append(v)
+        self.assertGreaterEqual(len(values), 20, "the premise: base64 of a secret text that holds a stop word")
+        for v in values:
+            with self.subTest(length=len(v)):
+                self.assertIn(("generic-api-key", v), kinds("KEY=" + v + "\n", channel="prompt"))
+
+    def test_a_label_word_by_chance_in_a_long_random_value_does_not_drop_it(self):
+        """#115, Gate B: the allow regexes of the whole match (`key_id`, `keyup`, `api_version`) read only the label of
+        a long run; inside a random run such a word is chance, as a stop word is."""
+        for word in ("keyup", "keyid", "keyword", "apiversion", "primarykey"):
+            v = "A" + rnd(200, AN, random.Random(len(word))) + word + rnd(200, AN, random.Random(1))
+            with self.subTest(word=word):
+                self.assertEqual(kinds("KEY=" + v + "\n", channel="tool"), [("generic-api-key", v)])
+        for label in ("keyboard = ", "public_key: ", "key_id = "):   # the label itself still allows a long value
+            v = "A" + rnd(400, AN, random.Random(2))
+            with self.subTest(label=label):
+                self.assertEqual(kinds(label + v, channel="tool"), [])
+
+    def test_another_rule_keeps_its_stop_words_at_any_length(self):
+        """The bound is generic-api-key's only: a rule of rules.d keeps the gitleaks semantics (#115, Gate B)."""
+        v = "crud" + rnd(300, AN + "+/", random.Random(9))
+        m = re.match(r"(.*)", v)
+        for rid, dropped in (("generic-api-key", False), ("user:my-rule", True)):
+            rule = detect.Rule(id=rid, type="SECRET", regex=detect._Lazy("(.*)"), stopwords=("crud",))
+            with self.subTest(rule=rid):
+                self.assertEqual(detect._allowed(rule, v, m, v), dropped)
+
+    def test_a_stop_word_still_drops_a_value_of_up_to_150_characters(self):
+        """gitleaks' stop words keep their effect where the value can be a placeholder of words (#115). A bare
+        KEY= is no label of the detect-secrets keyword rules, so generic-api-key alone decides here."""
+        for n, hit in ((150, False), (151, True)):
+            v = "Acrud" + rnd(n - 5, AN + "+/", random.Random(n))
+            self.assertEqual(len(v), n)
+            with self.subTest(length=n):
+                self.assertEqual(kinds("KEY=" + v + "\n", channel="tool"), [("generic-api-key", v)] if hit else [])
+
 
 # ----------------------------------------------------------------- corpora --
 def _provider_tokens() -> dict[str, str]:

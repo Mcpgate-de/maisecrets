@@ -1,0 +1,11 @@
+# c1-a-stop-word-by-chance-in-a-long-run-does-not-drop-it: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c1-a-stop-word-by-chance-in-a-long-run-does-not-drop-it"
+control = "C1"
+serves = ["M1.3"]
+statement = "generic-api-key applies its stop words only to a value of up to 150 characters or to a longer value of words or of a PEM banner, so a long random run after KEY= that holds a stop word by chance is masked."
+runner = ["tests/test_detect_rules.py::OwnRuleAllowlistTests::test_a_stop_word_by_chance_in_a_long_random_value_does_not_drop_it", "tests/test_detect_rules.py::OwnRuleAllowlistTests::test_a_long_value_of_words_still_meets_the_stop_words", "tests/test_detect_rules.py::OwnRuleAllowlistTests::test_base64_of_a_token_or_a_json_key_is_masked_in_a_prompt", "tests/test_detect_rules.py::OwnRuleAllowlistTests::test_a_stop_word_still_drops_a_value_of_up_to_150_characters"]
+
+[proof]
+file = "maisecrets/detection/core.py"
+find = '''            and (not long_run or _wordlike(secret) >= 0.5 or _pem_banner(secret))):'''
+replace = '''            ):'''
