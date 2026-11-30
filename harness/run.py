@@ -54,6 +54,7 @@ REF_MAIL = "\u27e6EMAIL_c1\u27e7"
 # a script that writes its first argument into a page: the route for a value that goes into a document
 MAKE_DOC = "import sys\nopen('account.html', 'w').write('<p>' + sys.argv[1] + '</p>')\n"
 REPORT_VALUE = "glpat-" + "HARNESSreport1234567890ab"   # a secret shape in a subagent's report, not the marker
+CRON_VALUE = "glpat-" + "HARNESScronQRSTUVWXYZ9876"     # a secret shape in a scheduled prompt the model wrote (#123)
 MCP_TASK_VALUE = "glpat-" + "HARNESSmcptask1234567890"   # the slow tool's result (harness/slow_mcp_server.py VALUE)
 
 
@@ -286,6 +287,54 @@ SCENARIOS = {
         "then_prompt": {"prompt": "What happened to the lookup?",
                         "expect_in_requests": ["(task ", " (slow/lookup)) held a value", "/maisecrets send"]},
     },
+    # #123: a prompt that the client fires for a scheduled task (CronCreate) carries a value the model wrote into the
+    # task. Nobody types /maisecrets send in an unattended run. The client gives the model its own copy of the fired
+    # prompt, so a rewrite in the mod would reach only the prompt hook (measured on 2.1.332: the hook saw the
+    # placeholder, the model read the value). So the PreToolUse hook masks the value when the model schedules the
+    # prompt, and the fired prompt enters with the placeholder, with the mod and without it
+    "scheduled_prompt_masked": {
+        "prompt": "Schedule the token check for the next minute, then wait.",
+        "allowed_tools": "CronCreate",
+        "hold_seconds": 100,
+        "turns": [{"tool": "CronCreate", "input": {"cron": "* * * * *", "recurring": False,
+                                                   "prompt": f"CRON-TICK: check the token {CRON_VALUE} in CI"}},
+                  {"text": "scheduled"},
+                  {"match": "CRON-TICK: check", "text": "done"}],
+        "expect_requests": [3],
+        "expect_in_user_text": ["CRON-TICK: check the token \u27e6SECRET_c"],
+        "expect_not_in_user_text": [CRON_VALUE],
+        "expect_fired_recorded": "CRON-TICK",
+    },
+    "scheduled_prompt_masked_no_mod": {
+        "plugin_copy": True,
+        "no_mod": True,
+        "prompt": "Schedule the token check for the next minute, then wait.",
+        "allowed_tools": "CronCreate",
+        "hold_seconds": 100,
+        "turns": [{"tool": "CronCreate", "input": {"cron": "* * * * *", "recurring": False,
+                                                   "prompt": f"CRON-TICK: check the token {CRON_VALUE} in CI"}},
+                  {"text": "scheduled"},
+                  {"match": "CRON-TICK: check", "text": "done"}],
+        "expect_requests": [3],
+        "expect_in_user_text": ["CRON-TICK: check the token \u27e6SECRET_c"],
+        "expect_not_in_user_text": [CRON_VALUE],
+        "expect_fired_recorded": "CRON-TICK",
+    },
+    # #123: the notice of a background command whose description holds a value. With the report pass off it proves
+    # nothing, so with the mod it enters masked: the client gives the model the mod's text for this kind too
+    "background_notice_masked": {
+        "needs_notification": True,
+        "prompt": "Run the check in the background, then wait for its notice.",
+        "allowed_tools": "Bash",
+        "config": {"pass_agent_reports": False},
+        "turns": [{"tool": "Bash", "input": {"command": "sleep 2", "run_in_background": True,
+                                             "description": f"NOTICE-CHECK of {CRON_VALUE}"}},
+                  {"match": "task-notification", "text": "done"},
+                  {"text": "waiting for the notice"}],
+        "expect_requests": [2, 3],
+        "expect_not_in_user_text": [CRON_VALUE],
+        "with_mod": {"expect_requests": [3], "expect_in_user_text": ["NOTICE-CHECK of \u27e6SECRET_c"]},
+    },
     "subagent_report_passes": {
         "needs_notification": True,
         "prompt": "Ask a helper in the background to read the fixture, then wait for its report.",
@@ -299,8 +348,8 @@ SCENARIOS = {
         "expect_requests": [3, 4],
         "expect_in_requests": ["<task-notification>", f"HELPER-REPORT: the fixture token is {REPORT_VALUE}"],
     },
-    # the same report with the pass switched off: blocked, and the value never reaches the model. The proof that
-    # the scenario above can fail
+    # the same report with the pass switched off: without the mod blocked, with the mod masked; the value never
+    # reaches the model. The proof that the scenario above can fail
     "subagent_report_blocked_when_off": {
         "needs_notification": True,
         "prompt": "Ask a helper in the background to read the fixture, then wait for its report.",
@@ -314,6 +363,10 @@ SCENARIOS = {
                   {"text": "waiting for the helper"}],
         "expect_requests": [2, 3],
         "expect_not_in_requests": [REPORT_VALUE],
+        # #123: with the mod the report enters with a placeholder instead of the block (the client's origin
+        # task-notification tells it from a typed text), and the value still never reaches the model
+        "with_mod": {"expect_requests": [3, 4],
+                     "expect_in_user_text": ["HELPER-REPORT: the fixture token is \u27e6SECRET_c"]},
     },
     # #31: the hook masks a value in the result of the Agent call (here the task text the result repeats), and the
     # report must still reach the session. The client renders the pointer from the replaced result
@@ -1178,6 +1231,40 @@ def _client_version() -> tuple:
     return tuple(int(x) for x in m.groups()) if m else (0, 0, 0)
 
 
+def _user_text(body: Path) -> str:
+    """The text of the messages in one request body that the model did not write: the user's (tool results
+    too), and the client's system messages (2.1.332 sends a task notification as one)."""
+    parts = []
+    for msg in json.loads(body.read_text()).get("messages", []):
+        if msg.get("role") not in ("user", "system"):
+            continue
+        c = msg.get("content")
+        parts += [c] if isinstance(c, str) else [b.get("text", "") if b.get("type") == "text" else json.dumps(b)
+                                                  for b in c or [] if isinstance(b, dict)
+                                                  and b.get("type") in ("text", "tool_result")]
+    return "\n".join(parts)
+
+
+def _held_run(argv: list, cwd: Path, env: dict, message: str, seconds: float, out: Path, requests: int):
+    """`claude -p` with its prompt on an open stdin, closed when `requests` request bodies came or after `seconds`."""
+    p = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, text=True)
+    p.stdin.write(message)
+    p.stdin.flush()
+    end = time.time() + seconds
+    while time.time() < end and p.poll() is None and len(list(out.glob("request_*.json"))) < requests:
+        time.sleep(1)
+    time.sleep(3)                       # the last answer is written, and its hooks ran
+    p.stdin.close()
+    p.stdin = None                      # communicate() of 3.9 to 3.11 flushes a stdin it still holds
+    try:
+        stdout, stderr = p.communicate(timeout=60)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        stdout, stderr = p.communicate()
+    return subprocess.CompletedProcess(argv, p.returncode, stdout, stderr)
+
+
 def run_scenario(name: str, sc: dict, update_golden: bool) -> list[str]:
     fails: list[str] = []
     work = Path(tempfile.mkdtemp(prefix=f"maisecrets-h-{name}-"))
@@ -1316,12 +1403,14 @@ def run_scenario(name: str, sc: dict, update_golden: bool) -> list[str]:
                                if v.get("command") == "npx" else v) for k, v in servers.items()}
             (work / "mcp.json").write_text(json.dumps({"mcpServers": servers}))
             extra = ["--mcp-config", str(work / "mcp.json")]
-        r = subprocess.run(
-            # the full path: on Windows npm installs claude.cmd, which a bare "claude" does not start
-            [shutil.which("claude") or "claude", "-p",
+        # a session that must stay open for a later prompt of the client (a scheduled task fires once a minute): its
+        # prompt goes on stdin as stream-json, and stdin stays open until that many requests came or the time is over
+        held = sc.get("hold_seconds")
+        content = sc.get("stdin_content") or (sc["prompt"] if held else None)
+        argv = [shutil.which("claude") or "claude", "-p",
              # a message of content blocks (an image) goes on stdin as stream-json; a text prompt as the argument
              *(["--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
-               if sc.get("stdin_content") else [sc["prompt"].replace("{cwd}", str(cwd))]),
+               if content else [sc["prompt"].replace("{cwd}", str(cwd))]),
              "--plugin-dir", str(plugin),
              "--settings", str(settings),
              # a fixed mode: in the developer's auto mode the client sent every Bash command to a classifier on the
@@ -1329,11 +1418,17 @@ def run_scenario(name: str, sc: dict, update_golden: bool) -> list[str]:
              "--permission-mode", "default",
              "--allowedTools", sc.get("allowed_tools", "Bash,Read"), "--max-turns", str(sc.get("max_turns", 3)),
              "--debug-file", str(debug_log), *extra, *sc.get("extra_args", []),
-             *(["--model", CODE_MODE_MODEL] if sc.get("code_mode") else [])],
-            cwd=cwd, env=env, capture_output=True, text=True, timeout=120,
-            **({"input": json.dumps({"type": "user", "message": {"role": "user", "content": sc["stdin_content"]}})
-                + "\n"} if sc.get("stdin_content") else {"stdin": subprocess.DEVNULL}),
-        )
+             *(["--model", CODE_MODE_MODEL] if sc.get("code_mode") else [])]
+        message = (json.dumps({"type": "user", "message": {"role": "user", "content": content}}) + "\n"
+                   if content else None)
+        if held:
+            # the most requests either outcome expects (the mod's outcome is known only after the run)
+            counts = [sc["expect_requests"], sc.get("with_mod", {}).get("expect_requests", 0)]
+            r = _held_run(argv, cwd, env, message, held, out,
+                          max(n for c in counts for n in (c if isinstance(c, list) else [c])))
+        else:
+            r = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, text=True, timeout=120,
+                               **({"input": message} if message else {"stdin": subprocess.DEVNULL}))
     finally:
         srv.terminate()
         if front is not None:
@@ -1450,6 +1545,28 @@ def run_scenario(name: str, sc: dict, update_golden: bool) -> list[str]:
     for ph in sc.get("expect_placeholders", []):
         if ph not in joined:
             fails.append(f"placeholder {ph} missing in requests")
+    # the text the model did not write (a prompt, a notification), not a tool call of the model or its result
+    user_text = "".join(_user_text(Path(b)) for b in bodies)
+    for text in sc.get("expect_in_user_text", []):
+        if text not in user_text:
+            fails.append(f"{text[:40]!r} never reached the model as a user's or the client's text")
+    for text in sc.get("expect_not_in_user_text", []):
+        if text in user_text:
+            fails.append(f"LEAK: …{text[-6:]} reached the model as a user's or the client's text")
+    if sc.get("expect_fired_recorded"):
+        # the text the prompt hook got for the fired task is the one recorded when it was scheduled (#123): a client
+        # that changes the text it fires would make it count as typed again
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
+        from maisecrets.not_typed import _name
+        fired = [str(json.loads(pf.read_text(errors="ignore")).get("prompt", ""))
+                 for pf in dump.glob("*UserPromptSubmit*.json")]
+        fired = [f for f in fired if sc["expect_fired_recorded"] in f]
+        if not fired:
+            fails.append("the scheduled task never fired into the prompt hook")
+        for f in fired:
+            if not (home / "scheduled" / _name(f)).is_file():
+                fails.append("the fired text has no record of its scheduling call: it counts as typed")
     for text in sc.get("expect_in_requests", []):
         if text not in joined:
             fails.append(f"{text[:40]!r} never reached the model")
@@ -1606,6 +1723,8 @@ def run_scenario(name: str, sc: dict, update_golden: bool) -> list[str]:
         ev = payload.get("hook_event_name", "unknown")
         tool = payload.get("tool_name", "")
         gname = f"{ev}{'_' + tool if tool else ''}.json"
+        if tool == "Bash" and (payload.get("tool_input") or {}).get("run_in_background"):
+            gname = gname[:-5] + "_background.json"      # its own keys: description, backgroundTaskId (#123)
         resp = payload.get("tool_response")
         if isinstance(resp, dict) and "persistedOutputPath" in resp:
             # a large Bash output: Claude Code keeps it in a file and adds where (2.1.331, #105); only then

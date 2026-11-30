@@ -1,0 +1,11 @@
+# c4-a-scheduled-reference-needs-its-record: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c4-a-scheduled-reference-needs-its-record"
+control = "C4"
+serves = ["M3.1"]
+statement = "A scheduled prompt with a placeholder is refused when its record cannot be written: without the record the fired text would admit its references (#123)."
+runner = ["tests/test_not_typed.py::ScheduledPromptTests::test_a_record_that_cannot_be_written_refuses_a_text_with_a_placeholder"]
+
+[proof]
+file = "maisecrets/not_typed.py"
+find = '''    if not record(rewritten) and (refs or entries):'''
+replace = '''    if not record(rewritten) and False:'''

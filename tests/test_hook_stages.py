@@ -318,11 +318,15 @@ class NotificationTicketTests(unittest.TestCase):
         from maisecrets import notification_pass
         shutil.rmtree(notification_pass._dir(), True)
 
-    def test_the_rewrite_path_marks_no_text_it_did_not_mask(self):
-        # a report, a result that does not prove itself, or one that post_tool blocks: the raw text gets no ticket
-        for origin in ("composer", "bridge", "sdk", None, "task-notification"):
+    def test_the_rewrite_path_marks_only_the_client_s_notification(self):
+        # a person's or a program's text gets no ticket; the client's notification that goes on as it came gets one
+        # (#123: the mod asks the rewrite for every notification, so its old ticket call went)
+        from maisecrets import notification_pass
+        for origin in ("composer", "bridge", "sdk", None, "peer", "scheduled-trigger"):
             hooks.rewrite_prompt(dict(CLAUDE, prompt=NOTICE, origin=origin))
         self.assertEqual(self.tickets(), [])
+        self.assertEqual(hooks.rewrite_prompt(dict(CLAUDE, prompt=NOTICE, origin="task-notification")), {})
+        self.assertEqual(self.tickets(), [notification_pass._name("S1", NOTICE)])
 
     def test_the_mod_s_ticket_call_marks_only_the_client_s_notification(self):
         from maisecrets import notification_pass

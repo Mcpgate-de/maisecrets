@@ -1,0 +1,11 @@
+# c1-a-scheduled-prompt-fires-with-placeholders: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c1-a-scheduled-prompt-fires-with-placeholders"
+control = "C1"
+serves = ["M1.1"]
+statement = "A CronCreate or ScheduleWakeup call goes out with a placeholder for each value in its prompt that the prompt hook would block when the prompt fires, so the fired prompt passes; the model is told (#123)."
+runner = ["tests/test_not_typed.py::ScheduledPromptTests::test_a_value_in_a_scheduled_prompt_fires_as_a_placeholder"]
+
+[proof]
+file = "maisecrets/hooks.py"
+find = '''    if tool in ("CronCreate", "ScheduleWakeup"):'''
+replace = '''    if False:'''

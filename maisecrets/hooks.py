@@ -761,6 +761,11 @@ def _wr():
     return withheld_results
 
 
+def _nt():
+    from . import not_typed
+    return not_typed
+
+
 def _pc():
     """maisecrets/prompt_commands.py: the ms:(…) check, ms:(value) inside a prompt, the mod's own commands."""
     from . import prompt_commands
@@ -775,8 +780,11 @@ def rewrite_prompt(payload: dict) -> dict:
     that turns the rewrite off. The answer carries placeholders, never a value."""
     if payload.get("fill_check") is True:
         return _pc().fill_check(payload)     # a command the mod puts into the box: its values masked, nothing run
+    if payload.get("origin") == "scheduled-trigger":
+        return _nt().mark_fired(payload)     # #123: the text of a fired task counts as not typed
+    _nt().forget_typed(payload)              # and a text the person typed is theirs
     if payload.get("ticket_only") is True:
-        return _np.ticket(payload)           # a notification of the client: its ticket, nothing else (#120)
+        return _np.ticket(payload)           # the ticket alone: the call of an older mod (#120)
     if payload.get("via_ms") is True and _pc().foreign_ms():
         return {}            # the mod read `/ms NAME` as the entry, but the person's /ms is a command of their own
     payload = _pc().with_canonical(payload)     # `/maisecrets status` and `/ms status` read as `/maisecrets:status`
@@ -795,7 +803,7 @@ def rewrite_prompt(payload: dict) -> dict:
         return {"drop": " ".join(out["reason"].split())}
     cfg = load_config()
     if not cfg.get("rewrite_prompts", True):
-        return {}
+        return _np.ticket(payload)           # a notification keeps its ticket (#120); nothing is rewritten
     prompt = payload.get("prompt", "")
     session = payload.get("session_id")
     # a minted key resolves only in its session (C4), and the scrub handoff is found by it
@@ -809,8 +817,10 @@ def rewrite_prompt(payload: dict) -> dict:
         if payload.get("origin") != "task-notification" or "<task-notification>" not in prompt:
             return {}
         out = _wr().rewrite(payload, session)
-        if isinstance(out.get("text"), str):         # the masked text the hook sees; never the raw result (#120)
-            _np.mark(session, [out["text"]])
+        if not isinstance(out.get("text"), str):
+            out = _nt().notification(payload, cfg, session)     # #123: any other one enters masked too
+        # the ticket (#120) is for the text the hook sees: the masked one, never the raw text it replaced
+        _np.mark(session, [out["text"] if isinstance(out.get("text"), str) else prompt])
         return out
     # /maisecrets:term add|remove carries a name: the hook answers it, and the mod must not rewrite the name first
     if term_files.parse_command(prompt) or value_files.parse_removal(prompt) or not_a_secret.parse(prompt):
@@ -868,6 +878,7 @@ def rewrite_prompt(payload: dict) -> dict:
     from . import events
     events.record("UserPromptSubmit", "claude", entries, outcome="rewritten by the mod")
     # what the person reads: each value taken out, a detected one per place and a stored one per place
+    _nt().forget_typed({**payload, "prompt": rewritten})        # the text the hook gets is the person's too
     answer = {"text": rewritten, "count": len(matches) + stored["n"] + len(inline)}
     tip = unchecked or _check_tip(cfg)
     if tip:
@@ -1093,7 +1104,7 @@ def user_prompt(payload: dict) -> dict:
     if typed or matches or _has_live(cfg):
         vault = Vault(cfg)
         if settings_mod.peer_sender(prompt) is None and not payload.get("agent_id") and not note:
-            for key, _s, _e in typed:
+            for key, _s, _e in ([] if _nt().scheduled_text(prompt) else typed):      # a fired task's text: none
                 vault.admit(key, session)
     rewritten, entries, values, stored, matches = _take_values_out(prompt, matches, cfg, vault, session)
     entries, values = inline + entries, inline_values + values
@@ -2503,6 +2514,8 @@ def _pre_tool(payload: dict) -> dict:
         return _pre_file_tool(payload, cfg, tool, tool_input, str(payload.get("cwd") or ""))
     if tool == "SendMessage":
         return _pre_send_message(payload, cfg, tool_input)
+    if tool in ("CronCreate", "ScheduleWakeup"):
+        return _nt().scheduled(payload, cfg, tool_input)     # #123: it fires with placeholders, not a block
     if tool.startswith("mcp__"):
         from . import sref_hooks
         refused = sref_hooks.pairing_call_refusal(payload)

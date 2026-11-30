@@ -1,0 +1,11 @@
+# c19-a-notification-keeps-its-ticket-with-the-rewrite-off: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c19-a-notification-keeps-its-ticket-with-the-rewrite-off"
+control = "C19"
+serves = ["M1.7"]
+statement = "With rewrite_prompts off, the mod's call still leaves the ticket of a notification of the client, so the pass of #120 on a timeout works (#123)."
+runner = ["tests/test_not_typed.py::NotificationTests::test_with_the_rewrite_off_a_notification_keeps_its_ticket"]
+
+[proof]
+file = "maisecrets/hooks.py"
+find = '''        return _np.ticket(payload)           # a notification keeps its ticket (#120); nothing is rewritten'''
+replace = '''        return {}'''

@@ -1,0 +1,20 @@
+{
+ "top": [
+  "cwd",
+  "effort",
+  "hook_event_name",
+  "permission_mode",
+  "prompt_id",
+  "session_id",
+  "tool_input",
+  "tool_name",
+  "tool_use_id",
+  "transcript_path"
+ ],
+ "tool_input": [
+  "command",
+  "description",
+  "run_in_background"
+ ],
+ "tool_response": "NoneType"
+}
