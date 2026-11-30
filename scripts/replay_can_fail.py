@@ -596,12 +596,50 @@ def default_jobs() -> int:
     return max(1, min(8, _cpus.usable()))
 
 
+def _selected(beliefs: list[dict], base: str, kind: str) -> list[dict]:
+    """The beliefs of the selection M1+ (scripts/replay_select.py), with the reason of each in the log."""
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import replay_select
+    try:
+        changed = replay_select.changed_files(base, ROOT)
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"selection M1+: every belief: no list of the changes since {base[:12]} ({type(exc).__name__})",
+              flush=True)
+        return beliefs
+    chosen, why, every = replay_select.select(beliefs, changed, ROOT)
+    if every:
+        print(f"selection M1+: every {kind} belief ({len(beliefs)}): {every}", flush=True)
+        return beliefs
+    print(f"selection M1+: {len(chosen)} of {len(beliefs)} {kind} beliefs; {len(changed)} file(s) changed since "
+          f"{base[:12]}")
+    for b in chosen:
+        print(f"  {b['belief']}: {'; '.join(why[b['belief']])}")
+    # at once: a job that is cancelled or times out keeps its log only up to the last flush
+    sys.stdout.flush()
+    return chosen
+
+
+def _write_scope(path: str, kind: str, ran: int, of: int, full: bool) -> None:
+    """The scope of this run for scripts/ci_reuse.py: a partial replay is no pass of the tree, and main must not
+    reuse it."""
+    import json
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump({"kind": kind, "full": full, "beliefs": ran, "of": of, "sha": head}, fh)
+
+
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--belief")
     ap.add_argument("--list", action="store_true")
     ap.add_argument("--jobs", type=int, default=None, help="parallel workers (default: one per usable CPU, up to 8)")
     ap.add_argument("--mod", action="store_true", help="only the beliefs whose tests are the mod's (*.test.ts)")
+    ap.add_argument("--changed-since", metavar="SHA",
+                    help="only the beliefs that the changes since SHA can touch (scripts/replay_select.py, a merge "
+                         "request into next); every belief when git cannot tell")
+    ap.add_argument("--scope-file", metavar="PATH",
+                    help="write whether this run replayed every belief of its kind; scripts/ci_reuse.py records the "
+                         "job only after a full run")
     args = ap.parse_args(argv)
     previous = {}
     _STOP.clear()
@@ -628,10 +666,21 @@ def _main(args) -> int:
     else:
         left = [b for b in beliefs if is_mod_belief(b)]
         beliefs = [b for b in beliefs if not is_mod_belief(b)]
+    total = len(beliefs)
+    if args.changed_since and not args.belief:
+        beliefs = _selected(beliefs, args.changed_since, "mod" if args.mod else "Python")
+    kind = "mod" if args.mod else "python"
+    full = not args.belief and len(beliefs) == total
     if args.list:
         for b in beliefs:
             files = ", ".join(sorted({p["file"] for p in proofs_of(b)}))
             print(f"{b['belief']:<55} {b['control']:<12} {files}")
+        return 0
+    if not beliefs and total and args.changed_since:
+        print("no belief to replay: the change touches no file a belief names (the full replay runs on main and "
+              "every night on next)")
+        if args.scope_file:
+            _write_scope(args.scope_file, kind, 0, total, full=False)
         return 0
     if not beliefs:
         print("no beliefs found; nothing was proven")
@@ -649,6 +698,9 @@ def _main(args) -> int:
     print(f"{len(beliefs) - failures} of {len(beliefs)} beliefs proven; failures: {failures} ({jobs} job(s))")
     if left:
         print(f"{len(left)} belief(s) of the mod left to --mod, which needs the claude binary (the harness_claude job)")
+    if args.scope_file:
+        # after the run: the scope says what ran and was proven, not what was meant to run
+        _write_scope(args.scope_file, kind, len(beliefs), total, full=full and not failures)
     return 1 if failures else 0
 
 

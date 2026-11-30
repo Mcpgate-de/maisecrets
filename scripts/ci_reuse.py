@@ -158,10 +158,39 @@ def reusable(jobs: list[str], head: str, log: str, now: float, dry_run: bool = F
 
 # ---- subcommands ----------------------------------------------------------------------------------
 
+# A job that replays beliefs is a pass of the tree only when its replay ran every belief of its kind. In a merge
+# request into next the replay runs the beliefs the change can touch (scripts/replay_select.py); main must never
+# reuse such a partial run. The replay writes its scope (replay_can_fail.py --scope-file); without that file, or
+# with another commit or kind in it, the job records nothing.
+SCOPE_OF_JOB = {"beliefs_can_fail_replay": ("replay-scope-python.json", "python"),
+                "harness_claude": ("replay-scope-mod.json", "mod")}
+
+
+def full_replay(job: str, sha: str, root: str = ".") -> tuple[bool, str]:
+    """(True, "") when ``job`` needs no replay scope or its replay ran every belief on ``sha``; else (False, why)."""
+    if job not in SCOPE_OF_JOB:
+        return True, ""
+    name, kind = SCOPE_OF_JOB[job]
+    try:
+        with open(os.path.join(root, name), encoding="utf-8") as fh:
+            scope = json.load(fh)
+    except (OSError, ValueError) as exc:
+        return False, f"no replay scope {name} ({type(exc).__name__})"
+    if not isinstance(scope, dict) or scope.get("kind") != kind or scope.get("sha") != sha:
+        return False, f"the replay scope {name} is not of this job and commit"
+    if scope.get("full") is not True:
+        return False, f"the replay ran {scope.get('beliefs')} of {scope.get('of')} beliefs, not every one"
+    return True, ""
+
+
 def cmd_record() -> int:
     if os.environ.get("CI_PIPELINE_SOURCE") != "merge_request_event":
         return 0
     job, sha = os.environ["CI_JOB_NAME"], _git("rev-parse", "HEAD")
+    full, why = full_replay(job, sha)
+    if not full:
+        print(f"not recorded: {job}: {why}; main runs this job again")
+        return 0
     rec = {"job": job, "sha": sha, "tree": _git("rev-parse", f"{sha}^{{tree}}"),
            "pipeline": int(os.environ["CI_PIPELINE_ID"])}
     os.makedirs(RECORD_DIR, exist_ok=True)
