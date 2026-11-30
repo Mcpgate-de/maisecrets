@@ -1,0 +1,11 @@
+# c21-the-code-of-su-c-is-read-as-reads-under-root: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-the-code-of-su-c-is-read-as-reads-under-root"
+control = "C21"
+serves = ["M3.4"]
+statement = "With ssh_consent on, sudo -n su - root -c \"CODE\" runs without a question only when each part of CODE is a read by the rules of C21 under root; a write, a sensitive path, a redirect, git, a nested su or a backslash in CODE asks (#126)."
+runner = ["tests/test_ssh_consent.py::FieldReadsOfIssue126Tests::test_the_code_of_su_c_is_read_as_a_command_line_of_reads_under_root"]
+
+[proof]
+file = "maisecrets/ssh_consent.py"
+find = "            if not code or not _read_only(code, parse, False, local_dollar, root=True):\n                return False"
+replace = "            if not code:\n                return False"

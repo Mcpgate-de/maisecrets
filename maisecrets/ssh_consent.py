@@ -168,11 +168,49 @@ def _unquoted(remote: str, ctxs: list[str]) -> str:
     return "".join(ch if ctx == "" else " " for ch, ctx in zip(remote, ctxs)).replace("&&", "  ")
 
 
-def _read_only(remote: str, parse: Parser, tty: bool = False) -> bool:
+def _awk_fields(remote: str, parse: Parser, local_dollar: bool) -> str:
+    """The remote text with each top-level `awk '{print $N}'` replaced by _AWK_WORD (#126). Not when the local
+    command line has a `$` outside single quotes: there the local shell can expand it before ssh sends the text."""
+    if local_dollar or "awk" not in remote:
+        return remote
+    ctxs = parse(remote)[1]
+    for m in reversed(list(_AWK_PRINT.finditer(remote))):
+        if ctxs[m.start()] == "":
+            remote = remote[:m.start()] + "| " + _AWK_WORD + remote[m.end():]
+    return remote
+
+
+_SU = {"su", "/bin/su", "/usr/bin/su"}
+
+
+def _su_code(words: list[str], tty: bool) -> "str | None":
+    """The code of `sudo -n su - root -c CODE` (also plain sudo without a terminal, `/bin/su`, `-l`, no user): root's
+    shell runs it. None for any other form. A backslash in the code returns "", which no check reads as a read: the
+    two shells unquote it in different ways (#126)."""
+    if words[:2] == ["sudo", "-n"]:
+        rest = words[2:]
+    elif words[:1] == ["sudo"] and not tty:
+        rest = words[1:]
+    else:
+        return None
+    if not rest or rest[0] not in _SU:
+        return None
+    a = rest[1:]
+    if a[:1] in (["-"], ["-l"], ["--login"]):
+        a = a[1:]
+    if a[:1] == ["root"]:
+        a = a[1:]
+    if len(a) != 2 or a[0] != "-c":
+        return None
+    return "" if "\\" in a[1] else a[1]
+
+
+def _read_only(remote: str, parse: Parser, tty: bool = False, local_dollar: bool = False, root: bool = False) -> bool:
     """Whether every part of a remote command line is on the read list: no expansion, no redirection,
     no subshell; named options only; literal absolute paths that are not sensitive (#117: also the reads of content,
-    since C2 masks the output with or without a yes)."""
-    remote = _HARMLESS_REDIRECT.sub("", remote)
+    since C2 masks the output with or without a yes). #126: the code of `sudo -n su - root -c "…"` is read as a
+    command line of its own, each part a read under root."""
+    remote = _awk_fields(_HARMLESS_REDIRECT.sub("", remote), parse, local_dollar)
     segs, ctxs = parse(remote)
     unquoted = _unquoted(remote, ctxs)
     if any(c in unquoted for c in "><()&`$*?[]{}~") or "`" in remote or "$" in remote:
@@ -184,7 +222,12 @@ def _read_only(remote: str, parse: Parser, tty: bool = False) -> bool:
             words = shlex.split(remote[sg["start"]:sg["end"]])
         except ValueError:
             return False
-        if not _words_read(words, bool(sg.get("piped")), tty=tty):
+        code = None if root else _su_code(words, tty)      # one level: no su inside the code of su
+        if code is not None:
+            if not code or not _read_only(code, parse, False, local_dollar, root=True):
+                return False
+            continue
+        if not _words_read(words, bool(sg.get("piped")), root=root, tty=tty):
             return False             # a path, an assignment, a wrapper or another command
     return True
 
@@ -192,10 +235,11 @@ def _read_only(remote: str, parse: Parser, tty: bool = False) -> bool:
 _PLAIN_WORD = re.compile(r"[A-Za-z0-9._-]{1,32}")
 
 
-def _why_not_read(remote: str, parse: Parser, tty: bool = False) -> str:
+def _why_not_read(remote: str, parse: Parser, tty: bool = False, local_dollar: bool = False,
+                  root: bool = False) -> str:
     """The first reason _read_only gives no: for the person who approves, so the question names what to look at. The
     same checks in the same order; a command word that is no plain name is not shown."""
-    remote = _HARMLESS_REDIRECT.sub("", remote)
+    remote = _awk_fields(_HARMLESS_REDIRECT.sub("", remote), parse, local_dollar)
     segs, ctxs = parse(remote)
     unquoted = _unquoted(remote, ctxs)
     if "$" in remote or "`" in remote:
@@ -210,18 +254,25 @@ def _why_not_read(remote: str, parse: Parser, tty: bool = False) -> str:
             words = shlex.split(remote[sg["start"]:sg["end"]])
         except ValueError:
             return "its quotes cannot be read"
+        code = None if root else _su_code(words, tty)
+        if code == "":
+            return "a backslash in the code of su -c"
+        if code is not None:
+            if not _read_only(code, parse, False, local_dollar, root=True):
+                return "in the code of su -c: " + _why_not_read(code, parse, False, local_dollar, root=True)
+            continue
         plain_sudo = words[:1] == ["sudo"] and words[1:2] != ["-n"]
         if plain_sudo and tty and _words_read(words, bool(sg.get("piped"))):
             # only when the terminal is the one reason: a write or a sensitive path names its own (Gate B)
             return "sudo over ssh -t or -tt (with a terminal it can wait for a password until the call times out)"
         cmd = words[2] if words[:2] == ["sudo", "-n"] and len(words) > 2 else \
             words[1] if plain_sudo and len(words) > 1 else (words[0] if words else "")
-        name = cmd if _PLAIN_WORD.fullmatch(cmd) else "a command"
+        name = "awk" if cmd == _AWK_WORD else cmd if _PLAIN_WORD.fullmatch(cmd) else "a command"
         if cmd == "sudo" or cmd.startswith("-"):
             return "sudo with an option other than -n, or sudo twice"
         if not words or cmd not in _READ_WORDS:
             return name
-        if not _words_read(words, bool(sg.get("piped")), tty=tty):
+        if not _words_read(words, bool(sg.get("piped")), root=root, tty=tty):
             return f"{name} with this option or path"
     return "the read list does not cover it"
 
@@ -300,7 +351,8 @@ _GIT_EQ = ("--format=", "--pretty=", "--since=", "--until=", "--after=", "--befo
            "--max-count=", "--abbrev=", "--short=", "--date=")
 _GIT_WORD = re.compile(r"^[A-Za-z0-9._/@:^+-]+$")
 # the command words _words_read reads; a word outside it is named in the question as it is
-_READ_WORDS = set(_READ) | set(_FILE_FLAGS) | {"grep", "egrep", "fgrep", "cd", "find", "docker", "git"} | set(_FILTERS)
+_READ_WORDS = set(_READ) | set(_FILE_FLAGS) | {"grep", "egrep", "fgrep", "cd", "find", "docker", "git"} | \
+    set(_FILTERS) | {"ss", "netstat", "iptables", "nft", "readlink", "sed", "__awk_print_fields__"}
 
 
 def _valued(args: list[str], k: int, opt: str) -> "tuple[str | None, int]":
@@ -523,6 +575,67 @@ def _git_ok(args: list[str]) -> bool:
     return True
 
 
+# #126: the socket and firewall reads of an ops agent (field examples, 0.9.36). Only the flags that print: no ss -K
+# (kills sockets), -D (writes a file), -F or -N; no netstat -c (never ends); iptables -S or -L -n and nothing that
+# changes a rule (-Z zeroes counters); nft list only (nft -f runs a file; nft reads `;` in one word as a new command)
+_SOCKET_FLAGS = {"ss": re.compile(r"^-[lntupsa]+$"), "netstat": re.compile(r"^-[lntupa]+$")}
+_IPT_TABLES = {"filter", "nat", "mangle", "raw", "security"}
+_IPT_CHAIN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_NFT_WORD = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+_READLINK_FLAGS = re.compile(r"^-[femnqsvz]+$")
+# sed -n 'N,Mp': print a range of lines; no other sed script (w, e, s///e write or run)
+_SED_PRINT = re.compile(r"^\d{1,9}(?:,\d{1,9})?p$")
+# awk that only prints fields, as a filter right after a pipe: '{print $4}' or "{print \$4}" in the remote text, where
+# the remote shell expands nothing. It stands in the checks as this word, which no host runs
+_AWK_WORD = "__awk_print_fields__"
+_AWK_PRINT = re.compile(r"(?<!\|)\|[ \t]*awk[ \t]+(?:'\{[ \t]*print[ \t]+\$\d{1,3}(?:[ \t]*,[ \t]*\$\d{1,3})*[ \t]*\}'|"
+                        r"\"\{[ \t]*print[ \t]+\\\$\d{1,3}(?:[ \t]*,[ \t]*\\\$\d{1,3})*[ \t]*\}\")(?=[\s|;&]|$)")
+
+
+def _iptables_ok(args: list[str]) -> bool:
+    actions, k = 0, 0
+    if any("L" in a for a in args if re.fullmatch(r"-[SLnvx]+", a)) and \
+            not any("n" in a for a in args if re.fullmatch(r"-[SLnvx]+", a)):
+        return False                     # -L only with -n, as the field example: no name lookups
+    while k < len(args):
+        a = args[k]
+        if a == "-t" and k + 1 < len(args) and args[k + 1] in _IPT_TABLES:
+            k += 2
+            continue
+        if a == "--line-numbers":
+            k += 1
+            continue
+        if re.fullmatch(r"-[SLnvx]+", a):
+            actions += sum(a.count(c) for c in "SL")
+            k += 1
+            if "S" in a or "L" in a:
+                if k < len(args) and _IPT_CHAIN.match(args[k]) and not args[k].startswith("-"):
+                    k += 1               # the chain to list
+            continue
+        return False
+    return actions == 1
+
+
+def _nft_ok(args: list[str]) -> bool:
+    k = 0
+    while k < len(args) and re.fullmatch(r"-[anstj]+", args[k]):
+        k += 1
+    rest = args[k:]
+    return len(rest) >= 2 and rest[0] == "list" and len(rest) <= 5 and all(_NFT_WORD.match(w) for w in rest[1:])
+
+
+def _readlink_ok(args: list[str]) -> bool:
+    files = [a for a in args if not _READLINK_FLAGS.match(a)]
+    return bool(files) and all(_file_ok(p, False) for p in files)
+
+
+def _sed_ok(args: list[str], piped: bool) -> bool:
+    if len(args) < 2 or args[0] != "-n" or not _SED_PRINT.match(args[1]):
+        return False
+    files = args[2:]
+    return all(_file_ok(p, False) for p in files) if files else piped
+
+
 def _words_read(words: list[str], piped: bool, root: bool = False, tty: bool = False) -> bool:
     """Whether one simple remote command only reads: a command of the read list, behind `sudo -n` or `sudo` at most.
     Plain sudo is a read only when ssh gets no terminal (-t, -tt, RequestTTY): with one it can wait for a password
@@ -552,6 +665,18 @@ def _words_read(words: list[str], piped: bool, root: bool = False, tty: bool = F
         return _docker_ok(args, piped, root)
     if cmd == "git":
         return not root and _git_ok(args)          # under sudo git reads any file of a repository of root
+    if cmd in _SOCKET_FLAGS:
+        return all(_SOCKET_FLAGS[cmd].match(a) for a in args)
+    if cmd == "iptables":
+        return _iptables_ok(args)
+    if cmd == "nft":
+        return _nft_ok(args)
+    if cmd == "readlink":
+        return _readlink_ok(args)
+    if cmd == "sed":
+        return _sed_ok(args, piped)
+    if cmd == _AWK_WORD:
+        return piped and not args
     return False
 
 
@@ -644,7 +769,7 @@ def _strip_harmless(words: list[str], unquoted: str) -> list[str]:
     return out
 
 
-def _ssh_call(words: list[str], fed: bool, parse: Parser, unquoted: str = "") -> Call:
+def _ssh_call(words: list[str], fed: bool, parse: Parser, unquoted: str = "", local_dollar: bool = True) -> Call:
     words = _strip_harmless(words, unquoted)
     opt: dict = {}
     i, why = _ssh_options(words, 1, opt)
@@ -690,9 +815,9 @@ def _ssh_call(words: list[str], fed: bool, parse: Parser, unquoted: str = "") ->
     if fed:
         return Call("ssh", host, "write", "local data goes to the remote command on stdin")
     tty = bool(opt.get("tty"))
-    if _read_only(remote, parse, tty):
+    if _read_only(remote, parse, tty, local_dollar):
         return Call("ssh", host, "read", "a read-only remote command")
-    return Call("ssh", host, "write", f"not on the read list: {_why_not_read(remote, parse, tty)}")
+    return Call("ssh", host, "write", f"not on the read list: {_why_not_read(remote, parse, tty, local_dollar)}")
 
 
 # options that take an argument, per copy tool; the ones that send the connection elsewhere or run a program
@@ -1307,7 +1432,71 @@ def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match",
     return ""
 
 
+# #126: `for h in web1 web2; do … ssh … $h …; done`, the whole command, each word a host name as written
+_LOOP_RE = re.compile(r"\A\s*for[ \t]+([A-Za-z_]\w{0,31})[ \t]+in((?:[ \t]+[A-Za-z0-9][A-Za-z0-9._-]*){1,32})[ \t]*"
+                      r"[;\n]\s*do(?=\s)(.*)[;\n]\s*done\s*\Z", re.S)
+_LOOP_KEYWORDS = re.compile(r"(?<![\w.-])(?:for|while|until|select|do|done|case|esac|function|coproc)(?![\w.-])")
+# commands that set or read a variable by its name, not as $NAME: the host would not be the word of the list
+_SETS_VARS = {"eval", "declare", "typeset", "local", "export", "readonly", "read", "mapfile", "readarray", "let",
+              "source", ".", "getopts", "unset", "alias", "trap", "fc", "builtin", "command"}
+
+
+def _fixed_host_loop(command: str, parse: Parser) -> "list[str] | None":
+    """The commands a loop over a fixed list of host names runs, one per word, with $VAR put in as bash puts it in:
+    outside quotes and in double quotes, not in single quotes. None when the command is not this form, or when the body
+    names the variable another way, sets variables, nests a loop, or has $VAR where this cannot put it in. Then the
+    command is read as it is, and a host from $VAR asks (#126)."""
+    m = _LOOP_RE.match(command)
+    if not m:
+        return None
+    var, hosts, start = m.group(1), m.group(2).split(), m.start(3)
+    body = m.group(3)
+    ctxs = parse(command)[1]
+    if any(ctxs[:start]) or any(ctxs[m.end(3):]):
+        return None                          # the head, `do` and `done` outside quotes and comments
+    body_ctx = ctxs[start:m.end(3)]
+    plain = "".join(ch if cx == "" else " " for ch, cx in zip(body, body_ctx))
+    if _LOOP_KEYWORDS.search(plain):
+        return None                          # a nested loop, or a `done` before the end: not one loop
+    segs = parse(body)[0]
+    if any(_base(sg.get("cmd", "")) in _SETS_VARS or _base(sg.get("cmd", "")) == "printf" and "-v" in (
+            sg.get("words") or []) for sg in segs):
+        return None
+    refs = list(re.finditer(r"\$(?:" + var + r"(?!\w)|\{" + var + r"\})", body))
+    rest = body
+    for r in reversed(refs):
+        rest = rest[:r.start()] + " " * (r.end() - r.start()) + rest[r.end():]
+    if re.search(r"(?<![\w.-])" + var + r"(?!\w)", rest) or "IFS" in body:
+        return None                          # h=x, ${h:=x}, ((h++)): the variable set or named without $; IFS splits it
+    put: list[tuple[int, int]] = []
+    for r in refs:
+        cx = body_ctx[r.start()]
+        backslashes = len(body[:r.start()]) - len(body[:r.start()].rstrip("\\"))
+        if cx == "sq":
+            continue                         # '…$h…': no expansion; the remote shell gets the text
+        if cx not in ("", "dq") or backslashes % 2:
+            return None                      # a heredoc, a backtick, $'…', an escaped \$h
+        put.append((r.start(), r.end()))
+    out = []
+    for host in hosts:
+        text = body
+        for a, b in reversed(put):
+            text = text[:a] + host + text[b:]
+        out.append(text)
+    if sum(len(t) for t in out) > MAX_READ:
+        return None
+    return out
+
+
 def classify(command: str, parse: Parser) -> Verdict:
+    if len(command) <= MAX_READ and _TOKEN_RE.search(command):
+        unrolled = _fixed_host_loop(command, parse)
+        if unrolled is not None:
+            loop_calls = [c for text in unrolled for c in classify(text, parse).calls]
+            if not loop_calls:
+                return Verdict("none")
+            worst = max(loop_calls, key=lambda c: _RANK[c.kind])
+            return Verdict(worst.kind, loop_calls, worst.why)
     if len(command) > MAX_READ:
         low = command.lower()
         if _TOKEN_RE.search(command) or ".ss" in low:
@@ -1345,11 +1534,13 @@ def classify(command: str, parse: Parser) -> Verdict:
         if cmd == "autossh":
             # -M is autossh's monitor port, not ssh's -M (Gate B: `autossh -M 0` asked every time)
             words = [w for k, w in enumerate(words) if not (w.startswith("-M") or (k and words[k - 1] == "-M"))]
+        # a `$` the local shell expands (outside single quotes) may change the remote text after this check (#126)
+        local_dollar = any(ch == "$" and cx != "sq" for ch, cx in zip(text, ctxs[sg["start"]:sg["end"]]))
         if cmd == "ssh":
-            call = _ssh_call(words, fed, parse, masked)
+            call = _ssh_call(words, fed, parse, masked, local_dollar)
         elif cmd == "autossh":
             # a connection that restarts itself, for tunnels: always a write, its host as ssh reads it
-            call = _ssh_call(words, fed, parse, masked)
+            call = _ssh_call(words, fed, parse, masked, local_dollar)
             call.tool = cmd
             if call.kind == "read":
                 call.kind, call.why = "write", "autossh keeps a connection and its tunnels open"

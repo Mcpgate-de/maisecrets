@@ -1,0 +1,11 @@
+# c21-a-loop-over-fixed-hosts-is-one-call-per-host: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-a-loop-over-fixed-hosts-is-one-call-per-host"
+control = "C21"
+serves = ["M3.4"]
+statement = "With ssh_consent on, a whole command `for VAR in W1 W2 ...; do ...; done` whose words are host names as written is read as one body per word with $VAR put in, so each host gets the verdict of its own call: a loop of reads runs without a question, and a loop of writes asks for its hosts (#126)."
+runner = ["tests/test_ssh_consent.py::FieldReadsOfIssue126Tests::test_a_loop_over_fixed_hosts_is_one_call_per_host_with_the_verdict_of_the_unrolled_call"]
+
+[proof]
+file = "maisecrets/ssh_consent.py"
+find = "        unrolled = _fixed_host_loop(command, parse)"
+replace = "        unrolled = None"

@@ -1,0 +1,11 @@
+# c21-socket-and-firewall-reads-run-only-with-flags-that-print: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-socket-and-firewall-reads-run-only-with-flags-that-print"
+control = "C21"
+serves = ["M3.4"]
+statement = "With ssh_consent on, ss and netstat with -l -n -t -u -p -s -a, iptables -S or -L -n, nft list, readlink of a path, sed -n 'N,Mp' and awk '{print $N}' after a pipe run without a question; ss -K, -D or -F, iptables -F, -A or -Z, nft flush or -f, a sed script that writes or runs, and awk on a file or with a $ the local shell expands still ask (#126)."
+runner = ["tests/test_ssh_consent.py::FieldReadsOfIssue126Tests::test_the_socket_and_firewall_reads_run_and_their_write_forms_ask"]
+
+[proof]
+file = "maisecrets/ssh_consent.py"
+find = "_SOCKET_FLAGS = {\"ss\": re.compile(r\"^-[lntupsa]+$\")"
+replace = "_SOCKET_FLAGS = {\"ss\": re.compile(r\"^-[lntupsaKDF]+$\")"

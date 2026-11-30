@@ -106,6 +106,125 @@ class WhyNotReadTests(unittest.TestCase):
                 self.assertIn(part, v.why)
 
 
+def _calls(command: str) -> list[tuple[str, str]]:
+    return [(c.host, c.kind) for c in ssh_consent.classify(command, parse).calls]
+
+
+class FieldReadsOfIssue126Tests(unittest.TestCase):
+    """#126: an ordinary agent ran read-only checks on two hosts in a loop over a fixed host list, with socket and
+    firewall reads, and each one asked (field examples, 0.9.36). The host names here are synthetic."""
+
+    LOOP = ("for h in lb1.example.internal lb2.example.internal; do echo \"== $h\"; timeout 25 ssh -o BatchMode=yes "
+            "-o ConnectTimeout=10 $h '{remote}' 2>/dev/null; done")
+    HOSTS = ["lb1.example.internal", "lb2.example.internal"]
+
+    def test_a_loop_over_fixed_hosts_is_one_call_per_host_with_the_verdict_of_the_unrolled_call(self):
+        for remote, want in (("uptime", "read"), ("ss -lnt | grep -cE 8161", "read"),
+                             ("systemctl restart activemq", "write"), ("rm -rf /srv/app", "write")):
+            with self.subTest(remote):
+                command = self.LOOP.format(remote=remote)
+                self.assertEqual(_calls(command), [(h, want) for h in self.HOSTS])
+                for h in self.HOSTS:
+                    one = f"timeout 25 ssh -o BatchMode=yes -o ConnectTimeout=10 {h} '{remote}' 2>/dev/null"
+                    self.assertEqual(_calls(one), [(h, want)], "the unrolled call has the same verdict")
+        self.assertEqual(kind(self.LOOP.format(remote="mkfs.ext4 /dev/sda")), "deny", "the deny list holds")
+        for command, want in (
+                # the same loop with newlines, ${h} and "$h"; a fixed second host in the body
+                ("for h in lb1 lb2\ndo\n  ssh \"$h\" uptime\ndone", [("lb1", "read"), ("lb2", "read")]),
+                ("for host in lb1 lb2; do ssh ${host} 'cat /etc/hosts'; done", [("lb1", "read"), ("lb2", "read")]),
+                # $h in single quotes is the remote shell's text: a $ there keeps the remote command off the read list
+                ("for h in lb1 lb2; do ssh $h 'cat /srv/$h'; done", [("lb1", "write"), ("lb2", "write")]),
+                ("for h in lb1 lb2; do ssh $h \"cat /srv/$h.log\"; done", [("lb1", "read"), ("lb2", "read")]),
+                ("for h in lb1; do ssh $h uptime; ssh lb9 reboot; done", [("lb1", "read"), ("lb9", "write")])):
+            with self.subTest(command):
+                self.assertEqual(_calls(command), want)
+
+    def test_a_loop_that_is_not_a_fixed_host_list_still_asks(self):
+        for command in (
+                "for h in lb1 $X; do ssh $h uptime; done", "for h in lb1 \"lb2\"; do ssh $h uptime; done",
+                "for h in lb*; do ssh $h uptime; done", "for h in lb{1,2}; do ssh $h uptime; done",
+                "for h in $(cat hosts); do ssh $h uptime; done", "for h in lb1 'a b'; do ssh $h uptime; done",
+                "for h in lb1 ~lb2; do ssh $h uptime; done", "for h in `cat hosts`; do ssh $h uptime; done",
+                # the variable set, changed or split in the body, or read where this cannot put the word in
+                "for h in lb1 lb2; do h=db1; ssh $h uptime; done", "for h in lb1; do ssh ${h:=db1} uptime; done",
+                "for h in lb1; do read h; ssh $h uptime; done", "for h in lb1; do x=h; declare \"$x=db1\"; ssh $h "
+                "uptime; done", "for h in lb1; do printf -v h db1; ssh $h uptime; done",
+                "for h in lb1.x; do IFS=.; ssh $h uptime; done", "for h in lb1; do ssh \\$h uptime; done",
+                "for h in lb1; do ssh ${h%%.*} uptime; done", "for h in lb1; do eval ssh $h uptime; done",
+                "for h in lb1; do ssh `echo $h` uptime; done", "for h in lb1; do ssh $'$h' uptime; done",
+                # not the whole command, or not one loop
+                "for h in lb1 lb2; do ssh $h uptime; done | sh", "for h in lb1; do ssh $h uptime; done > /tmp/x",
+                "cd /x && for h in lb1; do ssh $h uptime; done", "for h in lb1; do :; done; ssh $h uptime",
+                "for h in lb1; do :; done; for g in lb2; do ssh $h uptime; done",
+                "for h in lb1; do for g in lb2; do ssh $h uptime; done; done",
+                "for h in lb1; do ssh $h uptime # x; done", "while read h; do ssh $h uptime; done < hosts"):
+            with self.subTest(command):
+                self.assertEqual(kind(command), "unknown")
+
+    def test_the_socket_and_firewall_reads_run_and_their_write_forms_ask(self):
+        for remote in ("ss -lnt", "ss -lntu", "ss -s", "ss -l -n -t -p", "netstat -lnt", "netstat -lntup",
+                       "iptables -S", "iptables -L -n", "iptables -nvL INPUT", "iptables -t nat -S",
+                       "iptables -L -n --line-numbers", "nft list ruleset", "nft list table inet filter",
+                       "nft -a list chain inet filter input", "readlink -f /opt/activemq /opt/apache-activemq",
+                       "sed -n 1,60p /opt/app/conf/jolokia-access.xml", 'sed -n "1,60p" /opt/app/conf/jetty.xml',
+                       "cat /var/log/app.log | sed -n 5p", "ss -lnt | grep -E 8161 | awk '{print $4}'",
+                       'ss -lnt | awk "{print \\$4}"', "ss -lnt | awk '{print $4, $5}' | sort -u",
+                       "sudo -n iptables -S", "sudo -n nft list ruleset"):
+            with self.subTest(remote):
+                command = "ssh lb1 " + shlex_quote(remote)
+                self.assertEqual(kind(command), "read", command)
+        for remote in ("ss -K", "ss -lntK", "ss -lnt -K", "ss -K dst 192.0.2.1", "ss -D /tmp/x", "ss -lntD/tmp/x",
+                       "ss -lnt -F /tmp/f", "ss -lnt state listening",
+                       "netstat -c", "netstat -lnt 5", "iptables -F", "iptables -A INPUT -j ACCEPT", "iptables -Z",
+                       "iptables -L", "iptables -S -L", "iptables -S INPUT 1", "iptables -t x -S", "nft flush ruleset",
+                       "nft -f /tmp/rules", 'nft "list ruleset; flush ruleset"', "nft list", "nft -i",
+                       "nft add rule inet filter input drop", "readlink -f /etc/shadow", "readlink -f ../x",
+                       "readlink /proc/1/exe", 'sed -n "1,5p;w /tmp/x" /etc/hosts', "sed -n 1,5w/tmp/x /etc/hosts",
+                       "sed -i -n 1p /etc/hosts", "sed -n 1p -i /etc/hosts", "sed 1,60p /etc/hosts",
+                       "sed -n 1e/bin/sh /etc/hosts", "sed -n 1,60p /root/.bashrc", "sed -n 1,60p",
+                       "awk '{print $4}' /etc/hosts", "ss -lnt | awk '{print $4 > \"/tmp/x\"}'",
+                       "ss -lnt | awk '{system($4)}'", "ss -lnt | awk '{print $4}' /etc/shadow",
+                       "ss -lnt || awk '{print $4}'", "ss -lnt | grep awk '{print $4}'",
+                       "awk '{print $4}'", "ss -lnt | gawk '{print $4}'"):
+            with self.subTest(remote):
+                self.assertEqual(kind("ssh lb1 " + shlex_quote(remote)), "write")
+        # a $ the local shell expands: the remote text can differ from what this check read
+        self.assertEqual(kind("ssh lb1 \"ss -lnt | awk '{print $4}'\""), "write")
+        self.assertEqual(kind("ssh lb1 \"ss -lnt | awk '{print \\$4}'\""), "write")
+
+    def test_the_code_of_su_c_is_read_as_a_command_line_of_reads_under_root(self):
+        for remote, want in (
+                ('sudo -n /bin/su - root -c "ss -lnt | grep 8161 | head; nft list ruleset 2>/dev/null | head; '
+                 'iptables -S 2>/dev/null | grep 8161 | head"', "read"),
+                ('sudo -n su -c "cat /var/log/syslog | tail -5"', "read"),
+                ('sudo su - root -c "iptables -L -n"', "read"),
+                ('sudo -n su - root -c "cat /etc/shadow"', "write"),
+                ('sudo -n su - root -c "rm -rf /srv"', "write"),
+                ('sudo -n su - root -c "iptables -F"', "write"),
+                ('sudo -n su - root -c "ss -lnt > /tmp/x"', "write"),
+                ('sudo -n su - root -c "git -C /srv/app log"', "write"),
+                ('sudo -n su - root -c "su - root -c uptime"', "write"),
+                ('sudo -n su - root -c "uptime" extra', "write"),
+                ('sudo -n su - deploy -c "uptime"', "write"),
+                ('sudo -n su -s /bin/sh -c "uptime"', "write"),
+                ('sudo -n su - root -c "cat /x\\$(id)"', "write"),
+                ("sudo -n su - root -c 'cat /var/log/x; reboot'", "write"),
+                ('su - root -c "uptime"', "write"),
+                ('sudo -u app su -c "uptime"', "write")):
+            with self.subTest(remote):
+                self.assertEqual(kind("ssh lb1 " + shlex_quote(remote)), want)
+        self.assertEqual(kind("ssh -tt lb1 " + shlex_quote('sudo su - root -c "uptime"')), "write",
+                         "plain sudo over a terminal can wait for a password")
+        why = ssh_consent.classify("ssh lb1 " + shlex_quote('sudo -n su - root -c "uptime; rm -rf /srv"'),
+                                   parse).why
+        self.assertIn("in the code of su -c: rm", why)
+
+
+def shlex_quote(text: str) -> str:
+    import shlex
+    return shlex.quote(text)
+
+
 class ClassifierMatrixTests(unittest.TestCase):
     """The kind of each command; any other kind in a row is a hole or a needless question."""
 
@@ -755,6 +874,18 @@ class ConsentFlowTests(unittest.TestCase):
             with self.subTest(denied):
                 self.assertEqual(_decision(_pre(denied)), "deny", "the deny list holds inside the window")
         self.assertEqual(_decision(_pre("bash -c 'ssh web1 reboot'")), "ask", "an unread form is never covered")
+
+    def test_a_write_in_a_loop_over_fixed_hosts_runs_only_when_each_host_is_in_its_window(self):
+        # #126: each host of the list has its own window; one host without a window asks for the whole command
+        loop = "for h in web1 {other}; do ssh $h 'systemctl restart nginx'; done"
+        self.assertEqual(_pre(loop.format(other="web2").replace("systemctl restart nginx", "uptime")), {})
+        self.assertEqual(_decision(_pre(loop.format(other="web2"))), "ask")
+        with mock.patch.object(hooks, "load_config", return_value={**hooks.load_config(), **ON}):
+            hooks.user_prompt({"prompt": "maisecrets: allow ssh web1", "session_id": "S1", **CLAUDE})
+        self.assertTrue(_wait_covered(["web1", "web2"]))
+        self.assertEqual(_pre(loop.format(other="web2")), {}, "both hosts are in the window of the group")
+        self.assertEqual(_decision(_pre(loop.format(other="db1"))), "ask", "db1 has no window")
+        self.assertEqual(_decision(_pre("for h in web1 $X; do ssh $h reboot; done")), "ask", "a host built at run time")
 
     def test_an_autonomous_host_never_asks_and_every_other_host_does(self):
         cfg = {**ON, "ssh_autonomous_hosts": ["ops1", "root@lab:2323", "web"]}
