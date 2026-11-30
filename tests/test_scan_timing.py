@@ -330,6 +330,70 @@ class NameServiceTests(unittest.TestCase):
         self.assertEqual((r.remote.state, r.remote.reason), ("unavailable", "timeout"))
         self.assertEqual(rec.stopped_in, "ner_request")
 
+    def timed_out(self, timeout: float, parallel: int = 1, error=TimeoutError, reason: str = "timeout"):
+        det = rm.RemoteDetector("http://127.0.0.1:9/", timeout=timeout, max_chars=300, parallel=parallel)
+
+        def at_once(body, cap, gate=None):
+            if error is None:
+                return b"[]"
+            raise error   # the socket wait ended (or the service refused); the clock is not read
+        with mock.patch.object(det, "_request", at_once), scan_timing() as rec:
+            r = D.findings_with(prose(150), channel="tool", remote=det, deadline=time.monotonic() + 30.0)
+        self.assertEqual((r.remote.state, r.remote.reason), ("unavailable", reason))
+        return rec.stopped_in
+
+    def test_a_request_whose_cap_is_the_deadline_names_the_stage_on_any_clock(self):
+        self.assertEqual(self.timed_out(60.0), "ner_request", "one piece at a time, its cap is the deadline")
+        self.assertEqual(self.timed_out(60.0, parallel=3), "ner_request", "pieces at once wait to the deadline")
+
+    def test_a_request_that_ends_at_its_own_cap_names_no_stage(self):
+        self.assertIsNone(self.timed_out(5.0), "the request's own timeout, not the deadline")
+        self.assertIsNone(self.timed_out(60.0, error=rm._Unauthorized(401, ""), reason="unauthorized"),
+                          "a refusal at a cap that is the deadline")
+        self.assertIsNone(self.timed_out(60.0, error=rm._HttpStatus(504, ""), reason="timeout"),
+                          "the service's own 504 at a cap that is the deadline")
+
+    def test_a_merge_that_times_out_at_the_deadline_names_the_merge(self):
+        def late(keeper, spans, cap):
+            raise TimeoutError   # the merge passed its cap, and the thread ended before join() returned
+        with mock.patch.object(rm._Keeper, "add", late):
+            self.assertEqual(self.timed_out(60.0, error=None), "ner_merge")
+
+    def test_a_retry_after_a_busy_answer_takes_the_cap_of_its_own_request(self):
+        det = rm.RemoteDetector("http://127.0.0.1:9/", timeout=1.0)
+        calls = []
+
+        def busy_then_timeout(body, cap, gate=None):
+            calls.append(cap)
+            if len(calls) == 1:
+                e = rm._HttpStatus(429, "busy")
+                e.retry_after = 0.4
+                raise e
+            raise TimeoutError
+        deadline = time.monotonic() + 1.2   # after the wait the request's own cap (began + 1.0) is past it
+        with mock.patch.object(det, "_request", busy_then_timeout), scan_timing() as rec:
+            D.findings_with(prose(20), channel="tool", remote=det, deadline=deadline)
+        self.assertEqual(len(calls), 2, "premise: a retry")
+        self.assertLess(calls[0], deadline, "premise: the first cap is the request's own")
+        self.assertEqual(calls[1], deadline, "premise: the second cap is the deadline")
+        self.assertEqual(rec.stopped_in, "ner_request")
+
+    def test_a_proof_that_times_out_at_the_deadline_names_the_stage(self):
+        det = rm.RemoteDetector("http://127.0.0.1:9/", timeout=60.0, secret="test-" + rnd(40))
+
+        def slow_proof(cap, gate=None):
+            raise TimeoutError
+        with mock.patch.object(det, "_prove", slow_proof), scan_timing() as rec:
+            r = D.findings_with(prose(20), channel="tool", remote=det, deadline=time.monotonic() + 30.0)
+        self.assertEqual((r.remote.state, rec.stopped_in), ("unavailable", "ner_request"))
+
+    def test_an_answer_that_never_comes_names_the_stage(self):
+        class Silent(rm.queue.Queue):
+            def get(self, block=True, timeout=None):
+                raise rm.queue.Empty
+        with mock.patch.object(rm.queue, "Queue", Silent):
+            self.assertEqual(self.timed_out(60.0, error=None), "ner_request")
+
     def test_a_deadline_while_the_answers_are_sorted_out_names_the_merge(self):
         svc = Service()
         self.addCleanup(svc.close)

@@ -469,9 +469,13 @@ class RemoteDetector:
                 cap = min(deadline, t0 + self.timeout)
                 if self.__secret:
                     _timing.ner_count(st, calls=1)
-                    self._prove(cap, gate)    # no text goes to a listener that cannot prove the secret; once a text
-                    if time.monotonic() > cap:
-                        raise TimeoutError     # a proof after the deadline: the caller was told "timeout"
+                    try:
+                        self._prove(cap, gate)   # no text goes to a listener that cannot prove the secret; once a text
+                        if time.monotonic() > cap:
+                            raise TimeoutError   # a proof after the deadline: the caller was told "timeout"
+                    except BaseException as exc:
+                        _cut_at(exc, cap, deadline)
+                        raise
                 keeper = _Keeper(plain, occ)
                 mapped: list = []
                 plan = plan_pieces(plain, self.max_chars)
@@ -482,6 +486,7 @@ class RemoteDetector:
                 # the measured seconds of the piece of this text that ended last. Several piece threads write it: a
                 # retry's estimate comes from whichever piece ended last, not from the piece before it in the text
                 last = {"took": None}
+                caps: dict = {}                # piece -> the cap of its request that runs now
                 halt = {"first": None}         # the lowest piece that failed so far: no later piece sends after it
                 halt_lock = threading.Lock()
 
@@ -491,6 +496,7 @@ class RemoteDetector:
                     began, retried = time.monotonic(), False
                     # the first piece waits from the start of ask() (the proof included), each other from its start
                     piece_cap = deadline if to_deadline else cap if n == 0 else min(deadline, began + self.timeout)
+                    caps[n] = piece_cap
                     while True:
                         # no request after the deadline, and none for a piece behind a failed one: it cannot move
                         # checked_to. A piece before the failed one still runs, as it would one after the other
@@ -521,6 +527,7 @@ class RemoteDetector:
                             began = time.monotonic()
                             # the second request waits its own time
                             piece_cap = deadline if to_deadline else min(deadline, began + self.timeout)
+                            caps[n] = piece_cap
                     found = self._parse(raw, e - p)
                     last["took"] = time.monotonic() - began
                     return found, piece_cap
@@ -538,6 +545,7 @@ class RemoteDetector:
                     try:
                         ended.put((n, True, piece(n, p, e)))
                     except BaseException as exc:  # noqa: BLE001 - handed to the caller as it is
+                        _cut_at(exc, caps.get(n, 0.0), deadline)
                         with halt_lock:
                             if halt["first"] is None or n < halt["first"]:
                                 halt["first"] = n
@@ -560,7 +568,9 @@ class RemoteDetector:
                         # a request that hangs past its cap (a name lookup) must not hold this thread for good
                         n, ok, got = ended.get(timeout=max(0.0, deadline - time.monotonic()) + 1.0)
                     except queue.Empty:
-                        raise TimeoutError from None
+                        exc = TimeoutError()
+                        _cut_at(exc, deadline, deadline)   # a second past the deadline
+                        raise exc from None
                     running -= 1
                     (done if ok else failed)[n] = got
                     while kept_to in done:
@@ -570,8 +580,12 @@ class RemoteDetector:
                         # piece reads `overlap` characters past its core on both sides, so a name that starts in a
                         # core lies whole in that piece, and a name on a cut is taken once, whole
                         _timing.ner_kept(st, merging=True)
-                        new = keeper.add([(p + s, p + t, ty, sc) for s, t, ty, sc in found if c0 <= p + s < c1],
-                                         piece_cap)
+                        try:
+                            new = keeper.add([(p + s, p + t, ty, sc) for s, t, ty, sc in found if c0 <= p + s < c1],
+                                             piece_cap)
+                        except BaseException as exc:
+                            _cut_at(exc, piece_cap, deadline)
+                            raise
                         mapped += new if starts is None else [(starts[a], ends[b - 1], ty, sc) for a, b, ty, sc in new]
                         box["progress"] = (tuple(mapped), total if c1 >= len(plain) else
                                            (c1 if starts is None else starts[c1]))
@@ -599,8 +613,10 @@ class RemoteDetector:
         kept, checked = box["progress"]
         kept = list(kept)
         # the deadline (the caller's, or `timeout` for the whole text) stopped it, not a refusal or a request's own cap
-        _timing.ner_done(timed, t0, st, _timing.ner_stage(st) if cut or (why == "timeout"
-                         and time.monotonic() >= deadline) else None)
+        # the deadline stopped it (the caller's, or `timeout` for the whole text), not a refusal or a request's own cap:
+        # read from the cap of the request, not from a clock that can be a tick behind (Windows)
+        _timing.ner_done(timed, t0, st, _timing.ner_stage(st) if cut or getattr(box.get("error"), "_at_deadline", False)
+                         else None)
         if not why and checked >= total:
             return kept, self.status("ok", added=len(kept), ms=_ms(t0), checked_to=total, total=total)
         if checked > 0:
@@ -676,6 +692,16 @@ class _Keeper:
             taken.insert(i, (s, e))
             kept.append((s, e, type_, score))
         return kept
+
+
+def _cut_at(exc: BaseException, cap: float, deadline: float) -> None:
+    """A timeout of a request (or of the merge) whose cap was the deadline: the deadline stopped it
+    (ScanTiming.stopped_in). A 504 of the service is its own answer, no mark."""
+    if cap >= deadline and isinstance(exc, (TimeoutError, socket.timeout)):
+        try:
+            exc._at_deadline = True
+        except AttributeError:
+            pass
 
 
 def _why(exc: BaseException) -> str:
