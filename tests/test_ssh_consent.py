@@ -147,7 +147,9 @@ class FieldReadsOfIssue126Tests(unittest.TestCase):
                 "for h in lb1 ~lb2; do ssh $h uptime; done", "for h in `cat hosts`; do ssh $h uptime; done",
                 # the variable set, changed or split in the body, or read where this cannot put the word in
                 "for h in lb1 lb2; do h=db1; ssh $h uptime; done", "for h in lb1; do ssh ${h:=db1} uptime; done",
-                "for h in lb1; do read h; ssh $h uptime; done", "for h in lb1; do x=h; declare \"$x=db1\"; ssh $h "
+                "for h in lb1; do read h; ssh $h uptime; done",
+                "for h in lb1; do x=$(printf '\\x68'); declare \"$x=db1\"; ssh $h uptime; done",
+                "for h in lb1; do x=h; declare \"$x=db1\"; ssh $h "
                 "uptime; done", "for h in lb1; do printf -v h db1; ssh $h uptime; done",
                 "for h in lb1.x; do IFS=.; ssh $h uptime; done", "for h in lb1; do ssh \\$h uptime; done",
                 "for h in lb1; do ssh ${h%%.*} uptime; done", "for h in lb1; do eval ssh $h uptime; done",
@@ -176,8 +178,11 @@ class FieldReadsOfIssue126Tests(unittest.TestCase):
         for remote in ("ss -K", "ss -lntK", "ss -lnt -K", "ss -K dst 192.0.2.1", "ss -D /tmp/x", "ss -lntD/tmp/x",
                        "ss -lnt -F /tmp/f", "ss -lnt state listening",
                        "netstat -c", "netstat -lnt 5", "iptables -F", "iptables -A INPUT -j ACCEPT", "iptables -Z",
-                       "iptables -L", "iptables -S -L", "iptables -S INPUT 1", "iptables -t x -S", "nft flush ruleset",
+                       "iptables -L", "iptables -S -L", "iptables -S -L -n", "iptables -nSL", "iptables -S INPUT 1",
+                       "iptables -t x -S", "nft flush ruleset",
                        "nft -f /tmp/rules", 'nft "list ruleset; flush ruleset"', "nft list", "nft -i",
+                       "nft -f list ruleset", "nft list 'ruleset; flush ruleset'", "sed -i 1p /etc/hosts",
+                       "sed -e 1p /etc/hosts", "ss -lnt | grep -c \"| awk '{print $4}' x\"",
                        "nft add rule inet filter input drop", "readlink -f /etc/shadow", "readlink -f ../x",
                        "readlink /proc/1/exe", 'sed -n "1,5p;w /tmp/x" /etc/hosts', "sed -n 1,5w/tmp/x /etc/hosts",
                        "sed -i -n 1p /etc/hosts", "sed -n 1p -i /etc/hosts", "sed 1,60p /etc/hosts",
@@ -204,6 +209,9 @@ class FieldReadsOfIssue126Tests(unittest.TestCase):
                 ('sudo -n su - root -c "ss -lnt > /tmp/x"', "write"),
                 ('sudo -n su - root -c "git -C /srv/app log"', "write"),
                 ('sudo -n su - root -c "su - root -c uptime"', "write"),
+                # one level only, and no backslash: bash and root's shell may unquote it in different ways
+                ('sudo -n su - root -c "sudo -n su - root -c \'uptime\'"', "write"),
+                ('sudo -n su - root -c "cat /var/log/sys\\log"', "write"),
                 ('sudo -n su - root -c "uptime" extra', "write"),
                 ('sudo -n su - deploy -c "uptime"', "write"),
                 ('sudo -n su -s /bin/sh -c "uptime"', "write"),
