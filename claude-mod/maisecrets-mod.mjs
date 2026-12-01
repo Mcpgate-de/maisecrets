@@ -1981,6 +1981,14 @@ const DIGEST = /^[0-9a-f]{32}$/
 // the calls that never ran (a PreToolUse hook refused them, or this mod's pairing guard), as `session NUL tool_use_id`, the
 // oldest first; a refusal row passes once, in the session of its call
 const denied = new Set()
+// tool_use_ids of the calls that reached tool.run, the oldest first: such a call ran, whatever its error text says
+const ran = new Set()
+function noteRan(id) {
+  if (typeof id !== 'string' || !id) return
+  ran.delete(id)
+  ran.add(id)
+  if (ran.size > CALLS_MAX) ran.delete(ran.values().next().value)
+}
 // tool_use_ids whose receipt passed a row in this process -> the time it passed: a receipt counts once, and an entry
 // goes only when the receipt is too old to count anyway (RECEIPT_USE_MS)
 const usedReceipts = new Map()
@@ -1997,13 +2005,15 @@ async function noteDenied($, id) {
 }
 // a call that a PreToolUse hook refused (its deny, or onFailure block of a hook that cannot start) never ran: core's
 // error text starts with `Error: PreToolUse:<tool> hook error:` and holds the hook's reason, no output of a tool.
-// Only for a built-in tool: an MCP server writes its own error text.
-// Measured on Claude Code 2.1.333: plugin_folder_moved and plugin_folder_moved_guarded have it, bash_failed_output has
-// `Error: Exit code 3`. Another text goes to Python. No tool.check hook reads the verdict: the plugin directory
-// refuses a hook that can change a permission decision
+// Only for a built-in tool (an MCP server writes its own error text), and only for a call that never reached tool.run
+// (the engine raises it for each call that runs, never for a refusal): a tool that ran and threw such a text counts
+// as run. Measured on Claude Code 2.1.333: plugin_folder_moved and plugin_folder_moved_guarded have it,
+// bash_failed_output has `Error: Exit code 3`. Another text goes to Python. No tool.check hook reads the verdict: the
+// plugin directory refuses a hook that can change a permission decision
 function refusedByHook(e, r) {
   const tool = e?.tool
   if (typeof tool !== 'string' || !tool || tool.startsWith('mcp__')) return false
+  if (typeof e?.tool_use_id !== 'string' || ran.has(e.tool_use_id)) return false
   if (!r || r.isError !== true || typeof r.result !== 'string') return false
   return r.result.startsWith(`Error: PreToolUse:${tool} hook error:`)
 }
@@ -2327,6 +2337,11 @@ function watchHooks($, session, since) {
 }
 
 function registerSecondNet(on) {
+  // a call that runs: noted, so its error never counts as a refusal (refusedByHook). It passes the call on unchanged
+  on('tool.run', ($, e, next) => {
+    try { noteRan(e?.tool_use_id) } catch { /* no note: the prefix alone decides */ }
+    return next(e)
+  })
   on('session.append', { door: 'tool-result' }, secondNet).catch(async ($, e, next) => {
     // the hook threw or ran out of its budget: a row it passed on stays; one it did not goes on withheld
     if (next.called) return next(e)

@@ -2047,13 +2047,16 @@ test('a timeout of the first Python withholds the result and starts no second on
 // Its text must reach the model also when no Python can run. The mod reads it at tool.call, from the result of the
 // call; it has no tool.check hook, which the plugin directory refuses (it can change a permission decision)
 const HOOK_REFUSAL = 'Error: PreToolUse:Bash hook error: refused by a hook'
-const beneath = (on, result: string, isError = true) =>
-  on('tool.call', () => ({ result, ...(isError ? { isError: true } : {}) }))
+// a PreToolUse refusal as the test kit raises it: the call ends with `Error: <reason>` and never reaches tool.run
+const refuse = (on, reason = 'PreToolUse:Bash hook error: refused by a hook') =>
+  on('classic.PreToolUse', () => ({ deny: reason }))
+// a call that a hook beneath answers: the kit raises tool.run for it, as for a call that ran
+const beneath = (on, result: string) => on('tool.call', () => ({ result, isError: true }))
 
 test('a call a PreToolUse hook refused goes on as it is, and Python is not asked', async ($, on) => {
   const runs: any[] = []
   netWorld(on, 'net-10', ($, e) => { runs.push(e); return { value: { exitCode: 1, stderr: '', stdout: '' } } })
-  beneath(on, HOOK_REFUSAL)
+  refuse(on)
   await $.tool.call({ tool: 'Bash', tool_use_id: 'tu-net-10', command: 'cat .env' } as any)
   const r = await $.session.append(resultRow('tu-net-10', HOOK_REFUSAL, 'Bash', true))
   expect(stored(r)).toBe(HOOK_REFUSAL)                  // also when Python cannot run (it answers nothing)
@@ -2063,7 +2066,7 @@ test('a call a PreToolUse hook refused goes on as it is, and Python is not asked
 test('a row with an image does not pass by a receipt, and a refusal passes only as an error row', async ($, on) => {
   const runs: any[] = []
   const files = netWorld(on, 'net-10d', ($, e) => { runs.push(e); return resultAnswer({ texts: [RAW], changed: false }) })
-  beneath(on, HOOK_REFUSAL)
+  refuse(on)
   const img = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } }
   await receipt(files, { id: 'tu-net-10d', session: 'net-10d', texts: [RAW] })
   await $.session.append(resultRow('tu-net-10d', [{ type: 'text', text: RAW }, img], 'mcp__s__t'))
@@ -2077,7 +2080,7 @@ test('a refusal passes once and only in the session of its call', async ($, on) 
   const runs: any[] = []
   let session = 'net-10b'
   netWorld(on, () => session, ($, e) => { runs.push(e); return resultAnswer({ texts: [MASKED_TEXT], changed: true }) })
-  beneath(on, HOOK_REFUSAL)
+  refuse(on)
   await $.tool.call({ tool: 'Bash', tool_use_id: 'tu-net-10b', command: 'cat .env' } as any)
   session = 'net-10c'                                   // the same call id in another session ran: it is masked
   expect(stored(await $.session.append(resultRow('tu-net-10b', RAW, 'Bash', true)))).toContain(MASKED_TEXT)
@@ -2096,26 +2099,33 @@ test('a call that ran and failed is masked, also when the hook beneath crashed',
   expect(asks(runs).length).toBe(1)
 })
 
-// the refusal form counts only for a built-in tool, as an error, with the tool's own name, at the start of the text
-async function noRefusal($, on, tool: string, result: string, isError = true) {
+test('no refusal: a call that reached tool.run, whatever its error text; its error row goes to Python', async ($, on) => {
+  const runs: any[] = []
+  netWorld(on, 'net-22', ($, e) => { runs.push(e); return resultAnswer({ texts: [MASKED_TEXT], changed: true }) })
+  // the tool ran (the kit raises tool.run for a call a hook beneath answers), and its error has the refusal form
+  beneath(on, HOOK_REFUSAL)
+  await $.tool.call({ tool: 'Bash', tool_use_id: 'tu-net-22', command: 'x' } as any)
+  expect(stored(await $.session.append(resultRow('tu-net-22', RAW, 'Bash', true)))).toContain(MASKED_TEXT)
+  expect(asks(runs).length).toBe(1)
+})
+
+// the refusal form counts only for a built-in tool, with the tool's own name, at the start of the text
+async function noRefusal($, on, tool: string, reason: string) {
   const runs: any[] = []
   netWorld(on, 'net-21', ($, e) => { runs.push(e); return resultAnswer({ texts: [MASKED_TEXT], changed: true }) })
-  beneath(on, result, isError)
+  refuse(on, reason)
   await $.tool.call({ tool, tool_use_id: 'tu-net-21', command: 'x' } as any)
   expect(stored(await $.session.append(resultRow('tu-net-21', RAW, tool, true)))).toContain(MASKED_TEXT)
   expect(asks(runs).length).toBe(1)
 }
 test('no refusal: an MCP tool, whose server writes its own error text; its error row goes to Python', async ($, on) => {
-  await noRefusal($, on, 'mcp__s__t', 'Error: PreToolUse:mcp__s__t hook error: x')
-})
-test('no refusal: a result that is no error; its error row goes to Python', async ($, on) => {
-  await noRefusal($, on, 'Bash', HOOK_REFUSAL, false)
+  await noRefusal($, on, 'mcp__s__t', 'PreToolUse:mcp__s__t hook error: x')
 })
 test('no refusal: the name of another tool; its error row goes to Python', async ($, on) => {
-  await noRefusal($, on, 'Bash', 'Error: PreToolUse:Read hook error: x')
+  await noRefusal($, on, 'Bash', 'PreToolUse:Read hook error: x')
 })
 test('no refusal: the form inside the text, not at its start; its error row goes to Python', async ($, on) => {
-  await noRefusal($, on, 'Bash', `Error: Exit code 1\n${HOOK_REFUSAL}`)
+  await noRefusal($, on, 'Bash', 'Exit code 1\nPreToolUse:Bash hook error: x')
 })
 
 test('a placeholder in the result stays: the texts go to Python and back in order, media blocks stay', async ($, on) => {

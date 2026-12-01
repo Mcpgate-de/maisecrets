@@ -98,8 +98,9 @@ a to-do.
   0.1 s, measured on one Mac): a failed call, a tool whose stored form the
   receipt does not know (Grep, Glob, WebFetch and others; Bash, Read, MCP
   tools and a plain text output are known), a row that Claude Code cut, and
-  each REPL result of Code Mode. An error of a call that a permission check beneath the mod denied
-  passes as it is. The receipt is a keyed hash, and its key stays in the
+  each REPL result of Code Mode. An error of a call that a PreToolUse hook
+  refused (a built-in tool whose error text starts with
+  `Error: PreToolUse:<tool> hook error:`, and the call never ran) passes as it is. The receipt is a keyed hash, and its key stays in the
   maisecrets home. maisecrets refuses the commands that name the key and
   masks it in tool output, and the mod makes it new at each session start.
   An agent that hides the name of the command on purpose can still read it
