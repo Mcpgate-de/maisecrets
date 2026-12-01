@@ -59,6 +59,8 @@ TYPED_TRIES = 2
 # the last good discovery of an MCP URL stands in for a timeout or no connection this long
 LAST_GOOD_KEEP = 7 * 86400
 _STORE_PREFIX = "_maisecrets_sref_"
+# #134: the device authorization grant (RFC 8628)
+DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
 
 
 def find(text: str) -> list:
@@ -148,6 +150,11 @@ def discover(cfg: dict, mcp_url: str, deadline: float | None = None, patient: bo
     if any(origin_of(v) != origin for v in ends.values()):
         DISCOVERY["why"] = "absent"
         return None
+    # #134: the device login (RFC 8628) for a client without a browser or a loopback, such as the Cowork VM: only an
+    # endpoint on this origin, and only when the metadata lists its grant type
+    grants = auth.get("grant_types_supported")
+    device = auth.get("device_authorization_endpoint")
+    device = device if (origin_of(device) == origin and isinstance(grants, list) and DEVICE_GRANT in grants) else None
     sinks = block.get("sink_profiles")
     sinks = [x for x in sinks if isinstance(x, str)] if isinstance(sinks, list) else []
     # the sink type of each listed profile: from the sinks map (Concept 0.7), else from the names this client knows
@@ -205,7 +212,8 @@ def discover(cfg: dict, mcp_url: str, deadline: float | None = None, patient: bo
             # proposed claude.ai connector is bound at all (never the fallback to the typed login)
             "pairing": block["pairing_endpoint"] if origin_of(block.get("pairing_endpoint")) == origin else None,
             "pairing_invalid": "pairing_endpoint" in block and origin_of(block.get("pairing_endpoint")) != origin,
-            "authorize": ends["authorization"], "token": ends["token"], "register": ends["registration"]}
+            "authorize": ends["authorization"], "token": ends["token"], "register": ends["registration"],
+            "device": device}
 
 
 def _same_origin(found: object, origin: str | None) -> bool:
@@ -394,10 +402,11 @@ def _refresh_lock_held(wait: float):
 def forget(backend, origin: str) -> None:
     """Log out of one gateway: the tokens and the client id go, after a refresh that runs."""
     with _refresh_lock_held(LOCK_WAIT), _store_lock():
-        try:
-            backend.delete(_entry(origin))
-        except (KeyError, AttributeError):
-            pass
+        for entry in (_entry(origin), _DEVICE_PREFIX + hashlib.sha256(origin.encode()).hexdigest()[:16]):
+            try:
+                backend.delete(entry)       # the login, and a device login that waits for the consent (#134)
+            except (KeyError, AttributeError):
+                pass
 
 
 def logged_in(backend, origin: str) -> bool:
@@ -419,12 +428,14 @@ def _unsent(exc: BaseException) -> bool:
     return isinstance(exc, (ConnectionRefusedError, _gaierror(), _cert_error())) or not sent_before(exc)
 
 
-def register(cfg: dict, found: dict, redirect: str, deadline: float, patient: bool = False) -> str:
-    """A client id from the gateway's registration endpoint (RFC 7591) for this loopback redirect. `patient` (a
-    typed login): only the deadline bounds the request, and a request that surely never reached the gateway is sent
-    once more inside the same deadline."""
-    body = json.dumps({"client_name": "maisecrets resolver", "redirect_uris": [redirect],
-                       "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"],
+def register(cfg: dict, found: dict, redirect: str | None, deadline: float, patient: bool = False) -> str:
+    """A client id from the gateway's registration endpoint (RFC 7591) for this loopback redirect, or for the device
+    login when `redirect` is None (no redirect, the device grant). `patient` (a typed login): only the deadline bounds
+    the request, and a request that surely never reached the gateway is sent once more inside the same deadline."""
+    meta = ({"redirect_uris": [redirect], "grant_types": ["authorization_code", "refresh_token"],
+             "response_types": ["code"]} if redirect is not None else
+            {"grant_types": [DEVICE_GRANT, "refresh_token"], "response_types": []})
+    body = json.dumps({"client_name": "maisecrets resolver", **meta,
                        "token_endpoint_auth_method": "none", "scope": found["scope"]}).encode()
     for attempt in (0, 1):
         try:
@@ -526,8 +537,13 @@ def finish_login(cfg: dict, backend, found: dict, client_id: str, redirect: str,
         if not (patient and getattr(exc, "unsent", False) and deadline - time.monotonic() > 0.5):
             raise
         data = _token(cfg, found, form, deadline, patient)
-    # the pair and the end of the "login ended" mark in one section under the refresh lock: a renewal that ends a
-    # login marks it under the same lock, so a newer "ended" is never erased by an older login
+    _store_login(backend, found, client_id, data)
+
+
+def _store_login(backend, found: dict, client_id: str, data: dict) -> None:
+    """The token pair of a login into the store. The pair and the end of the "login ended" mark in one section under
+    the refresh lock: a renewal that ends a login marks it under the same lock, so a newer "ended" is never erased by
+    an older login."""
     with _refresh_lock_held(LOCK_WAIT):
         _keep(backend, found["origin"], {"client_id": client_id, "access": data["access_token"],
                                          "refresh": data["refresh_token"], "scope": _granted(data, found["scope"]),
@@ -1450,3 +1466,164 @@ def _login_once(cfg: dict, backend, found: dict, open_browser, wait: float = 300
         raise Refused("the login did not complete: " + ("the person declined it" if box.get("denied") else
                                                          "no matching answer from the browser in time"))
     finish_login(cfg, backend, found, client_id, redirect, box["code"], verifier, time.monotonic() + budget, patient)
+
+
+# ---------------------------------------------------------------- the device login (#134, RFC 8628) --
+# A client with no browser and no loopback the browser can reach (the Cowork VM) logs in with a code: maisecrets asks
+# the gateway for a device code, shows the person a short user code and the gateway's page, and the person gives the
+# consent there, in any browser on any device. The next `sref login` asks the token endpoint once whether the consent
+# came. Each step is one or two requests, so it ends inside the short time of a command in Cowork (no wait, no
+# background process). The pending grant lives in the store, under its own entry per gateway origin.
+_DEVICE_PREFIX = "_maisecrets_sref_device_"
+# what the person types on the gateway's page: letters, digits and dashes only (RFC 8628 6.1 suggests 8 characters)
+_USER_CODE_RE = re.compile(r"[A-Za-z0-9-]{4,24}")
+DEVICE_EXPIRES_MAX = 1800          # a code that claims more is held for this long only
+DEVICE_INTERVAL = 5                # RFC 8628 3.2: the default poll interval
+DEVICE_INTERVAL_MAX = 60
+
+
+class DeviceUnavailable(Refused):
+    """The gateway offers no device login (no `device_authorization_endpoint` in its metadata)."""
+
+
+def _device_entry(origin: str) -> str:
+    return _DEVICE_PREFIX + hashlib.sha256(origin.encode()).hexdigest()[:16]
+
+
+def device_pending(backend, origin: str) -> dict:
+    """The pending device grant of this origin: {"client_id", "scope", "device_code", "user_code", "verify",
+    "expires", "interval", "next"}, or {} (none, or one that cannot be read)."""
+    try:
+        raw = backend.get(_device_entry(origin))
+        data = json.loads(raw) if raw else {}
+    except (ValueError, TypeError, AttributeError, KeyError):
+        data = {}
+    return data if isinstance(data, dict) else {}
+
+
+def _device_keep(backend, origin: str, data: dict) -> None:
+    with _store_lock():
+        backend.put(_device_entry(origin), json.dumps(data), label=f"maisecrets resolver device login {origin}")
+
+
+def device_forget(backend, origin: str) -> None:
+    """Drop the pending device grant of this origin (a logout, an expired or a refused code)."""
+    with _store_lock():
+        try:
+            backend.delete(_device_entry(origin))
+        except (KeyError, AttributeError):
+            pass
+
+
+def _whole(value: object, low: int, high: int, default: int) -> int:
+    """A whole number of the gateway inside [low, high], or the default for anything else."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return default
+    return max(low, min(high, value))
+
+
+def _post_form(cfg: dict, url: str, form: dict, deadline: float) -> tuple:
+    """(status, the JSON object of the answer or {}) of one form POST; Refused when the gateway cannot be reached."""
+    try:
+        status, headers, raw = _request(cfg, "POST", url, {"Content-Type": "application/x-www-form-urlencoded",
+                                                           "Accept": "application/json"},
+                                        urlencode(form).encode(), deadline, patient=True)
+    except _net_errors() as exc:
+        err = Refused(f"the gateway could not be reached ({type(exc).__name__})")
+        err.unsent = _unsent(exc)
+        raise err from None
+    try:
+        data = json.loads(raw.decode("utf-8")) if _is_json(headers) else None
+    except (ValueError, RecursionError, UnicodeDecodeError):
+        data = None
+    return status, data if isinstance(data, dict) else {}
+
+
+def _shown_url(url: object, origin: str) -> bool:
+    """An https URL on the gateway's origin with no space and no control character: the only page the person is
+    sent to."""
+    return (isinstance(url, str) and len(url) <= 512 and origin_of(url) == origin
+            and not any(c.isspace() or ord(c) < 33 or 0x7f <= ord(c) < 0xa0 for c in url))
+
+
+def device_start(cfg: dict, backend, found: dict, deadline: float) -> dict:
+    """Start a device login: a client id for the device grant (kept from an earlier start at this origin with the same
+    scope, so a start that ran out of time needs one request less the next time), then a device code. Returns
+    {"user_code", "verify", "expires"}; the pending grant goes into the store. DeviceUnavailable when the gateway
+    offers no device login, Refused for any other failure. Of the gateway's strings only the user code (its charset is
+    checked) and the page (https on the gateway's origin) are shown."""
+    if not found.get("device"):
+        raise DeviceUnavailable("the gateway offers no device login")
+    origin = found["origin"]
+    old = device_pending(backend, origin)
+    client_id = old.get("client_id") if old.get("scope") == found["scope"] else None
+    if not isinstance(client_id, str) or not client_id:
+        client_id = register(cfg, found, None, deadline, patient=True)
+        _device_keep(backend, origin, {"client_id": client_id, "scope": found["scope"]})
+    status, data = _post_form(cfg, found["device"], {"client_id": client_id, "scope": found["scope"],
+                                                     "resource": origin}, deadline)
+    code, user, verify = data.get("device_code"), data.get("user_code"), data.get("verification_uri")
+    if status != 200 or not isinstance(code, str) or not 1 <= len(code) <= 512 or not isinstance(user, str) \
+            or not _USER_CODE_RE.fullmatch(user) or not _shown_url(verify, origin):
+        error = data.get("error")
+        if error == "invalid_client":
+            device_forget(backend, origin)          # the next start registers again
+        known = error in _TOKEN_ERRORS or error == "invalid_scope"
+        err = Refused(f"the gateway gave no device code (HTTP {status}{', ' + error if known else ''})")
+        err.scope_refused = error == "invalid_scope"
+        raise err
+    expires = _whole(data.get("expires_in"), 1, DEVICE_EXPIRES_MAX, 600)
+    interval = _whole(data.get("interval"), 1, DEVICE_INTERVAL_MAX, DEVICE_INTERVAL)
+    now = time.time()
+    _device_keep(backend, origin, {"client_id": client_id, "scope": found["scope"], "device_code": code,
+                                   "user_code": user, "verify": verify, "expires": now + expires,
+                                   "interval": interval, "next": now + interval})
+    return {"user_code": user, "verify": verify, "expires": expires}
+
+
+# the answers of device_poll
+DEVICE_DONE, DEVICE_WAIT, DEVICE_NONE = "done", "wait", "none"
+
+
+def device_poll(cfg: dict, backend, found: dict, deadline: float) -> tuple:
+    """Ask the token endpoint once whether the person gave the consent for the pending device grant: (DEVICE_DONE, 0)
+    with the tokens in the store, (DEVICE_WAIT, seconds until the next ask may go) while the consent is not there (an
+    ask before the gateway's interval sends nothing), (DEVICE_NONE, 0) without a pending grant for these scopes.
+    Refused when the person declined, the code expired or the gateway refused it; the pending grant is gone then."""
+    origin = found["origin"]
+    rec = device_pending(backend, origin)
+    code, client_id = rec.get("device_code"), rec.get("client_id")
+    scope = rec.get("scope")
+    # the scope the code was asked for: this discovery's, or the same less the name scope (a gateway that refused it)
+    if not isinstance(code, str) or not isinstance(client_id, str) or not isinstance(scope, str) \
+            or not scope.split() or not set(scope.split()) <= set(found["scope"].split()):
+        return DEVICE_NONE, 0
+    now = time.time()
+    expires = rec.get("expires") if isinstance(rec.get("expires"), (int, float)) else 0
+    if now >= expires:
+        device_forget(backend, origin)
+        raise Refused("the code expired before the consent came")
+    nxt = rec.get("next") if isinstance(rec.get("next"), (int, float)) else 0
+    if now < nxt:
+        return DEVICE_WAIT, int(nxt - now) + 1
+    status, data = _post_form(cfg, found["token"], {"grant_type": DEVICE_GRANT, "device_code": code,
+                                                    "client_id": client_id}, deadline)
+    interval = _whole(rec.get("interval"), 1, DEVICE_INTERVAL_MAX, DEVICE_INTERVAL)
+    if status == 200 and isinstance(data.get("access_token"), str) and isinstance(data.get("refresh_token"), str):
+        _store_login(backend, {**found, "scope": scope}, client_id, data)
+        device_forget(backend, origin)
+        return DEVICE_DONE, 0
+    error = data.get("error")
+    if status == 400 and error in ("authorization_pending", "slow_down"):
+        if error == "slow_down":
+            interval = min(DEVICE_INTERVAL_MAX, interval + 5)     # RFC 8628 3.5
+        _device_keep(backend, origin, {**rec, "interval": interval, "next": time.time() + interval})
+        return DEVICE_WAIT, interval
+    device_forget(backend, origin)
+    if error == "access_denied":
+        raise Refused("you declined the consent")
+    if error == "expired_token":
+        raise Refused("the code expired before the consent came")
+    err = Refused(f"the gateway gave no token (HTTP {status}{', ' + error if error in _TOKEN_ERRORS else ''})")
+    err.scope_refused = error == "invalid_scope"
+    raise err

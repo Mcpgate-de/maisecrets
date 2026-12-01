@@ -4,7 +4,11 @@
 - `GET /.well-known/oauth-protected-resource/mcp`: the `sensitive_references` block (resolve endpoint, scope, sink
   profiles local-file-1 and process-1).
 - `GET /.well-known/oauth-authorization-server`: the authorize, token and registration endpoints.
-- `POST /register` (RFC 7591): a client id for a loopback redirect only.
+- `POST /register` (RFC 7591): a client id for a loopback redirect only, or (while `device` is True) for the device
+  grant with no redirect.
+- `POST /auth/device` (#134, RFC 8628, while `device` is True; the metadata then names it and its grant type): a
+  device code, a user code and the page `/device`. `approve()` gives the person's consent to the last code, `deny()`
+  declines it; until then the token endpoint answers `authorization_pending` (or `device_token_error`, when set).
 - `GET /auth/authorize`: PKCE S256 required, scope `sensitive-references.resolve`; the person's consent is given at
   once (`consent = True`) and the answer redirects to the loopback with `code` and `state`.
 - `POST /auth/token`: the code (with its verifier) or a refresh token for an access token of one hour and a refresh
@@ -48,6 +52,7 @@ NER_SCOPE = "sensitive-references.ner"
 DEPOSIT_SCOPE = "sensitive-references.deposit"
 DEPOSIT_TARGETS = [{"tool": "gitlab_write_actions", "when": {"/action": "create_webhook"}, "paths": ["/token"]},
                    {"tool": "gitlab_write_actions", "when": {"/action": "update_webhook"}, "paths": ["/token"]}]
+DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
 SINK_PROFILES = {"local_file": "local-file-1", "process": "process-1", "display": "display-1"}
 
 
@@ -116,6 +121,13 @@ class SrefServer:
         self.register_delays: list = []
         self.code_delays: list = []
         self.code_exchanges = 0
+        # #134: the device login (RFC 8628)
+        self.device = False
+        self.device_clients: set = set()  # client ids registered for the device grant
+        self.device_codes: dict = {}      # device code -> {"cid", "scope", "user", "state"}: pending, approved, denied
+        self.device_answer = None         # (status, body): the device endpoint answers this instead
+        self.device_token_error = None    # an error code the token endpoint answers to a device code instead
+        self.device_polls = 0
         # GET /sensitive-references/ner/status (ai-gateway v2.0.3913): the load, the client slot and the quota
         self.ner_status = {"service": {"workers": 4, "busy_workers": 1, "waiting_requests": 0, "in_use_share": 0.25},
                            "client_path": {"free": True, "gateway_lookups_running": False},
@@ -183,11 +195,15 @@ class SrefServer:
                                                  **(server._deposit_meta() if server.deposit else {}),
                                                  "status": "experimental"}})
                 if parts.path == "/.well-known/oauth-authorization-server":
-                    return self._send(200, {"issuer": server.url,
-                                            "authorization_endpoint": server.url + "/auth/authorize",
-                                            "token_endpoint": server.url + "/auth/token",
-                                            "registration_endpoint": server.url + "/register",
-                                            "code_challenge_methods_supported": ["S256"]})
+                    meta = {"issuer": server.url, "authorization_endpoint": server.url + "/auth/authorize",
+                            "token_endpoint": server.url + "/auth/token",
+                            "registration_endpoint": server.url + "/register",
+                            "code_challenge_methods_supported": ["S256"],
+                            "grant_types_supported": ["authorization_code", "refresh_token"]}
+                    if server.device:
+                        meta["device_authorization_endpoint"] = server.url + "/auth/device"
+                        meta["grant_types_supported"].append(DEVICE_GRANT)
+                    return self._send(200, meta)
                 if parts.path == "/auth/authorize":
                     q = {k: v[0] for k, v in parse_qs(parts.query).items()}
                     redirect = q.get("redirect_uri", "")
@@ -219,6 +235,13 @@ class SrefServer:
                     if server.register_delays:
                         time.sleep(server.register_delays.pop(0))
                     body = json.loads(raw or b"{}")
+                    if server.device and body.get("grant_types") == [DEVICE_GRANT, "refresh_token"]:
+                        if (body.get("redirect_uris") or body.get("token_endpoint_auth_method") != "none"
+                                or body.get("scope") not in server._login_scopes()):
+                            return self._send(400, {"error": "invalid_client_metadata"})
+                        cid = "d_" + secrets.token_hex(8)
+                        server.device_clients.add(cid)
+                        return self._send(201, {"client_id": cid, "grant_types": body["grant_types"]})
                     uris = body.get("redirect_uris") or []
                     target = urlsplit(uris[0]) if len(uris) == 1 else None
                     if (target is None or target.scheme != "http" or target.hostname not in ("127.0.0.1", "::1")
@@ -248,6 +271,8 @@ class SrefServer:
                         if server.refuse_ner == "token" and NER_SCOPE in got[3].split():
                             return self._send(400, {"error": "invalid_scope"})
                         return self._send(200, server._pair(got[0], got[3]))
+                    if form.get("grant_type") == DEVICE_GRANT and server.device:
+                        return self._device_token(form)
                     if form.get("grant_type") == "refresh_token" and server.token_answer is not None:
                         return self._send(*server.token_answer)
                     if form.get("grant_type") == "refresh_token":
@@ -289,6 +314,8 @@ class SrefServer:
                             return None
                         return self._send(200, pair)
                     return self._send(400, {"error": "unsupported_grant_type"})
+                if self.path == "/auth/device" and server.device:
+                    return self._device(raw)
                 if self.path == "/sensitive-references/resolve":
                     return self._resolve(raw)
                 if self.path == "/sensitive-references/pairing" and server.pairing:
@@ -298,6 +325,38 @@ class SrefServer:
                 if self.path == "/sensitive-references/deposit" and server.deposit:
                     return self._deposit(raw)
                 self._send(404, {"error": "not_found"})
+
+            def _device(self, raw: bytes) -> None:
+                if server.device_answer is not None:
+                    return self._send(*server.device_answer)
+                form = {k: v[0] for k, v in parse_qs(raw.decode()).items()}
+                if form.get("client_id") not in server.device_clients:
+                    return self._send(401, {"error": "invalid_client"})
+                if form.get("scope") not in server._login_scopes() or form.get("resource") != server.url:
+                    return self._send(400, {"error": "invalid_scope"})
+                code = secrets.token_urlsafe(24)
+                user = "".join(secrets.choice("BCDFGHJKLMNPQRSTVWXZ") for _ in range(8))
+                user = user[:4] + "-" + user[4:]
+                server.device_codes[code] = {"cid": form["client_id"], "scope": form["scope"], "user": user,
+                                             "state": "pending"}
+                return self._send(200, {"device_code": code, "user_code": user,
+                                        "verification_uri": server.url + "/device",
+                                        "verification_uri_complete": server.url + "/device?user_code=" + user,
+                                        "expires_in": 600, "interval": 1})
+
+            def _device_token(self, form: dict) -> None:
+                server.device_polls += 1
+                if server.device_token_error:
+                    return self._send(400, {"error": server.device_token_error})
+                rec = server.device_codes.get(form.get("device_code", ""))
+                if not rec or rec["cid"] != form.get("client_id"):
+                    return self._send(400, {"error": "invalid_grant"})
+                if rec["state"] == "pending":
+                    return self._send(400, {"error": "authorization_pending"})
+                server.device_codes.pop(form["device_code"], None)       # used once
+                if rec["state"] == "denied":
+                    return self._send(400, {"error": "access_denied"})
+                return self._send(200, server._pair(rec["cid"], rec["scope"]))
 
             def _pairing(self, raw: bytes) -> None:
                 auth = self.headers.get("Authorization", "")
@@ -546,6 +605,18 @@ class SrefServer:
 
     def revoke(self, ref: str) -> None:
         self.revoked.add(ref)
+
+    def approve(self) -> None:
+        """The person gives the consent on the gateway's page to every code that waits (#134)."""
+        for rec in self.device_codes.values():
+            if rec["state"] == "pending":
+                rec["state"] = "approved"
+
+    def deny(self) -> None:
+        """The person declines every code that waits (#134)."""
+        for rec in self.device_codes.values():
+            if rec["state"] == "pending":
+                rec["state"] = "denied"
 
     def withdraw(self) -> None:
         self.consent = False

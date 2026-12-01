@@ -1809,3 +1809,155 @@ class StatusWithoutReferencesTests(unittest.TestCase):
         self.assertIn("gw (gw.example.com): not logged in", text)
         self.assertEqual(len(calls), 2, "one more try after the timeout")
         self.assertTrue(all(d - time.monotonic() > 20 for d, _p in calls), "each try has the budget of a command")
+
+
+@unittest.skipUnless(HAS_OPENSSL and os.name != "nt", "openssl on POSIX")
+class DeviceLoginTests(unittest.TestCase):
+    """#134: the device login (RFC 8628) for a client without a browser or a loopback, such as the Cowork VM."""
+
+    def setUp(self) -> None:
+        self.srv = SrefServer(cert=_cert()).__enter__()
+        self.addCleanup(self.srv.__exit__)
+        self.srv.device = True
+        self.cfg = {"client_vault_cafile": self.srv.cert}
+        self.backend = JsonFileBackend()
+        self.found = S.discover(self.cfg, self.srv.url + "/mcp")
+        self.origin = self.found["origin"]
+        self.addCleanup(S.forget, self.backend, self.origin)
+        _drop_new_store_entries(self)
+
+    def deadline(self) -> float:
+        return time.monotonic() + 10
+
+    def due(self) -> None:
+        """The gateway's interval has passed: the next ask goes out."""
+        rec = S.device_pending(self.backend, self.origin)
+        S._device_keep(self.backend, self.origin, {**rec, "next": 0})
+
+    def test_discovery_names_the_device_endpoint_only_when_the_metadata_announces_it(self):
+        self.assertEqual(self.found["device"], self.srv.url + "/auth/device")
+        self.srv.device = False
+        self.assertIsNone(S.discover(self.cfg, self.srv.url + "/mcp")["device"])
+
+    def test_an_endpoint_without_its_grant_type_or_on_another_origin_is_not_used(self):
+        import json as _json
+        real = S._get_json
+
+        def meta(drop_grant: bool, other: bool):
+            def get(cfg, url, deadline, patient=False):
+                data = real(cfg, url, deadline, patient)
+                if url.endswith("oauth-authorization-server"):
+                    data = _json.loads(_json.dumps(data))
+                    if drop_grant:
+                        data["grant_types_supported"].remove(S.DEVICE_GRANT)
+                    if other:
+                        data["device_authorization_endpoint"] = "https://other.example/auth/device"
+                return data
+            return get
+        for drop_grant, other in ((True, False), (False, True)):
+            with self.subTest(drop_grant=drop_grant, other=other), \
+                    mock.patch.object(S, "_get_json", meta(drop_grant, other)):
+                self.assertIsNone(S.discover(self.cfg, self.srv.url + "/mcp")["device"])
+
+    def test_a_code_then_the_consent_then_the_tokens_in_the_store(self):
+        got = S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        self.assertRegex(got["user_code"], r"\A[A-Z]{4}-[A-Z]{4}\Z")
+        self.assertEqual(got["verify"], self.srv.url + "/device")
+        self.assertFalse(S.logged_in(self.backend, self.origin))
+        self.due()
+        state, wait = S.device_poll(self.cfg, self.backend, self.found, self.deadline())
+        self.assertEqual((state, wait), (S.DEVICE_WAIT, 1), "no consent yet: wait the gateway's interval")
+        self.srv.approve()
+        self.due()
+        self.assertEqual(S.device_poll(self.cfg, self.backend, self.found, self.deadline()), (S.DEVICE_DONE, 0))
+        self.assertTrue(S.logged_in(self.backend, self.origin))
+        self.assertEqual(S.account(self.backend, self.origin), "ope…@example.com")
+        self.assertEqual(S.device_pending(self.backend, self.origin), {}, "the code is gone after the login")
+        self.assertEqual(S.device_poll(self.cfg, self.backend, self.found, self.deadline()), (S.DEVICE_NONE, 0))
+
+    def test_an_ask_before_the_interval_sends_nothing(self):
+        S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        state, wait = S.device_poll(self.cfg, self.backend, self.found, self.deadline())
+        self.assertEqual(state, S.DEVICE_WAIT)
+        self.assertGreaterEqual(wait, 1)
+        self.assertEqual(self.srv.device_polls, 0)
+
+    def test_slow_down_adds_five_seconds_to_the_interval(self):
+        S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        self.srv.device_token_error = "slow_down"
+        self.due()
+        self.assertEqual(S.device_poll(self.cfg, self.backend, self.found, self.deadline()), (S.DEVICE_WAIT, 6))
+        self.assertEqual(S.device_pending(self.backend, self.origin)["interval"], 6)
+
+    def test_a_declined_or_expired_code_ends_the_login_and_drops_the_code(self):
+        for error, words in (("access_denied", "declined"), ("expired_token", "expired"),
+                             ("invalid_grant", "no token")):
+            with self.subTest(error=error):
+                S.device_start(self.cfg, self.backend, self.found, self.deadline())
+                self.srv.device_token_error = error
+                self.due()
+                with self.assertRaises(S.Refused) as cm:
+                    S.device_poll(self.cfg, self.backend, self.found, self.deadline())
+                self.assertIn(words, str(cm.exception))
+                self.assertEqual(S.device_pending(self.backend, self.origin), {})
+                self.assertFalse(S.logged_in(self.backend, self.origin))
+                self.srv.device_token_error = None
+
+    def test_a_denied_consent_says_so(self):
+        S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        self.srv.deny()
+        self.due()
+        with self.assertRaises(S.Refused) as cm:
+            S.device_poll(self.cfg, self.backend, self.found, self.deadline())
+        self.assertIn("declined", str(cm.exception))
+
+    def test_a_code_past_its_time_is_not_asked_for(self):
+        S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        rec = S.device_pending(self.backend, self.origin)
+        S._device_keep(self.backend, self.origin, {**rec, "expires": time.time() - 1, "next": 0})
+        with self.assertRaises(S.Refused) as cm:
+            S.device_poll(self.cfg, self.backend, self.found, self.deadline())
+        self.assertIn("expired", str(cm.exception))
+        self.assertEqual(self.srv.device_polls, 0)
+
+    def test_a_user_code_or_a_page_of_odd_shape_is_never_shown(self):
+        good = {"device_code": "d" * 20, "user_code": "ABCD-EFGH", "verification_uri": self.srv.url + "/device",
+                "expires_in": 600, "interval": 5}
+        for name, change in (("code with a space", {"user_code": "AB CD"}),
+                             ("code with markup", {"user_code": "<b>X</b>"}),
+                             ("page on another host", {"verification_uri": "https://other.example/device"}),
+                             ("page over http", {"verification_uri": self.srv.url.replace("https", "http") + "/d"}),
+                             ("page with a line break", {"verification_uri": self.srv.url + "/d\nx"}),
+                             ("no device code", {"device_code": None})):
+            with self.subTest(name):
+                self.srv.device_answer = (200, {**good, **change})
+                with self.assertRaises(S.Refused) as cm:
+                    S.device_start(self.cfg, self.backend, self.found, self.deadline())
+                self.assertNotIn("other.example", str(cm.exception))
+                self.assertFalse(S.device_pending(self.backend, self.origin).get("device_code"))
+
+    def test_the_registration_is_kept_so_a_second_start_needs_one_request_less(self):
+        S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        self.assertEqual(len(self.srv.device_clients), 1)
+
+    def test_a_gateway_without_the_device_login_is_refused_before_any_request(self):
+        found = {**self.found, "device": None}
+        with self.assertRaises(S.DeviceUnavailable):
+            S.device_start(self.cfg, self.backend, found, self.deadline())
+        self.assertEqual(self.srv.device_clients, set())
+
+    def test_a_logout_drops_a_code_that_waits(self):
+        S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        S.forget(self.backend, self.origin)
+        self.assertEqual(S.device_pending(self.backend, self.origin), {})
+
+    def test_a_code_asked_without_the_name_scope_still_logs_in(self):
+        self.srv.ner = True
+        found = S.discover(self.cfg, self.srv.url + "/mcp")
+        less = {**found, "scope": " ".join(w for w in found["scope"].split() if w != found["ner"]["scope"])}
+        S.device_start(self.cfg, self.backend, less, self.deadline())
+        self.srv.approve()
+        self.due()
+        self.assertEqual(S.device_poll(self.cfg, self.backend, found, self.deadline()), (S.DEVICE_DONE, 0))
+        self.assertNotIn(found["ner"]["scope"], S._load(self.backend, self.origin)["scope"].split())

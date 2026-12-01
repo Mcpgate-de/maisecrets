@@ -230,9 +230,10 @@ _STDIN_ENTRIES = {"list": ["list"], "audit": ["audit"], "report": ["report"], "g
                   "put": ["put", "--clipboard"]}
 
 
-COWORK_SREF_LOGIN = ("maisecrets: a gateway login from Cowork is not tested yet. Each Cowork task runs in a new VM, so "
-                     "a login there would last one task. Log in to your gateway in Claude Code in the terminal or in "
-                     "the desktop app's Code tab.")
+# the answer when the AI runs a login in Cowork: the person's own text form runs it (#134, the device login)
+COWORK_SREF_LOGIN = ("maisecrets: the AI does not start a login. Type it as text, as your own prompt: maisecrets: sref "
+                     "login URL (the address of your gateway's MCP server). In Cowork it works where the gateway "
+                     "offers a device login, and it lasts for this task; else log in in Claude Code in the terminal.")
 
 
 # the sref run in Cowork ends inside the mod's budget for one prompt (BUDGET_MS, 8 s, claude-mod/maisecrets-mod.mjs),
@@ -250,8 +251,8 @@ COWORK_SREF_SLOW = ("maisecrets: the gateway did not answer in time; send maisec
 def _cowork_sref(payload: dict, prompt: str) -> dict | None:
     """Cowork's answer to the person's typed `maisecrets: sref`: the AI may not start it (commands/sref.md), and in
     Cowork a typed command reaches only the AI, which then ran the command file by hand (measured 2026-11-21).
-    maisecrets runs the status itself and shows its output (cowork.show_answer); a login gets the line that it is not
-    tested in Cowork. The slash form gets None, as every other command: the engine sends a slash line as typed (#44),
+    maisecrets runs the command itself and shows its output (cowork.show_answer); a login is one step of the device
+    login (#134). The slash form gets None, as every other command: the engine sends a slash line as typed (#44),
     so no answer of the mod reaches the model for it, and the hints in Cowork name the text form (forms.cowork)."""
     import os
     import subprocess
@@ -272,11 +273,12 @@ def _cowork_sref(payload: dict, prompt: str) -> dict | None:
     if in_demo and demo.own_argv(f"maisecrets: sref {args}") is None:
         # the demo runs only the sref forms it permits (a login or a logout goes to the network)
         return shown(demo.own_answer(f"maisecrets: sref {args}", session))
-    if args.split()[:1] == ["login"]:
-        return shown(COWORK_SREF_LOGIN)
     plan = run_plan("/maisecrets:sref" + (f" {args}" if args else ""))
-    if plan is None or plan.get("long"):
+    if plan is None:
         return None
+    # a login in Cowork is one step of the device login (#134, cli._sref_device_login), as short as the status; the
+    # browser login of the terminal ("long") never runs here
+    plan = {"argv": plan["argv"], "stdin": plan.get("stdin", "")}
     entry = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks", "dispatch.py")
     env = {**os.environ, "PYTHONUTF8": "1", COWORK_SREF_ENV: "1"}
     if isinstance(session, str):
