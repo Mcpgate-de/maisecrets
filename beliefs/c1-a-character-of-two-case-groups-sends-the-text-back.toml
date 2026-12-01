@@ -1,0 +1,11 @@
+# c1-a-character-of-two-case-groups-sends-the-text-back: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c1-a-character-of-two-case-groups-sends-the-text-back"
+control = "C1"
+serves = ["M1.3"]
+statement = "A text character that re matches to two case groups of an alphabet (a table of groups that another runtime split) sends the text back to rx.finditer: label_starts never searches a copy that could lose a match (#129)."
+runner = ["tests/test_label_tables.py::LabelTableTests::test_a_character_of_two_groups_sends_the_text_back"]
+
+[proof]
+file = "maisecrets/detection/label_starts.py"
+find = '''    got = _GROUP_OF[key] = a if last is not None and groups[len(groups) - last.lastindex] == a else _TWO'''
+replace = '''    got = _GROUP_OF[key] = a'''
