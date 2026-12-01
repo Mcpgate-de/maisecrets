@@ -1538,5 +1538,29 @@
  {
   "id": "daytona-api-key",
   "regex": "dtn_(?:(?<![A-Za-z0-9_-]dtn_)|(?<=\\\\[nrt]dtn_))[0-9a-f]{64}(?![A-Za-z0-9_-])"
+ },
+ {
+  "id": "gitlab-iam-refresh-token",
+  "regex": "gliamrt\\-(?:(?<![A-Za-z0-9_-]gliamrt\\-)|(?<=\\\\[nrt]gliamrt\\-))[0-9A-Za-z_-]{43}\\.[0-9A-Za-z_-]{43}(?![A-Za-z0-9_-])"
+ },
+ {
+  "id": "gitlab-iam-authorization-code",
+  "regex": "gliamac\\-(?:(?<![A-Za-z0-9_-]gliamac\\-)|(?<=\\\\[nrt]gliamac\\-))[0-9A-Za-z_-]{43}\\.[0-9A-Za-z_-]{43}(?![A-Za-z0-9_-])"
+ },
+ {
+  "id": "ory-oauth2-token",
+  "regex": "ory_(?:(?<![A-Za-z0-9_-]ory_)|(?<=\\\\[nrt]ory_))(?:at|rt|ac)_(?:[A-Za-z0-9_-]{24,128}\\.[A-Za-z0-9_-]{16,128}|(?=[A-Za-z_-]{0,127}[0-9])[A-Za-z0-9_-]{24,128})(?![A-Za-z0-9_-])"
+ },
+ {
+  "id": "miro-access-token-bare",
+  "regex": "eyJtaXJv(?:(?<![A-Za-z0-9_-]eyJtaXJv)|(?<=\\\\[nrt]eyJtaXJv))[A-Za-z0-9-]{10,64}_[A-Za-z0-9_-]{20,64}(?![A-Za-z0-9_-])"
+ },
+ {
+  "id": "convex-management-access-token",
+  "regex": "eyJ2MiI6I(?:(?<![A-Za-z0-9_-]eyJ2MiI6I)|(?<=\\\\[nrt]eyJ2MiI6I))[A-Za-z0-9+/]{43}In0=(?![A-Za-z0-9_-])"
+ },
+ {
+  "id": "azure-apim-gateway-key",
+  "regex": "GatewayKey(?:(?<![A-Za-z0-9_-]GatewayKey)|(?<=\\\\[nrt]GatewayKey))\\x20[A-Za-z0-9_-]{3,64}&[0-9]{12}&[A-Za-z0-9+/]{86}==(?![A-Za-z0-9+/=])"
  }
 ]

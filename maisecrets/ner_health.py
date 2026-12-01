@@ -32,6 +32,9 @@ CAUSES = {
     "local_down": ("the local container is not running", "/maisecrets ner local"),
     "not_ours": ("the local service is not the container maisecrets started", "/maisecrets ner local"),
     "no_answer": ("the name service does not answer", "/maisecrets ner"),
+    # #133: a transient state, never a login step: the login stays, and the next call renews it
+    "unreachable": ("the gateway cannot be reached{since}; maisecrets retries", None),
+    "store": ("the store of this computer cannot be read now (a locked keychain?); maisecrets retries", None),
     "slow": ("the name service answers too slowly", "/maisecrets ner"),
     "busy": ("the gateway's name service is busy", "/maisecrets ner"),
     "rate_limited": ("the gateway's limit per minute was reached", "/maisecrets ner"),
@@ -90,8 +93,21 @@ def server_name(conf: dict) -> str:
     return (exact or same or [""])[0]
 
 
+def since_text(conf: dict) -> str:
+    """" since 07:42" (local time) when the gateway of this source is out of reach since then, else ""."""
+    from . import sref_client
+    origin = str(conf.get("gateway") or "")
+    at = sref_client.unreachable_since(origin) if origin else None
+    return time.strftime(" since %H:%M", time.localtime(at)) if at else ""
+
+
 def fact_and_step(cause: str, conf: dict, codex: bool = False) -> tuple:
+    """(fact, step); the step is None for a state that passes by itself (the gateway out of reach, a locked store)."""
     fact, step = CAUSES.get(cause, CAUSES["other"])
+    if "{since}" in fact:
+        fact = fact.format(since=since_text(conf))
+    if step is None:
+        return fact, None
     step = step.format(name=server_name(conf) if "{name}" in step else "").strip()
     if codex:
         from .forms import codex as _codex
@@ -101,7 +117,7 @@ def fact_and_step(cause: str, conf: dict, codex: bool = False) -> tuple:
 
 def line(cause: str, conf: dict, codex: bool = False) -> str:
     fact, step = fact_and_step(cause, conf, codex)
-    return f"⚠️ maisecrets: names are NOT checked (secrets still are) — {fact} → {step}"
+    return f"⚠️ maisecrets: names are NOT checked (secrets still are) — {fact}" + (f" → {step}" if step else "")
 
 
 # ------------------------------------------------------------------ the state --
@@ -223,7 +239,10 @@ def gateway_cause(cfg: dict, conf: dict, backend=None) -> str | None:
     if not origin:
         return None
     backend = backend if backend is not None else make_backend(cfg)
-    rec = sref_client._load(backend, origin)
+    try:
+        rec = sref_client._load_or_refuse(backend, origin)
+    except sref_client.StoreUnreadable:
+        return "store"                     # #133: never "no login" for a store that cannot be read now
     if not rec.get("refresh"):
         return ended_cause(origin)
     found = ner_gateway._cached(origin)
@@ -386,7 +405,7 @@ def verdict(cfg: dict, backend=None):
         cause = gateway_cause(cfg, conf, backend)
         if cause is None:
             cause = recorded(conf)
-            login = ("login_ended", "renewal_uncertain", "no_login", "older_ended", "no_scope")
+            login = ("login_ended", "renewal_uncertain", "no_login", "older_ended", "no_scope", "store")
             cause = None if cause in login else cause
     elif _is_local(conf):
         proof = local_proof(cfg, 0.5)
