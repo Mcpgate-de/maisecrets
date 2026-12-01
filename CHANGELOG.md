@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+## [0.9.38] - 2026-12-01
+
+### Features
+
+- detects GitLab IAM, Ory OAuth2, Miro and Convex tokens and Azure API Management gateway keys without a label (d6210cf)
+
+### Fixes
+
+- the Ory key without a signature needs a digit, and the new rules have exact length tests (530aa02)
+- the Ory rule masks a short signature and the Azure key rule needs a full signature (5d8d060)
+- the first scan of a long tool result in each hook call takes about 12 ms less: the tables for the label regexes are built ahead (92bfc39)
+- a long tool result is scanned about 3 % faster: one search of the text answers the word checks before each rule (6074fd6)
+- the deadline check imports no network module of its own (c6bb970)
+- the gateway login survives sleep and a network change; the status says "unreachable since HH:MM" (993ed95)
+- a long tool result is scanned about 8 % faster: the password label rules run only near their label words (d9e505d)
+
 ## [0.9.37] - 2026-12-01
 
 ### Features
