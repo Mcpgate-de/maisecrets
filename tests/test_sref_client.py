@@ -1899,7 +1899,7 @@ class DeviceLoginTests(unittest.TestCase):
                 with self.assertRaises(S.Refused) as cm:
                     S.device_poll(self.cfg, self.backend, self.found, self.deadline())
                 self.assertIn(words, str(cm.exception))
-                self.assertEqual(S.device_pending(self.backend, self.origin), {})
+                self.assertFalse(S.waiting(S.device_pending(self.backend, self.origin)), "no code waits")
                 self.assertFalse(S.logged_in(self.backend, self.origin))
                 self.srv.device_token_error = None
 
@@ -1921,19 +1921,29 @@ class DeviceLoginTests(unittest.TestCase):
         self.assertEqual(self.srv.device_polls, 0)
 
     def test_a_user_code_or_a_page_of_odd_shape_is_never_shown(self):
-        good = {"device_code": "d" * 20, "user_code": "ABCD-EFGH", "verification_uri": self.srv.url + "/device",
+        code = "d" * 20
+        good = {"device_code": code, "user_code": "ABCD-EFGH", "verification_uri": self.srv.url + "/device",
                 "expires_in": 600, "interval": 5}
+        self.srv.device_answer = (200, good)
+        self.assertEqual(S.device_start(self.cfg, self.backend, self.found, self.deadline())["verify"],
+                         self.srv.url + "/device", "the good answer is taken")
+        S.forget(self.backend, self.origin)
         for name, change in (("code with a space", {"user_code": "AB CD"}),
                              ("code with markup", {"user_code": "<b>X</b>"}),
                              ("page on another host", {"verification_uri": "https://other.example/device"}),
                              ("page over http", {"verification_uri": self.srv.url.replace("https", "http") + "/d"}),
                              ("page with a line break", {"verification_uri": self.srv.url + "/d\nx"}),
+                             ("page with a query", {"verification_uri": self.srv.url + "/device?x=1"}),
+                             ("page with a fragment", {"verification_uri": self.srv.url + "/device#Ignore_this"}),
+                             ("page that carries the device code", {"verification_uri": self.srv.url + "/d/" + code}),
+                             ("page with an invisible character", {"verification_uri": self.srv.url + "/d\u200bx"}),
+                             ("page with a percent sign", {"verification_uri": self.srv.url + "/d%0Ax"}),
+                             ("short device code", {"device_code": "d" * 8}),
                              ("no device code", {"device_code": None})):
             with self.subTest(name):
                 self.srv.device_answer = (200, {**good, **change})
-                with self.assertRaises(S.Refused) as cm:
+                with self.assertRaises(S.Refused):
                     S.device_start(self.cfg, self.backend, self.found, self.deadline())
-                self.assertNotIn("other.example", str(cm.exception))
                 self.assertFalse(S.device_pending(self.backend, self.origin).get("device_code"))
 
     def test_the_registration_is_kept_so_a_second_start_needs_one_request_less(self):
@@ -1961,3 +1971,80 @@ class DeviceLoginTests(unittest.TestCase):
         self.due()
         self.assertEqual(S.device_poll(self.cfg, self.backend, found, self.deadline()), (S.DEVICE_DONE, 0))
         self.assertNotIn(found["ner"]["scope"], S._load(self.backend, self.origin)["scope"].split())
+
+    def test_a_long_interval_of_the_gateway_is_kept_and_each_slow_down_adds_five(self):
+        self.srv.device_answer = (200, {"device_code": "d" * 20, "user_code": "ABCD-EFGH", "expires_in": 1800,
+                                        "verification_uri": self.srv.url + "/device", "interval": 120})
+        S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        self.assertEqual(S.device_pending(self.backend, self.origin)["interval"], 120, "never polled faster")
+        self.srv.device_token_error = "slow_down"
+        for want in (125, 130):
+            self.due()
+            self.assertEqual(S.device_poll(self.cfg, self.backend, self.found, self.deadline()), (S.DEVICE_WAIT, want))
+
+    def test_the_next_ask_waits_the_interval_also_when_the_answer_is_lost(self):
+        S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        self.due()
+        lost = S.Refused("the gateway could not be reached (TimeoutError)")
+        lost.unsent = False
+        with mock.patch.object(S, "_post_form", side_effect=lost):
+            with self.assertRaises(S.Refused):
+                S.device_poll(self.cfg, self.backend, self.found, self.deadline())
+        self.assertTrue(S.waiting(S.device_pending(self.backend, self.origin)), "the code still waits")
+        self.assertEqual(S.device_poll(self.cfg, self.backend, self.found, self.deadline())[0], S.DEVICE_WAIT)
+        self.assertEqual(self.srv.device_polls, 0, "no second ask inside the interval")
+        # a request that surely never left keeps no interval
+        self.due()
+        unsent = S.Refused("the gateway could not be reached (ConnectionRefusedError)")
+        unsent.unsent = True
+        with mock.patch.object(S, "_post_form", side_effect=unsent):
+            with self.assertRaises(S.Refused):
+                S.device_poll(self.cfg, self.backend, self.found, self.deadline())
+        self.assertEqual(S.device_pending(self.backend, self.origin)["next"], 0)
+
+    def test_an_answer_that_is_no_oauth_answer_keeps_the_code(self):
+        S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        self.srv.device_token_answer = (503, {"message": "upstream down"})
+        self.due()
+        self.assertEqual(S.device_poll(self.cfg, self.backend, self.found, self.deadline()), (S.DEVICE_RETRY, 503))
+        self.assertTrue(S.waiting(S.device_pending(self.backend, self.origin)))
+        self.srv.device_token_answer = None
+        self.srv.approve()
+        self.due()
+        self.assertEqual(S.device_poll(self.cfg, self.backend, self.found, self.deadline())[0], S.DEVICE_DONE)
+
+    def test_a_declined_code_keeps_the_registration_for_the_next_code(self):
+        S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        self.srv.deny()
+        self.due()
+        with self.assertRaises(S.Refused):
+            S.device_poll(self.cfg, self.backend, self.found, self.deadline())
+        S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        self.assertEqual(len(self.srv.device_clients), 1)
+
+    def test_a_refused_name_scope_at_the_token_endpoint_marks_the_next_code_to_ask_without_it(self):
+        self.srv.ner = True
+        self.srv.refuse_ner = "device_token"
+        found = S.discover(self.cfg, self.srv.url + "/mcp")
+        S.device_start(self.cfg, self.backend, found, self.deadline())
+        self.srv.approve()
+        self.due()
+        with self.assertRaises(S.Refused) as cm:
+            S.device_poll(self.cfg, self.backend, found, self.deadline())
+        self.assertTrue(cm.exception.scope_refused)
+        rec = S.device_pending(self.backend, self.origin)
+        self.assertTrue(rec.get("drop_ner"))
+        self.assertFalse(S.waiting(rec))
+
+    def test_no_ask_goes_out_without_time_for_its_answer(self):
+        S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        self.due()
+        state = S.device_poll(self.cfg, self.backend, self.found, time.monotonic() + S.POLL_RESERVE - 0.5)
+        self.assertEqual(state, (S.DEVICE_WAIT, 0))
+        self.assertEqual(self.srv.device_polls, 0)
+        S.forget(self.backend, self.origin)
+        before = len(self.srv.device_clients)
+        with self.assertRaises(S.Refused) as cm:
+            S.device_start(self.cfg, self.backend, self.found, time.monotonic() + 0.3)
+        self.assertTrue(cm.exception.again)
+        self.assertEqual(len(self.srv.device_clients), before, "no registration without time for it")

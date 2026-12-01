@@ -9,6 +9,7 @@
 - `POST /auth/device` (#134, RFC 8628, while `device` is True; the metadata then names it and its grant type): a
   device code, a user code and the page `/device`. `approve()` gives the person's consent to the last code, `deny()`
   declines it; until then the token endpoint answers `authorization_pending` (or `device_token_error`, when set).
+  `refuse_ner = "device_token"`: after the consent the token endpoint refuses a code that asks for the name scope.
 - `GET /auth/authorize`: PKCE S256 required, scope `sensitive-references.resolve`; the person's consent is given at
   once (`consent = True`) and the answer redirects to the loopback with `code` and `state`.
 - `POST /auth/token`: the code (with its verifier) or a refresh token for an access token of one hour and a refresh
@@ -127,6 +128,7 @@ class SrefServer:
         self.device_codes: dict = {}      # device code -> {"cid", "scope", "user", "state"}: pending, approved, denied
         self.device_answer = None         # (status, body): the device endpoint answers this instead
         self.device_token_error = None    # an error code the token endpoint answers to a device code instead
+        self.device_token_answer = None   # (status, body): the token endpoint answers this to a device code instead
         self.device_polls = 0
         # GET /sensitive-references/ner/status (ai-gateway v2.0.3913): the load, the client slot and the quota
         self.ner_status = {"service": {"workers": 4, "busy_workers": 1, "waiting_requests": 0, "in_use_share": 0.25},
@@ -346,6 +348,8 @@ class SrefServer:
 
             def _device_token(self, form: dict) -> None:
                 server.device_polls += 1
+                if server.device_token_answer is not None:
+                    return self._send(*server.device_token_answer)
                 if server.device_token_error:
                     return self._send(400, {"error": server.device_token_error})
                 rec = server.device_codes.get(form.get("device_code", ""))
@@ -353,6 +357,9 @@ class SrefServer:
                     return self._send(400, {"error": "invalid_grant"})
                 if rec["state"] == "pending":
                     return self._send(400, {"error": "authorization_pending"})
+                if server.refuse_ner == "device_token" and NER_SCOPE in rec["scope"].split():
+                    server.device_codes.pop(form["device_code"], None)
+                    return self._send(400, {"error": "invalid_scope"})
                 server.device_codes.pop(form["device_code"], None)       # used once
                 if rec["state"] == "denied":
                     return self._send(400, {"error": "access_denied"})

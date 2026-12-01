@@ -297,8 +297,11 @@ a to-do.
   gateway's metadata names a `device_authorization_endpoint`; else the command says so and names the terminal. The
   VM reaches a gateway on the internet directly (measured 2026-12-01). The VM knows no MCP server of the gateway (a
   gateway there is a claude.ai connector), so you name it by its address. Each Cowork task starts a new VM with an
-  empty store, so the login lasts for one task. Not yet measured in the Cowork app: a whole device login against a
-  gateway that offers it.
+  empty store, so the login lasts for one task. Each step of the login has the few seconds of a typed command in
+  Cowork: when the store is busy at the moment the gateway hands over the tokens, the login is lost and the next
+  `maisecrets: sref login URL` asks for a new code. The user code and the page reach the model, because Cowork shows
+  you only what the model writes. Not yet measured in the Cowork app: a whole device login against a gateway that
+  offers it.
 - **A gateway's refusal of a deposit reaches the AI as raw text, next to its line.** When the gateway refuses a
   call that carried a deposit handle, its tool result is `deposit_refused: <code>` with `isError: true`. Claude
   Code 2.1.330 reports such a call as failed (PostToolUseFailure, seen in the live probe of 2026-11-22), and that

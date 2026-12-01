@@ -231,6 +231,28 @@ def note_typed_login(prompt: str, payload: dict, typed: bool) -> None:
         pass
 
 
+def device_login_key(url: str) -> str:
+    """The note key of a typed device login to this address (#134): a digest, so the notes hold no address."""
+    import hashlib
+    return "devlogin:" + hashlib.sha256(url.encode("utf-8", "replace")).hexdigest()[:16]
+
+
+def note_typed_device_login(url: str, session: object) -> None:
+    """The person typed `maisecrets: sref login URL` in Cowork, which the mod answers itself (prompt_commands.
+    _cowork_sref, for the person's own prompt only): the command it runs may start a device login to this address
+    (cli._sref_device_login). Never raises."""
+    if not isinstance(session, str) or not session:
+        return
+    try:
+        with _notes_lock():
+            notes = _typed_notes()
+            note = notes.get(session) if isinstance(notes.get(session), dict) else {"keys": []}
+            keys = [k for k in note.get("keys", []) if isinstance(k, str)] + [device_login_key(url)]
+            _keep_notes({**notes, session: {"keys": keys, "t": time.time()}})
+    except (OSError, RuntimeError):     # RuntimeError: LockTimeout
+        pass
+
+
 def take_typed_login(name: str, sessions: list) -> bool:
     """True once for a login of NAME that the person typed in one of `sessions` (note_typed_login)."""
     return take_typed_forget("login:" + name, sessions)

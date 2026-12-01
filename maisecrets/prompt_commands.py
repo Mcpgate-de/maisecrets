@@ -244,8 +244,13 @@ COWORK_SREF_S = 5.0
 COWORK_SREF_MASK_S = 1.0
 # the child's environment: the run is this one, so cmd_sref ends its discovery early (an AI's own run keeps its time)
 COWORK_SREF_ENV = "MAISECRETS_COWORK_SREF"
+# the wall-clock time at which the run is ended (#134): the child's steps end before it, counted from the start of the
+# run, not from the end of its own Python start
+COWORK_SREF_END_ENV = "MAISECRETS_COWORK_SREF_END"
 COWORK_SREF_SLOW = ("maisecrets: the gateway did not answer in time; send maisecrets: sref again, or check it in "
                     "Claude Code in the terminal.")
+COWORK_SREF_LOGIN_SLOW = ("maisecrets: the gateway did not answer in time; send the same maisecrets: sref login "
+                          "again, or log in in Claude Code in the terminal.")
 
 
 def _cowork_sref(payload: dict, prompt: str) -> dict | None:
@@ -279,17 +284,26 @@ def _cowork_sref(payload: dict, prompt: str) -> dict | None:
     # a login in Cowork is one step of the device login (#134, cli._sref_device_login), as short as the status; the
     # browser login of the terminal ("long") never runs here
     plan = {"argv": plan["argv"], "stdin": plan.get("stdin", "")}
+    import time
+    words = args.split()
+    login = words[:1] == ["login"]
+    if login and len(words) == 2:
+        # the person's own prompt (mod_command takes only the composer's): the step may start a device login to this
+        # address (#134); the AI's run of the same command has no such mark
+        from .events import note_typed_device_login
+        note_typed_device_login(words[1], session)
     entry = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks", "dispatch.py")
-    env = {**os.environ, "PYTHONUTF8": "1", COWORK_SREF_ENV: "1"}
+    timeout = COWORK_SREF_S - COWORK_SREF_MASK_S
+    env = {**os.environ, "PYTHONUTF8": "1", COWORK_SREF_ENV: "1", COWORK_SREF_END_ENV: f"{time.time() + timeout:.3f}"}
     if isinstance(session, str):
         env["CLAUDE_CODE_SESSION_ID"] = session
     try:
         # subprocess.run kills the child when the time is up
         r = subprocess.run([sys.executable, entry, *plan["argv"]], input=plan.get("stdin", ""), capture_output=True,
-                           text=True, env=env, timeout=COWORK_SREF_S - COWORK_SREF_MASK_S)
+                           text=True, env=env, timeout=timeout)
         output = (r.stdout + r.stderr).strip() or "maisecrets: the sref command gave no output."
     except subprocess.TimeoutExpired:
-        output = COWORK_SREF_SLOW
+        output = COWORK_SREF_LOGIN_SLOW if login else COWORK_SREF_SLOW
     except (OSError, subprocess.SubprocessError):
         output = "maisecrets: the sref command could not run. Send it again."
     return shown(output)

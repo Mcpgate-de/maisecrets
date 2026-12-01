@@ -513,12 +513,19 @@ class CoworkDeviceLoginTests(unittest.TestCase):
         self.addCleanup(ner_gateway.CACHE.unlink, missing_ok=True)
         _drop_new_store_entries(self)
 
-    def sref(self, *args: str, servers: dict | None = None) -> tuple:
+    def sref(self, *args: str, servers: dict | None = None, typed: bool = True, left: float = 3.7) -> tuple:
+        """cmd_sref as maisecrets' own run of the person's typed `maisecrets: sref ARGS` in Cowork: the typed mark of
+        a login (prompt_commands._cowork_sref writes it; `typed` False: the AI's run, no mark) and the run's end,
+        `left` seconds from now."""
         from contextlib import ExitStack, redirect_stdout
-        from maisecrets import cli, sref_client, vault, vault_refs
+        from maisecrets import cli, events, sref_client, vault, vault_refs
+        if typed and args[:1] == ("login",) and len(args) == 2:
+            events.note_typed_device_login(args[1], SESSION)
         out = io.StringIO()
         with ExitStack() as stack:
-            stack.enter_context(mock.patch.dict(os.environ, {**COWORK, prompt_commands.COWORK_SREF_ENV: "1"}))
+            stack.enter_context(mock.patch.dict(os.environ, {
+                **COWORK, prompt_commands.COWORK_SREF_ENV: "1", "CLAUDE_CODE_SESSION_ID": SESSION,
+                prompt_commands.COWORK_SREF_END_ENV: f"{time.time() + left:.3f}"}))
             stack.enter_context(mock.patch.object(vault_refs, "user_servers", return_value=servers or {}))
             stack.enter_context(mock.patch.object(vault_refs, "connectors", lambda **kw: {}))
             stack.enter_context(mock.patch.object(cli, "load_config", return_value=self.cfg))
@@ -582,7 +589,77 @@ class CoworkDeviceLoginTests(unittest.TestCase):
         self.assertIn("you declined the consent", text)
         self.assertIn(f"Send maisecrets: sref login {self.url} for a new code.", text)
 
+    def test_the_ai_starts_no_device_login(self):
+        code, text = self.sref("login", self.url, typed=False)
+        self.assertEqual(code, 2)
+        self.assertIn(f"the AI does not start a login. Type it as text, as your own prompt: maisecrets: sref login "
+                      f"{self.url}.", text)
+        self.assertEqual(self.srv.device_clients, set(), "nothing was sent to the gateway")
+        # a code the person started may be asked for by any run: it only ends the person's own login
+        self.sref("login", self.url)
+        self.srv.approve()
+        self.due()
+        code, text = self.sref("login", self.url, typed=False)
+        self.assertIn("logged in to", text)
+
+    def test_a_step_without_time_for_its_request_sends_nothing_and_the_next_goes_on(self):
+        code, text = self.sref("login", self.url, left=0.9)
+        self.assertEqual(code, 1)
+        self.assertIn("no time was left in this step", text)
+        self.assertEqual(self.srv.device_clients, set())
+        code, text = self.sref("login", self.url)
+        self.assertIn("enter the code", text)
+
+    def test_a_later_step_goes_on_from_the_discovery_of_the_first(self):
+        self.sref("login", self.url)
+        gets = self.srv.discovery_gets
+        self.due()
+        code, text = self.sref("login", self.url)
+        self.assertIn("has no consent for the code", text)
+        self.assertEqual(self.srv.discovery_gets, gets, "no second discovery")
+
+    def test_a_refused_name_scope_leads_to_a_login_without_it_and_no_name_service_hint(self):
+        import re
+        self.srv.refuse_ner = "device_token"
+        self.sref("login", self.url)
+        self.srv.approve()
+        self.due()
+        code, text = self.sref("login", self.url)
+        self.assertEqual(code, 1)
+        self.assertIn("the next code asks without it", text)
+        code, text = self.sref("login", self.url)
+        self.assertIsNotNone(re.search(r"enter the code [A-Z]{4}-[A-Z]{4}", text), text)
+        self.srv.approve()
+        self.due()
+        code, text = self.sref("login", self.url)
+        self.assertIn("logged in to", text)
+        self.assertNotIn("ner gateway", text, "the login has no name scope")
+
+    def test_a_proxy_error_keeps_the_code(self):
+        self.sref("login", self.url)
+        self.srv.device_token_answer = (502, {"message": "bad gateway"})
+        self.due()
+        code, text = self.sref("login", self.url)
+        self.assertIn("gave no answer to the ask (HTTP 502)", text)
+        self.assertIn("still waits", text)
+
     # ------------------------------------------------ each refusal of a command in Cowork names what works --
+    def test_refused_sref_with_an_unknown_action_names_the_cowork_forms(self):
+        code, text = self.sref("frob")
+        self.assertEqual(code, 2)
+        self.assertIn("maisecrets: sref login URL", text)
+        self.assertIn("maisecrets: sref status URL", text)
+
+    def test_refused_sref_login_with_a_query_or_a_user_part_is_no_address(self):
+        for odd in (self.url + "?credential=x", self.url + "#x", self.url.replace("https://", "https://u@"),
+                    self.url + "/\u00e4"):
+            with self.subTest(odd=odd):
+                code, text = self.sref("login", odd)
+                self.assertEqual(code, 1)
+                self.assertIn("no MCP server of that name", text)
+                self.assertNotIn("credential", text)
+        self.assertEqual(self.srv.discovery_gets, 0)
+
     def test_refused_sref_with_no_server_names_the_login_by_address(self):
         code, text = self.sref("status")
         self.assertEqual(code, 0)
@@ -637,11 +714,11 @@ class CoworkEntryRefusalTests(unittest.TestCase):
         self.assertIn("maisecrets: report incident", out)
         self.assertIn("Claude Code in the terminal", out)
 
-    def test_a_typed_sref_login_runs_one_short_step_in_cowork(self):
+    def test_a_typed_sref_login_runs_one_short_step_in_cowork_and_marks_it_as_typed(self):
         seen = {}
 
         def run(argv, **kw):
-            seen.update(argv=argv, stdin=kw.get("input"), timeout=kw.get("timeout"))
+            seen.update(argv=argv, stdin=kw.get("input"), timeout=kw.get("timeout"), env=kw.get("env"), at=time.time())
             return subprocess.CompletedProcess(argv, 0, stdout="maisecrets: open the page\n", stderr="")
         with mock.patch.dict(os.environ, COWORK), mock.patch("subprocess.run", run):
             hooks._live_cache.clear()
@@ -651,8 +728,12 @@ class CoworkEntryRefusalTests(unittest.TestCase):
         self.assertEqual(seen["argv"][-2:], ["sref", "--args-stdin"])
         self.assertEqual(seen["stdin"], "login https://gw.example/mcp")
         self.assertEqual(seen["timeout"], prompt_commands.COWORK_SREF_S - prompt_commands.COWORK_SREF_MASK_S)
-        from maisecrets import cli
-        self.assertLessEqual(cli.SREF_COWORK_LOGIN_S, seen["timeout"], "the step ends before the run is ended")
+        # the child's steps end by the run's end, counted from the start of the run
+        end = float(seen["env"][prompt_commands.COWORK_SREF_END_ENV])
+        self.assertAlmostEqual(end, seen["at"] + seen["timeout"], delta=0.5)
+        from maisecrets import events
+        self.assertTrue(events.take_typed_forget(events.device_login_key("https://gw.example/mcp"), [SESSION]),
+                        "the person's own prompt leaves the mark the step needs")
 
 
 if __name__ == "__main__":

@@ -90,17 +90,22 @@ os.environ["CLAUDE_CONFIG_DIR"] = os.path.join(TMP, "claude-config")
 TRIPWIRE = os.path.join(TMP, "tripwire")
 TRIPWIRE_BIN = os.path.join(TMP, "tripwire-bin")
 if os.name != "nt":
-    _tools = ["pbcopy", "pbpaste", "xclip", "open", "xdg-open"]
+    _tools = ["pbcopy", "pbpaste", "xclip", "open", "xdg-open", "browser"]
     if not (os.environ.get("CI") or os.environ.get("MAISECRETS_NATIVE_BACKEND_TEST") == "1"):
         _tools += ["security", "powershell"]
     os.makedirs(TRIPWIRE_BIN, exist_ok=True)
     for _tool in _tools:
         _path = os.path.join(TRIPWIRE_BIN, _tool)
         with open(_path, "w", encoding="utf-8") as _f:
-            _f.write(f'#!/bin/sh\necho "{_tool} $*" >> "{TRIPWIRE}"\nexit 1\n')
+            # the browser's exits 0: webbrowser tries the next browser (the real one) after a failed one
+            _f.write(f'#!/bin/sh\necho "{_tool} $*" >> "{TRIPWIRE}"\nexit {0 if _tool == "browser" else 1}\n')
         os.chmod(_path, 0o755)
     if not os.environ.get("PATH", "").startswith(TRIPWIRE_BIN + os.pathsep):
         os.environ["PATH"] = TRIPWIRE_BIN + os.pathsep + os.environ.get("PATH", "")
+    # Python's webbrowser on macOS opens the browser with osascript, past the `open` tripwire; BROWSER comes first
+    # in webbrowser, so a login that a test (or a mutant of one) did not replace reaches the tripwire (#134: a
+    # mutant of the Cowork login opened the person's browser at the fake gateway)
+    os.environ["BROWSER"] = os.path.join(TRIPWIRE_BIN, "browser")
 
 # Windows looks for clip.exe and powershell.exe in System32 before PATH, so the tripwires above
 # cannot work there. A sitecustomize on PYTHONPATH installs tests/_platform_fakes.py in every Python
