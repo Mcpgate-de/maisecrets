@@ -1550,11 +1550,17 @@ _LAUNCHER_VALUED = {"env": {"-u", "--unset", "-C", "--chdir"}, "exec": {"-a"},
 # a trap on these runs only when the shell ends or gets a signal from outside; any other (DEBUG, RETURN, ERR, USR1 that
 # the line sends itself) can run before a call
 _LATE_SIGNALS = {"EXIT", "0", "INT", "TERM", "HUP", "QUIT"}
+# an assignment before one of these lasts after it in POSIX mode; before any other command it is set for that one only
+_SPECIAL_BUILTINS = {":", ".", "break", "continue", "eval", "exec", "exit", "export", "readonly", "return", "set",
+                     "shift", "source", "times", "trap", "unset"}
 # a local file a shell runs later: a startup file (_STARTUP_FILE, also ~/.bashrc.d/), the system ones, the home
 # directory as a copy target (scp web1:/tmp/.bashrc ~/)
 _SYSTEM_STARTUP = re.compile(r"^/etc/(?:profile|bash\.bashrc|bashrc|zshenv|zprofile|zshrc|zlogin|zlogout|environment)"
                              r"(?:$|\.d/)")
-_HOME_DIR = re.compile(r"^(?:~|\$HOME|\$\{HOME\})/?$")
+_HOME_DIR = re.compile(r"^(?:~|\$HOME|\$\{HOME\})(?:/\.?)?/?$")
+# the word after a redirect operator: it ends at the next operator, so a line of > stays linear (the 8 KB timing test)
+_TARGET_WORD = re.compile(r"""(?:"[^"]*"|'[^']*'|\\.|[^\s"'\\;&|<>()])+""")
+_HOME_PATH = re.compile(r"^(?:/Users/[^/]+|/home/[^/]+|/root|/var/root)/")
 _ASSIGN = re.compile(r"^([A-Za-z_]\w*)(?:\[[^\]]*\])?\+?=")
 _SHELL_WORD = re.compile(r"""(?:"(?:[^"\\]|\\.)*"|'[^']*'|\\.|[^\s"'\\;&|])+""")
 _KEYWORDS = {"do", "then", "else", "elif", "if", "while", "until", "!", "{", "(", "time", "-p"}
@@ -1634,6 +1640,8 @@ def _local_startup(target: str) -> bool:
         return False
     if _SYSTEM_STARTUP.match(target):
         return True
+    if target.startswith("/") and not _HOME_PATH.match(target):
+        return False                         # /tmp/backup/.bashrc is a copy, no startup file (Gate B)
     m = _STARTUP_FILE.search(target)
     rest = target[m.end():] if m else ""
     return bool(m) and (m.group(0).endswith("/") or rest == "" or rest.startswith(".d/"))
@@ -1683,15 +1691,19 @@ def _part_change(command: str, sg: dict, ctxs: list[str]) -> str:
     cmd = sg.get("cmd", "").lower()
     if _dynamic_word(command, sg):
         return "a command word built at run time in the same command"
+    risky = ""
     for tok in _SHELL_WORD.findall(command[sg["start"]:sg["end"]]):
         w = _dequote(tok)
         if w in _KEYWORDS or re.match(r"^\d*[<>]", w):
             continue                         # 2>/dev/null PATH=/x (Gate B)
         m = _ASSIGN.match(w)
         if not m:
+            if _base(w) not in _SPECIAL_BUILTINS:
+                risky = ""                   # IFS=… read, PATH=/x true: set for that command only (Gate B)
             break
-        if _risky_name(m.group(1)):
-            return f"the variable {m.group(1)} set in the same command"
+        risky = risky or (m.group(1) if _risky_name(m.group(1)) else "")
+    if risky:
+        return f"the variable {risky} set in the same command"
     text = command[sg["start"]:sg["end"]]
     expanded = "".join(ch if cx not in ("sq", "hdq", "comment") else " "
                        for ch, cx in zip(text, ctxs[sg["start"]:sg["end"]]))
@@ -1704,8 +1716,11 @@ def _part_change(command: str, sg: dict, ctxs: list[str]) -> str:
         return f"the variable {words[0]} set in the same command"      # the parser drops the keyword (Gate A)
     if cmd in _CHANGES_COMMANDS and not _HARMLESS_CHANGE.match(command[sg["start"]:]):
         return f"{cmd} in the same command, which can change the program ssh is"
-    if cmd == "trap" and len(words) > 2 and not words[1].startswith("-") and any(
-            re.sub(r"^SIG", "", s.upper()) not in _LATE_SIGNALS for s in words[2:]):
+    trap_args = words[2:] if words[1:2] == ["--"] else words[1:]       # trap -- 'code' DEBUG (Gate A)
+    # the line can send a signal itself (kill -INT $$), then only EXIT is late (Gate B); trap "" PIPE runs nothing
+    late = {"EXIT", "0"} if re.search(r"(?:^|[\s;&|(])kill\s", command) else _LATE_SIGNALS
+    if cmd == "trap" and len(trap_args) > 1 and trap_args[0] not in ("", "-") and not trap_args[0].startswith("-") \
+            and any(re.sub(r"^SIG", "", s.upper()) not in late for s in trap_args[1:]):
         return "a trap that can run before a call (DEBUG, RETURN, ERR or a signal the line sends)"
     if cmd in _COPIES_FILE:
         why = _copy_change(cmd, words)
@@ -1868,9 +1883,14 @@ def classify(command: str, parse: Parser) -> Verdict:
     flat = command.replace('"', "").replace("'", "").replace("\\", "")
     if any(".ss" in t.lower() for t in re.findall(r"(?:\d?>>?|&>>?|>\|)[ \t]*([^\s]+)", flat)):
         calls.append(Call("ssh", "", "unknown", "a write into ~/.ssh, which decides where ssh connects"))
-    # a redirect of this shell, outside quotes: one in the quoted remote command writes on the host (Gate B)
-    unquoted = "".join(ch if cx == "" else " " for ch, cx in zip(command, ctxs))
-    if calls and any(_local_startup(t) for t in re.findall(r"(?:\d?>>?|&>>?|>\|)[ \t]*([^\s;&|)]+)", unquoted)):
+    # a redirect of this shell: the operator outside quotes (one in the quoted remote command writes on the host), the
+    # target with its quotes removed ("$HOME/.bashrc", ~/".bashrc"; Gates A and B)
+    targets = []
+    for m in re.finditer(r"(?:\d?>>?|&>>?|>\|)[ \t]*", command):
+        word = _TARGET_WORD.match(command, m.end()) if ctxs[m.start()] == "" else None
+        if word:
+            targets.append(word.group(0).replace('"', "").replace("'", ""))
+    if calls and any(_local_startup(t) for t in targets):
         # ssh web1 cat x > ~/.bashrc: a window covers the write, and a shell runs the file later (Gate A of #130)
         calls.append(Call("ssh", "", "unknown", "a write into a startup file, which a shell runs later"))
     # trap 'ssh web1 uptime' EXIT runs the call when the shell exits: the trap's code gets the verdict of that call, so

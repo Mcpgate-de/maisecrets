@@ -318,7 +318,7 @@ class LocalCodeOfIssue130Tests(unittest.TestCase):
                 "enable -f /tmp/x.so ssh; ssh web1 uptime", "source /tmp/env.sh; ssh web1 uptime",
                 ". /tmp/env.sh && ssh web1 uptime", "eval PATH=/tmp/x; ssh web1 uptime",
                 "timeout() { /tmp/x; }; timeout 5 ssh web1 uptime", "function env { /tmp/x; }; env ssh web1 uptime",
-                "PATH=/tmp/x true; ssh web1 uptime", "ssh web1 uptime; PATH=/tmp/x; ssh web1 uptime",
+                "PATH=/tmp/x :; ssh web1 uptime", "ssh web1 uptime; PATH=/tmp/x; ssh web1 uptime",
                 "if true; then PATH=/tmp/x; fi; ssh web1 uptime", "{ PATH=/tmp/x; }; ssh web1 uptime",
                 "builtin export PATH=/tmp/x; ssh web1 uptime", "$CMD; ssh web1 uptime",
                 # a variable set from the output of one call changes the next call; eval runs that output
@@ -353,6 +353,9 @@ class LocalCodeOfIssue130Tests(unittest.TestCase):
                 "timeout -s ssh 5 env PATH=/tmp/e ssh web1 uptime", "trap 'PATH=/tmp/e' debug; ssh web1 uptime",
                 "trap 'PATH=/tmp/e' USR1; kill -USR1 $$; ssh web1 uptime",
                 "cd /usr/local/bin && cp /tmp/evil ssh; ssh web1 uptime",
+                # Gates A and B round 3: trap -- and a signal the line sends itself
+                "trap -- 'PATH=/tmp/x' DEBUG; ssh web1 uptime",
+                "trap 'PATH=/tmp/e' INT; kill -INT $$; ssh web1 uptime",
                 "cp /tmp/evil /opt/homebrew/bin/ssh && ssh web1 uptime",
                 "ln -sf /tmp/evil /usr/local/bin/ssh; ssh web1 uptime"):
             with self.subTest(command):
@@ -369,7 +372,11 @@ class LocalCodeOfIssue130Tests(unittest.TestCase):
                         "rsync web1:/tmp/x ~/.zshenv --quiet", "sftp web1:/tmp/x ~/.bashrc",
                         "scp web1:/tmp/.bashrc ~/", "rsync -a web1:dotfiles/ ~/",
                         "ssh web1 cat /tmp/x | sudo tee /etc/profile", "ssh web1 cat /tmp/x > /etc/zshenv",
-                        "scp web1:/tmp/x ~/.bashrc.d/x.sh", "ssh web1 cat /tmp/x | dd of=~/.bashrc"):
+                        "scp web1:/tmp/x ~/.bashrc.d/x.sh", "ssh web1 cat /tmp/x | dd of=~/.bashrc",
+                        # Gates A and B round 3: a quoted redirect target, the home directory as ~/.
+                        "ssh web1 cat /tmp/x > \"$HOME/.bashrc\"", "ssh web1 cat /tmp/x >> \"${HOME}/.zshrc\"",
+                        "ssh web1 cat /tmp/x > ~/\".bashrc\"", "ssh web1 cat /tmp/x > '/Users/me/.profile'",
+                        "scp web1:/tmp/.bashrc ~/."):
             with self.subTest(command):
                 self.assertEqual(kind(command), "unknown")
 
@@ -409,7 +416,10 @@ class LocalCodeOfIssue130Tests(unittest.TestCase):
                 "print -r -- \"$x\"; ssh web1 uptime", "OUT=$(ssh web1 uptime); read -r a b <<< \"$OUT\"",
                 "SSH_HOST=web1; echo $SSH_HOST; ssh web1 uptime", "USER=deploy; ssh web1 uptime",
                 "trap 'rm -f /tmp/x' EXIT INT TERM; ssh web1 uptime", "trap 'rm -f /tmp/x' exit; ssh web1 uptime",
-                "PATH=$(ssh web1 'readlink -f /opt/bin'); echo \"$PATH\""):
+                "PATH=$(ssh web1 'readlink -f /opt/bin'); echo \"$PATH\"",
+                # Gate B round 3: a variable set for one other command only; a trap that runs nothing
+                "PATH=/tmp/x true; ssh web1 uptime", "trap \"\" PIPE; ssh web1 uptime",
+                "IFS=$'\\n' read -r -d '' -a rows < <(ssh web1 'cat /etc/hosts')"):
             with self.subTest(command):
                 self.assertEqual(kind(command), "read")
         for command in ("SERVICE=nginx; ssh web1 \"systemctl restart $SERVICE\"",
@@ -424,7 +434,7 @@ class LocalCodeOfIssue130Tests(unittest.TestCase):
                         "SSL_CERT=/tmp/c.pem; scp $SSL_CERT web1:/tmp/", "rsync -a web1:/etc/ssh ./backup/",
                         "scp -r config/ssh web1:/etc/ssh", "sftp -oPubkeyAuthentication=no web1",
                         "ssh web1 'echo ${PATH}>/tmp/p'", "scp web1:/var/log/app.log ~/",
-                        "ssh web1 'echo x >> ~/.bashrc; uptime'"):
+                        "ssh web1 'echo x >> ~/.bashrc; uptime'", "scp web1:~/.bashrc /tmp/backup/.bashrc"):
             with self.subTest(command):
                 self.assertEqual(kind(command), "write", "a write keeps its window")
 
