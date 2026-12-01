@@ -230,9 +230,10 @@ _STDIN_ENTRIES = {"list": ["list"], "audit": ["audit"], "report": ["report"], "g
                   "put": ["put", "--clipboard"]}
 
 
-COWORK_SREF_LOGIN = ("maisecrets: a gateway login from Cowork is not tested yet. Each Cowork task runs in a new VM, so "
-                     "a login there would last one task. Log in to your gateway in Claude Code in the terminal or in "
-                     "the desktop app's Code tab.")
+# the answer when the AI runs a login in Cowork: the person's own text form runs it (#134, the device login)
+COWORK_SREF_LOGIN = ("maisecrets: the AI does not start a login. Type it as text, as your own prompt: maisecrets: sref "
+                     "login URL (the address of your gateway's MCP server). In Cowork it works where the gateway "
+                     "offers a device login, and it lasts for this task; else log in in Claude Code in the terminal.")
 
 
 # the sref run in Cowork ends inside the mod's budget for one prompt (BUDGET_MS, 8 s, claude-mod/maisecrets-mod.mjs),
@@ -241,17 +242,27 @@ COWORK_SREF_LOGIN = ("maisecrets: a gateway login from Cowork is not tested yet.
 # child's discovery ends earlier still (cli.SREF_COWORK_DISCOVERY_S)
 COWORK_SREF_S = 5.0
 COWORK_SREF_MASK_S = 1.0
+# a step of the device login (#134) gets one second more: a discovery, a registration and a device code, each with
+# its store write. With the mask and the mod's own start it stays inside BUDGET_MS
+COWORK_SREF_LOGIN_RUN_S = 5.0
+# the longest wait to take back the typed mark of a login step after its run (#134); it stays inside BUDGET_MS too
+COWORK_SREF_MARK_WAIT = 0.5
 # the child's environment: the run is this one, so cmd_sref ends its discovery early (an AI's own run keeps its time)
 COWORK_SREF_ENV = "MAISECRETS_COWORK_SREF"
+# the wall-clock time at which the run is ended (#134): the child's steps end before it, counted from the start of the
+# run, not from the end of its own Python start
+COWORK_SREF_END_ENV = "MAISECRETS_COWORK_SREF_END"
 COWORK_SREF_SLOW = ("maisecrets: the gateway did not answer in time; send maisecrets: sref again, or check it in "
                     "Claude Code in the terminal.")
+COWORK_SREF_LOGIN_SLOW = ("maisecrets: the gateway did not answer in time; send the same maisecrets: sref login "
+                          "again, or log in in Claude Code in the terminal.")
 
 
 def _cowork_sref(payload: dict, prompt: str) -> dict | None:
     """Cowork's answer to the person's typed `maisecrets: sref`: the AI may not start it (commands/sref.md), and in
     Cowork a typed command reaches only the AI, which then ran the command file by hand (measured 2026-11-21).
-    maisecrets runs the status itself and shows its output (cowork.show_answer); a login gets the line that it is not
-    tested in Cowork. The slash form gets None, as every other command: the engine sends a slash line as typed (#44),
+    maisecrets runs the command itself and shows its output (cowork.show_answer); a login is one step of the device
+    login (#134). The slash form gets None, as every other command: the engine sends a slash line as typed (#44),
     so no answer of the mod reaches the model for it, and the hints in Cowork name the text form (forms.cowork)."""
     import os
     import subprocess
@@ -272,24 +283,47 @@ def _cowork_sref(payload: dict, prompt: str) -> dict | None:
     if in_demo and demo.own_argv(f"maisecrets: sref {args}") is None:
         # the demo runs only the sref forms it permits (a login or a logout goes to the network)
         return shown(demo.own_answer(f"maisecrets: sref {args}", session))
-    if args.split()[:1] == ["login"]:
-        return shown(COWORK_SREF_LOGIN)
     plan = run_plan("/maisecrets:sref" + (f" {args}" if args else ""))
-    if plan is None or plan.get("long"):
+    if plan is None:
         return None
+    # a login in Cowork is one step of the device login (#134, cli._sref_device_login), as short as the status; the
+    # browser login of the terminal ("long") never runs here
+    plan = {"argv": plan["argv"], "stdin": plan.get("stdin", "")}
+    import shlex
+    import time
+    try:
+        words = shlex.split(args)               # as the child reads them (cli._stdin_words)
+    except ValueError:
+        words = args.split()
+    login = words[:1] == ["login"]
+    if login and len(words) == 2:
+        # the person's own prompt (mod_command takes only the composer's): the step may start a device login to this
+        # address (#134); the AI's run of the same command has no such mark
+        from .events import note_typed_device_login
+        if not note_typed_device_login(words[1], session):
+            # without the mark the step would read as the AI's run: say what it is
+            return shown("maisecrets: the store of this Cowork task was busy for a moment. Send the same "
+                         "maisecrets: sref login again.")
     entry = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks", "dispatch.py")
-    env = {**os.environ, "PYTHONUTF8": "1", COWORK_SREF_ENV: "1"}
+    timeout = COWORK_SREF_LOGIN_RUN_S if login else COWORK_SREF_S - COWORK_SREF_MASK_S
+    env = {**os.environ, "PYTHONUTF8": "1", COWORK_SREF_ENV: "1", COWORK_SREF_END_ENV: f"{time.time() + timeout:.3f}"}
     if isinstance(session, str):
         env["CLAUDE_CODE_SESSION_ID"] = session
     try:
         # subprocess.run kills the child when the time is up
         r = subprocess.run([sys.executable, entry, *plan["argv"]], input=plan.get("stdin", ""), capture_output=True,
-                           text=True, env=env, timeout=COWORK_SREF_S - COWORK_SREF_MASK_S)
+                           text=True, env=env, timeout=timeout)
         output = (r.stdout + r.stderr).strip() or "maisecrets: the sref command gave no output."
     except subprocess.TimeoutExpired:
-        output = COWORK_SREF_SLOW
+        output = COWORK_SREF_LOGIN_SLOW if login else COWORK_SREF_SLOW
     except (OSError, subprocess.SubprocessError):
         output = "maisecrets: the sref command could not run. Send it again."
+    finally:
+        if login and len(words) == 2:
+            # the mark serves this one prompt: a step that started no code (it asked for the tokens, or failed) leaves
+            # none behind for a later run of the AI (#134)
+            from .events import take_typed_device_login
+            take_typed_device_login(words[1], [session], COWORK_SREF_MARK_WAIT)
     return shown(output)
 
 

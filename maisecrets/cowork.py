@@ -30,8 +30,8 @@ def names_off(cfg) -> bool:
 
 
 # why names are off in Cowork, for the person (the status) and for the model (the session start)
-NAMES_WHY = ("a name service on your computer is not reachable from Cowork, and a gateway name service is not "
-             "available in Cowork yet")
+NAMES_WHY = ("a name service on your computer is not reachable from Cowork, and a gateway name service needs a "
+             "gateway login in this task first (maisecrets: sref login URL, where the gateway offers a device login)")
 
 
 # what the model gets in place of a command the hook answered: the answer only, never the typed command (it can carry

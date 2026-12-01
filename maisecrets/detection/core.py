@@ -89,8 +89,8 @@ from .value_checks import (  # noqa: F401
     _IBAN_GROUP_SEP_UPSTREAM, PRESIDIO_GROUP_SEP,
     _de_tax_id_ok, _de_social_security_ok, _de_health_insurance_ok, _de_lanr_ok, _de_vat_id_ok, _B64_PEM_PRIVATE_RE,
     _OPENSSH_MAGIC, _pem_body_ok, _B64_LINE_RE, _B64_PEM_STARTS, _b64_needles, _PRIVATE_KEY_NEEDLES, _PEM_END_RE,
-    _pem_ended, _base64_wrapped_end, _base64_pem_ok, _us_ssn_ok, _DS_TEMPLATED, _DS_INDIRECT, _DS_REFERENCE,
-    _FORMAT_ONLY_RE, _SHORT_WORDS, _CAMEL_RE, _LABEL_SHAPE, _NAME_LABEL_RE, _GENERIC_TYPE, _VERSION_RE,
+    _pem_ended, _base64_wrapped_end, _base64_pem_ok, _pem_banner, _us_ssn_ok, _DS_TEMPLATED, _DS_INDIRECT,
+    _DS_REFERENCE, _FORMAT_ONLY_RE, _SHORT_WORDS, _CAMEL_RE, _LABEL_SHAPE, _NAME_LABEL_RE, _GENERIC_TYPE, _VERSION_RE,
     _PART_TEMPLATE_RE, _SHELL_EXPANSION_RE, _ANCHOR_OR_TAG_RE, _PATH_IN_VALUE_RE, _ESCAPED_TAIL_RE, _SUBSCRIPT_RE,
     _GLOB_RE, _NUMBER_RE, _PRIVATE_NAME_RE, _EMAIL_VALUE_RE, _UUID_RE, _FIXTURE_WORD, _LEET, _deleet, _FIXTURE_PARTS,
     _names_itself, _IDENT_WORDS, _short_word, _LOWER_WORDS_RE, _MARKER_RE, _LABEL_NOT_A_VALUE_RE, _label_value_ok,
@@ -2394,17 +2394,32 @@ def _line_of(text: str, start: int, end: int) -> str:
     return text[a: b if b >= 0 else len(text)]
 
 
+# generic-api-key's first value branch ends at 150 characters; a longer value is a run of its base64 branch, where one
+# of its 1,053 stop words of [a-z0-9+/] occurs by chance (16 of 33 random runs of 3,164 characters, #115). Words joined
+# by + or / or in camel case are such a run too, and so is base64 of a PEM banner: there the stop words still apply
+# (random runs: at most 0.08 words)
+_STOPWORDS_UP_TO = {"generic-api-key": 150}
+
+
 def _allowed(rule: Rule, text: str, m: re.Match, secret: str) -> bool:
     """True when an allowlist says this hit is fine (i.e. skip it)."""
-    if rule.stopwords and any(s in secret.lower() for s in rule.stopwords):
+    long_run = len(secret) > _STOPWORDS_UP_TO.get(rule.id, len(secret))
+    if (rule.stopwords and any(s in secret.lower() for s in rule.stopwords)
+            and (not long_run or _wordlike(secret) >= 0.5 or _pem_banner(secret))):
         return True
+    whole = m.group(0)
+    if long_run:
+        # the label part only: `keyup` or `keyid` in a random run is chance too, and `[a-z0-9-]*?api…:jar:` is quadratic
+        # on a long run of [a-z0-9-] (24,000 characters: 3.6 s, Gate B of #115)
+        cut = whole.find(secret)
+        whole = whole[:cut] if cut >= 0 else whole
     for rx, target in rule.allow_regexes:
         # "match" is the whole match: `keyboard = …`, `public_key: …`, `api_version = …` are allowed
         # by their label, which the secret alone never shows (false-positive corpus, 2026-09-27)
         if target == "line":
             probe = _line_of(text, m.start(), m.end())
         else:
-            probe = m.group(0) if target == "match" else secret
+            probe = whole if target == "match" else secret
         if rx.search(probe):
             return True
     return False
