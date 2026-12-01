@@ -380,7 +380,7 @@ gitlab	AtlassianApiKey	1	1
 gitlab	AtlassianUserApiToken	1	1
 gitlab	Auth0ApplicationClientSecret	0	1
 gitlab	AzureAPIManagementDirectKey	0	1
-gitlab	AzureAPIManagementGatewayKey	0	0
+gitlab	AzureAPIManagementGatewayKey	1	1
 gitlab	AzureAppConfigConnectionString	1	1
 gitlab	AzureCommServicesConnectionString	1	1
 gitlab	AzureCosmosDBCredentials	0	1
@@ -930,7 +930,7 @@ kingfisher	kingfisher.contentful.2	1	1
 kingfisher	kingfisher.contentstack.1	0	1
 kingfisher	kingfisher.contentstack.2	0	1
 kingfisher	kingfisher.convex.1	0	0
-kingfisher	kingfisher.convex.2	0	1
+kingfisher	kingfisher.convex.2	1	1
 kingfisher	kingfisher.couchbase.1	0	1
 kingfisher	kingfisher.courier.1	0	1
 kingfisher	kingfisher.coveralls.1	0	1
@@ -1325,7 +1325,7 @@ kingfisher	kingfisher.midtrans.1	1	1
 kingfisher	kingfisher.midtrans.2	1	1
 kingfisher	kingfisher.minimax.1	1	1
 kingfisher	kingfisher.mintlify.1	1	1
-kingfisher	kingfisher.miro.1	0	1
+kingfisher	kingfisher.miro.1	1	1
 kingfisher	kingfisher.miro.2	0	1
 kingfisher	kingfisher.miro.3	0	1
 kingfisher	kingfisher.mistral.1	0	1
@@ -1400,7 +1400,7 @@ kingfisher	kingfisher.optimizely.1	0	1
 kingfisher	kingfisher.oracle.1	0	1
 kingfisher	kingfisher.ory.1	1	1
 kingfisher	kingfisher.ory.2	1	1
-kingfisher	kingfisher.ory.3	0	1
+kingfisher	kingfisher.ory.3	1	1
 kingfisher	kingfisher.ovh.1	0	1
 kingfisher	kingfisher.ovh.2	0	1
 kingfisher	kingfisher.ovh.3	0	1

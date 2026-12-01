@@ -1,5 +1,5 @@
 {
- "version": "0.9.37",
+ "version": "0.9.38",
  "commits": {
   "noseyparker": "2e6e7f36ce36619852532bbe698d8cb7a26d2da7",
   "kingfisher": "82d050530cdef9af070b8f9a75701c9c27a948c3",
@@ -18,7 +18,7 @@
   "kingfisher": {
    "rules": 1095,
    "with_examples": 1095,
-   "bare": 357,
+   "bare": 360,
    "label": 995
   },
   "gitleaks": {
@@ -42,8 +42,8 @@
   "gitlab": {
    "rules": 217,
    "with_examples": 172,
-   "bare": 122,
-   "label": 162
+   "bare": 123,
+   "label": 163
   }
  }
 }
