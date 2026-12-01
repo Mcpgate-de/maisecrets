@@ -2,7 +2,7 @@
 belief = "c21-an-ssh-option-that-runs-local-code-asks-each-time"
 control = "C21"
 serves = ["M3.4"]
-statement = "With ssh_consent on, an ssh call with -I, -o PKCS11Provider, -o SecurityKeyProvider (other than internal), -o XAuthLocation, or a UserKnownHostsFile or GlobalKnownHostsFile that is not /dev/null or a known_hosts file in ~/.ssh or /etc/ssh is no read: it asks each time, also inside a window, because ssh loads a library, starts a program or writes a file on this computer (#130)."
+statement = "With ssh_consent on, an ssh call with -I, -E, -o PKCS11Provider or SmartcardDevice (other than none), -o SecurityKeyProvider (other than internal or none), -o XAuthLocation, or a UserKnownHostsFile or GlobalKnownHostsFile that is not /dev/null, none, ~/.ssh/known_hosts* or /etc/ssh/ssh_known_hosts* is no read: it asks each time, also inside a window, because ssh loads a library, starts a program or writes a file on this computer (#130)."
 runner = ["tests/test_ssh_consent.py::LocalCodeOfIssue130Tests::test_an_option_that_loads_local_code_or_writes_a_local_file_asks_each_time"]
 
 [proof]

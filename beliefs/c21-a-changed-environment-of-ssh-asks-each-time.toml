@@ -2,7 +2,7 @@
 belief = "c21-a-changed-environment-of-ssh-asks-each-time"
 control = "C21"
 serves = ["M3.4"]
-statement = "With ssh_consent on, an ssh call in a line that changes what the ssh program is or loads asks each time, also inside a window: a variable set for it other than LANG, LC_*, TERM, TZ, COLUMNS, LINES, NO_COLOR or SSH_AUTH_SOCK (PATH=, LD_PRELOAD=, SSH_ASKPASS=, env -P), and in another part of the line a variable in capitals or a zsh path array set, export, read or printf -v of one, alias, hash, enable, source, eval, a function, or a command word built at run time; a variable set from the output of the call itself (OUT=$(ssh ...)) does not count (#130)."
+statement = "With ssh_consent on, an ssh call in a line that changes what the ssh program is or loads asks each time, also inside a window: a variable set for it outside a short list (PATH=, LD_PRELOAD=, SSH_ASKPASS=, also after env -u ssh), env -P, and anywhere in the line or for a trap's call a variable that ssh, its libraries or the shell's lookup read (an assignment, export, read, printf -v, let, for or select, ${NAME:=}, exec {NAME}>), a name built at run time or by declare -n, alias, hash, enable, autoload, source, eval, a DEBUG trap, a function, a command word built at run time, or a copy onto a path of ssh; a variable set from the output of the call itself (OUT=$(ssh ...)) does not count, and eval \"$(ssh-agent -s)\" and hash -r stay ordinary (#130)."
 runner = ["tests/test_ssh_consent.py::LocalCodeOfIssue130Tests::test_an_environment_or_path_change_for_ssh_asks_each_time"]
 
 [proof]

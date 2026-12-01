@@ -281,6 +281,13 @@ class LocalCodeOfIssue130Tests(unittest.TestCase):
                 "ssh -o UserKnownHostsFile=/tmp/known_hosts web1 uptime",
                 "ssh -o UserKnownHostsFile=~/.ssh/known_hosts.sh web1 uptime",
                 "ssh -o UserKnownHostsFile=~/.ssh/../.bashrc.d/known_hosts web1 uptime",
+                # Gates A and B: an alias of PKCS11Provider, a local log file, a directory ssh_config includes
+                "ssh -o XAuthLocation=none web1 uptime", "ssh -o SmartcardDevice=/tmp/x.so web1 uptime",
+                "ssh -oSmartcardDevice=/tmp/x.so web1 uptime",
+                "ssh web1 -o smartcarddevice=/tmp/x.so uptime", "scp -o SmartcardDevice=/tmp/x.so f web1:/tmp/",
+                "ssh -E ~/.bashrc web1 uptime", "ssh -E/tmp/x web1 uptime", "ssh web1 -E /tmp/x uptime",
+                "ssh -o UserKnownHostsFile=~/.ssh/config.d/known_hosts web1 uptime",
+                "ssh -o GlobalKnownHostsFile=/etc/ssh/ssh_config.d/known_hosts web1 uptime",
                 # the forms that already asked keep asking
                 "ssh -o ProxyCommand=/tmp/x web1 uptime", "ssh -o LocalCommand=/tmp/x web1 uptime",
                 "ssh -o KnownHostsCommand=/tmp/x web1 uptime", "ssh -F /tmp/cfg web1 uptime",
@@ -302,7 +309,8 @@ class LocalCodeOfIssue130Tests(unittest.TestCase):
                 "DYLD_INSERT_LIBRARIES=/tmp/x.dylib ssh web1 uptime",
                 "SSH_ASKPASS=/tmp/x SSH_ASKPASS_REQUIRE=force ssh web1 uptime",
                 "SSH_SK_PROVIDER=/tmp/x.so ssh web1 uptime", "OPENSSL_CONF=/tmp/x.cnf ssh web1 uptime",
-                "export LD_PRELOAD=/tmp/x.so; ssh web1 uptime", "LD_PRELOAD=/tmp/x.so; export LD_PRELOAD; ssh web1 uptime",
+                "export LD_PRELOAD=/tmp/x.so; ssh web1 uptime",
+                "LD_PRELOAD=/tmp/x.so; export LD_PRELOAD; ssh web1 uptime",
                 "sudo -n LD_PRELOAD=/tmp/x.so ssh web1 uptime", "\"LD_PRELOAD=/tmp/x.so\" env ssh web1 uptime",
                 "read PATH <<< /tmp/x; ssh web1 uptime", "printf -v PATH /tmp/x; ssh web1 uptime",
                 "for PATH in /tmp/x; do ssh web1 uptime; done",
@@ -314,14 +322,44 @@ class LocalCodeOfIssue130Tests(unittest.TestCase):
                 "if true; then PATH=/tmp/x; fi; ssh web1 uptime", "{ PATH=/tmp/x; }; ssh web1 uptime",
                 "builtin export PATH=/tmp/x; ssh web1 uptime", "$CMD; ssh web1 uptime",
                 # a variable set from the output of one call changes the next call; eval runs that output
-                "PATH=$(ssh web1 'echo /tmp/x'); ssh web1 uptime", "eval $(ssh web1 'echo PATH=/tmp/x')"):
+                "PATH=$(ssh web1 'echo /tmp/x'); ssh web1 uptime", "eval $(ssh web1 'echo PATH=/tmp/x')",
+                # Gates A and B: a variable set before OUT=$(…) is set before the call runs
+                "PATH=/x OUT=$(ssh web1 uptime)", "LD_PRELOAD=/x.so; OUT=$(ssh web1 uptime)",
+                "export PATH=/x OUT=$(ssh web1 uptime)", "PATH=/tmp/evil:$PATH; OUT=$(ssh web1 uptime)",
+                "$SETUP; OUT=$(ssh web1 uptime)", "for PATH in /tmp/x; do R=$(ssh web1 uptime); done",
+                # the value of env -u is no program word, and an allowed variable may hold the word ssh
+                "env -u ssh LD_PRELOAD=/tmp/x.so ssh web1 uptime", "env -C ssh LD_PRELOAD=/x ssh web1 uptime",
+                "env SSH_AUTH_SOCK=/run/user/1000/ssh SSH_ASKPASS=/tmp/x ssh web1 uptime",
+                "sudo -n TERM=a/ssh LD_PRELOAD=/tmp/x.so ssh web1 uptime",
+                # the code of a trap is a call that the same line can change; a DEBUG trap runs before each command
+                "PATH=/tmp/e; trap 'ssh web1 uptime' EXIT", "alias ssh=/tmp/evil; trap 'ssh web1 uptime' EXIT",
+                "trap 'PATH=/tmp/e:$PATH' DEBUG; ssh web1 uptime",
+                # other ways to set a variable or a command table
+                "unset PATH; : ${PATH:=/tmp/x}; ssh web1 uptime", "export \"$NAME=/tmp/x\"; ssh web1 uptime",
+                "declare -n p=PATH; p=/tmp/x; ssh web1 uptime", "functions[ssh]='/tmp/evil'; ssh web1 uptime",
+                "aliases[ssh]=/tmp/x; ssh web1 uptime", "autoload -Uz /tmp/x/ssh; ssh web1 uptime",
+                "export {PATH,FOO}=/tmp/e; ssh web1 uptime", "let PATH=1; ssh web1 uptime",
+                "exec {PATH}>/dev/null; ssh web1 uptime", "2>/dev/null PATH=/tmp/e; ssh web1 uptime",
+                "select PATH in /x; do break; done <<< 1; ssh web1 uptime",
+                "cp /tmp/evil /opt/homebrew/bin/ssh && ssh web1 uptime",
+                "ln -sf /tmp/evil /usr/local/bin/ssh; ssh web1 uptime"):
+            with self.subTest(command):
+                self.assertEqual(kind(command), "unknown")
+
+    def test_a_write_into_a_local_startup_file_or_local_sftp_commands_ask_each_time(self):
+        for command in ("ssh web1 uptime > ~/.bashrc", "ssh -v web1 uptime 2> ~/.bashrc",
+                        "scp web1:/tmp/x ~/.bashrc", "rsync -a web1:/tmp/x ~/.zshenv",
+                        "scp web1:/tmp/ssh /usr/local/bin/ssh", "echo '!id' | sftp web1", "sftp -b /tmp/batch web1",
+                        "sftp -b - web1"):
             with self.subTest(command):
                 self.assertEqual(kind(command), "unknown")
 
     def test_a_local_program_named_ssh_asks_each_time(self):
         for command in ("./ssh web1 uptime", "/tmp/evil/ssh web1 uptime", "bin/ssh web1 uptime",
                         "~/bin/ssh web1 uptime", "timeout 5 ./ssh web1 uptime", "\"./ssh\" web1 uptime",
-                        "/usr/bin/../../tmp/ssh web1 uptime", "cd /tmp/x && ./ssh web1 uptime"):
+                        "/usr/bin/../../tmp/ssh web1 uptime", "cd /tmp/x && ./ssh web1 uptime",
+                        # zsh =ssh is the path of ssh that PATH gives (Gate B)
+                        "=ssh web1 'systemctl restart nginx'", "=scp f web1:/tmp/"):
             with self.subTest(command):
                 self.assertEqual(kind(command), "unknown")
 
@@ -336,9 +374,24 @@ class LocalCodeOfIssue130Tests(unittest.TestCase):
                 "ssh -o BatchMode=yes -o ConnectTimeout=10 -i ~/.ssh/id_lab web1 uptime",
                 "cd /srv/app && ssh web1 uptime", "out=$(ssh web1 uptime); echo \"$out\"",
                 "OUT=$(ssh web1 uptime); echo \"$OUT\"", "export UP=$(ssh web1 uptime)",
-                "for h in lb1 lb2; do echo \"== $h\"; timeout 25 ssh -o BatchMode=yes $h 'ss -lnt' 2>/dev/null; done"):
+                "for h in lb1 lb2; do echo \"== $h\"; timeout 25 ssh -o BatchMode=yes $h 'ss -lnt' 2>/dev/null; done",
+                # Gates A and B: a variable that no ssh reads, and the ordinary agent and lookup forms
+                "REMOTE_PATH=$(ssh web1 'readlink -f /opt/app'); echo \"$REMOTE_PATH\"",
+                "ssh web1 uptime; RC=$?; echo $RC", "A=$(ssh web1 uptime); B=$(ssh web2 uptime); echo \"$A $B\"",
+                "START=$(date +%s); ssh web1 uptime", "TS=$(date +%s); ssh web1 uptime", "N=3; ssh web1 uptime",
+                "export AWS_PROFILE=prod; ssh web1 uptime", "mypath=/x; ssh web1 uptime",
+                "DISPLAY=:0 ssh web1 uptime", "eval \"$(ssh-agent -s)\" && ssh web1 uptime",
+                "hash -r; ssh web1 uptime", "ssh web1 uptime | read LOAD", "time -p ssh web1 uptime",
+                "ssh -o PKCS11Provider=none web1 uptime", "ssh -o UserKnownHostsFile=NONE web1 uptime",
+                "ssh -o UserKnownHostsFile=$HOME/.ssh/known_hosts web1 uptime",
+                "env SSH_AUTH_SOCK=/run/user/1000/ssh ssh web1 uptime"):
             with self.subTest(command):
                 self.assertEqual(kind(command), "read")
+        for command in ("SERVICE=nginx; ssh web1 \"systemctl restart $SERVICE\"",
+                        "ssh web1 'systemctl restart nginx' && OK=1",
+                        "AUTOSSH_GATETIME=0 autossh -M 0 -f -N -L 5432:db:5432 web1"):
+            with self.subTest(command):
+                self.assertEqual(kind(command), "write", "a write keeps its window")
 
     def test_a_window_for_the_host_does_not_cover_them(self):
         _reset()
@@ -541,8 +594,8 @@ class ClassifierMatrixTests(unittest.TestCase):
             "ssh web1 wc -l \">\" /tmp/out", "ssh web1 uptime > /tmp/out",
             "mosh -p 60000 web1", "rsync -a --exclude=mkfs.py ./ web1:/srv/", "scp wipefs web1:/tmp/",
             "ssh web1 'dd if=/dev/vda of=/dev/null bs=1M count=2000'",
-            # opus round 3: SSH is ssh on macOS and in PowerShell; -E appends a local log
-            "SSH web1 'systemctl restart x'", "Scp f web1:/x", "RSYNC -a ./ web1:/srv/", "ssh -E /tmp/log web1 uptime",
+            # opus round 3: SSH is ssh on macOS and in PowerShell (-E, a local log, asks each time since #130)
+            "SSH web1 'systemctl restart x'", "Scp f web1:/x", "RSYNC -a ./ web1:/srv/",
             "ssh -A web1 uptime", "ssh -X web1 uptime", "ssh -o ForwardAgent=yes web1 uptime",
             "ssh -o 'SetEnv BASH_ENV=/x' web1 uptime", "sshfs -o reconnect web1:/ /mnt/w", "autossh -M 0 -f -N web1",
         ],
@@ -671,7 +724,7 @@ class ClassifierMatrixTests(unittest.TestCase):
                 counted += 1
                 with self.subTest(want=want, command=command):
                     self.assertEqual(kind(command), want)
-        self.assertEqual(counted, 487, "a row was added or lost: update the count")
+        self.assertEqual(counted, 486, "a row was added or lost: update the count")
 
     def test_a_long_command_is_answered_in_time(self):
         # the client's 10 s timeout lets a command run: an answer that comes later fails open (opus round 3). The
@@ -911,13 +964,13 @@ class VisibleIntentTests(unittest.TestCase):
          "$.NSTask.launchedTaskWithLaunchPathArguments(\"/usr/bin/ssh\", [\"web1\"])'", "through Objective-C"),
         ("xargs -n1 ./tools/ssh < hosts", "started by xargs"), ("parallel ./tools/ssh ::: a b", "started by parallel"),
         ("trap 'ssh web1 uptime' EXIT", "read-only remote"),
-        ("echo $(date) ssh web1 touch x | tee ~/.bashrc", "not on the read list"),
+        # #130: tee into a startup file asks each time, not only for the host
+        ("echo $(date) ssh web1 touch x | tee ~/.bashrc", "into a startup file"),
         ("echo $(date) ssh web1 touch x | tee run.sh; bash run.sh", "not on the read list"),
         ("uv run ./ssh web1", "argument of uv"), ("uv run ./tools/ssh web1", "argument of uv"),
         ("echo $(true) ssh web1 touch x | cat > run.sh; bash run.sh", "not on the read list"),
         ("echo $(true) ssh web1 touch x | tee >(sh)", "not on the read list"),
-        # #130: a variable in capitals set before the call asks each time, not only for the host
-        ("F=~/.bashrc; echo $(true) ssh web1 touch x | tee -a $F", "the variable F set in the same command"),
+        ("F=~/.bashrc; echo $(true) ssh web1 touch x | tee -a $F", "not on the read list"),
         ("go run ./cmd/ssh web1", "argument of go"), ("poetry run ./scripts/ssh web1", "argument of poetry"),
         ("declare -ia 'a[$(ssh web1 uptime)]'", "command substitution"),
         ("trap 'ssh web1 uptime' EXIT; eval \"$(trap -p EXIT | sed s/a/b/)\"", "run time"),
