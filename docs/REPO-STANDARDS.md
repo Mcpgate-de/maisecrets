@@ -412,6 +412,7 @@ without reading its reason.
 | `SECRET_IN_SCRIPT` (risk) | literal public example keys in the betterleaks allow list | shipped as sha256 (`equalsAnySha256`) | `test_release_tree` |
 | `RUNTIME_FETCH_EXEC` (0.7.17) | `docs/THREAT-MODEL.md` quotes the download-and-run commands that C21 guards | no `docs/` in the release tree | `test_release_tree` |
 | `BINARIES_NOT_INSPECTED` (0.7.17 to 0.7.19) | a text file above the read limit (207 KB read, 271 KB held); the finding names only the largest file | split modules; betterleaks in parts under `PART_BYTES` | `test_every_file_is_small_enough_for_the_directory_to_read`, `FILE_BYTES` |
+| "Code the directory may not be able to read" (probe of !731, 2026-12-01) | `import base64` and a b64decode in `maisecrets/detection/core.py` (`_pem_banner`); the other modules that decode passed | core.py decodes nothing: a check that needs the bytes of a base64 run lives in `value_checks.py` (`_b64_head`) | `test_the_detection_core_decodes_nothing` |
 
 What stays, and why: `MOD_LOCAL_DATA_LEAVES`, `MOD_SESSION_DATA_LEAVES`, `MOD_RUNS_PROCESS`,
 `MOD_PROCESS_COMMAND_COMPUTED` and `MOD_PRESENT` describe the mod itself, and "adds hooks" and "adds credential
