@@ -1631,7 +1631,9 @@ def device_start(cfg: dict, backend, found: dict, deadline: float) -> dict:
         and _USER_CODE_RE.fullmatch(user) is not None
     verify = shown_page(data.get("verification_uri"), origin, (code, client_id)) if ok else None
     if not ok or verify is None:
-        error = data.get("error")
+        # an OAuth error only in a 400 (invalid_client also in a 401): a proxy's 502 says nothing about the client
+        error = data.get("error") if status == 400 or (status == 401 and data.get("error") == "invalid_client") \
+            else None
         if error in ("invalid_client", "unauthorized_client"):
             device_forget(backend, origin, wait=STEP_LOCK_WAIT)          # the next start registers again
         known = error in _TOKEN_ERRORS or error == "invalid_scope"
@@ -1678,6 +1680,13 @@ def device_poll(cfg: dict, backend, found: dict, deadline: float) -> tuple:
         # writable before the one-time code is spent
         _device_keep(backend, origin, {**rec, "next": now + interval}, STEP_LOCK_WAIT)
     except LockTimeout:
+        return DEVICE_WAIT, 0
+    if deadline - time.monotonic() < AFTER_ANSWER + 0.5:
+        # the lock wait took the time of the request: nothing was asked, so the next step may ask at once
+        try:
+            _device_keep(backend, origin, rec, STEP_LOCK_WAIT)
+        except LockTimeout:
+            pass
         return DEVICE_WAIT, 0
     try:
         status, data = _post_form(cfg, found["token"], {"grant_type": DEVICE_GRANT, "device_code": code,

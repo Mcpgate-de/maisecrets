@@ -237,20 +237,21 @@ def device_login_key(url: str) -> str:
     return "devlogin:" + hashlib.sha256(url.encode("utf-8", "replace")).hexdigest()[:16]
 
 
-def note_typed_device_login(url: str, session: object, wait: float = 0.5) -> None:
+def note_typed_device_login(url: str, session: object, wait: float = 0.5) -> bool:
     """The person typed `maisecrets: sref login URL` in Cowork, which the mod answers itself (prompt_commands.
     _cowork_sref, for the person's own prompt only): the command it runs may start a device login to this address
-    (cli._sref_device_login). Never raises."""
+    (cli._sref_device_login). False when the mark could not be written (a busy lock, no session). Never raises."""
     if not isinstance(session, str) or not session:
-        return
+        return False
     try:
         with _notes_lock(wait):
             notes = _typed_notes()
             note = notes.get(session) if isinstance(notes.get(session), dict) else {"keys": []}
             keys = [k for k in note.get("keys", []) if isinstance(k, str)] + [device_login_key(url)]
             _keep_notes({**notes, session: {"keys": keys, "t": time.time()}})
+        return True
     except (OSError, RuntimeError):     # RuntimeError: LockTimeout
-        pass
+        return False
 
 
 def take_typed_device_login(url: str, sessions: list, wait: float = 0.5):

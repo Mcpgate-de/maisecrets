@@ -773,6 +773,16 @@ class CoworkEntryRefusalTests(unittest.TestCase):
                         "the person's own prompt leaves the mark the step needs")
         self.assertFalse(events.take_typed_device_login("https://gw.example/mcp", [SESSION]), "once")
 
+    def test_a_mark_that_could_not_be_written_says_busy_and_runs_nothing(self):
+        ran = []
+        with mock.patch.dict(os.environ, COWORK), mock.patch("subprocess.run", lambda *a, **kw: ran.append(a)), \
+                mock.patch("maisecrets.events.note_typed_device_login", return_value=False):
+            hooks._live_cache.clear()
+            out = prompt_commands.mod_command({"prompt": "maisecrets: sref login https://gw.example/mcp",
+                                               "session_id": SESSION, "cwd": "", "origin": "composer"})
+        self.assertIn("was busy for a moment. Send the same maisecrets: sref login again.", out["text"])
+        self.assertEqual(ran, [], "no step without the mark")
+
     def test_a_quoted_address_leaves_the_mark_the_child_reads(self):
         def run(argv, **kw):
             return subprocess.CompletedProcess(argv, 0, stdout="maisecrets: ok\n", stderr="")

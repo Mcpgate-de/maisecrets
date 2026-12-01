@@ -2079,3 +2079,31 @@ class DeviceLoginTests(unittest.TestCase):
             S.device_poll(self.cfg, self.backend, self.found, end)
         self.assertEqual(len(seen), 2)
         self.assertTrue(all(d <= end - S.AFTER_ANSWER for d in seen), "the store write keeps its time")
+
+    def test_an_ask_after_a_slow_lock_wait_goes_out_only_with_its_time(self):
+        S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        self.due()
+        real = S._device_keep
+
+        def slow(*a, **kw):
+            time.sleep(0.6)                 # a lock wait that takes the time of the request
+            return real(*a, **kw)
+        end = time.monotonic() + S.POLL_RESERVE + 0.1
+        with mock.patch.object(S, "_device_keep", slow):
+            self.assertEqual(S.device_poll(self.cfg, self.backend, self.found, end), (S.DEVICE_WAIT, 0))
+        self.assertEqual(self.srv.device_polls, 0)
+        self.assertEqual(S.device_pending(self.backend, self.origin)["next"], 0, "the next step may ask at once")
+
+    def test_a_proxy_error_at_the_device_endpoint_is_no_oauth_answer(self):
+        S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        clients = len(self.srv.device_clients)
+        for error in ("invalid_scope", "invalid_client"):
+            with self.subTest(error=error):
+                self.srv.device_answer = (502, {"error": error})
+                with self.assertRaises(S.Refused) as cm:
+                    S.device_start(self.cfg, self.backend, self.found, self.deadline())
+                self.assertFalse(cm.exception.scope_refused)
+                self.assertTrue(S.device_pending(self.backend, self.origin).get("client_id"), "the client stays")
+        self.srv.device_answer = None
+        S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        self.assertEqual(len(self.srv.device_clients), clients, "no new registration")

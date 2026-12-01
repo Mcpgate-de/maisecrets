@@ -298,7 +298,10 @@ def _cowork_sref(payload: dict, prompt: str) -> dict | None:
         # the person's own prompt (mod_command takes only the composer's): the step may start a device login to this
         # address (#134); the AI's run of the same command has no such mark
         from .events import note_typed_device_login
-        note_typed_device_login(words[1], session)
+        if not note_typed_device_login(words[1], session):
+            # without the mark the step would read as the AI's run: say what it is
+            return shown("maisecrets: the store of this Cowork task was busy for a moment. Send the same "
+                         "maisecrets: sref login again.")
     entry = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks", "dispatch.py")
     timeout = COWORK_SREF_LOGIN_RUN_S if login else COWORK_SREF_S - COWORK_SREF_MASK_S
     env = {**os.environ, "PYTHONUTF8": "1", COWORK_SREF_ENV: "1", COWORK_SREF_END_ENV: f"{time.time() + timeout:.3f}"}
