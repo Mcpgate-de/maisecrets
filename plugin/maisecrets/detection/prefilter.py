@@ -13,7 +13,10 @@ import contextvars
 import hashlib
 import json
 import re
+import time
 from pathlib import Path
+
+from . import registry as _registry
 
 MIN = 3
 NONE = ("", False)
@@ -389,3 +392,172 @@ def prefix_line(line: str) -> tuple[str, str] | None:
         return parts[0], f"{p}(?:(?<![A-Za-z0-9_-]{p})|(?<=\\\\[nrt]{p})){parts[2]}(?![A-Za-z0-9_-])"
     rule_id, regex = line.split(None, 1)
     return rule_id, regex.strip()
+
+
+# ------------------------------------------------------------------------------- the gates of a long text --
+# The rule loop asks each rule's gate words of the text: a keyword in the lower case, the rule's literal, a context word
+# as a whole word. Each question was a search of the whole text: on 1 MB the gates were 11 % of the scan (#129). For a
+# long text one search of a tree of all the gate words of the rule order (and one of the text for the literals that
+# keep their case) answers each question; the required literals keep their own check, it is cheap. A word stands in
+# the text exactly when it starts the longest gate word that the tree finds at some place. A short text asks as
+# before: the tree costs more there than it saves. A scan of chosen rules (`enabled`) asks as before too
+GATES_MIN = 131072   # below it the first compile of the tree in a hook process costs more than it saves
+_BOUND = frozenset("abcdefghijklmnopqrstuvwxyz0123456789äöüß")   # core._has_context_word
+
+
+def _trie(words) -> str:
+    """One regex of the words as a tree: at each place it matches the longest of them that stands there."""
+    tree: dict = {}
+    for w in words:
+        node = tree
+        for ch in w:
+            node = node.setdefault(ch, {})
+        node[""] = {}
+
+    def emit(node: dict) -> str:
+        alts = [re.escape(ch) + emit(sub) for ch, sub in sorted(node.items()) if ch]
+        if not alts:
+            return ""
+        body = alts[0] if len(alts) == 1 else "(?:" + "|".join(alts) + ")"
+        if "" in node:      # a word ends here: the longer ones first, then this one
+            return ("(?:" + body + ")" if len(alts) == 1 else body) + "?"
+        return body
+    return emit(tree)
+
+
+class _Vocab:
+    """The gate words of a rule order: those searched in the lower case (keywords, literals without case, context
+    words) and the literals with case."""
+    __slots__ = ("low", "case", "context", "_rx")
+
+    def __init__(self, order) -> None:
+        low, case, context = set(), set(), set()
+        for rule in order:
+            # a rule of your own keeps its own questions: its words can be of any shape (one letter 64 times on a
+            # text of that letter cost the pass 39 times the questions, codex review); the built-in words are known
+            if not hasattr(rule, "keywords") or _registry.runs_after_personal(rule):
+                continue
+            low.update(k for k in rule.keywords or () if k)
+            need, icase = rule.prefix or NONE
+            if need:
+                (low if icase else case).add(need.lower() if icase else need)
+            context.update(c for c in rule.context or () if c)
+        low |= context
+        # a word longer than _WORD_MAX stays outside (each gate asks it as before): the tree is built by recursion
+        # per letter, and a rule of your own may name a keyword of any length (codex review)
+        low, case, context = ({w for w in x if len(w) <= _WORD_MAX} for x in (low, case, context))
+        self.low, self.case, self.context = frozenset(low), frozenset(case), frozenset(context)
+        self._rx = None
+
+    def finders(self) -> tuple:
+        if self._rx is None:
+            self._rx = tuple(re.compile(_trie(w)) if w else None for w in (self.low, self.case))
+        return self._rx
+
+
+_WORD_MAX = 64   # the longest gate word in the tree; a built-in gate word has at most 48 characters
+_DENSE = 16      # more places than one per this many characters: the pass gives up, each gate asks as before
+_SLACK = 256     # the places a piece may hold beyond that before it counts as dense
+DENSE = "dense"  # what _found gives for a dense text
+_CHUNK = 65536   # the pass looks at the deadline after each piece of this many characters
+
+
+def _found(rx, s: str, words: frozenset, context: frozenset, until) -> tuple | None:
+    """(the words that stand in s, the context words that stand there as a whole word); None when the deadline
+    `until` (time.monotonic) passed during the pass; DENSE when gate words stand at more than one place per _DENSE
+    characters of a piece (a text of one letter or of one gate word: each place costs Python, the questions run in C;
+    codex review). The text is searched in pieces: a word that starts in a piece is matched to its end (the search
+    may read past the piece by the longest word)."""
+    seen: set = set()
+    whole: set = set()
+    if rx is None:
+        return seen, whole
+    longest = max(map(len, words))
+    pos, n, search = 0, len(s), rx.search
+    while pos < n:
+        if until is not None and time.monotonic() > until:
+            return None
+        stop = min(n, pos + _CHUNK)
+        pos = _found_in(search, s, pos, stop, min(n, stop + longest), words, context, seen, whole)
+        if pos < 0:
+            return DENSE
+    if until is not None and time.monotonic() > until:
+        return None             # also after the last piece (codex review)
+    return seen, whole
+
+
+def _found_in(search, s, pos, stop, end, words, context, seen, whole) -> int:
+    """The places of the piece from pos to stop (each word read up to `end`); the next start, or -1 as soon as more
+    than one place per _DENSE characters (and _SLACK more) stood since the start of the piece: a dense text stops the
+    pass after a few hundred places, whatever its length (codex review)."""
+    n, first, count = len(s), pos, 0
+    while True:
+        m = search(s, pos, end)
+        if m is None or m.start() >= stop:
+            return stop
+        count += 1
+        if count > (m.start() - first) // _DENSE + _SLACK:
+            return -1
+        p, w = m.start(), m.group()
+        # each gate word that starts at p is a start of the longest one: the tree took the longest
+        for i in range(1, len(w) + 1):
+            x = w[:i]
+            if x in words:
+                seen.add(x)
+                if (x in context and x not in whole and (p == 0 or s[p - 1] not in _BOUND)
+                        and (p + i >= n or s[p + i] not in _BOUND)):
+                    whole.add(x)
+        pos = p + 1
+        if pos >= stop:
+            return stop
+
+
+class Gates:
+    """The answers of the gates of the rule loop for one long text (core._scan_steps)."""
+    __slots__ = ("vocab", "in_low", "in_text", "whole", "keywords")
+
+    def __init__(self, vocab: _Vocab, low_found: tuple, text_found: tuple) -> None:
+        self.vocab = vocab
+        self.in_low, self.whole = low_found
+        # None: the text was dense with literals that keep their case; each of them is asked as before
+        self.in_text = None if text_found is DENSE else text_found[0]
+        # the map that any_keyword reads: a keyword outside it is searched as before
+        self.keywords = {w: w in self.in_low for w in vocab.low}
+
+    def lacks_prefix(self, prefix: tuple, text: str, low: str) -> bool:
+        """lacks_prefix, answered from the pass."""
+        need, icase = prefix
+        if not need:
+            return False
+        if icase:
+            w = need.lower()
+            return w not in self.in_low if w in self.vocab.low else w not in low
+        return need not in self.in_text if self.in_text is not None and need in self.vocab.case else need not in text
+
+    def has_context_word(self, context: tuple, low: str, ask) -> bool:
+        """core._has_context_word, answered from the pass; `ask` for a context word outside the gate words."""
+        if not context or not all(c in self.vocab.context for c in context):
+            return ask(low, context)
+        return any(c in self.whole for c in context)
+
+
+def gates(det, order, text: str, low: str, until=None):
+    """The Gates of a text of GATES_MIN characters and more, else None (each gate asks the text): also None when the
+    deadline `until` passed before, during or after the pass, so the loop stops at its first rule as before. `order`
+    is the detector's whole scan order: its gate words are built and compiled once per detector (a word outside them,
+    of a caller's own rule, is asked as before)."""
+    if len(text) < GATES_MIN or (until is not None and time.monotonic() > until):
+        return None
+    got = det._gate_words
+    if got[0] is not order:
+        got = det._gate_words = (order, _Vocab(order))
+    vocab = got[1]
+    rx_low, rx_case = vocab.finders()
+    if until is not None and time.monotonic() > until:
+        return None             # the first compile of a process took 30 to 40 ms (Gate B)
+    low_found = _found(rx_low, low, vocab.low, vocab.context, until)
+    if low_found is None or low_found is DENSE:
+        return None             # past the deadline, or dense with gate words: each gate asks as before
+    # a text dense only with literals that keep their case (1 MB of `A`, a gate `AAAA`) keeps the lower-case answers
+    text_found = _found(rx_case, text, vocab.case, frozenset(), until)
+    return None if text_found is None else Gates(vocab, low_found, text_found)
