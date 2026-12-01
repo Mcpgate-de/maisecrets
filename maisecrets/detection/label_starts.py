@@ -46,86 +46,144 @@ def _parser():
     return parser, constants
 
 
-def _seq(items, C, reps) -> set | None:
-    """The literal starts of a sequence: every string it matches starts with one of them. None: no literal start."""
-    cur = {""}
+def _seq(items, C, reps, room: int = 0, state=None) -> dict | None:
+    """The literal starts of a sequence, each with the most characters that stand before it in a match: every string
+    the sequence matches holds one of them at an offset from 0 to that number. None: no literal start. With `room`, a
+    part of bounded width before the first literal (a class, a run of letters) is passed over, at most `room`
+    characters in all; with 0 (the personal-data pass) a literal starts each match, at offset 0."""
+    cur = {"": 0}
     i = 0
     while i < len(items):
         if min(map(len, cur)) >= _LEN:
             return cur
         op, av = items[i]
         rest = list(items[i + 1:])
+        bare = list(cur) == [""]       # no literal yet: a part may still be passed over
+        if room and (op is getattr(C, "FAILURE", None) or (op is C.ASSERT_NOT and not list(av[1]))):
+            # (?!) never matches: this way holds no string (FAILURE from Python 3.11). With room 0 (leads) the way
+            # ends the literals as before
+            return {}
         if op in (C.AT, C.ASSERT, C.ASSERT_NOT):
             i += 1                     # consumes nothing
             continue
         if op is C.LITERAL:
-            cur = {c + chr(av) for c in cur}
+            cur = {c + chr(av): k for c, k in cur.items()}
             i += 1
             continue
         if op is C.IN and 0 < len(av) <= 6 and all(o is C.LITERAL for o, _ in av):
-            cur = {c + chr(v) for c in cur for _, v in av}
+            cur = {c + chr(v): k for c, k in cur.items() for _, v in av}
             i += 1
             if len(cur) > _LIM:
                 return _cut(cur)
             continue
+        left = room - cur[""] if bare else 0
+        sub = None
         if op is C.SUBPATTERN:
-            sub = _seq(list(av[-1]) + rest, C, reps)
+            sub = _seq(list(av[-1]) + rest, C, reps, left, state)
         elif op is C.BRANCH:
-            sub = set()
+            sub = {}
             for b in av[1]:
-                s = _seq(list(b) + rest, C, reps)
+                s = _seq(list(b) + rest, C, reps, left, state)
                 if s is None:
                     sub = None
                     break
-                sub |= s
+                _merge(sub, s)
         elif op in reps:
             lo, hi, body = av[0], av[1], list(av[2])
-            sub = _seq(body + rest, C, reps) if hi <= 1 else _seq(body, C, reps)
+            sub = _seq(body + rest, C, reps, left, state) if hi <= 1 else _seq(body, C, reps, left, state)
             if sub is not None and lo == 0:
-                skip = _seq(rest, C, reps)
-                sub = None if skip is None else sub | skip
-        else:
-            return cur if cur != {""} else None
-        if not sub:
-            return cur if cur != {""} else None
-        new = {c + s for c in cur for s in sub}
+                skip = _seq(rest, C, reps, left, state)
+                sub = None if skip is None else _merge(sub, skip)
+        if sub is None:
+            width = _width(op, av, state) if bare and left > 0 else None
+            if width is not None and width <= left:
+                cur = {"": cur[""] + width}     # passed over: the literal after it stands up to `width` further on
+                i += 1
+                continue
+            return cur if not bare else None
+        base = cur[""] if bare else 0
+        new: dict = {}
+        for c, kc in cur.items():
+            for s, ks in sub.items():
+                _merge(new, {c + s: max(kc, base + ks)})
         return new if len(new) <= _LIM else _cut(new)
-    return cur if cur != {""} else None
+    return cur if list(cur) != [""] else None
 
 
-def _cut(starts: set) -> set:
-    """Shorter literals until at most _LIM remain: a shorter literal still starts each match."""
+def _merge(into: dict, more: dict) -> dict:
+    """The literals of both, each with the larger offset."""
+    for s, k in more.items():
+        if into.get(s, -1) < k:
+            into[s] = k
+    return into
+
+
+def _width(op, av, state) -> int | None:
+    """The most characters one part of a pattern can match, or None when it has no bound (or no parse state)."""
+    if state is None:
+        return None
+    parser, _C = _parser()
+    try:
+        hi = parser.SubPattern(state, [(op, av)]).getwidth()[1]
+    except Exception:  # noqa: BLE001 - not known: the part ends the literal
+        return None
+    return hi if hi < 1000 else None
+
+
+def _cut(starts: dict) -> dict:
+    """Shorter literals until at most _LIM remain: a shorter literal still starts each match (with the larger
+    offset)."""
     k = max(map(len, starts))
     while len(starts) > _LIM and k > 1:
         k -= 1
-        starts = {x[:k] for x in starts}
+        cut: dict = {}
+        for x, off in starts.items():
+            _merge(cut, {x[:k]: off})
+        starts = cut
     return starts
 
 
 def leads(pattern: str, flags: int) -> tuple | None:
     """The leading literals of a pattern (as written, at most _LEN characters), or None when a match can start with
     something else (an empty way, a class, a back reference) or the parser fails."""
+    got = leads_near(pattern, flags, 0)
+    return None if got is None else tuple(sorted(got))
+
+
+def leads_near(pattern: str, flags: int, room: int) -> dict | None:
+    """The literals of a pattern that stand at most `room` characters after the start of each match (a run of letters
+    of bounded length or a class before them is passed over), each with its most offset: {literal: offset}. None when
+    a match can hold no such literal, or the parser fails. With room 0 these are the leading literals (leads)."""
     parser, C = _parser()
     reps = tuple(x for x in (C.MAX_REPEAT, C.MIN_REPEAT, getattr(C, "POSSESSIVE_REPEAT", None)) if x is not None)
     try:
-        starts = _seq(list(parser.parse(pattern, flags)), C, reps)
+        parsed = parser.parse(pattern, flags)
+        starts = _seq(list(parsed), C, reps, room, getattr(parsed, "state", None))
     except Exception:  # noqa: BLE001 - no literals: the pattern runs as before
         return None
     if not starts or "" in starts or len(starts) > _LIM:
         return None
-    starts = {s[:_LEN] for s in starts}
-    keep: list = []
-    for s in sorted(starts, key=len):
-        if not any(s.startswith(k) for k in keep):
-            keep.append(s)
-    return tuple(sorted(keep))
+    cut: dict = {}
+    for s, k in starts.items():
+        _merge(cut, {s[:_LEN]: k})
+    keep: dict = {}
+    for s in sorted(cut, key=len):
+        k = next((k for k in keep if s.startswith(k)), None)
+        if k is None:
+            keep[s] = cut[s]
+        else:
+            keep[k] = max(keep[k], cut[s])    # the shorter literal stands for both: the larger offset
+    return dict(sorted(keep.items()))
 
 
-def _leads_of(rx):
-    key = (rx.pattern, rx.flags)
+def _leads_of(rx, room: int = 0):
+    key = (rx.pattern, rx.flags, room)
     if key not in _LEADS:
-        _LEADS[key] = leads(rx.pattern, rx.flags)
-    return _LEADS[key]
+        if len(_LEADS) > 512:
+            _LEADS.clear()    # the label rules of core take a pattern per set of label languages: kept bounded
+        got = _LEADS[key] = leads_near(rx.pattern, rx.flags, room)
+        return got           # not read back: another thread may clear the cache in between (Gate B)
+    return _LEADS.get(key)
 
 
 _ASCII = frozenset(map(chr, range(0x20, 0x7F)))
@@ -220,21 +278,104 @@ def _folded(text: str, alphabet: frozenset):
 
 def finditer(rx, text: str):
     """rx.finditer(text): the same matches in the same order."""
+    return finditer_near(rx, text, 0)
+
+
+def finditer_near(rx, text: str, room: int, extra: frozenset = frozenset()):
+    """rx.finditer(text): the same matches in the same order. With `room`, a match may start up to that many
+    characters before its literal (leads_near): each start in that reach of a literal is tried, in order. `extra`:
+    more characters for the alphabet of the copy, so that regexes with other literals share one copy of the text."""
     if len(text) < MIN_TEXT:
         if getattr(_SLOT, "text", None) is not None:
             _SLOT.text, _SLOT.cache = None, {}   # a long text and its copies are not kept past a short one
         return rx.finditer(text)
-    found = _leads_of(rx)
-    folded = None if found is None else _folded(text, _ASCII | {c for s in found for c in s})
+    found = _leads_of(rx, room)
+    folded = None if found is None else _folded(text, _ASCII | extra | {c for s in found for c in s})
     if folded is None:
         return rx.finditer(text)
     copy, canon = folded
-    key = (found, tuple(sorted(canon.items())))
-    finder = _FINDERS.get(key)
-    if finder is None:
-        finder = _FINDERS[key] = re.compile("|".join(re.escape("".join(canon[c] for c in s))
-                                                     for s in sorted(found, key=len, reverse=True)))
-    return _at_places(rx, finder, text, copy)
+    key = (tuple(found.items()), tuple(sorted(canon.items())))
+    got = _FINDERS.get(key)
+    if got is None:
+        if len(_FINDERS) > 512:
+            _FINDERS.clear()
+        offs: dict = {}
+        for s, k in found.items():
+            _merge(offs, {"".join(canon[c] for c in s): k})
+        # in the copy a literal can be the start of a longer one: the finder takes the longer, so it carries the
+        # larger offset of both
+        offs = {s: max(k for t, k in offs.items() if s.startswith(t)) for s in offs}
+        got = _FINDERS[key] = (re.compile(_trie(offs)), offs)
+    finder, offs = got
+    if not any(offs.values()):
+        return _at_places(rx, finder, text, copy)
+    return _near_places(rx, finder, offs, text, copy)
+
+
+def _trie(words) -> str:
+    """One regex of the literals as a tree (pass|passe|pw: p(?:ass(?:e)?|w)): it matches the same strings at the same
+    places as their alternation, the longest one first, and `re` tries one branch per letter instead of each literal
+    (two to three times faster on 1 MB with the 77 literals of a label rule)."""
+    tree: dict = {}
+    for w in words:
+        node = tree
+        for ch in w:
+            node = node.setdefault(ch, {})
+        node[""] = {}
+
+    def emit(node: dict) -> str:
+        alts = [re.escape(ch) + emit(sub) for ch, sub in sorted(node.items()) if ch]
+        if not alts:
+            return ""
+        body = alts[0] if len(alts) == 1 else "(?:" + "|".join(alts) + ")"
+        if "" in node:      # a literal ends here: the longer ones first, then this one
+            return ("(?:" + body + ")" if len(alts) == 1 else body) + "?"
+        return body
+    return emit(tree)
+
+
+def _near_places(rx, finder, offs: dict, text: str, copy: str):
+    """The matches of rx at each start that lies in the reach of a literal place (from the place minus the offset of
+    its literal to the place), in order, each at or after the end of the last match. A start in no reach cannot start
+    a match (leads_near). After more tries than one per _DENSE characters the rest runs in rx.finditer."""
+    most = max(offs.values())
+    tries, budget = 0, max(64, len(text) // _DENSE)
+    search, match = finder.search, rx.match
+    near: list = []            # (place, first start of its reach) of the places from s to s + most, in order
+    look, s = 0, 0             # where the finder goes on; the next start to try
+    while True:
+        if look is not None and look < s:
+            look = s                 # a place before s reaches no start from s on: inside a long match (Gate B)
+        while look is not None and look <= s + most:
+            c = search(copy, look)
+            if c is None:
+                look = None
+                break
+            near.append((c.start(), c.start() - offs[c.group()]))
+            look = c.start() + 1
+        while near and near[0][0] < s:
+            near.pop(0)              # its reach ends before s
+        # a place the finder has not given yet stands at `look` or later: its reach starts at look - most or later
+        later = None if look is None else look - most
+        if not near:
+            if later is None:
+                return
+            s = later                # not reached today (the finder always gives the next place); kept as a guard
+            continue
+        first = min(a for _p, a in near)
+        if first > s:
+            s = first if later is None else min(first, later)
+            continue
+        tries += 1
+        if tries > budget:
+            yield from rx.finditer(text, s)
+            return
+        m = match(text, s)
+        if m is None:
+            s += 1
+            continue
+        yield m
+        s = m.end() if m.end() > s else s + 1
 
 
 def _at_places(rx, finder, text: str, copy: str):

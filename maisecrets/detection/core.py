@@ -57,6 +57,7 @@ from .export_cells import _EXPORT_DELIMITERS, _csv_cells, _export_column, _not_a
 from .presidio_regex import PRESIDIO_NOT_AFTER_PLUS, PRESIDIO_LEFT_SUBFIELD, PRESIDIO_CARD_FIRST  # noqa: F401
 from .presidio_regex import _label_consumed, _presidio_regex
 from . import deadline as _deadline
+from . import label_starts as _label_starts
 from . import timing as _timing
 from .deadline import ScanIncomplete  # noqa: F401  the library's name: maisecrets.detection.ScanIncomplete
 from . import registry as _registry
@@ -491,8 +492,9 @@ def _literal_hits(text: str, channel: str = "prompt") -> list:
                 rid = _judge_literal(m.group(gl), m.group(gv), quoted=n != 0, channel=channel)
                 if rid:
                     hits.append((rid, m.start(), m.start(gv), m.end(gv)))
-        for rx in _LIT_NOTE:
-            for m in rx.finditer(text):
+        # the label words of these forms are rare in a long text: their regexes run only where one stands (#129)
+        for n, rx in enumerate(_LIT_NOTE):
+            for m in _near_form(rx, text) if n else rx.finditer(text):
                 if _judge_literal(m.group(1), m.group(2), quoted=False, channel=channel) == "label-pw-literal":
                     hits.append(("label-pw-literal", m.start(), m.start(2), m.end(2)))
         for m in _LIT_ENV_ENTRY.finditer(text):
@@ -502,14 +504,14 @@ def _literal_hits(text: str, channel: str = "prompt") -> list:
                                             channel=channel)
             if rid:
                 hits.append((rid, m.start(), m.end(), end))
-        for m in _LIT_TF.finditer(text):
+        for m in _near_form(_LIT_TF, text):
             end, closed = _read_quoted(text, m.end(), '"')
             rid = closed and _judge_literal(m.group(1), _unquote(text[m.end():end], '"', True, False), quoted=True,
                                             channel=channel)
             if rid:
                 hits.append((rid, m.start(), m.end(), end))
         for rx, backslash in ((_LIT_SQL, True), (_LIT_PS, False)):
-            for m in rx.finditer(text):
+            for m in _near_form(rx, text):
                 q = m.group(1)
                 tick = not backslash and q == '"'
                 end, _closed = _read_quoted(text, m.end(), q, backslash=backslash, backtick=tick)
@@ -1110,6 +1112,10 @@ _PW_COPULAS_OF = {
 }
 # the label languages that write no space between words (the CJK alternatives of _own_regex)
 _NO_SPACE_LANGUAGES = frozenset({"zh", "ja"})
+# the characters beyond printable ASCII of the label words and signs: the label rules and literal forms routed through
+# label_starts share one copy of a long text (a copy per alphabet cost 20 ms on 1 MB)
+_LABEL_CHARS = frozenset("\t\u2013\u2014\u2192").union(
+    c for t in (_PW_WORDS_OF, _PW_COPULAS_OF) for ws in t.values() for w in ws for c in w if not c.isascii())
 
 
 def _load_own(languages: tuple = ("en",)) -> list[Rule]:
@@ -2004,6 +2010,33 @@ _SEED_CONTEXT_RE = _LazyRx(r"(?i)(?<![a-z])(?:seed|mnemonic|bip-?39|recovery|wal
                               r"|token|wiederherstellung)(?![a-z])")   # a whole word: not tokenization, keyboard
 
 
+# the label rules whose every match holds a label word at most _LABEL_REACH characters after its start
+# (label_starts.leads_near): on a long text they run only near those words (#129)
+_AT_LABEL_WORDS = frozenset({
+    "label-password-after-word", "label-password-after-space", "label-password-apposition", "label-secret-list",
+    "label-prose-key", "label-prose-key-owned", "label-password-use-as", "label-password-words-is",
+    "label-password-for-is", "label-prose-password", "label-aws-session-token", "label-php-define-key",
+    "label-mysql-p", "label-redis-cli-a", "label-cli-password"})
+_LABEL_REACH = 24
+# from this length on: below it the first use in a process (the literals of each rule, the case groups of the alphabet,
+# about 60 ms) costs more than the places save (a 70 KB text saves about 25 ms)
+_LABEL_MIN_TEXT = 262144
+
+
+def _near_label(rule: Rule, text: str, reach: int):
+    """The matches of a rule of _AT_LABEL_WORDS on a long text, tried only near its label words; else None."""
+    of = getattr(rule.regex, "_for", None)
+    if rule.id not in _AT_LABEL_WORDS or of is None or len(text) < max(_LABEL_MIN_TEXT, _label_starts.MIN_TEXT):
+        return None
+    rx = of(text)
+    return _label_starts.finditer_near(rx, text, reach, _LABEL_CHARS) if isinstance(rx, re.Pattern) else None
+
+
+def _near_form(rx, text: str):
+    """The matches of a literal form of _literal_hits, on a long text only where its leading literal stands."""
+    return _label_starts.finditer_near(rx, text, 0, _LABEL_CHARS) if len(text) >= _LABEL_MIN_TEXT else rx.finditer(text)
+
+
 def _matches(rule: Rule, text: str, channel: str = "prompt"):
     """detect-secrets keyword rules are line rules: run them per line, keep absolute offsets.
 
@@ -2032,6 +2065,10 @@ def _matches(rule: Rule, text: str, channel: str = "prompt"):
     kw = _WINDOWED.get(rule.id) if matcher == "windowed" else _keyword_window(rule) if matcher == "regex" else None
     if kw is not None and len(text) > 4096:
         yield from _windowed(rule, kw, text)
+        return
+    near = _near_label(rule, text, _LABEL_REACH)
+    if near is not None:
+        yield from near
         return
     if matcher != "lines" or not _newlines(text):
         yield from rule.regex.finditer(text)
@@ -2139,7 +2176,7 @@ def _list_matches(rule: Rule, text: str):
     done = -1
     env = rule.id == "label-env-key-list"
     item_re, value_ok = (_ENV_LIST_ITEM_RE, _env_key_ok) if env else (_LIST_ITEM_RE, _list_value_ok)
-    for lab in rule.regex.finditer(text):
+    for lab in _near_label(rule, text, 0) or rule.regex.finditer(text):
         if lab.start() < done:
             continue
         pos = lab.end()
@@ -2551,12 +2588,12 @@ def _scan(text: str, enabled: set[str] | None = None, _copy: bool = False,
           rule_list: list[Rule] | None = None, channel: str = "prompt", path: str = "") -> list[Match]:
     """_copy: the text is the normaliser's cleaned copy of a tool result, which is not cleaned again."""
     lap = _timing.lap(_STEP_NAMES)   # the slowest step (#118); None without a record: no clock read
-    if lap is None:
-        return _scan_steps(text, enabled, _copy, rule_list, channel, path, None)
     try:
         return _scan_steps(text, enabled, _copy, rule_list, channel, path, lap)
     finally:
-        lap.close(time.monotonic())   # also when a deadline or an error ends the step
+        if lap is not None:
+            lap.close(time.monotonic())   # also when a deadline or an error ends the step
+        _label_starts.release()   # a long text and its copy are not kept past the scan (#129)
 
 
 def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: str, lap) -> list[Match]:

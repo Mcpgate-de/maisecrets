@@ -1,0 +1,11 @@
+# c1-a-label-rule-tried-near-its-label-word-finds-every-match: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c1-a-label-rule-tried-near-its-label-word-finds-every-match"
+control = "C1"
+serves = ["M1.3"]
+statement = "A label rule of the rule loop that runs only near its label words (label_starts.finditer_near) finds every match that its regex finds: a part of bounded width before the word (the compound of db-password) moves the word at most that far from the start of the match, and each start in that reach is tried (#129)."
+runner = ["tests/test_label_places.py::LabelPlaceTests::test_the_reach_passes_over_bounded_parts_only"]
+
+[proof]
+file = "maisecrets/detection/label_starts.py"
+find = '''                cur = {"": cur[""] + width}     # passed over: the literal after it stands up to `width` further on'''
+replace = '''                cur = {"": cur[""]}     # passed over: the literal after it stands up to `width` further on'''
