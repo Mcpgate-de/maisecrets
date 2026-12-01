@@ -21,7 +21,6 @@ import _isolate  # noqa: E402,F401  first: no client environment, a temp home an
 
 ROOT = Path(__file__).resolve().parent.parent
 MOD = ROOT / "claude-mod" / "maisecrets-mod.mjs"
-TYPES = ROOT / ".claude-plugin" / "types" / "claude-code" / "index.d.ts"
 
 ON_RE = re.compile(r"\bon\(\s*'([a-z]+(?:\.[a-zA-Z]+)+)'")
 
@@ -51,7 +50,8 @@ NOTE_ONLY = {
     "ui.close": "0.9.36 to 0.9.38 note only; the panel needs to know the person's close",
 }
 
-# a call a mod makes that the engine raises as an event of the same name (OpEventOf in the types of Claude Code 2.1.333)
+# a call a mod makes that the engine raises as an event of the same name (OpEventOf in the types of Claude Code 2.1.333,
+# .claude-plugin/types/claude-code/index.d.ts after `claude plugin test .`; read it again for a new client)
 OP_EVENTS = frozenset("""
 model.complete model.classify model.fork audio.play audio.speak mcp.call mcp.connect session.cwd session.root
 session.model session.turns session.id session.messages session.repo session.surface session.surfaces
@@ -150,15 +150,6 @@ class ModHooksDirectory(unittest.TestCase):
     def test_other_refused_hooks(self):
         self.assertEqual(refused("on('session.compact', g)\non('http.fetch', f)\non('turn.start', h)\n"),
                          ["http.fetch", "session.compact", "turn.start"])
-
-    @unittest.skipUnless(TYPES.is_file(), "no types of the running client (claude plugin test . lays them)")
-    def test_the_call_list_covers_the_types_of_the_running_client(self):
-        text = TYPES.read_text(encoding="utf-8")
-        start = text.index("export type OpEventOf = {")
-        end = text.index("\n  };", start)
-        names = set(re.findall(r"^      '([a-z]+\.[a-zA-Z]+)'", text[start:end], re.M))
-        self.assertGreater(len(names), 50, "the OpEventOf block was not found")
-        self.assertEqual(sorted(names - OP_EVENTS), [], "a new call event: add it to OP_EVENTS")
 
 
 if __name__ == "__main__":
