@@ -1,0 +1,11 @@
+# c21-a-loop-whose-host-can-change-at-run-time-asks: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-a-loop-whose-host-can-change-at-run-time-asks"
+control = "C21"
+serves = ["M3.4"]
+statement = "With ssh_consent on, a loop whose word list holds an expansion, a glob or a quoted word, whose variable is a special name, whose body runs anything but echo and ssh, has another $ outside single quotes or redirects, or a loop that is piped, redirected or inside a longer line, keeps the host built at run time and asks (#126)."
+runner = ["tests/test_ssh_consent.py::FieldReadsOfIssue126Tests::test_a_loop_that_is_not_a_fixed_host_list_still_asks"]
+
+[proof]
+file = "maisecrets/ssh_consent.py"
+find = "        if not first or first[0] not in _LOOP_BODY_WORDS or first == [\"timeout\"] and not _LOOP_TIMEOUT.match("
+replace = "        if not first or False and first == [\"timeout\"] and not _LOOP_TIMEOUT.match("

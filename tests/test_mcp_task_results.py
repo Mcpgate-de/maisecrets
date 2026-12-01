@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -206,13 +207,22 @@ class ModTests(Base):
                 self.assertEqual(self.ask(notification(self.result), origin), {})
         self.assertFalse(Path(_TMP, "index.json").exists())
 
-    def test_a_notification_that_proves_nothing_is_left_to_the_hook(self):
-        self.assertEqual(self.ask(notification(self.result, task="zzzzzz123")), {})
-        self.assertFalse(Path(_TMP, "index.json").exists())
+    def test_a_notification_that_proves_nothing_is_masked_as_any_notification(self):
+        # #123: not as the result of an MCP tool (the tool result path is not asked: no tool to name), but the
+        # client's notification all the same: it enters with the placeholders of the prompt path
+        # (maisecrets/not_typed.py) instead of the block nobody answers
+        from maisecrets import mcp_task_results
+        with mock.patch.object(mcp_task_results, "_masked", wraps=mcp_task_results._masked) as tool_path:
+            out = self.ask(notification(self.result, task="zzzzzz123"))
+        self.assertEqual(tool_path.call_count, 0)
+        self.assertNotIn(VALUE, json.dumps(out))
+        self.assertIn("SLOW-RESULT: the record token is \u27e6SECRET_c", out["text"])
 
-    def test_without_a_transcript_of_the_session_it_is_left_to_the_hook(self):
+    def test_without_a_transcript_of_the_session_it_is_masked_as_any_notification(self):
         self.t.unlink()
-        self.assertEqual(self.ask(notification(self.result)), {})
+        out = self.ask(notification(self.result))
+        self.assertNotIn(VALUE, json.dumps(out))
+        self.assertIn("\u27e6SECRET_c", out["text"])
 
 
 class HookTests(Base):

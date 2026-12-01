@@ -237,11 +237,20 @@ class KeywordLabelTailTests(unittest.TestCase):
 
         # the two texts in turns, the fastest of five each: CI runs four test files at once, and a load wave that hit
         # only the mixed text made it 2.3 times the plain one (the ratio is 1.16 on a quiet machine, the bug was 6.7)
-        best = {"plain": 9e9, "mixed": 9e9}
+        # since #129 a long text without a long word shares the places of its keywords between the rules, about twice
+        # as fast; the mixed text takes the loop of long runs, as before (the patch below changes the plain text only:
+        # a text with a long word never takes the places). So the bound compares the mixed text with the plain text on
+        # the vendored regex, as before #129, and a second bound with the plain text on the places
+        from unittest import mock
+        from maisecrets.detection import keyword_tail
+        best = {"plain": 9e9, "mixed": 9e9, "places": 9e9}
         for _ in range(5):
-            for name, t in (("plain", plain), ("mixed", mixed)):
-                best[name] = min(best[name], once(t))
+            with mock.patch.object(keyword_tail, "_SHARED_MIN", 10 ** 9):
+                for name, t in (("plain", plain), ("mixed", mixed)):
+                    best[name] = min(best[name], once(t))
+            best["places"] = min(best["places"], once(plain))
         self.assertLess(best["mixed"], 2.0 * best["plain"] + 0.05)
+        self.assertLess(best["mixed"], 4.0 * best["places"] + 0.05)
 
     def test_six_keyword_rules_take_the_linear_path(self):
         # a rule with label words runs through detect._LabelSubset, whose regex of the whole is the _KeywordTail

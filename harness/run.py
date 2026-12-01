@@ -37,7 +37,13 @@ MAIL = "harness.person@beispiel-gmbh.de"   # not example.org: a reserved domain 
 MARK2 = "pa$s'w\"ord`x $(echo no) y\\z"     # no known shape; quotes, $( and spaces
 # another port for a second run on the same machine (two worktrees): MAISECRETS_HARNESS_PORT
 PORT = int(os.environ.get("MAISECRETS_HARNESS_PORT") or 8791)
-FRONT_PORT = 8790   # harness/tls_front.py, for the Code Mode scenarios
+FRONT_PORT = int(os.environ.get("MAISECRETS_HARNESS_FRONT_PORT") or 8790)   # harness/tls_front.py (Code Mode)
+# scenarios side by side (run_side_by_side): each in a child of its own, with the two ports of its slot from here on
+# (10 above PORT, so the override of a second worktree moves them too), and a private copy of the plugin folder: the
+# client writes .claude-plugin/types/ into the folder it loads
+SLOT_PORTS = PORT + 10
+# a child that runs longer ends with its process group, as one failure
+CHILD_TIMEOUT = 900
 CODE_MODE_MODEL = "claude-opus-5-5"   # Code Mode refuses a model older than 5.5 (2.1.330)
 # the shell tool the client offers: Bash, or PowerShell on Windows without Git Bash (the CI of the
 # Windows e2e project sets it per job). A scenario that uses the other shell tool is skipped, and the
@@ -48,6 +54,7 @@ REF_MAIL = "\u27e6EMAIL_c1\u27e7"
 # a script that writes its first argument into a page: the route for a value that goes into a document
 MAKE_DOC = "import sys\nopen('account.html', 'w').write('<p>' + sys.argv[1] + '</p>')\n"
 REPORT_VALUE = "glpat-" + "HARNESSreport1234567890ab"   # a secret shape in a subagent's report, not the marker
+CRON_VALUE = "glpat-" + "HARNESScronQRSTUVWXYZ9876"     # a secret shape in a scheduled prompt the model wrote (#123)
 MCP_TASK_VALUE = "glpat-" + "HARNESSmcptask1234567890"   # the slow tool's result (harness/slow_mcp_server.py VALUE)
 
 
@@ -280,6 +287,54 @@ SCENARIOS = {
         "then_prompt": {"prompt": "What happened to the lookup?",
                         "expect_in_requests": ["(task ", " (slow/lookup)) held a value", "/maisecrets send"]},
     },
+    # #123: a prompt that the client fires for a scheduled task (CronCreate) carries a value the model wrote into the
+    # task. Nobody types /maisecrets send in an unattended run. The client gives the model its own copy of the fired
+    # prompt, so a rewrite in the mod would reach only the prompt hook (measured on 2.1.332: the hook saw the
+    # placeholder, the model read the value). So the PreToolUse hook masks the value when the model schedules the
+    # prompt, and the fired prompt enters with the placeholder, with the mod and without it
+    "scheduled_prompt_masked": {
+        "prompt": "Schedule the token check for the next minute, then wait.",
+        "allowed_tools": "CronCreate",
+        "hold_seconds": 100,
+        "turns": [{"tool": "CronCreate", "input": {"cron": "* * * * *", "recurring": False,
+                                                   "prompt": f"CRON-TICK: check the token {CRON_VALUE} in CI"}},
+                  {"text": "scheduled"},
+                  {"match": "CRON-TICK: check", "text": "done"}],
+        "expect_requests": [3],
+        "expect_in_user_text": ["CRON-TICK: check the token \u27e6SECRET_c"],
+        "expect_not_in_user_text": [CRON_VALUE],
+        "expect_fired_recorded": "CRON-TICK",
+    },
+    "scheduled_prompt_masked_no_mod": {
+        "plugin_copy": True,
+        "no_mod": True,
+        "prompt": "Schedule the token check for the next minute, then wait.",
+        "allowed_tools": "CronCreate",
+        "hold_seconds": 100,
+        "turns": [{"tool": "CronCreate", "input": {"cron": "* * * * *", "recurring": False,
+                                                   "prompt": f"CRON-TICK: check the token {CRON_VALUE} in CI"}},
+                  {"text": "scheduled"},
+                  {"match": "CRON-TICK: check", "text": "done"}],
+        "expect_requests": [3],
+        "expect_in_user_text": ["CRON-TICK: check the token \u27e6SECRET_c"],
+        "expect_not_in_user_text": [CRON_VALUE],
+        "expect_fired_recorded": "CRON-TICK",
+    },
+    # #123: the notice of a background command whose description holds a value. With the report pass off it proves
+    # nothing, so with the mod it enters masked: the client gives the model the mod's text for this kind too
+    "background_notice_masked": {
+        "needs_notification": True,
+        "prompt": "Run the check in the background, then wait for its notice.",
+        "allowed_tools": "Bash",
+        "config": {"pass_agent_reports": False},
+        "turns": [{"tool": "Bash", "input": {"command": "sleep 2", "run_in_background": True,
+                                             "description": f"NOTICE-CHECK of {CRON_VALUE}"}},
+                  {"match": "task-notification", "text": "done"},
+                  {"text": "waiting for the notice"}],
+        "expect_requests": [2, 3],
+        "expect_not_in_user_text": [CRON_VALUE],
+        "with_mod": {"expect_requests": [3], "expect_in_user_text": ["NOTICE-CHECK of \u27e6SECRET_c"]},
+    },
     "subagent_report_passes": {
         "needs_notification": True,
         "prompt": "Ask a helper in the background to read the fixture, then wait for its report.",
@@ -293,8 +348,8 @@ SCENARIOS = {
         "expect_requests": [3, 4],
         "expect_in_requests": ["<task-notification>", f"HELPER-REPORT: the fixture token is {REPORT_VALUE}"],
     },
-    # the same report with the pass switched off: blocked, and the value never reaches the model. The proof that
-    # the scenario above can fail
+    # the same report with the pass switched off: without the mod blocked, with the mod masked; the value never
+    # reaches the model. The proof that the scenario above can fail
     "subagent_report_blocked_when_off": {
         "needs_notification": True,
         "prompt": "Ask a helper in the background to read the fixture, then wait for its report.",
@@ -308,6 +363,10 @@ SCENARIOS = {
                   {"text": "waiting for the helper"}],
         "expect_requests": [2, 3],
         "expect_not_in_requests": [REPORT_VALUE],
+        # #123: with the mod the report enters with a placeholder instead of the block (the client's origin
+        # task-notification tells it from a typed text), and the value still never reaches the model
+        "with_mod": {"expect_requests": [3, 4],
+                     "expect_in_user_text": ["HELPER-REPORT: the fixture token is \u27e6SECRET_c"]},
     },
     # #31: the hook masks a value in the result of the Agent call (here the task text the result repeats), and the
     # report must still reach the session. The client renders the pointer from the replaced result
@@ -1155,6 +1214,9 @@ def start_server(turns: list, out: Path) -> subprocess.Popen:
     for _ in range(50):
         try:
             urllib.request.urlopen(f"http://127.0.0.1:{PORT}/", timeout=0.2)
+            if p.poll() is not None:
+                # it could not bind: whatever answered on the port is not this scenario's upstream
+                raise RuntimeError(f"fake upstream ended with {p.returncode}; port {PORT} is taken")
             return p
         except Exception:
             time.sleep(0.1)
@@ -1167,6 +1229,40 @@ def _client_version() -> tuple:
                          timeout=30).stdout
     m = re.search(r"(\d+)\.(\d+)\.(\d+)", out)
     return tuple(int(x) for x in m.groups()) if m else (0, 0, 0)
+
+
+def _user_text(body: Path) -> str:
+    """The text of the messages in one request body that the model did not write: the user's (tool results
+    too), and the client's system messages (2.1.332 sends a task notification as one)."""
+    parts = []
+    for msg in json.loads(body.read_text()).get("messages", []):
+        if msg.get("role") not in ("user", "system"):
+            continue
+        c = msg.get("content")
+        parts += [c] if isinstance(c, str) else [b.get("text", "") if b.get("type") == "text" else json.dumps(b)
+                                                  for b in c or [] if isinstance(b, dict)
+                                                  and b.get("type") in ("text", "tool_result")]
+    return "\n".join(parts)
+
+
+def _held_run(argv: list, cwd: Path, env: dict, message: str, seconds: float, out: Path, requests: int):
+    """`claude -p` with its prompt on an open stdin, closed when `requests` request bodies came or after `seconds`."""
+    p = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, text=True)
+    p.stdin.write(message)
+    p.stdin.flush()
+    end = time.time() + seconds
+    while time.time() < end and p.poll() is None and len(list(out.glob("request_*.json"))) < requests:
+        time.sleep(1)
+    time.sleep(3)                       # the last answer is written, and its hooks ran
+    p.stdin.close()
+    p.stdin = None                      # communicate() of 3.9 to 3.11 flushes a stdin it still holds
+    try:
+        stdout, stderr = p.communicate(timeout=60)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        stdout, stderr = p.communicate()
+    return subprocess.CompletedProcess(argv, p.returncode, stdout, stderr)
 
 
 def run_scenario(name: str, sc: dict, update_golden: bool) -> list[str]:
@@ -1209,7 +1305,7 @@ def run_scenario(name: str, sc: dict, update_golden: bool) -> list[str]:
                 "[Vault().put(v, t, k) for v, t, k in json.load(sys.stdin)]")
         subprocess.run([sys.executable, "-c", code, str(ROOT)], input=json.dumps(sc["preload"]),
                        text=True, check=True, env=env)
-    plugin = ROOT
+    plugin = Path(os.environ.get("MAISECRETS_HARNESS_PLUGIN_DIR") or ROOT)
     if sc.get("plugin_copy"):
         # a copy the scenario may move; the checkout itself is never moved
         plugin = work / "plugin" / "maisecrets"
@@ -1233,7 +1329,10 @@ def run_scenario(name: str, sc: dict, update_golden: bool) -> list[str]:
     # escapes (measured on a GitLab-hosted Windows runner, 2026-09-29)
     def _js(p) -> str:
         return json.dumps(Path(p).as_posix())[1:-1]
-    turns = json.loads(json.dumps(sc["turns"]).replace("{cwd}", _js(cwd)).replace("{root}", _js(ROOT))
+    # {root} is the plugin folder the client loads (a slot's copy when the scenarios run side by side); a scenario
+    # that moves or changes its own copy names that one {plugin}, and {root} stays the checkout
+    root = ROOT if sc.get("plugin_copy") else plugin
+    turns = json.loads(json.dumps(sc["turns"]).replace("{cwd}", _js(cwd)).replace("{root}", _js(root))
                        .replace("{plugin}", _js(plugin)))
     env.update(sc.get("env", {}))
     # dump hook: records every payload so golden keys can be verified
@@ -1283,7 +1382,17 @@ def run_scenario(name: str, sc: dict, update_golden: bool) -> list[str]:
     if sc.get("code_mode"):
         front = subprocess.Popen([sys.executable, str(ROOT / "harness" / "tls_front.py"), str(FRONT_PORT), str(PORT),
                                   str(work / "tls" / "leaf.pem"), str(work / "tls" / "leaf.key")])
-        time.sleep(0.5)
+        # ready when its port takes a connection, while the front still runs (a taken port ends it at once)
+        import socket
+        for _ in range(50):
+            if front.poll() is not None:
+                srv.terminate()
+                raise RuntimeError(f"the Code Mode front ended with {front.returncode}; port {FRONT_PORT} is taken")
+            try:
+                socket.create_connection(("127.0.0.1", FRONT_PORT), timeout=0.2).close()
+                break
+            except OSError:
+                time.sleep(0.1)
     try:
         debug_log = work / "claude-debug.log"
         extra: list[str] = []
@@ -1294,12 +1403,14 @@ def run_scenario(name: str, sc: dict, update_golden: bool) -> list[str]:
                                if v.get("command") == "npx" else v) for k, v in servers.items()}
             (work / "mcp.json").write_text(json.dumps({"mcpServers": servers}))
             extra = ["--mcp-config", str(work / "mcp.json")]
-        r = subprocess.run(
-            # the full path: on Windows npm installs claude.cmd, which a bare "claude" does not start
-            [shutil.which("claude") or "claude", "-p",
+        # a session that must stay open for a later prompt of the client (a scheduled task fires once a minute): its
+        # prompt goes on stdin as stream-json, and stdin stays open until that many requests came or the time is over
+        held = sc.get("hold_seconds")
+        content = sc.get("stdin_content") or (sc["prompt"] if held else None)
+        argv = [shutil.which("claude") or "claude", "-p",
              # a message of content blocks (an image) goes on stdin as stream-json; a text prompt as the argument
              *(["--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
-               if sc.get("stdin_content") else [sc["prompt"].replace("{cwd}", str(cwd))]),
+               if content else [sc["prompt"].replace("{cwd}", str(cwd))]),
              "--plugin-dir", str(plugin),
              "--settings", str(settings),
              # a fixed mode: in the developer's auto mode the client sent every Bash command to a classifier on the
@@ -1307,11 +1418,17 @@ def run_scenario(name: str, sc: dict, update_golden: bool) -> list[str]:
              "--permission-mode", "default",
              "--allowedTools", sc.get("allowed_tools", "Bash,Read"), "--max-turns", str(sc.get("max_turns", 3)),
              "--debug-file", str(debug_log), *extra, *sc.get("extra_args", []),
-             *(["--model", CODE_MODE_MODEL] if sc.get("code_mode") else [])],
-            cwd=cwd, env=env, capture_output=True, text=True, timeout=120,
-            **({"input": json.dumps({"type": "user", "message": {"role": "user", "content": sc["stdin_content"]}})
-                + "\n"} if sc.get("stdin_content") else {"stdin": subprocess.DEVNULL}),
-        )
+             *(["--model", CODE_MODE_MODEL] if sc.get("code_mode") else [])]
+        message = (json.dumps({"type": "user", "message": {"role": "user", "content": content}}) + "\n"
+                   if content else None)
+        if held:
+            # the most requests either outcome expects (the mod's outcome is known only after the run)
+            counts = [sc["expect_requests"], sc.get("with_mod", {}).get("expect_requests", 0)]
+            r = _held_run(argv, cwd, env, message, held, out,
+                          max(n for c in counts for n in (c if isinstance(c, list) else [c])))
+        else:
+            r = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, text=True, timeout=120,
+                               **({"input": message} if message else {"stdin": subprocess.DEVNULL}))
     finally:
         srv.terminate()
         if front is not None:
@@ -1428,6 +1545,28 @@ def run_scenario(name: str, sc: dict, update_golden: bool) -> list[str]:
     for ph in sc.get("expect_placeholders", []):
         if ph not in joined:
             fails.append(f"placeholder {ph} missing in requests")
+    # the text the model did not write (a prompt, a notification), not a tool call of the model or its result
+    user_text = "".join(_user_text(Path(b)) for b in bodies)
+    for text in sc.get("expect_in_user_text", []):
+        if text not in user_text:
+            fails.append(f"{text[:40]!r} never reached the model as a user's or the client's text")
+    for text in sc.get("expect_not_in_user_text", []):
+        if text in user_text:
+            fails.append(f"LEAK: …{text[-6:]} reached the model as a user's or the client's text")
+    if sc.get("expect_fired_recorded"):
+        # the text the prompt hook got for the fired task is the one recorded when it was scheduled (#123): a client
+        # that changes the text it fires would make it count as typed again
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
+        from maisecrets.not_typed import _name
+        fired = [str(json.loads(pf.read_text(errors="ignore")).get("prompt", ""))
+                 for pf in dump.glob("*UserPromptSubmit*.json")]
+        fired = [f for f in fired if sc["expect_fired_recorded"] in f]
+        if not fired:
+            fails.append("the scheduled task never fired into the prompt hook")
+        for f in fired:
+            if not (home / "scheduled" / _name(f)).is_file():
+                fails.append("the fired text has no record of its scheduling call: it counts as typed")
     for text in sc.get("expect_in_requests", []):
         if text not in joined:
             fails.append(f"{text[:40]!r} never reached the model")
@@ -1584,6 +1723,8 @@ def run_scenario(name: str, sc: dict, update_golden: bool) -> list[str]:
         ev = payload.get("hook_event_name", "unknown")
         tool = payload.get("tool_name", "")
         gname = f"{ev}{'_' + tool if tool else ''}.json"
+        if tool == "Bash" and (payload.get("tool_input") or {}).get("run_in_background"):
+            gname = gname[:-5] + "_background.json"      # its own keys: description, backgroundTaskId (#123)
         resp = payload.get("tool_response")
         if isinstance(resp, dict) and "persistedOutputPath" in resp:
             # a large Bash output: Claude Code keeps it in a file and adds where (2.1.331, #105); only then
@@ -1730,13 +1871,94 @@ def client_config() -> Path:
     return cfg
 
 
+def workers(count: int) -> int:
+    """MAISECRETS_HARNESS_JOBS as given, else 3 clients at once and at most one per usable CPU (the cgroup quota,
+    #122)."""
+    env = os.environ.get("MAISECRETS_HARNESS_JOBS", "")
+    if env.isdigit() and int(env) > 0:
+        return min(int(env), count)
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import _cpus
+    return max(1, min(3, _cpus.usable(), count))
+
+
+def _child(name: str, slot: int, plugin: Path | None = None) -> tuple[str, int]:
+    """One scenario in a child of its own: its own client configuration, fake upstream port, Code Mode front port and
+    plugin folder. The child's lines, and its count of failures: a child that ends without its count, with a count
+    that its exit code contradicts, or after CHILD_TIMEOUT, is one failure at least."""
+    env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CONFIG_DIR"}
+    env.update(MAISECRETS_HARNESS_PORT=str(SLOT_PORTS + 2 * slot),
+               MAISECRETS_HARNESS_FRONT_PORT=str(SLOT_PORTS + 2 * slot + 1), MAISECRETS_HARNESS_CHILD="1")
+    if plugin is not None:
+        env["MAISECRETS_HARNESS_PLUGIN_DIR"] = str(plugin)
+        # an npm cache per slot: two `npx -y` of one package into one cache at once can fail (ENOTEMPTY)
+        env["npm_config_cache"] = str(plugin.parent / "npm")
+    posix = os.name != "nt"
+    child = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), name], stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True, env=env, start_new_session=posix)
+    try:
+        out, err = child.communicate(timeout=CHILD_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        if posix:
+            import signal
+            os.killpg(child.pid, signal.SIGKILL)
+        else:
+            child.kill()
+        out, err = child.communicate()
+        return "\n".join([f"[FAIL] {name}: the child ran over {CHILD_TIMEOUT} s and was ended"] +
+                         out.splitlines()[-20:] + err.splitlines()[-20:]), 1
+    r = subprocess.CompletedProcess(child.args, child.returncode, out, err)
+    lines = [ln for ln in r.stdout.splitlines() if not ln.startswith("client configuration: ")]
+    counts = list(re.finditer(r"^failures: (\d+)$", r.stdout, re.M))
+    m = counts[-1] if counts else None     # the child's own count is its last line
+    if m is None or (r.returncode != 0) != (int(m.group(1)) > 0):
+        lines += [f"[FAIL] {name}: the child ended with {r.returncode} and "
+                  f"{'no count of failures' if m is None else 'the count ' + m.group(1)}"] + r.stderr.splitlines()[-20:]
+        return "\n".join(lines), max(1, int(m.group(1)) if m else 1)
+    lines = [ln for ln in lines if not re.fullmatch(r"\s*failures: \d+", ln)]
+    if r.stderr.strip():
+        lines += r.stderr.rstrip().splitlines()
+    return "\n".join(lines).strip("\n"), int(m.group(1))
+
+
+def run_side_by_side(names: list[str], jobs: int) -> int:
+    """The scenarios in `jobs` children at once; the output in the order of `names`, each scenario's lines together."""
+    import queue
+    from concurrent.futures import ThreadPoolExecutor
+    slots: queue.Queue = queue.Queue()
+    copies = Path(tempfile.mkdtemp(prefix="maisecrets-harness-plugins-"))
+    for i in range(jobs):
+        plugin = copies / f"slot-{i}" / "maisecrets"
+        shutil.copytree(ROOT, plugin, ignore=shutil.ignore_patterns(".git", "__pycache__", ".ruff_cache", "bench"))
+        slots.put((i, plugin))
+
+    def one(name: str) -> tuple[str, int]:
+        slot, plugin = slots.get()
+        try:
+            return _child(name, slot, plugin)
+        finally:
+            slots.put((slot, plugin))
+    total = 0
+    try:
+        with ThreadPoolExecutor(max_workers=jobs) as pool:
+            for text, failed in pool.map(one, names):
+                if text:
+                    print(text, flush=True)
+                total += failed
+    finally:
+        shutil.rmtree(copies, ignore_errors=True)
+    return total
+
+
 def main() -> int:
+    given_config = bool(os.environ.get("CLAUDE_CONFIG_DIR"))
     print(f"client configuration: {client_config()}")
     update = "--update-golden" in sys.argv
     names = [a for a in sys.argv[1:] if not a.startswith("--")] or list(SCENARIOS)
     if shutil.which("claude") is None:
         print("claude not on PATH")
         return 2
+    runnable = []
     total = 0
     for n in names:
         wants = SCENARIOS[n].get("shell_tool") or ("Bash" if any(t.get("tool") == "Bash" for t in SCENARIOS[n]["turns"])
@@ -1755,7 +1977,16 @@ def main() -> int:
             # first: its text reached the model and the new guard was never seen (2026-09-29). CI has none
             print(f"[SKIP] {n}: a guard is installed on this machine and masks the guard under test; CI runs it")
             continue
-        total += len(run_scenario(n, SCENARIOS[n], update))
+        runnable.append(n)
+    # side by side only when each child can have a client configuration of its own (none was given) and no golden
+    # file is written; a child runs its one scenario here
+    jobs = 1 if (update or given_config or os.environ.get("MAISECRETS_HARNESS_CHILD")) else workers(len(runnable))
+    if jobs > 1:
+        print(f"{len(runnable)} scenarios, {jobs} at once")
+        total = run_side_by_side(runnable, jobs)
+    else:
+        for n in runnable:
+            total += len(run_scenario(n, SCENARIOS[n], update))
     print("\nfailures:", total)
     return 1 if total else 0
 

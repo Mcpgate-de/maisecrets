@@ -152,6 +152,16 @@ _UPDATE_WORD_RE = _LazyRx(r"(?i)\b(?:upgrade[sd]?|downgrade[sd]?|update[sd]?|bum
                           r"|pin(?:ned|s)?)\b[^\n.;]{0,30}?\bto[ \t]+v?$")
 _PACKAGE_EXT = r"\.(?:nupkg|nuspec|json|dll|exe|msi|jar|war|zip|tar|tgz|gz|whl|so|dylib|pkg|deb|rpm|apk|ipa)\b"
 _PACKAGE_AFTER_RE = _LazyRx(r"(?i)" + _PACKAGE_EXT)
+# the product token of a User-Agent right before the number: `Chrome/120.0.6099.109`, `Edg/…` (#128). A closed list of
+# browser and engine names, in their case: an open `Word/` also takes `ip/`, `host/` or a path segment before an address
+_UA_PRODUCT_BEFORE_RE = _LazyRx(
+    r"(?<![\w./-])(?:Chrome|Chromium|HeadlessChrome|CriOS|Edg|EdgA|EdgiOS|Edge|Firefox|FxiOS|Focus|Safari|Version"
+    r"|AppleWebKit|Gecko|Mobile|Trident|Presto|OPR|OPT|Opera|YaBrowser|SamsungBrowser|UCBrowser|Vivaldi|Silk"
+    r"|Electron|Thunderbird|SeaMonkey|Brave|DuckDuckGo|Ddg)/$")
+# the token stands inside a User-Agent: after `Mozilla/5`, `Opera/9` or a user-agent label and its `:` or `=`, with no
+# quote, `=` or line end between. `upstream=Edge/<address>`, alone or after a quoted User-Agent, keeps its hit (#128)
+_UA_CONTEXT_BEFORE_RE = _LazyRx(r"(?:(?i:user[-_ ]?agent)[\"']?[ \t]*[:=][ \t]*[\"']?|\bMozilla/\d|\bOpera/\d)"
+                                r"[^\"'=\n]*$")
 
 
 def _a_version(text: str, start: int, end: int, value: str) -> bool:
@@ -160,6 +170,8 @@ def _a_version(text: str, start: int, end: int, value: str) -> bool:
     line_end = len(text) if line_end < 0 else line_end
     window = max(line_start, start - 40)
     return bool(_PACKAGE_AFTER_RE.match(text, end) or _VERSION_BEFORE_RE.search(text, window, start)
+                or (_UA_PRODUCT_BEFORE_RE.search(text, max(line_start, start - 16), start)
+                    and _UA_CONTEXT_BEFORE_RE.search(text, max(line_start, start - 400), start))
                 or _UPDATE_WORD_RE.search(text, window, start)
                 or re.search(re.escape(value) + "(?i:" + _PACKAGE_EXT + ")", text[end:line_end]))
 

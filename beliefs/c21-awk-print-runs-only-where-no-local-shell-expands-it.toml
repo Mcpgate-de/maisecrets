@@ -1,0 +1,11 @@
+# c21-awk-print-runs-only-where-no-local-shell-expands-it: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-awk-print-runs-only-where-no-local-shell-expands-it"
+control = "C21"
+serves = ["M3.4"]
+statement = "With ssh_consent on, awk '{print $N}' as a filter is a read only when the $ stands in single quotes on the local line; a $ the local shell expands can change the remote text after the check, so that call asks (#126)."
+runner = ["tests/test_ssh_consent.py::FieldReadsOfIssue126Tests::test_the_socket_and_firewall_reads_run_and_their_write_forms_ask"]
+
+[proof]
+file = "maisecrets/ssh_consent.py"
+find = "    if local_dollar or \"awk\" not in remote:"
+replace = "    if \"awk\" not in remote:"

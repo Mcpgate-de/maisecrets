@@ -125,7 +125,7 @@ class ScanContextTests(unittest.TestCase):
 KNOWN_SCAN_STATE = frozenset({"_COMMON_PAIRS", "_COVER_CACHE", "_CTX_CACHE", "_CURL_PARTS", "_KEYWORD_WINDOWS",
                               "_PUBLIC_TEST_VALUES", "_WORDS", "_WORDS_OK"})
 # module-level objects a scan writes that are one per thread (threading.local): no thread reads another's
-THREAD_LOCAL_STATE = frozenset({"_TEXT_INDEX"})
+THREAD_LOCAL_STATE = frozenset({"_TEXT_INDEX", "_SHARED"})
 
 
 def _module_names(tree: ast.Module) -> set:
@@ -200,7 +200,7 @@ class NoModuleScanStateTests(unittest.TestCase):
     def setUp(self):
         # core.py and the modules that hold its parts, read as one module: core.py imports each of their names
         self.tree = ast.Module(body=[node for m in ("core", "value_checks", "own_rules", "text_index", "encoded_mail",
-                                               "fields", "prefilter")
+                                               "fields", "prefilter", "keyword_tail")
                                      for node in ast.parse((ROOT / "maisecrets" / "detection" / f"{m}.py")
                                                            .read_text(encoding="utf-8")).body], type_ignores=[])
         self.names = _module_names(self.tree)
@@ -221,7 +221,9 @@ class NoModuleScanStateTests(unittest.TestCase):
             self.assertIn(name, graph, "the premise: the walk reaches the inside of a scan")
 
     def test_a_scan_writes_no_new_module_state(self):
-        graph = reachable(self.tree, "scan")
+        # the keyword rules run through _KeywordTail.finditer, a method the walk by name does not reach: its helper
+        # _shared_places is a root of its own (#129)
+        graph = {**reachable(self.tree, "scan"), **reachable(self.tree, "_shared_places")}
         written = set().union(*(module_writes(f, self.names) for f in graph.values()))
         self.assertFalse(written & {"_CHANNEL", "_PATH", "_INDEX"}, "the scan context is back in module state")
         self.assertEqual(written - KNOWN_SCAN_STATE - THREAD_LOCAL_STATE, set(),

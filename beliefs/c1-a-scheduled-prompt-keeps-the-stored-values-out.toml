@@ -1,0 +1,11 @@
+# c1-a-scheduled-prompt-keeps-the-stored-values-out: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c1-a-scheduled-prompt-keeps-the-stored-values-out"
+control = "C1"
+serves = ["M1.1"]
+statement = "A scheduled prompt is masked also for a value the store holds that has no detector shape, as the prompt hook would find it when the prompt fires (#123)."
+runner = ["tests/test_not_typed.py::ScheduledPromptTests::test_a_stored_value_in_a_scheduled_prompt_is_masked"]
+
+[proof]
+file = "maisecrets/not_typed.py"
+find = "hooks._take_values_out(text, matches, cfg, hooks.Vault(cfg), session)"
+replace = "hooks._take_values_out(text, matches, cfg, None, session)"

@@ -44,8 +44,11 @@ class StageClockTests(unittest.TestCase):
                 time.sleep(0.5)
         spent = hook_stages.snapshot()
         self.assertGreaterEqual(spent["lock"], 0.5)
-        # counted twice, the store would hold 0.55 s; a slow runner's sleep overshoots by a tenth at most
-        self.assertLess(spent["store"], 0.35, "the lock's 0.5 s is not the store's")
+        # counted twice, the store would hold its own 0.05 s plus all of the lock's time, so more than the lock. Against
+        # the lock's own time, not a bound in seconds: 0.173 and 0.162 s against 0.15 failed on loaded macOS runners
+        # (#122), where every sleep overshoots
+        self.assertLess(spent["store"], spent["lock"], "the lock's time is not the store's")
+        self.assertGreaterEqual(spent["store"], 0.05, "the store keeps its own time")
         self.assertGreaterEqual(spent["start"], 0.05)
 
     def test_a_stage_that_still_runs_counts_up_to_the_watchdog(self):
@@ -315,11 +318,15 @@ class NotificationTicketTests(unittest.TestCase):
         from maisecrets import notification_pass
         shutil.rmtree(notification_pass._dir(), True)
 
-    def test_the_rewrite_path_marks_no_text_it_did_not_mask(self):
-        # a report, a result that does not prove itself, or one that post_tool blocks: the raw text gets no ticket
-        for origin in ("composer", "bridge", "sdk", None, "task-notification"):
+    def test_the_rewrite_path_marks_only_the_client_s_notification(self):
+        # a person's or a program's text gets no ticket; the client's notification that goes on as it came gets one
+        # (#123: the mod asks the rewrite for every notification, so its old ticket call went)
+        from maisecrets import notification_pass
+        for origin in ("composer", "bridge", "sdk", None, "peer", "scheduled-trigger"):
             hooks.rewrite_prompt(dict(CLAUDE, prompt=NOTICE, origin=origin))
         self.assertEqual(self.tickets(), [])
+        self.assertEqual(hooks.rewrite_prompt(dict(CLAUDE, prompt=NOTICE, origin="task-notification")), {})
+        self.assertEqual(self.tickets(), [notification_pass._name("S1", NOTICE)])
 
     def test_the_mod_s_ticket_call_marks_only_the_client_s_notification(self):
         from maisecrets import notification_pass

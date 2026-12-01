@@ -1,0 +1,12 @@
+# c1-the-copy-without-decode-is-the-full-run-before-decode: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c1-the-copy-without-decode-is-the-full-run-before-decode"
+control = "C1"
+serves = ["M1.3"]
+statement = "The copy without the decode stage (normalise.without_decode) is the state of the full run just before its decode stage, and it equals a second run of every other stage: the same text, offset maps and findings (#129)."
+runner = ["tests/test_normalise_once.py::WithoutDecodeTests::test_the_copy_equals_a_second_run_without_decode",
+          "tests/test_normalise_once.py::WithoutDecodeTests::test_a_whole_scan_finds_the_same"]
+
+[proof]
+file = "maisecrets/detection/normalise.py"
+find = '''        if name == "decode" and every_other:'''
+replace = '''        if name == "emphasis" and every_other:'''

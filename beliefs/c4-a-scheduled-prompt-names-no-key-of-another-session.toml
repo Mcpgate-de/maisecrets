@@ -1,0 +1,11 @@
+# c4-a-scheduled-prompt-names-no-key-of-another-session: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c4-a-scheduled-prompt-names-no-key-of-another-session"
+control = "C4"
+serves = ["M3.1"]
+statement = "A CronCreate or ScheduleWakeup call whose prompt names a placeholder that this session was not given is refused, also a key that does not exist yet, so the fired prompt cannot admit another session's key (#123)."
+runner = ["tests/test_not_typed.py::ScheduledPromptTests::test_a_placeholder_of_another_session_is_refused_and_never_admitted", "tests/test_not_typed.py::ScheduledPromptTests::test_a_key_that_does_not_exist_yet_is_refused_in_both_tools"]
+
+[proof]
+file = "maisecrets/not_typed.py"
+find = "        foreign = [k for k in refs if vault.status(k, session) != \"ok\"]\n"
+replace = "        foreign = []\n"

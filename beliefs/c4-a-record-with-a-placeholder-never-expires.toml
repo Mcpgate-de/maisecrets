@@ -1,0 +1,11 @@
+# c4-a-record-with-a-placeholder-never-expires: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c4-a-record-with-a-placeholder-never-expires"
+control = "C4"
+serves = ["M3.1"]
+statement = "The record of a scheduled text with a placeholder outlives the record limit, so a durable task that fires late in another session still admits no key; C4 does not hang on a client limit (#123)."
+runner = ["tests/test_not_typed.py::ScheduledPromptTests::test_a_record_with_a_placeholder_outlives_the_limit_and_its_key_stays_out"]
+
+[proof]
+file = "maisecrets/not_typed.py"
+find = '''                if st.st_size == 0 and now - st.st_mtime'''
+replace = '''                if now - st.st_mtime'''

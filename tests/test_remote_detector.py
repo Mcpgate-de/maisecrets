@@ -1540,6 +1540,44 @@ class ParallelPiecesTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     rm.RemoteDetector("http://127.0.0.1:1/", parallel=bad)
 
+class FirstRequestTests(unittest.TestCase):
+    def test_the_first_request_gets_its_whole_timeout(self):
+        # codex review of #129: the connection classes (and http.client) are made at the first request; their making
+        # must not use the time of that request
+        svc = Service()
+        self.addCleanup(svc.close)
+        saved = dict(rm._CONNECTIONS)
+        self.addCleanup(lambda: (rm._CONNECTIONS.clear(), rm._CONNECTIONS.update(saved)))
+        rm._CONNECTIONS.clear()
+        make = rm._connection_classes
+        with mock.patch.object(rm, "_connection_classes", lambda: (time.sleep(0.5), make())[1]):
+            det = rm.RemoteDetector(svc.url, timeout=PATIENT / 20)
+            _spans, status = det.ask("Hello " + NAME, [])
+        self.assertEqual(status.state, "ok", status)
+
+    def test_a_first_request_with_a_deadline_or_a_failed_making_keeps_the_promise_of_ask(self):
+        # codex review of #129: ask() never raises and never runs past its deadline, also at the first request
+        svc = Service()
+        self.addCleanup(svc.close)
+        saved = dict(rm._CONNECTIONS)
+        self.addCleanup(lambda: (rm._CONNECTIONS.clear(), rm._CONNECTIONS.update(saved)))
+        det = rm.RemoteDetector(svc.url, timeout=PATIENT / 20)
+
+        def broken():
+            raise ImportError("no http.client")
+        rm._CONNECTIONS.clear()
+        with mock.patch.object(rm, "_connection_classes", broken):
+            _spans, status = det.ask("Hello " + NAME, [])       # no exception
+        self.assertNotEqual(status.state, "ok")
+        rm._CONNECTIONS.clear()
+        make = rm._connection_classes
+        with mock.patch.object(rm, "_connection_classes", lambda: (time.sleep(1.0), make())[1]):
+            t0 = time.monotonic()
+            _spans, status = det.ask("Hello " + NAME, [], deadline=time.monotonic() + 0.2)
+            self.assertLess(time.monotonic() - t0, 0.5, "ask ran past its deadline")
+            self.assertNotEqual(status.state, "ok")
+            time.sleep(1.0)      # the request's thread ends its making before the patch goes
+
 
 if __name__ == "__main__":
     unittest.main()

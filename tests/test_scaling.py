@@ -4,7 +4,12 @@ The release gate times 1 MB of ordinary text, which holds few hits, so a step th
 personal._address_with_its_place compared each address hit with every other one (16,000 addresses in one text took
 129 s on the reference host, 2026-11-03), and the hook's watchdog then withheld the whole tool result. Each test here
 scans a hit-dense text with N and 4N hits and compares the CPU time: linear gives about 4, quadratic about 16, and
-the limit 8 lies between them. A ratio in one process holds under the load of a CI runner, where a time would not.
+the limit 8 lies between them. A ratio in one process holds under the load of a CI runner, where a time would not,
+when the two sizes are timed in turns: timed one after the other, a load wave that met only the large text gave 8.25
+and 9.2 on a shared Windows runner (GitHub matrix, 2026-11; #122), against about 4.0 on a quiet machine. With
+t(N) = aN + bN^2 the ratio reaches 8 when the quadratic part at N is half the linear one (twice it at 4N): a smaller
+quadratic part passes, and the whole scan of 400 and 1,600 addresses diluted the quadratic place step that way, so that
+step has its own test (14 to 15 under the old all-pairs version).
 """
 from __future__ import annotations
 
@@ -24,6 +29,7 @@ import _isolate  # noqa: E402,F401  first: a temp vault home, never the real one
 from maisecrets.detection import Active, Detector, leaves, personal  # noqa: E402
 
 LIMIT = 8.0
+ROUNDS = 5
 DOMAIN = "nord" + "werk.internal"
 STREETS = ("Harbor", "Maple", "Oak", "Cedar", "Pine", "Lake", "Hill", "River")
 
@@ -34,20 +40,26 @@ def _detector() -> Detector:
     return d
 
 
-def _cpu(fn) -> float:
-    """The CPU time of one call, best of 3; each trial repeats the call until 0.1 s have passed, so a clock that ticks
-    every 15.6 ms (Windows) measures a short call too (a 0 there made the ratio 15,625)."""
-    best = float("inf")
-    for _ in range(3):
-        n, t0 = 0, time.process_time()
-        while True:
-            fn()
-            n += 1
-            spent = time.process_time() - t0
-            if spent >= 0.1:
-                break
-        best = min(best, spent / n)
-    return best
+def _trial(fn) -> float:
+    """The CPU time of one call in one trial: the call repeats until 0.1 s have passed, so a clock that ticks every
+    15.6 ms (Windows) measures a short call too (a 0 there made the ratio 15,625)."""
+    n, t0 = 0, time.process_time()
+    while True:
+        fn()
+        n += 1
+        spent = time.process_time() - t0
+        if spent >= 0.1:
+            return spent / n
+
+
+def _ratio(large, small) -> float:
+    """The CPU time of large() over that of small(): ROUNDS trials of each, in turns, the best of each. A load wave
+    then meets both sizes, not one of them."""
+    best_large = best_small = float("inf")
+    for _ in range(ROUNDS):
+        best_large = min(best_large, _trial(large))
+        best_small = min(best_small, _trial(small))
+    return best_large / best_small
 
 
 class ScalingTests(unittest.TestCase):
@@ -61,8 +73,8 @@ class ScalingTests(unittest.TestCase):
             # the premise: the text really holds the hits of the family it stands for
             kinds = [m.kind for m in self.det.findings(small, channel=channel)]
             self.assertGreaterEqual(kinds.count(want), n, f"premise: {n} hits of {want}")
-        return _cpu(lambda: self.det.findings(large, channel=channel)) / \
-            _cpu(lambda: self.det.findings(small, channel=channel))
+        return _ratio(lambda: self.det.findings(large, channel=channel),
+                      lambda: self.det.findings(small, channel=channel))
 
     def test_address_hits(self):
         def make(n):
@@ -84,8 +96,7 @@ class ScalingTests(unittest.TestCase):
         got = personal._address_with_its_place(*small)
         self.assertGreater(sum(e > s0[1] for (_s, e, _k, _t), s0 in zip(got, small[1])), 900,
                            "premise: the step widens the hits")
-        r = _cpu(lambda: personal._address_with_its_place(*large)) / \
-            _cpu(lambda: personal._address_with_its_place(*small))
+        r = _ratio(lambda: personal._address_with_its_place(*large), lambda: personal._address_with_its_place(*small))
         self.assertLess(r, LIMIT)
 
     def test_email_hits(self):
@@ -118,8 +129,7 @@ class ScalingTests(unittest.TestCase):
                                "address": f"{100 + i} {STREETS[i % 8]} Street, Springfield, IL 62704"}
                               for i in range(n)]}
         small, large = make(100), make(400)
-        r = _cpu(lambda: leaves.findings_by_leaf(self.det, large)) / \
-            _cpu(lambda: leaves.findings_by_leaf(self.det, small))
+        r = _ratio(lambda: leaves.findings_by_leaf(self.det, large), lambda: leaves.findings_by_leaf(self.det, small))
         self.assertLess(r, LIMIT)
 
 

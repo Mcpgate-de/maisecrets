@@ -1,0 +1,11 @@
+# c19-a-notification-keeps-the-stored-values-out: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c19-a-notification-keeps-the-stored-values-out"
+control = "C19"
+serves = ["M1.7"]
+statement = "A notification of the client that the mod masks is masked also for a value the store holds that has no detector shape (#123)."
+runner = ["tests/test_not_typed.py::NotificationTests::test_a_stored_value_without_a_shape_is_masked_too"]
+
+[proof]
+file = "maisecrets/not_typed.py"
+find = "hooks._take_values_out(prompt, matches, cfg, vault, session)"
+replace = "hooks._take_values_out(prompt, matches, cfg, None, session)"

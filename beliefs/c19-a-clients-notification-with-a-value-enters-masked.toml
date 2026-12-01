@@ -1,0 +1,11 @@
+# c19-a-clients-notification-with-a-value-enters-masked: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c19-a-clients-notification-with-a-value-enters-masked"
+control = "C19"
+serves = ["M1.7"]
+statement = "A notification that the client sent with the origin task-notification and that no other path rewrote enters with a placeholder for each value, and the prompt hook lets the masked text through; nobody has to send it with /maisecrets send (#123)."
+runner = ["tests/test_not_typed.py::NotificationTests::test_a_report_with_a_value_enters_with_a_placeholder_and_the_hook_lets_it_through"]
+
+[proof]
+file = "maisecrets/hooks.py"
+find = '''            out = _nt().notification(payload, cfg, session)'''
+replace = '''            out = {}'''

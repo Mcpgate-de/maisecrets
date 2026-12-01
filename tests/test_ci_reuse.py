@@ -165,6 +165,49 @@ class RecordTests(unittest.TestCase):
         self.assertEqual(rec, {"job": "unit", "sha": env["CI_COMMIT_SHA"], "tree": git("rev-parse", "HEAD^{tree}"),
                                "pipeline": 42})
 
+    def test_a_replay_job_records_only_a_replay_of_every_belief(self):
+        # a merge request into next replays the beliefs its change can touch (scripts/replay_select.py): such a run is
+        # no pass of the tree, and main must never reuse it (#122)
+        def git(*args):
+            return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+        head = git("rev-parse", "HEAD")
+        env = dict(os.environ, CI_PIPELINE_SOURCE="merge_request_event", CI_PIPELINE_ID="42",
+                   GIT_DIR=git("rev-parse", "--absolute-git-dir"))
+        cmd = [sys.executable, str(ROOT / "scripts" / "ci_reuse.py"), "record"]
+        full = {"kind": "python", "full": True, "beliefs": 676, "of": 676, "sha": head}
+        cases = [
+            ("beliefs_can_fail_replay", "replay-scope-python.json", full, True),
+            ("beliefs_can_fail_replay", "replay-scope-python.json", dict(full, full=False, beliefs=23), False),
+            ("beliefs_can_fail_replay", "replay-scope-python.json", dict(full, sha="e" * 40), False),
+            ("beliefs_can_fail_replay", "replay-scope-python.json", dict(full, kind="mod"), False),
+            ("beliefs_can_fail_replay", None, None, False),
+            ("harness_claude", "replay-scope-mod.json", dict(full, kind="mod"), True),
+            ("harness_claude", "replay-scope-mod.json", dict(full, kind="mod", full=False, beliefs=0), False),
+            ("harness_claude", "replay-scope-python.json", full, False),
+            ("unit", None, None, True),
+        ]
+        for job, name, scope, recorded in cases:
+            with self.subTest(job=job, scope=scope), tempfile.TemporaryDirectory() as tmp:
+                if name:
+                    (Path(tmp) / name).write_text(json.dumps(scope), encoding="utf-8")
+                r = subprocess.run(cmd, cwd=tmp, env=dict(env, CI_JOB_NAME=job), check=True, capture_output=True,
+                                   text=True)
+                self.assertEqual((Path(tmp) / "ci-tested" / f"{job}.json").exists(), recorded, r.stdout)
+                if not recorded:
+                    self.assertIn("not recorded", r.stdout)
+
+    def test_every_job_that_runs_the_replay_needs_a_scope(self):
+        ci = (ROOT / ".gitlab-ci.yml").read_text(encoding="utf-8")
+        for job, (name, kind) in R.SCOPE_OF_JOB.items():
+            with self.subTest(job):
+                body = ci.split(f"\n{job}:\n", 1)[1].split("\n\n", 1)[0]
+                line = next(x for x in body.splitlines()
+                            if "replay_can_fail.py" in x and not x.lstrip().startswith("#"))
+                self.assertIn(f"--scope-file {name}", line)
+                self.assertEqual("--mod" in line, kind == "mod")
+        jobs = [m.group(1) for m in re.finditer(r"^([a-z_0-9]+):\n(?:(?!^\S).*\n)*?.*replay_can_fail\.py", ci, re.M)]
+        self.assertEqual(sorted(set(jobs)), sorted(R.SCOPE_OF_JOB), "every job that replays beliefs has a scope")
+
 
 class DecisionTests(unittest.TestCase):
     """The test job reads the decision from the artifact of reuse_mr_result, never from a variable."""

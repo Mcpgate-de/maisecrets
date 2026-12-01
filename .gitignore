@@ -19,3 +19,7 @@ hooks/incident-marker.*
 # written by `claude plugin test` and `--plugin-dir` (mod types): generated, never shipped
 /tsconfig.json
 .claude-plugin/types/
+# a file the replay writes beside a mutated file and renames over it (scripts/replay_can_fail.py)
+.*.replay-*
+# the scope of a replay run for scripts/ci_reuse.py (replay_can_fail.py --scope-file)
+replay-scope-*.json

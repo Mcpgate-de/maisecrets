@@ -108,6 +108,7 @@ def _drive(args, env, cwd, run_dir) -> list[str]:
     stream = pyte.ByteStream(scr)
 
     def pump(secs):
+        got = False
         end = time.time() + secs
         while time.time() < end:
             r, _, _ = select.select([fd], [], [], 0.1)
@@ -115,23 +116,29 @@ def _drive(args, env, cwd, run_dir) -> list[str]:
                 try:
                     b = os.read(fd, 65536)
                 except OSError:
-                    return
+                    return None
                 stream.feed(re.sub(rb"\x1b\[[<>?][0-9;]*[mu]", b"", b))
+                got = True
+        return got
 
     def screen() -> str:
         return "\n".join("".join(scr.buffer[y][x].data for x in range(scr.columns)).rstrip() for y in range(scr.lines))
+
+    count = S.requests_in(run_dir / "upstream")
 
     def typ(s, wait):
         for c in s:
             os.write(fd, c.encode())
             pump(0.02)
         pump(0.6)
+        before = count()
         os.write(fd, b"\r")
-        pump(wait)
+        # a Bash call is a tool call: the turn makes two requests, and the second ends it
+        S.settle(pump, wait, lambda: count() >= before + 2)
 
     failures = []
     try:
-        pump(10)
+        pump(10)   # the start: no sign tells when the client reads keys, so the old fixed wait stays
         typ("FIRST-PROMPT: show the log", 20)
         first = screen()
         (run_dir / "screen-1.txt").write_text(first)

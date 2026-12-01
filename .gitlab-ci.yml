@@ -251,6 +251,11 @@ reuse_mr_result:
   rules:
     - if: $CI_COMMIT_TAG
       when: never
+    # The schedule nightly-replay (MAISECRETS_SCHEDULE=nightly-replay, on next, each night) runs the jobs that set
+    # NIGHTLY_REPLAY, the full replay of the Python beliefs and of the mod's: a test that lost its bite through a file
+    # the selection of a merge request did not name shows within a day, not only at the next release. Its failed
+    # pipeline is the notice.
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $MAISECRETS_SCHEDULE == "nightly-replay" && $NIGHTLY_REPLAY == "true"
     - if: $CI_PIPELINE_SOURCE == "schedule"
       when: never
     - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME =~ /^chore\/baseline-/
@@ -272,6 +277,7 @@ reuse_mr_result:
         - tests/**/*
         - scripts/replay_can_fail.py
         - scripts/_run_tests_json.py
+        - scripts/replay_select.py
         - scripts/lint_plugin.py
         - scripts/build_release_tree.py
         - bench/bank/**/*
@@ -355,6 +361,18 @@ unit_python39:
     - python scripts/wheel_smoke.py
     - python scripts/ci_reuse.py record
 
+# The beliefs a merge request into next replays: those whose mutated file, runner test file or own file the change
+# touches (scripts/replay_select.py, the selection M1+ of #122). Every belief runs for a change of a shared test
+# helper or test data, of the replay or of this file, on main (the release needs it) and every night on next (the
+# schedule nightly-replay). A partial run writes a scope that scripts/ci_reuse.py refuses to record, so main never
+# reuses it. No base (a fetch that fails) is every belief.
+.replay_selection: &replay_selection |
+  SELECT=""
+  if [ "${CI_PIPELINE_SOURCE:-}" = "merge_request_event" ] && [ "${CI_MERGE_REQUEST_TARGET_BRANCH_NAME:-}" = "next" ]; then
+    BASE="${CI_MERGE_REQUEST_TARGET_BRANCH_SHA:-${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}}"
+    if [ -n "$BASE" ] && git fetch --quiet origin "$BASE"; then SELECT="--changed-since $BASE"; else echo "selection M1+: every belief: no base commit of the merge request here"; fi
+  fi
+
 beliefs_can_fail_replay:
   stage: test
   extends: .tested_when_changed
@@ -362,6 +380,8 @@ beliefs_can_fail_replay:
   # own list, as before)
   needs: *needs_reuse
   artifacts: *tested_record
+  variables:
+    NIGHTLY_REPLAY: "true"   # the schedule nightly-replay runs this job (.tested_when_changed)
   # every belief in beliefs/*.toml: the owning tests go green, the guarded code is mutated as
   # declared, the tests must go red, the file is restored. A test that stays green under the
   # mutation does not carry the control it claims (borrowed from the ai-gateway beliefs layer)
@@ -377,7 +397,8 @@ beliefs_can_fail_replay:
       if [ -n "$BASE" ] && git fetch --quiet origin "$BASE"; then
         python scripts/mission_touch.py "$BASE" HEAD || echo "mission_touch.py failed"
       fi
-    - python scripts/replay_can_fail.py
+    - *replay_selection
+    - python scripts/replay_can_fail.py $SELECT --scope-file replay-scope-python.json
     - python scripts/ci_reuse.py record
 
 # The hook harness: a real Claude Code / Codex binary, a fake upstream, every request body
@@ -395,6 +416,7 @@ harness_claude:
     CLAUDE_CODE_VERSION: "2.1.330"   # 2.1.300 checks updatedInput like model input, 2.1.301 narrows a mod .catch; the entry needs command.run's isTextDisplayOnly
     ANTHROPIC_API_KEY: "sk-ant-dummy-for-the-fake-upstream-000000000000"
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
+    NIGHTLY_REPLAY: "true"   # the schedule nightly-replay runs this job (.tested_when_changed)
   script:
     - *reused
     - npm install --global --no-fund --no-audit "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
@@ -402,7 +424,9 @@ harness_claude:
     # the mod's own tests (tests/mod.test.ts), with $.process.run stubbed: the fallback order and every failure path
     - claude plugin test .
     # the beliefs whose tests are the mod's: beliefs_can_fail_replay has no claude binary and leaves them here
-    - python3 scripts/replay_can_fail.py --mod --jobs 2
+    # the mod's beliefs only when the change touches claude-mod/ or a *.test.ts file (scripts/replay_select.py)
+    - *replay_selection
+    - python3 scripts/replay_can_fail.py --mod --jobs 2 $SELECT --scope-file replay-scope-mod.json
     - python3 harness/run.py
     # the values on the person's screen: the interactive client in a pty (show_values, harness/screen.py)
     - apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends python3-pyte >/dev/null
@@ -579,8 +603,9 @@ format_watch:
   interruptible: false
   allow_failure: false
   rules:
-    # the release-codex schedule runs release_codex alone
-    - if: $CI_PIPELINE_SOURCE == "schedule" && $MAISECRETS_SCHEDULE == "release-codex"
+    # the release-codex schedule runs release_codex alone, the nightly-replay schedule the replay (and renovate only
+    # if it sets RENOVATE_RUN, which it does not)
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $MAISECRETS_SCHEDULE =~ /^(release-codex|nightly-replay)$/
       when: never
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
@@ -594,8 +619,9 @@ coverage_drift:
   stage: validate
   interruptible: false
   rules:
-    # the release-codex schedule runs release_codex alone
-    - if: $CI_PIPELINE_SOURCE == "schedule" && $MAISECRETS_SCHEDULE == "release-codex"
+    # the release-codex schedule runs release_codex alone, the nightly-replay schedule the replay (and renovate only
+    # if it sets RENOVATE_RUN, which it does not)
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $MAISECRETS_SCHEDULE =~ /^(release-codex|nightly-replay)$/
       when: never
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
@@ -620,8 +646,9 @@ format_intake:
   stage: validate
   interruptible: false
   rules:
-    # the release-codex schedule runs release_codex alone
-    - if: $CI_PIPELINE_SOURCE == "schedule" && $MAISECRETS_SCHEDULE == "release-codex"
+    # the release-codex schedule runs release_codex alone, the nightly-replay schedule the replay (and renovate only
+    # if it sets RENOVATE_RUN, which it does not)
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $MAISECRETS_SCHEDULE =~ /^(release-codex|nightly-replay)$/
       when: never
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
@@ -662,10 +689,11 @@ release:
     # The wait ends early when main moved on (rc 0, nothing released here); the release commit
     # must not be made from a superseded SHA.
     # the mirror job found a green matrix run on the same git tree (a merge request run of the same files): the
-    # release reuses it and does not wait (scripts/github_matrix.py reuse, exact tree hash)
+    # release reuses it and does not wait (scripts/github_matrix.py reuse, exact tree hash). The run comes in
+    # release-matrix.json, an artifact for this commit: a pipeline variable outranks a dotenv variable
     - |
-      if [ -n "${MATRIX_REUSED_RUN:-}" ]; then
-        echo "the GitHub matrix is green on the tree of $CI_COMMIT_SHA: $MATRIX_REUSED_RUN (reused, no wait)"
+      if run=$(python3 scripts/github_matrix.py reused "$(git rev-parse HEAD)"); then
+        echo "the GitHub matrix is green on the tree of $CI_COMMIT_SHA: $run (reused, no wait)"
       else
         python3 scripts/wait_for_github_checks.py "$CI_COMMIT_SHA"
       fi
@@ -846,24 +874,28 @@ mirror:
     - apk add --no-cache python3 >/dev/null
     - git checkout -q "$CI_COMMIT_SHA"
     # A release whose exact git tree already has a green matrix run (the run of its merge request, when the
-    # MR was up to date with main) is not pushed to ci again: the release job reuses that run. The URL goes to
-    # the release job as MATRIX_REUSED_RUN; no answer from GitHub is no reuse, and the push goes ahead.
+    # MR was up to date with main) is not pushed to ci again: the release job reuses that run. The run goes to
+    # the release job in release-matrix.json; no answer from GitHub is no reuse, and the push goes ahead.
+    - rm -f release-matrix.json
     - |
       rc=0; python3 scripts/release.py next >/dev/null || rc=$?
       if [ "$rc" = "0" ]; then target=ci
       elif [ "$rc" = "3" ]; then target=main
       else echo "release.py next failed with $rc"; exit 1; fi
-      echo "MATRIX_REUSE_CHECKED=$CI_COMMIT_SHA" > matrix.env
-      if [ "$target" = "ci" ] && run=$(python3 -u scripts/github_matrix.py reuse "$CI_COMMIT_SHA"); then
-        echo "MATRIX_REUSED_RUN=$run" > matrix.env
+      if [ "$target" = "ci" ] && run=$(python3 -u scripts/github_matrix.py reuse "$(git rev-parse HEAD)") \
+          && python3 scripts/github_matrix.py reused "$(git rev-parse HEAD)" >/dev/null; then
         echo "not pushed to ci: $run already tested this tree"
         exit 0
       fi
+      # the release waits for the matrix on this push: no file, so it cannot skip the wait either
+      rm -f release-matrix.json
       git push ssh://git@github.com/Mcpgate-de/maisecrets.git "$CI_COMMIT_SHA:refs/heads/$target"
       echo "mirrored $CI_COMMIT_SHA to github.com/Mcpgate-de/maisecrets $target"
+  # the reused run for the release job: an artifact, because a pipeline variable outranks a dotenv variable. It lives
+  # as long as a retry of the release can come: a retry without it waits for a matrix that nobody pushed
   artifacts:
-    reports:
-      dotenv: matrix.env
+    paths: [release-matrix.json]
+    expire_in: 30 days
 
 mirror_tag:
   <<: *mirror_base

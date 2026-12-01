@@ -11,6 +11,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -65,7 +66,21 @@ def _bash_pre(command: str, session: str = "S1", client: dict = CLAUDE) -> dict:
 
 
 def _run(command: str) -> subprocess.CompletedProcess:
-    return subprocess.run([BASH, "-c", command], capture_output=True, text=True)
+    # each command ends in under a second; a read that waits for a writer that never comes fails here, not after the
+    # 900 s of the file's guard (three such hangs in 14 days, #122). The whole group ends, the `cat` of $(...) too
+    posix = os.name != "nt"
+    p = subprocess.Popen([BASH, "-c", command], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                         start_new_session=posix)
+    try:
+        out, err = p.communicate(timeout=60)
+    except subprocess.TimeoutExpired:
+        if posix:
+            os.killpg(p.pid, signal.SIGKILL)
+        else:
+            p.kill()
+        p.communicate()
+        raise
+    return subprocess.CompletedProcess(p.args, p.returncode, out, err)
 
 
 def _config(**keys):

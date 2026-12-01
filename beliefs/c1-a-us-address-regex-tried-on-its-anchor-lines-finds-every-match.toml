@@ -1,0 +1,11 @@
+# c1-a-us-address-regex-tried-on-its-anchor-lines-finds-every-match: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c1-a-us-address-regex-tried-on-its-anchor-lines-finds-every-match"
+control = "C1"
+serves = ["M1.3"]
+statement = "A US address regex of the personal-data pass that runs only on the lines of its anchor (anchor_lines.finditer) finds every match that rx.finditer finds: the two-line form takes the line before the anchor's line too (#129)."
+runner = ["tests/test_anchor_lines.py::AnchorLineTests::test_each_regex_finds_what_finditer_finds"]
+
+[proof]
+file = "maisecrets/detection/anchor_lines.py"
+find = '''        for _ in range(lines_before):'''
+replace = '''        for _ in range(0):'''
