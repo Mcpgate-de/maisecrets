@@ -172,7 +172,7 @@ In Claude Code, maisecrets also loads a mod, `claude-mod/maisecrets-mod.mjs`. Th
   [What the plugin runs, sends and fetches](docs/HOW-IT-WORKS.md#what-the-plugin-runs-sends-and-fetches).
 - **The hooks on results and prompts:** `session.append` masks a tool result that the maisecrets result hook did
   not check, before Claude Code keeps it; if that fails, it withholds the output. It knows a checked result by the
-  receipt that the result hook leaves in the maisecrets home (a hash of the result with a keyed proof). `tool.call` and `tool.run` tell a refused call from one that ran, so a refusal reaches the AI. The mod
+  receipt that the result hook leaves in the maisecrets home (a hash of the result with a keyed proof). `tool.call` and `tool.run` note a refused call, so its reason reaches the AI. The mod
   registers no `classic.*` hook, because an organization passes over those of a plugin you installed.
 - **The demo** (`/maisecrets demo on`): each model step gets one line from the mod instead of a request. `/compact` and the side requests that Claude Code makes on its own
   (a title by `/rename`, `/btw`, `/recap`) still go to the AI, with placeholders only, never a stored value: the mod
