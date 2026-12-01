@@ -939,8 +939,9 @@ def _without_guard(hooks: dict) -> dict:
 # hook groups only Codex has a tool for: the guard watches Claude Code, which has no apply_patch
 CODEX_ONLY_MATCHERS = {"apply_patch"}
 # hook groups the guard leaves alone: with maisecrets gone, a message to another session with a value is blocked by
-# the receiving session's own prompt hook, and a guard that blocked every message would stop the sessions talking
-UNGUARDED_MATCHERS = {"SendMessage"}
+# the receiving session's own prompt hook, and a guard that blocked every message would stop the sessions talking; a
+# scheduled prompt fires into the guarded prompt hook of the same session (#123)
+UNGUARDED_MATCHERS = {"SendMessage", "CronCreate|ScheduleWakeup"}
 
 
 def _guard_entries() -> dict:

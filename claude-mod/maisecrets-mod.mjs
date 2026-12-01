@@ -550,11 +550,24 @@ async function ask($, prompt, session, cwd, origin) {
   return takeAnswer(JSON.parse(r.stdout), session)
 }
 
-// #107: an MCP task's result, sent by the client as a notification, is a tool's output: Python masks it when it proves
-// itself (hooks.rewrite_prompt), else the settings hook judges it as before (C19)
-async function taskResult($, e, next) {
+// a notification of the client: Python masks its values (hooks.rewrite_prompt), and the masked text goes on to the
+// settings hook and the model; with no answer it goes on as it came, and the settings hook judges it as before. An MCP
+// task's result is masked as a tool's output (#107), any other notification as a prompt (#123), so an unattended
+// session does not wait for a /maisecrets send that nobody types. Python also leaves the ticket (#120) for the text
+// that goes on. A scheduled prompt (origin scheduled-trigger) is not rewritten here: the client gives the model its own
+// copy of it, as of a message of another session (measured on 2.1.332, harness scheduled_prompt_masked); its values
+// are masked when the model schedules it (maisecrets/not_typed.py)
+async function notification($, e, next) {
+  let r = null
   let a = null
-  try { a = await ask($, e.text, await $.session.id(), await $.session.cwd(), e.origin.kind) } catch { /* the hook */ }
+  try {
+    const session = await $.session.id()
+    r = await runDispatch($, JSON.stringify({ prompt: e.text, session_id: session, cwd: await $.session.cwd(),
+                                               origin: e.origin.kind }))
+    if (r) a = takeAnswer(JSON.parse(r.stdout), session)
+  } catch { /* the hook */ }
+  // no answer from the rewrite (out of time, failed): the fast call that only leaves the ticket of #120
+  if (!r) try { await ticket($, e) } catch { /* no ticket: the prompt hook stays strict */ }
   return next(a && typeof a.text === 'string' ? { ...e, text: a.text } : e)
 }
 
@@ -2362,10 +2375,12 @@ export function register(on) {
     // no step then takes it): only this prompt's answer sets it again below
     try { demoShow.delete(await $.session.id()) } catch { /* the step shows the demo line */ }
     if (!person && e.origin?.kind === 'task-notification' && String(e.text ?? '').includes('<task-notification>')) {
-      if (String(e.text).includes('<summary>MCP task ')) return await taskResult($, e, next)
-      // any other notification of the client: Python leaves its ticket, which lets it pass with the rules alone when
-      // the prompt hook runs out of time (#120, maisecrets/notification_pass.py); the text goes on unchanged
-      try { await ticket($, e) } catch { /* no ticket: the prompt hook stays strict */ }
+      return await notification($, e, next)
+    }
+    // a fired scheduled task: Python records its text, so the prompt hook takes it as not typed (no reference admitted,
+    // no setting changed, #123). The text goes on as it came: the client gives the model its own copy of it
+    if (e.origin?.kind === 'scheduled-trigger') {
+      try { await ask($, e.text, await $.session.id(), await $.session.cwd(), e.origin.kind) } catch { /* as before */ }
       return next(e)
     }
     if (!person) return next(e)

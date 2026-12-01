@@ -25,9 +25,9 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
-import urllib.request
 from urllib.parse import urlsplit
 
 from .detection import remote
@@ -258,13 +258,27 @@ def describe(conf) -> str:
     return f"names from a service: {url} ({where}){tail}"
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
-        return None          # a redirect is an answer, not a second address to ask (codex review)
+_OPENERS: list = []
+_OPENERS_LOCK = threading.Lock()
 
 
-# no proxy and no redirect: the probe asks the address of the setting and no other
-_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+def _opener():
+    """No proxy and no redirect: the probe asks the address of the setting and no other. urllib.request (and with it
+    http.client, ssl and the email parser) is imported at the first probe, not in each hook process that imports this
+    module through the settings (#129)."""
+    with _OPENERS_LOCK:
+        if not _OPENERS:
+            _OPENERS.append(_new_opener())
+    return _OPENERS[0]
+
+
+def _new_opener():
+    import urllib.request
+
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):
+            return None          # a redirect is an answer, not a second address to ask (codex review)
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
 
 
 def scope(conf) -> str:
@@ -346,7 +360,7 @@ def image_line(conf, tool: str, state: tuple | None = None) -> str:
 
 
 def _get(url: str, path: str, timeout: float):
-    with _OPENER.open(url.rstrip("/") + path, timeout=timeout) as r:
+    with _opener().open(url.rstrip("/") + path, timeout=timeout) as r:
         return r.status, r.read(65536)
 
 
@@ -436,6 +450,7 @@ def _proves(conf) -> bool:
 
 def _info(conf) -> dict:
     """GET /info of the source, or {} when it cannot be read."""
+    import urllib.request
     try:
         with urllib.request.urlopen(str(conf.get("url")).rstrip("/") + "/info", timeout=2) as r:
             doc = json.loads(r.read(65536).decode("utf-8"))

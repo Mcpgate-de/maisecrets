@@ -83,11 +83,12 @@ _HEX_RE = re.compile(r"(?:[0-9a-fA-F]{2})+")
 
 
 class Normalised:
-    """The cleaned text; starts[i] and ends[i] are the original range of its character i (None: unchanged)."""
-    __slots__ = ("text", "starts", "ends")
+    """The cleaned text; starts[i] and ends[i] are the original range of its character i (None: unchanged).
+    before_decode: (source, text, starts, ends) of the same run just before the decode stage, or None."""
+    __slots__ = ("text", "starts", "ends", "before_decode")
 
-    def __init__(self, text: str, starts=None, ends=None):
-        self.text, self.starts, self.ends = text, starts, ends
+    def __init__(self, text: str, starts=None, ends=None, before_decode=None):
+        self.text, self.starts, self.ends, self.before_decode = text, starts, ends, before_decode
 
     def span(self, a: int, b: int) -> tuple:
         """The original range under the cleaned span [a, b), b > a."""
@@ -388,7 +389,15 @@ def normalise(text: str, stages=STAGES) -> Normalised:
         return Normalised(text)   # a larger text is scanned as it is: its offset map and a second scan cost too much
     cur = text
     starts = ends = None
+    before = None
+    # only while decode is the last stage: a stage after it would be missing from the state before it
+    # and only for a str itself: a subclass may answer differently in a second run, which then decides
+    # and only for a run with decode: the run without it (the second run of without_decode) keeps no state
+    every_other = (STAGES[-1] == "decode" and "decode" in stages and type(text) is str
+                   and all(s in stages for s in STAGES if s != "decode"))
     for name in STAGES:
+        if name == "decode" and every_other:
+            before = (text, cur, starts, ends)   # decode is the last stage: without_decode reads this
         if name not in stages:
             continue
         step = _stage(name, cur, _fields_of(text, starts) if name == "decode" and in_record(text) else None)
@@ -400,14 +409,20 @@ def normalise(text: str, stages=STAGES) -> Normalised:
         else:
             starts, ends = [starts[i] for i in s], [ends[j - 1] for j in e]
         cur = new
-    return Normalised(cur, starts, ends)
+    return Normalised(cur, starts, ends, before)
 
 
 def without_decode(text: str, full: Normalised):
     """The copy of text without the decode stage, or None when it equals text or the full copy. A decoded run replaces
     its encoding in the full copy, so a value that only the other stages show and a rule takes in its encoding
     (AUTH=<base64> in colour) is read in this copy (#113, Gate B)."""
-    plain = normalise(text, tuple(s for s in STAGES if s != "decode"))
+    got = full.before_decode
+    if got is not None and got[0] is text:   # the full run's state before decode: no second run of the stages
+        # handed over once: the copy owns the offset maps, and a later call runs the stages again (codex review)
+        full.before_decode = None
+        plain = Normalised(got[1], got[2], got[3])
+    else:
+        plain = normalise(text, tuple(s for s in STAGES if s != "decode"))
     return None if plain.text is text or plain.text == full.text else plain
 
 
