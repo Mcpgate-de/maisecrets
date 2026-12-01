@@ -334,6 +334,9 @@ class TokenFormatTests(unittest.TestCase):
                   "ory_at_V2_Token_Introspection_Handler", "ory_pat_V2_Personal_Access_Token_Settings",
                   "ory_pat_Personal2_Access_Token_Settings", "ory_st_Session2_Token_Lifespan_Default",
                   "ory_st_V2_Session_Token_Lifespan",
+                  # exactly 3 words, the last with 2 digits at its end
+                  "ory_st_Session_Token_Lifespan42", "ory_pat_Personal_Access_Tokens42",
+                  "ory_at_Token_Introspection_Handler42",
                   # a word of one letter: only the missing capital keeps these text
                   "ory_st_get_a_session_token_lifespan_v2", "ory_pat_get_a_personal_access_token_v2",
                   "ory_at_get_a_token_lifespan_cfg_v2.default_lifespan_secs",
@@ -353,6 +356,10 @@ class TokenFormatTests(unittest.TestCase):
                     ("ory-api-key", J(["ory_", "pat_"]) + rd(r, 32, string.ascii_letters)),
                     ("ory-session-token", J(["ory_", "st_"]) + rd(r, 32, string.ascii_letters)),
                     ("ory-oauth2-token", J(["ory_", "rt_"]) + rd(r, 43, string.ascii_letters)),
+                    # 3 word-like parts, then random characters: the word filter needs the whole body
+                    ("ory-api-key", J(["ory_", "pat_", "Abc_Def_Ghi"]) + rd_mixed(r, 30, AN)),
+                    ("ory-session-token", J(["ory_", "st_", "Abc_Def_Ghi"]) + rd_mixed(r, 30, AN)),
+                    ("ory-oauth2-token", J(["ory_", "rt_", "Abc_Def_Ghi"]) + rd_mixed(r, 32, AN)),
                     # a digit and few capitals
                     ("ory-api-key", J(["ory_", "pat_"]) + rd_mixed(r, 31, L + D) + "Q"),
                     ("ory-session-token", J(["ory_", "st_"]) + rd_mixed(r, 31, L + D) + "Q"),
