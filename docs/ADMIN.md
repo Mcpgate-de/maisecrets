@@ -913,7 +913,14 @@ resolve, output that prints the value shows the reference instead.
    after that one retry, or when the window has ended, maisecrets never sends
    that token again: on the next use or renewal it tells you that the last
    renewal did not finish and that you log in again. A login the gateway
-   refused is named as "the gateway ended the login".
+   refused is named as "the gateway ended the login". A renewal whose request
+   never left your computer does not end the login: no network, no route, a
+   connection or a handshake that failed, a deadline before the first byte,
+   or a process that stopped before it (a laptop that went to sleep). The
+   login stays, the status says "unreachable since HH:MM, retrying" without a
+   login command, and the next call after the network is back renews it. A
+   store that cannot be read now (a locked keychain after a wake, a timeout)
+   is named as such and is read again at the next call, never as "no login".
 2. A reference counts only when a tool result of a gateway that you added
    yourself (user scope), or of a claude.ai connector, showed it in the same
    session in the last 24 hours. A claude.ai connector has no URL in the

@@ -572,7 +572,8 @@ class SlowKeychainTests(FakeKeychain):
             got, why = ner_gateway.detector({}, {"gateway": origin}, lambda *a: "a detector", time.monotonic() + 0.8)
         self.assertIsNone(got)
         self.assertIn("did not answer in time", why)
-        self.assertEqual(ner_gateway.LAST["cause"], "slow")
+        # #133: a store that did not answer is its own cause ("store"), never "no login"
+        self.assertEqual(ner_gateway.LAST["cause"], "store")
         self.assertLess(time.monotonic() - started, 2.0)
 
 

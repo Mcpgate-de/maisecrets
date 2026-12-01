@@ -1,0 +1,13 @@
+# c31-a-renewal-killed-before-its-request-keeps-the-login: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c31-a-renewal-killed-before-its-request-keeps-the-login"
+control = "C31"
+serves = ["M3.3"]
+statement = "A renewal killed before the first byte of its request (the computer went to sleep in the handshake) leaves a record that does not end the login, also hours later; the next call sends the token once (#133)."
+runner = ["tests/test_sref_client.py::SrefClientTests::test_a_renewal_killed_before_its_request_left_does_not_end_the_login"]
+
+[proof]
+file = "maisecrets/sref_client.py"
+find = '''            pending = None
+        if pending is not None and pending.get("old") == old:'''
+replace = '''            pass
+        if pending is not None and pending.get("old") == old:'''
