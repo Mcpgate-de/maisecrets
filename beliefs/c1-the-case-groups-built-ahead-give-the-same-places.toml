@@ -1,0 +1,11 @@
+# c1-the-case-groups-built-ahead-give-the-same-places: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c1-the-case-groups-built-ahead-give-the-same-places"
+control = "C1"
+serves = ["M1.3"]
+statement = "The literals and case groups that label_starts reads from the tables built ahead (label_tables.py) give the same findings as the ones a process computes, and a first scan of a long text computes neither (#129)."
+runner = ["tests/test_label_tables.py::LabelTableTests::test_the_first_scan_of_a_long_text_builds_no_table"]
+
+[proof]
+file = "maisecrets/detection/label_starts.py"
+find = '''        groups = _tables().CANON.get(chars)'''
+replace = '''        groups = None'''

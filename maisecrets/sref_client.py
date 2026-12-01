@@ -33,7 +33,7 @@ import secrets
 import time
 from urllib.parse import urlencode, urlsplit
 
-from .vault_refs import Refused, _is_json, _net_errors, _request, origin_of
+from .vault_refs import Refused, _is_json, _net_errors, _request, origin_of, sent_before
 
 OPEN, CLOSE = "⟦", "⟧"
 # the canonical form, with the optional display part a gateway may add (it is for the model; the resolver reads the id).
@@ -82,6 +82,10 @@ def _get_json(cfg: dict, url: str, deadline: float, patient: bool = False) -> di
         import socket
         # socket.timeout is no TimeoutError before Python 3.10
         DISCOVERY["why"] = "timeout" if isinstance(exc, (TimeoutError, socket.timeout)) else "network"
+        # a certificate the handshake refused: no outage that passes by itself (#133). The error's class name only
+        # (fixed text of Python), so "no connection" says which failure it was
+        DISCOVERY["cert"] = isinstance(exc, _cert_error())
+        DISCOVERY["error"] = type(exc).__name__
         return None
     DISCOVERY["status"] = status
     if status != 200 or not _is_json(headers):
@@ -122,7 +126,7 @@ def discover(cfg: dict, mcp_url: str, deadline: float | None = None, patient: bo
     "register"}, or None when the gateway names none. Every endpoint must be https on the same origin. `patient`:
     only the deadline bounds each request (vault_refs._request)."""
     deadline = deadline if deadline is not None else time.monotonic() + BUDGET
-    DISCOVERY.update(why="", status=None, named=False)
+    DISCOVERY.update(why="", status=None, named=False, cert=False, error="")
     origin = origin_of(mcp_url)
     if not origin:
         DISCOVERY["why"] = "absent"
@@ -273,7 +277,12 @@ def discover_typed(cfg: dict, mcp_url: str, budget: float = TYPED_BUDGET, tries:
                         f"used the discovery from {when}")
     if timeout:
         return None, f"the gateway did not answer within {_seconds(budgets)}"
-    return None, "no connection to the gateway" + (", twice" if len(budgets) == 2 else "")
+    if DISCOVERY.get("cert"):
+        return None, ("this computer refused the gateway's certificate (a proxy that inspects TLS, or a missing "
+                      "certificate authority)")
+    error = DISCOVERY.get("error") or ""
+    error = f" ({error})" if re.fullmatch(r"[A-Za-z]{1,64}", error) else ""
+    return None, "no connection to the gateway" + error + (", twice" if len(budgets) == 2 else "")
 
 
 # #91: the origins whose live discovery named a pairing endpoint once. A later binding there without a proof is
@@ -404,9 +413,10 @@ def pkce() -> tuple:
 
 
 def _unsent(exc: BaseException) -> bool:
-    """The request surely never reached the gateway: no connection, no address, a certificate refused in the
-    handshake. Anything else (a timeout, a connection that broke) may have reached it."""
-    return isinstance(exc, (ConnectionRefusedError, _gaierror(), _cert_error()))
+    """The request surely never reached the gateway: no connection, no address, no route, a handshake that failed or
+    timed out, a certificate refused in it, a deadline before the first byte of the request (vault_refs.sent_before).
+    Anything else (a timeout or a connection that broke after the request started) may have reached it."""
+    return isinstance(exc, (ConnectionRefusedError, _gaierror(), _cert_error())) or not sent_before(exc)
 
 
 def register(cfg: dict, found: dict, redirect: str, deadline: float, patient: bool = False) -> str:
@@ -470,15 +480,20 @@ def _cert_error():
     return ssl.SSLCertVerificationError
 
 
-def _token(cfg: dict, found: dict, form: dict, deadline: float, patient: bool = False) -> dict:
+def _token(cfg: dict, found: dict, form: dict, deadline: float, patient: bool = False, before_send=None) -> dict:
     try:
         status, headers, raw = _request(cfg, "POST", found["token"],
                                         {"Content-Type": "application/x-www-form-urlencoded",
                                          "Accept": "application/json"}, urlencode(form).encode(), deadline,
-                                        **({"patient": True} if patient else {}))
+                                        **({"patient": True} if patient else {}),
+                                        **({"before_send": before_send} if before_send else {}))
     except _net_errors() as exc:
-        err = Refused(f"the gateway could not be reached ({type(exc).__name__})")
+        late = getattr(exc, "deadline", False) and not sent_before(exc)
+        err = Refused("no time was left for the request in this call; the next call sends it" if late else
+                      f"the gateway could not be reached ({type(exc).__name__})")
         err.unsent = _unsent(exc)
+        # #133: the network, not the caller's deadline and not a refused certificate (that does not pass by itself)
+        err.unreachable = not getattr(exc, "deadline", False) and not isinstance(exc, _cert_error())
         raise err from None
     try:
         data = json.loads(raw.decode("utf-8")) if _is_json(headers) else None
@@ -565,6 +580,27 @@ class _Revoked(Refused):
     """The authorization server refused the refresh token for good (invalid_grant): the login is gone."""
 
 
+class Unreachable(Refused):
+    """The refresh never reached the gateway (no network, no route, a failed handshake): the login stays, and the next
+    call renews it. `since`: the wall time of the first such failure of this outage."""
+    since: float | None = None
+
+
+class StoreUnreadable(Refused):
+    """The store of this computer cannot be read now (a locked keychain, a timeout): the login may well be there."""
+
+
+def _load_or_refuse(backend, origin: str, deadline: float | None = None) -> dict:
+    """_load, with a store that cannot be read as StoreUnreadable: never as "no login"."""
+    from .vault import is_store_timeout
+    try:
+        return _load(backend, origin, deadline)
+    except RuntimeError as exc:
+        why = "did not answer in time" if is_store_timeout(exc) else "cannot be read now (a locked keychain?)"
+        raise StoreUnreadable(f"the store of this computer {why} for the login; maisecrets tries again at the next "
+                              "call") from None
+
+
 # the codes of the contract that an answer may name; any other string from the gateway is never shown, as it could
 # carry a value or a reference id (codex review, 2026-11-02)
 _TOKEN_ERRORS = frozenset({"invalid_grant", "invalid_client", "invalid_request", "unsupported_grant_type",
@@ -644,11 +680,72 @@ def ended(origin: str) -> bool:
     return ended_why(origin) is not None
 
 
+# ---------------------------------------------------------------- the gateway out of reach --
+# #133: a refresh that never reached the gateway keeps the login; the status says since when the gateway cannot be
+# reached. The origin and two times only. A failure more than OUTAGE_GAP s after the last one starts a new outage
+OUTAGE_GAP = 900.0
+
+
+def _unreachable_path():
+    from .vault import HOME
+    return HOME / "sref-unreachable.json"
+
+
+def _read_unreachable() -> dict:
+    try:
+        data = json.loads(_unreachable_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _change_unreachable(origin: str, mark: bool) -> float | None:
+    """Mark a failure (returns the start of this outage) or clear the origin, read and written under the lock of the
+    file: two hooks at once keep both changes. Never raises."""
+    from .vault import HOME, LockTimeout, _lock_for, atomic_write
+    now = time.time()
+    try:
+        with _lock_for(HOME / ".sref-unreachable.lock"):
+            data = _read_unreachable()
+            if not mark:
+                if data.pop(origin, None) is not None:
+                    atomic_write(_unreachable_path(), json.dumps(data))
+                return None
+            got = data.get(origin) if isinstance(data.get(origin), dict) else {}
+            since, last = got.get("since"), got.get("last")
+            if not (isinstance(since, (int, float)) and isinstance(last, (int, float))
+                    and 0 <= now - last <= OUTAGE_GAP):
+                since = now
+            data[origin] = {"since": since, "last": now}
+            atomic_write(_unreachable_path(), json.dumps(data))
+            return float(since)
+    except (OSError, LockTimeout):
+        return now if mark else None
+
+
+def note_unreachable(origin: str) -> float:
+    """Record a failure to reach the gateway at this origin; returns the start of this outage. Never raises."""
+    return _change_unreachable(origin, True) or time.time()
+
+
+def clear_unreachable(origin: str) -> None:
+    """The gateway answered: the outage of this origin ends. Never raises."""
+    if origin in _read_unreachable():
+        _change_unreachable(origin, False)
+
+
+def unreachable_since(origin: str) -> float | None:
+    """The wall time since which the gateway at this origin cannot be reached, or None."""
+    got = _read_unreachable().get(origin)
+    since = got.get("since") if isinstance(got, dict) else None
+    return float(since) if isinstance(since, (int, float)) and not isinstance(since, bool) else None
+
+
 # ---------------------------------------------------------------- the refresh --
 RENEW_BUDGET = 30.0        # the renewing child: its wait for the lock, then the token request
 LOCK_WAIT = RENEW_BUDGET + 5.0
 # the exit codes of the renewing child
-_OK, _NO_LOGIN, _REVOKED, _FAILED, _BUSY = 0, 2, 3, 4, 5
+_OK, _NO_LOGIN, _REVOKED, _FAILED, _BUSY, _UNREACHABLE, _STORE = 0, 2, 3, 4, 5, 6, 7
 _renewals: list = []       # the children of this process, kept so that a poll reaps each
 
 
@@ -662,7 +759,7 @@ def _refresh_locked(cfg: dict, backend, found: dict, stale: str | None, deadline
     lock = _lock_for(DIR / ".sref-refresh.lock")
     lock.enter(max(0.0, deadline - time.monotonic()))     # longer than the lock's own 6 s: a slow refresh
     try:
-        rec = _load(backend, found["origin"])
+        rec = _load_or_refuse(backend, found["origin"])
         if not rec.get("refresh"):
             raise Refused(f"maisecrets is not logged in at {host}; the person runs /maisecrets sref login")
         got = _fresh(rec, stale, margin)
@@ -677,6 +774,10 @@ def _refresh_locked(cfg: dict, backend, found: dict, stale: str | None, deadline
         old = _digest(rec["refresh"])
         form = {"grant_type": "refresh_token", "refresh_token": rec["refresh"], "client_id": rec.get("client_id", "")}
         pending = _inflight_entry(found["origin"])
+        if pending is not None and pending.get("old") == old and pending.get("sent") is False:
+            # #133: the renewal that wrote it stopped before the first byte of its request (a kill while the computer
+            # went to sleep, a handshake that never ended): the token never left, so it is no lost answer
+            pending = None
         if pending is not None and pending.get("old") == old:
             sent_at = pending.get("at")
             retry = _retry_at(found, sent_at, pending.get("retried"), deadline)
@@ -693,9 +794,13 @@ def _refresh_locked(cfg: dict, backend, found: dict, stale: str | None, deadline
             data = _retry(cfg, backend, found, form, old, sent_at, retry)
         else:
             sent_at = time.time()
-            _set_inflight(found["origin"], old, sent_at)
+            # #133: "not sent yet" first; the record says "sent" right before the first byte of the request (under
+            # the lock of vault_refs._request, so a deadline and the send never both happen). A renewal killed before
+            # that point (the computer went to sleep, no network) leaves a record that does not end the login
+            _set_inflight(found["origin"], old, sent_at, sent=False)
             try:
-                data = _token(cfg, found, form, deadline)
+                data = _token(cfg, found, form, deadline,
+                              before_send=lambda: _set_inflight(found["origin"], old, sent_at))
             except _Revoked:
                 forget(backend, found["origin"])
                 _mark_ended(found["origin"])
@@ -704,8 +809,13 @@ def _refresh_locked(cfg: dict, backend, found: dict, stale: str | None, deadline
             except Refused as exc:
                 # only a request that surely never reached the gateway leaves the token unspent. Any answer may come
                 # after the gateway rotated (a 5xx, a cut or malformed 200, a 4xx), so the record stays for it
-                if getattr(exc, "unsent", False):
+                if getattr(exc, "unsent", False) or not sent_before(exc):
                     _set_inflight(found["origin"], None)
+                    if getattr(exc, "unreachable", False):
+                        err = Unreachable(f"the gateway {host} cannot be reached now; the login stays, and "
+                                          "maisecrets renews it at the next call")
+                        err.since = note_unreachable(found["origin"])
+                        raise err from None
                     raise
                 retry = _retry_at(found, sent_at, False, deadline, lost=time.monotonic())
                 if retry is None:
@@ -727,6 +837,7 @@ def _refresh_locked(cfg: dict, backend, found: dict, stale: str | None, deadline
                                              "account": _hint(data) or rec.get("account", ""),
                                              "expires": time.time() + float(data.get("expires_in") or 3600)})
             _set_inflight(found["origin"], None)        # only after the new pair is in the store
+        clear_unreachable(found["origin"])
         from . import older_versions
         older_versions.mark_run("refresh")      # versions.json: this version renewed a login (no value, never raises)
         return data["access_token"]
@@ -778,8 +889,13 @@ def _retry(cfg: dict, backend, found: dict, form: dict, old: str, sent_at: float
         _set_inflight(found["origin"], None)
         raise
     except Refused as exc:
-        if getattr(exc, "unsent", False):
+        if getattr(exc, "unsent", False) or not sent_before(exc):
             _set_inflight(found["origin"], old, sent_at)       # it never left: the one retry is still unused
+            if getattr(exc, "unreachable", False):
+                err = Unreachable(f"the gateway {urlsplit(found['origin']).hostname} cannot be reached now; the "
+                                  "login stays, and maisecrets renews it at the next call")
+                err.since = note_unreachable(found["origin"])
+                raise err from None
         raise
 
 
@@ -805,9 +921,11 @@ def _inflight(origin: str) -> str | None:
     return got["old"] if got else None
 
 
-def _set_inflight(origin: str, old: str | None, at: float | None = None, retried: bool = False) -> None:
+def _set_inflight(origin: str, old: str | None, at: float | None = None, retried: bool = False,
+                  sent: bool = True) -> None:
     """Record (old: the digest of the refresh token, never the token) or clear the refresh in flight. Under the
-    refresh lock. A record that cannot be written stops the refresh: without it a lost answer would go unnoticed."""
+    refresh lock. A record that cannot be written stops the refresh: without it a lost answer would go unnoticed.
+    `sent` False: the request has not started yet (a record without the field counts as sent: an older version)."""
     from .vault import atomic_write
     path = _inflight_path()
     try:
@@ -820,7 +938,8 @@ def _set_inflight(origin: str, old: str | None, at: float | None = None, retried
     if old is None:
         data.pop(origin, None)
     else:
-        data[origin] = {"old": old, "at": time.time() if at is None else at, **({"retried": True} if retried else {})}
+        data[origin] = {"old": old, "at": time.time() if at is None else at, **({"retried": True} if retried else {}),
+                        **({} if sent else {"sent": False})}
     try:
         atomic_write(path, json.dumps(data))
     except OSError:
@@ -871,6 +990,10 @@ def _renew_child() -> int:
             code, why = _REVOKED, str(exc)
         except LockTimeout:
             code, why = _BUSY, ""
+        except Unreachable as exc:
+            code, why = _UNREACHABLE, str(exc)
+        except StoreUnreadable as exc:
+            code, why = _STORE, str(exc)
         except Refused as exc:
             code, why = (_NO_LOGIN if "not logged in" in str(exc) else _FAILED), str(exc)
     except Exception as exc:  # noqa: BLE001 - the parent names the failure by its code
@@ -931,7 +1054,7 @@ def renew_ahead(cfg: dict, backend, found: dict, margin: float = RENEW_AHEAD) ->
             return False
         _spawn(cfg, found, None, kind, margin)
         return True
-    except (OSError, ValueError):
+    except (OSError, ValueError, RuntimeError):
         return False
 
 
@@ -1012,13 +1135,7 @@ def _access(cfg: dict, backend, found: dict, deadline: float, stale: str | None 
     without a token (Renewing), while the child keeps the new pair."""
     host = urlsplit(found["origin"]).hostname
     stale_d = _digest(stale)
-    from .vault import is_store_timeout
-    try:
-        rec = _load(backend, found["origin"], deadline)
-    except RuntimeError as exc:
-        if not is_store_timeout(exc):
-            raise
-        raise Refused(f"the store of this computer did not answer in time for the login at {host}; try again")
+    rec = _load_or_refuse(backend, found["origin"], deadline)
     got = _fresh(rec, stale_d)
     if got:
         if not _fresh(rec, stale_d, RENEW_AHEAD):
@@ -1048,7 +1165,7 @@ def _access(cfg: dict, backend, found: dict, deadline: float, stale: str | None 
     except (OSError, ValueError):
         why = ""
     if code == _OK:
-        got = _fresh(_load(backend, found["origin"]), stale_d)
+        got = _fresh(_load_or_refuse(backend, found["origin"]), stale_d)
         if got:
             return got
         raise Refused(f"the gateway gave no token for {host}; try again")
@@ -1056,6 +1173,12 @@ def _access(cfg: dict, backend, found: dict, deadline: float, stale: str | None 
         raise _Revoked(why or f"the gateway no longer accepts the login at {host}")
     if code == _BUSY:
         raise Refused(f"another session renews the login at {host} right now; try again")
+    if code == _UNREACHABLE:
+        err = Unreachable(why or f"the gateway {host} cannot be reached now; the login stays")
+        err.since = unreachable_since(found["origin"])
+        raise err
+    if code == _STORE:
+        raise StoreUnreadable(why or "the store of this computer cannot be read now")
     # a fixed text of this module (Refused), or the error's type name: never a string of the gateway
     raise Refused(why or f"the login at {host} could not be renewed")
 

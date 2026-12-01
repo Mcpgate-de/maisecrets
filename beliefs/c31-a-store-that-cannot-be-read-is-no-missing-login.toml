@@ -1,0 +1,14 @@
+# c31-a-store-that-cannot-be-read-is-no-missing-login: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c31-a-store-that-cannot-be-read-is-no-missing-login"
+control = "C31"
+serves = ["M3.3"]
+statement = "A store that cannot be read now (a locked keychain, a timeout) is reported as such and keeps the login; it is never reported as no login (#133)."
+runner = ["tests/test_sref_client.py::SrefClientTests::test_a_store_that_cannot_be_read_is_no_missing_login"]
+
+[proof]
+file = "maisecrets/sref_client.py"
+find = '''    except RuntimeError as exc:
+        why ='''
+replace = '''    except RuntimeError as exc:
+        return {}
+        why ='''

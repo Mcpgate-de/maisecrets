@@ -738,7 +738,7 @@ class GatewaySourceTests(unittest.TestCase):
                     return result
                 return real(cfg, method, url, *a, **kw)
             return request
-        cases = (("timeout", TimeoutError("slow"), "slow"), ("refused", ConnectionRefusedError("down"), "no_answer"),
+        cases = (("timeout", TimeoutError("slow"), "slow"), ("refused", ConnectionRefusedError("down"), "unreachable"),
                  ("http 500", (500, {}, b""), "no_answer"),
                  ("bad json", (200, {"content-type": "application/json"}, b"{not json"), "other"),
                  ("no sensitive references", (200, {"content-type": "application/json"}, b"{}"), "no_ner"))
@@ -753,6 +753,96 @@ class GatewaySourceTests(unittest.TestCase):
         self.srv.ner = False                  # the document is read and names no name detection
         det, _why = ner_gateway.detector(self.cfg, conf, lambda *a: object())
         self.assertEqual((det, ner_gateway.LAST["cause"]), (None, "no_ner"))
+
+    # ---- #133: a gateway out of reach or a store that cannot be read is no missing login ----
+    def _with_config(self) -> None:
+        import json as _json
+        from maisecrets.home import CONFIG
+        old = CONFIG.read_text(encoding="utf-8") if CONFIG.exists() else None
+        self.addCleanup(lambda: CONFIG.write_text(old, encoding="utf-8") if old is not None
+                        else CONFIG.unlink(missing_ok=True))
+        CONFIG.write_text(_json.dumps(self.cfg), encoding="utf-8")
+        self.addCleanup(S.clear_unreachable, self.origin)
+
+    def _expire(self) -> None:
+        rec = json.loads(self.backend.get(S._entry(self.origin)))
+        S._keep(self.backend, self.origin, {**rec, "expires": time.time() - 3600})
+
+    def test_a_gateway_out_of_reach_says_since_when_and_names_no_login_command(self):
+        import errno
+        import http.client
+        from maisecrets import ner_view
+        self._with_config()
+        self.login(self.cfg)
+        self.assertIsNotNone(remote_layer.from_config(self.cfg)[0])      # the discovery is cached now
+        self._expire()
+
+        def connect(conn):
+            raise OSError(errno.ENETUNREACH, "Network is unreachable")
+        conf = self.cfg["remote_detector"]
+        with mock.patch.object(http.client.HTTPSConnection, "connect", connect), \
+                mock.patch.object(S, "_spawn", side_effect=OSError):
+            det, why = remote_layer.from_config(self.cfg)
+            self.assertIsNone(det)
+            self.assertEqual(ner_gateway.LAST["cause"], "unreachable", why)
+            line = ner_health.line("unreachable", conf)
+            self.assertRegex(line, r"the gateway cannot be reached since \d\d:\d\d; maisecrets retries$")
+            self.assertNotIn("sref login", line)
+            facts: dict = {}
+            code, lines = ner_setup.report(conf, facts=facts)
+            self.assertEqual(code, 1, lines)
+            self.assertFalse(any(x.startswith("login:") for x in lines), lines)
+            checks = ner_view._gateway_checks(facts, "claude")
+            self.assertEqual(len(checks), 1)
+            self.assertRegex(checks[0].fact, r"^unreachable since \d\d:\d\d, retrying$")
+            self.assertEqual((checks[0].state, checks[0].next), ("warn", None))
+        self.assertTrue(S.logged_in(self.backend, self.origin), "the login stays")
+        self.assertIsNotNone(self.ask()[0], "the network is back: the next call renews and asks")
+        self.assertIsNone(S.unreachable_since(self.origin))
+
+    def test_a_store_that_cannot_be_read_says_so_and_names_no_login_command(self):
+        from maisecrets import ner_view
+        from maisecrets.home import CodedError
+        self._with_config()
+        self.login(self.cfg)
+        conf = self.cfg["remote_detector"]
+        real = JsonFileBackend.get
+
+        def get(backend, key):
+            if key.startswith(S._STORE_PREFIX):
+                raise CodedError("keychain read failed (rc 36)", "store.keychain-readback", "rc", 36)
+            return real(backend, key)
+        with mock.patch.object(JsonFileBackend, "get", get):
+            det, why = remote_layer.from_config(self.cfg)
+            self.assertIsNone(det)
+            self.assertEqual(ner_gateway.LAST["cause"], "store", why)
+            self.assertNotIn("sref login", ner_health.line("store", conf))
+            self.assertEqual(ner_health.gateway_cause(self.cfg, conf, self.backend), "store")
+            verdict = ner_health.verdict(self.cfg, self.backend)
+            self.assertEqual((verdict.state, verdict.next), ("warn", None))
+            facts: dict = {}
+            self.assertEqual(ner_setup.report(conf, facts=facts)[0], 1)
+            check = ner_view._gateway_checks(facts, "claude")[0]
+            self.assertEqual((check.state, check.fact), ("warn", "store not readable now, retrying"))
+            self.assertNotIn("sref login", str(check.next))
+        self.assertIsNotNone(self.ask()[0], "the store is readable again: names are checked")
+
+    def test_a_login_that_really_ended_names_its_reason_and_the_login_command(self):
+        from maisecrets import ner_view
+        self._with_config()
+        self.login(self.cfg)
+        S.forget(self.backend, self.origin)
+        S._mark_ended(self.origin, "uncertain")
+        conf = self.cfg["remote_detector"]
+        facts: dict = {}
+        self.assertEqual(ner_setup.report(conf, facts=facts)[0], 4)
+        check = ner_view._gateway_checks(facts, "claude")[0]
+        self.assertEqual((check.state, check.fact), ("FAIL", "login ended: renewal unclear"))
+        self.assertIn("sref login", check.next)
+        # "the login is being renewed" holds the word login and is no missing login (the old word match)
+        with mock.patch.object(ner_gateway, "detector", lambda *a, **k: (
+                ner_gateway.LAST.update(cause="slow") or (None, "the login at x is being renewed"))):
+            self.assertEqual(ner_setup.report(conf, facts={})[0], 1)
 
     def test_withhold_keeps_an_unchecked_result_from_the_ai(self):
         self.login(self.cfg)

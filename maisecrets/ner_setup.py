@@ -922,17 +922,28 @@ def report(conf, wait: float = 0.0, facts: dict | None = None) -> tuple[int, lis
 def _gateway_report(conf: dict, lines: list, facts: dict) -> tuple[int, list]:
     """The gateway source as a tool result meets it: its discovery, the login with the name scope, one short request.
     /health of the gateway says nothing about the login, so it is not asked."""
-    from . import remote_layer
+    from . import ner_gateway, ner_health, remote_layer
     from .home import load_config
+    ner_gateway.LAST["cause"] = ""
     det, why = remote_layer.from_config({**load_config(), "remote_detector": conf})
     if det is None:
         lines.append(f"the gateway: not asked; {why}")
         facts["why"] = why
-        if "login" in why:
+        # #133: the cause the detector recorded, not a word of the reason: "the login is being renewed" or a store
+        # that cannot be read now is no missing login
+        cause = ner_gateway.LAST.get("cause") or ""
+        facts["cause"] = cause
+        if cause in ("no_login", "login_ended", "renewal_uncertain", "older_ended", "no_scope"):
             name = gateway_server(conf)
-            facts["login"], facts["server"] = ("scope" if "scope" in why else "none"), name
+            facts["login"], facts["server"] = ("scope" if cause == "no_scope" else "none"), name
             lines.append(f"login: run.sh sref login{(' ' + name) if name else ''}")
             return 4, lines
+        if cause in ("unreachable", "store"):
+            facts["login"] = cause
+            facts["state"] = ner_health.fact_and_step(cause, conf)[0]
+            since = ner_health.since_text(conf)
+            facts["since"] = since.strip()
+            lines.append(f"the gateway: {facts['state']}; the login stays")
         return 1, lines
     facts["login"] = "ok"
     pieces = getattr(det, "pieces", None)

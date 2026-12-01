@@ -127,6 +127,7 @@ def found_for(cfg: dict, origin: str, url: str, deadline: float) -> dict | None:
         got = sref_client.discover(cfg, url, deadline)
         if got:
             _keep(origin, got, url)
+            sref_client.clear_unreachable(origin)       # the gateway answered (#133)
     return got
 
 
@@ -212,22 +213,25 @@ def detector(cfg: dict, conf: dict, make, deadline: float | None = None) -> tupl
     if not found:
         # "offers no name detection" only for a discovery document that was read; a failed read has its own cause
         why = sref_client.DISCOVERY.get("why")
-        LAST["cause"] = {"absent": "no_ner", "timeout": "slow", "network": "no_answer", "http": "no_answer"}.get(
+        LAST["cause"] = {"absent": "no_ner", "timeout": "slow", "network": "unreachable", "http": "no_answer"}.get(
             why, "other")
+        if why == "network" and sref_client.DISCOVERY.get("cert"):
+            LAST["cause"] = "no_answer"                   # a refused certificate does not pass by itself
+        elif why == "network":
+            sref_client.note_unreachable(origin)          # #133: no connection; the status says since when
         if LAST["cause"] != "no_ner":
             return None, f"the discovery of {origin} failed ({why or 'no usable answer'})"
     if not found or not found.get("ner"):
         LAST["cause"] = "no_ner"
         return None, f"{origin} names no name detection (the gateway's admin switch may be off)"
     backend = make_backend(cfg)
-    from .vault import is_store_timeout
     try:
-        rec = sref_client._load(backend, origin, deadline)
-    except RuntimeError as exc:
-        if not is_store_timeout(exc):
-            raise
-        LAST["cause"] = "slow"          # as a slow service: the rules alone, the names unchecked (#76)
-        return None, "the store of this computer did not answer in time for the login"
+        rec = sref_client._load_or_refuse(backend, origin, deadline)
+    except sref_client.StoreUnreadable as exc:
+        # #76, #133: a locked keychain or a timeout is no "no login": the rules alone for now, and the next call
+        # reads the store again
+        LAST["cause"] = "store"
+        return None, str(exc)
     if not rec.get("refresh"):
         from .ner_health import ended_cause
         LAST["cause"] = ended_cause(origin)
@@ -241,6 +245,8 @@ def detector(cfg: dict, conf: dict, make, deadline: float | None = None) -> tupl
         from .ner_health import ended_cause
         # a renewal that ended the login marked why before it raised: invalid_grant or a renewal that did not finish
         LAST["cause"] = ("slow" if isinstance(exc, sref_client.Renewing) else
+                         "unreachable" if isinstance(exc, sref_client.Unreachable) else
+                         "store" if isinstance(exc, sref_client.StoreUnreadable) else
                          (ended_cause(origin) if sref_client.ended(origin) else "login_ended")
                          if isinstance(exc, sref_client._Revoked) else
                          "no_login" if "not logged in" in str(exc) else "other")

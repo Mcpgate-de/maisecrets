@@ -140,6 +140,30 @@ TOKENS = {
                                    J(["lb", "x_"]) + rd(r, 42, AN) + "B"),
     "labelbox-recursion-api-key": lambda r: (J(["rm", "a_"]) + rd(r, 42, AN + "_-") + rd(r, 1, "AEIMQUYcgkosw048"),
                                              J(["rm", "a_"]) + rd(r, 30, AN) + "Q"),
+    # the coverage drift of 2026-11-30 (#131). GitLab IAM: 43, a dot, 43; the look-alike lacks the second part
+    "gitlab-iam-refresh-token": lambda r: (J(["gliam", "rt-"]) + rd(r, 43, B64U) + "." + rd(r, 43, B64U),
+                                           J(["gliam", "rt-"]) + rd(r, 43, B64U)),
+    "gitlab-iam-authorization-code": lambda r: (J(["gliam", "ac-"]) + rd(r, 43, B64U) + "." + rd(r, 43, B64U),
+                                                J(["gliam", "ac-"]) + rd(r, 30, B64U) + "." + rd(r, 43, B64U)),
+    # Ory: fosite's HMAC token, the base64url of 32 random bytes, a dot, an HMAC-SHA256 in base64url
+    "ory-oauth2-token": lambda r: (J(["ory_", r.choice(["at", "rt", "ac"]), "_", _b64url(r, 32), ".", _b64url(r, 32)]),
+                                   J(["ory_", "at_"]) + rd(r, 20, B64U)),
+    # Miro: the base64url of {"miro.origin":"<region>"}, an underscore, the secret part
+    "miro-access-token-bare": lambda r: (
+        base64.urlsafe_b64encode(J(['{"mi', 'ro.origin":"', r.choice(["eu01", "us01"]), '"}']).encode()).decode()
+        .rstrip("=") + "_" + rd(r, 27, B64U),
+        J(["eyJtaX", "Jv"]) + rd(r, 22, AN) + "_" + rd(r, 12, B64U)),
+    # Convex: the base64 of {"v2":"<32 hex digits>"}; the look-alike holds 31
+    "convex-management-access-token": lambda r: (
+        base64.b64encode(J(['{"v', '2":"', rd(r, 32, HEXL), '"}']).encode()).decode(),
+        base64.b64encode(J(['{"v', '2":"', rd(r, 31, HEXL), '"}']).encode()).decode()),
+    # Azure API Management: GatewayKey <gateway>&<expiry yyyyMMddHHmm>&<HMAC-SHA512 in base64>; the look-alike has
+    # an expiry of 8 digits
+    "azure-apim-gateway-key": lambda r: (
+        J(["Gateway", "Key ", rd(r, 8, L), "-gw&", "20270101", rd(r, 4), "&"]) + base64.b64encode(
+            bytes(r.randrange(256) for _ in range(64))).decode(),
+        J(["Gateway", "Key ", rd(r, 8, L), "-gw&", "20270101", "&"]) + base64.b64encode(
+            bytes(r.randrange(256) for _ in range(64))).decode()),
     # Cal.com: cal_ (self-hosted default), cal_live_ or cal_test_, then 32 hex digits; the look-alike has 16
     "cal-api-key": lambda r: (J(["ca", "l_", r.choice(["", "live_", "test_"])]) + rd(r, 32, HEXL),
                               J(["ca", "l_live_"]) + rd(r, 16, HEXL)),
@@ -259,6 +283,54 @@ class TokenFormatTests(unittest.TestCase):
                      dtn + "workspace_snapshot_loader_config"):
             with self.subTest(miss=miss[-6:]):
                 self.assertNotIn("daytona-api-key", [k for k, _t, _v in found(f"see {miss} there", "tool")])
+
+    def test_a_docker_hub_token_of_the_veles_format_is_found_whole_by_the_vendored_rule(self):
+        """Veles dockerhubpat (2026-11-30, #131): dckr_pat_ and 27 characters; the vendored betterleaks rule has it.
+        The look-alike has 20."""
+        r = random.Random(131)
+        pat = J(["dckr", "_pat_"])
+        for _ in range(20):
+            tok, miss = pat + rd(r, 27, B64U), pat + rd(r, 20, AN)
+            for text in (tok, f"docker login -u someone -p {tok}", f"here it is: {tok} thanks"):
+                with self.subTest(text=text[:12]):
+                    self.assertIn(("dockerhub-personal-access-token", "SECRET", tok), found(text, "tool"))
+            self.assertNotIn("dockerhub-personal-access-token", [k for k, _t, _v in found(f"see {miss} there")])
+
+    def test_an_ory_signature_is_masked_to_its_end_and_an_identifier_is_no_token(self):
+        """Gate B of #131: a key without a dot needs a digit; an identifier or a path with ory_at_ stays text."""
+        r = random.Random(1311)
+        ory = J(["ory_", "at_"]) + rd(r, 43, B64U) + "." + rd(r, 30, B64U)
+        self.assertIn(("ory-oauth2-token", "SECRET", ory), found(ory, "tool"))
+        key = J(["ory_", "rt_"]) + rd(r, 40, L) + "7" + rd(r, 2, L)
+        self.assertIn(("ory-oauth2-token", "SECRET", key), found(f"token: {key}", "tool"))
+        for ident in ("ory_at_token_lifespan_default_seconds", "ory_rt_refresh_token_rotation_grace_period",
+                      "def ory_ac_exchange_code_for_session(self):", "/etc/ory_at_token_lifespan_default/config"):
+            with self.subTest(ident=ident):
+                self.assertNotIn("ory-oauth2-token", [k for k, _t, _v in found(ident, "tool")])
+
+    def test_the_lengths_and_the_end_of_the_new_rules_are_exact(self):
+        """Gate B of #131: a look-alike that changes only the length or the end under test is no hit."""
+        r = random.Random(1312)
+
+        def kinds(text):
+            return [k for k, _t, _v in found(text, "tool")]
+
+        head = J(["Gateway", "Key ", "demo-gw&", "202701011200", "&"])
+        for n in (80, 87, 60):
+            with self.subTest(azure=n):
+                self.assertNotIn("azure-apim-gateway-key", kinds(head + rd(r, n, AN) + "=="))
+        sig = rd(r, 86, AN) + "=="
+        self.assertIn("azure-apim-gateway-key", kinds(head + sig))
+        self.assertNotIn("azure-apim-gateway-key", kinds(head + sig + "A"))
+        self.assertNotIn("azure-apim-gateway-key", kinds(head + sig + "="))
+        for pre in ("rt-", "ac-"):
+            with self.subTest(gitlab=pre):
+                self.assertNotIn(f"gitlab-iam-{'refresh-token' if pre == 'rt-' else 'authorization-code'}",
+                                 kinds(J(["gliam", pre]) + rd(r, 43, B64U) + "." + rd(r, 30, B64U)))
+        for n in (40, 41, 42, 44):
+            with self.subTest(convex=n):
+                self.assertNotIn("convex-management-access-token", kinds(J(["eyJ2", "MiI6I"]) + rd(r, n, AN) + "In0="))
+        self.assertIn("convex-management-access-token", kinds(J(["eyJ2", "MiI6I"]) + rd(r, 43, AN) + "In0="))
 
     def test_stripe_and_other_sk_keys_stay_with_their_own_rules(self):
         r = random.Random(21)
