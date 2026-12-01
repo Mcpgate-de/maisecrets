@@ -378,16 +378,24 @@ def _base64_wrapped_end(text: str, start: int, end: int) -> int:
             return end
 
 
+def _b64_head(v: str):
+    """The bytes that the first 400 characters of a base64 run give (cut to whole groups of 4), or None. The run can
+    be megabytes long. The bytes are only read by a regex here, never run."""
+    head = v[:400]
+    try:
+        return _b64.b64decode(head[:len(head) // 4 * 4], validate=True)
+    except ValueError:   # binascii.Error is a ValueError
+        return None
+
+
 def _base64_pem_ok(v: str) -> bool:
     """A base64 value whose decoded start is the header of a PEM private key and its first body characters (a
     Kubernetes Secret's tls.key or ssh-privatekey), or a bundle that holds one later. Only the first 400 characters
     are decoded: the value can be megabytes long."""
     import base64
     flat = "".join(v.replace("\\r", "").replace("\\n", "").split())
-    head = flat[:400]
-    try:
-        raw = base64.b64decode(head[:len(head) // 4 * 4], validate=True)
-    except ValueError:
+    raw = _b64_head(flat)
+    if raw is None:
         return False
     m = _B64_PEM_PRIVATE_RE.match(raw)
     if m:
@@ -409,6 +417,26 @@ def _base64_pem_ok(v: str) -> bool:
                 pass
             i, seen = flat.find(needle, i + 1), seen + 1
     return False
+
+
+_PROSE_RE = _LazyRx(r"[a-z]{2,} [a-z]{2,} [a-z]{2,}")
+_PEM_HEADER_LINE_RE = _LazyRx(r"\s*[A-Za-z][A-Za-z-]*: ")
+
+
+def _pem_banner(run: str) -> bool:
+    """base64 of a PEM header over prose, without key material (a banner in a document): the PEM rules own such a run,
+    and its header gives a stop word (`crud`) as on the base. A key body is no prose, also in a form the PEM rules do
+    not read (one line, joined with spaces, \\n escapes), so it keeps generic-api-key's hit (#115, Gate B)."""
+    if not run.startswith(_B64_PEM_STARTS):
+        return False
+    raw = _b64_head(run)
+    if raw is None:
+        return False
+    text = raw.decode("utf-8", "replace")
+    parts = text.replace("\\r", "\n").replace("\\n", "\n").split("-----")
+    body = parts[2] if len(parts) > 2 else ""   # between the BEGIN line and the next line of dashes
+    # headers of a key (Proc-Type, a PGP Comment) are no prose: a key with words there is no banner (Gate B)
+    return bool(_PROSE_RE.search("\n".join(x for x in body.splitlines() if not _PEM_HEADER_LINE_RE.match(x))))
 
 
 def _us_ssn_ok(v: str) -> bool:
