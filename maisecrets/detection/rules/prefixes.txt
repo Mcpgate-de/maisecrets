@@ -441,3 +441,14 @@ serval-secret-key                           svl_secret_  (?:pk|wk|mk)_[0-9A-Za-z
 cal-api-key                                 cal_  (?:live_|test_)?[0-9a-f]{32}
 # 0.9.22, from the format watch (betterleaks daytona-api-key): a Daytona API key, dtn_ and 64 hex digits
 daytona-api-key                             dtn_  [0-9a-f]{64}
+# 0.9.38, from the coverage drift of 2026-11-30 (#131): prefixed formats that the catalogs know and no rule above takes.
+# GitLab's IAM refresh token and authorization code from its secret detection rules (MIT); the Ory OAuth2 tokens
+# from Ory's list of prefixes, with the body of fosite's HMAC strategy (<key>.<signature> in base64url); Miro's token
+# (the base64 of {"miro) and Convex's management token (the base64 of {"v2":"<32>"}) from Kingfisher (Apache-2.0);
+# the gateway token of Azure API Management from GitLab's rules, in the long form for its space.
+gitlab-iam-refresh-token                    gliamrt-  [0-9A-Za-z_-]{43}\.[0-9A-Za-z_-]{43}
+gitlab-iam-authorization-code               gliamac-  [0-9A-Za-z_-]{43}\.[0-9A-Za-z_-]{43}
+ory-oauth2-token                            ory_  (?:at|rt|ac)_[A-Za-z0-9_-]{24,128}(?:\.[A-Za-z0-9_-]{43,86})?
+miro-access-token-bare                      eyJtaXJv  [A-Za-z0-9-]{10,64}_[A-Za-z0-9_-]{20,64}
+convex-management-access-token              eyJ2MiI6I  [A-Za-z0-9+/]{43}In0=
+azure-apim-gateway-key                      GatewayKey(?:(?<![A-Za-z0-9_-]GatewayKey)|(?<=\\[nrt]GatewayKey))\x20[A-Za-z0-9_-]{3,64}&[0-9]{12}&[A-Za-z0-9+/]{60,90}==(?![A-Za-z0-9+/=])

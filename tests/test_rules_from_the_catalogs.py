@@ -140,6 +140,30 @@ TOKENS = {
                                    J(["lb", "x_"]) + rd(r, 42, AN) + "B"),
     "labelbox-recursion-api-key": lambda r: (J(["rm", "a_"]) + rd(r, 42, AN + "_-") + rd(r, 1, "AEIMQUYcgkosw048"),
                                              J(["rm", "a_"]) + rd(r, 30, AN) + "Q"),
+    # the coverage drift of 2026-11-30 (#131). GitLab IAM: 43, a dot, 43; the look-alike lacks the second part
+    "gitlab-iam-refresh-token": lambda r: (J(["gliam", "rt-"]) + rd(r, 43, B64U) + "." + rd(r, 43, B64U),
+                                           J(["gliam", "rt-"]) + rd(r, 43, B64U)),
+    "gitlab-iam-authorization-code": lambda r: (J(["gliam", "ac-"]) + rd(r, 43, B64U) + "." + rd(r, 43, B64U),
+                                                J(["gliam", "ac-"]) + rd(r, 30, B64U) + "." + rd(r, 43, B64U)),
+    # Ory: fosite's HMAC token, the base64url of 32 random bytes, a dot, an HMAC-SHA256 in base64url
+    "ory-oauth2-token": lambda r: (J(["ory_", r.choice(["at", "rt", "ac"]), "_", _b64url(r, 32), ".", _b64url(r, 32)]),
+                                   J(["ory_", "at_"]) + rd(r, 20, B64U)),
+    # Miro: the base64url of {"miro.origin":"<region>"}, an underscore, the secret part
+    "miro-access-token-bare": lambda r: (
+        base64.urlsafe_b64encode(J(['{"mi', 'ro.origin":"', r.choice(["eu01", "us01"]), '"}']).encode()).decode()
+        .rstrip("=") + "_" + rd(r, 27, B64U),
+        J(["eyJtaX", "Jv"]) + rd(r, 22, AN) + "_" + rd(r, 12, B64U)),
+    # Convex: the base64 of {"v2":"<32 hex digits>"}; the look-alike holds 31
+    "convex-management-access-token": lambda r: (
+        base64.b64encode(J(['{"v', '2":"', rd(r, 32, HEXL), '"}']).encode()).decode(),
+        base64.b64encode(J(['{"v', '2":"', rd(r, 31, HEXL), '"}']).encode()).decode()),
+    # Azure API Management: GatewayKey <gateway>&<expiry yyyyMMddHHmm>&<HMAC-SHA512 in base64>; the look-alike has
+    # an expiry of 8 digits
+    "azure-apim-gateway-key": lambda r: (
+        J(["Gateway", "Key ", rd(r, 8, L), "-gw&", "20270101", rd(r, 4), "&"]) + base64.b64encode(
+            bytes(r.randrange(256) for _ in range(64))).decode(),
+        J(["Gateway", "Key ", rd(r, 8, L), "-gw&", "20270101", "&"]) + base64.b64encode(
+            bytes(r.randrange(256) for _ in range(64))).decode()),
     # Cal.com: cal_ (self-hosted default), cal_live_ or cal_test_, then 32 hex digits; the look-alike has 16
     "cal-api-key": lambda r: (J(["ca", "l_", r.choice(["", "live_", "test_"])]) + rd(r, 32, HEXL),
                               J(["ca", "l_live_"]) + rd(r, 16, HEXL)),
@@ -259,6 +283,18 @@ class TokenFormatTests(unittest.TestCase):
                      dtn + "workspace_snapshot_loader_config"):
             with self.subTest(miss=miss[-6:]):
                 self.assertNotIn("daytona-api-key", [k for k, _t, _v in found(f"see {miss} there", "tool")])
+
+    def test_a_docker_hub_token_of_the_veles_format_is_found_whole_by_the_vendored_rule(self):
+        """Veles dockerhubpat (2026-11-30, #131): dckr_pat_ and 27 characters; the vendored betterleaks rule has it.
+        The look-alike has 20."""
+        r = random.Random(131)
+        pat = J(["dckr", "_pat_"])
+        for _ in range(20):
+            tok, miss = pat + rd(r, 27, B64U), pat + rd(r, 20, AN)
+            for text in (tok, f"docker login -u someone -p {tok}", f"here it is: {tok} thanks"):
+                with self.subTest(text=text[:12]):
+                    self.assertIn(("dockerhub-personal-access-token", "SECRET", tok), found(text, "tool"))
+            self.assertNotIn("dockerhub-personal-access-token", [k for k, _t, _v in found(f"see {miss} there")])
 
     def test_stripe_and_other_sk_keys_stay_with_their_own_rules(self):
         r = random.Random(21)
