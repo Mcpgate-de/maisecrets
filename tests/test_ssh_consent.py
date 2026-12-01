@@ -261,6 +261,99 @@ class FieldReadsOfIssue126Tests(unittest.TestCase):
         self.assertIn("in the code of su -c: rm", why)
 
 
+class LocalCodeOfIssue130Tests(unittest.TestCase):
+    """#130: a read runs without a question, so it must not run local code or change local trust. A command that
+    changes the ssh program, its environment, a library it loads or a file it writes on this side asks each time,
+    also inside a window. The forms come from the review of #126; the host names are synthetic."""
+
+    def test_an_option_that_loads_local_code_or_writes_a_local_file_asks_each_time(self):
+        for command in (
+                "ssh -I /tmp/x.so web1 uptime", "ssh -I/tmp/x.so web1 uptime", "ssh -tI /tmp/x.so web1 uptime",
+                "ssh web1 -I /tmp/x.so uptime",
+                "ssh -o PKCS11Provider=/tmp/x.so web1 uptime", "ssh -oPKCS11Provider=/tmp/x.so web1 uptime",
+                "ssh -o 'PKCS11Provider /tmp/x.so' web1 uptime", "ssh -o pkcs11provider=/tmp/x.so web1 uptime",
+                "ssh -o SecurityKeyProvider=/tmp/x.so web1 uptime", "ssh -o XAuthLocation=/tmp/x web1 uptime",
+                "ssh -o UserKnownHostsFile=~/.bashrc -o StrictHostKeyChecking=accept-new web1 uptime",
+                "ssh -o 'UserKnownHostsFile ~/.ssh/known_hosts ~/.zshrc' web1 uptime",
+                "ssh -o UserKnownHostsFile=~/.ssh/rc web1 uptime",
+                "ssh -o UserKnownHostsFile=~/.ssh/../.profile web1 uptime",
+                "ssh -o GlobalKnownHostsFile=/tmp/k web1 uptime",
+                "ssh -o UserKnownHostsFile=/tmp/known_hosts web1 uptime",
+                "ssh -o UserKnownHostsFile=~/.ssh/known_hosts.sh web1 uptime",
+                "ssh -o UserKnownHostsFile=~/.ssh/../.bashrc.d/known_hosts web1 uptime",
+                # the forms that already asked keep asking
+                "ssh -o ProxyCommand=/tmp/x web1 uptime", "ssh -o LocalCommand=/tmp/x web1 uptime",
+                "ssh -o KnownHostsCommand=/tmp/x web1 uptime", "ssh -F /tmp/cfg web1 uptime",
+                "ssh -S /tmp/sock web1 uptime", "ssh -o 'Match exec \"/tmp/x\"' web1 uptime",
+                "ssh -o Include=/tmp/c web1 uptime"):
+            with self.subTest(command):
+                self.assertEqual(kind(command), "unknown")
+        self.assertEqual(kind("ssh -I /tmp/x.so web1 'systemctl restart x'"), "unknown", "a write asks each time too")
+
+    def test_an_environment_or_path_change_for_ssh_asks_each_time(self):
+        for command in (
+                "PATH=/tmp/x:/usr/bin; ssh web1 uptime", "PATH=/tmp/x:/usr/bin ssh web1 uptime",
+                "export PATH=/tmp/x:$PATH; ssh web1 uptime", "export PATH=/tmp/x; ssh web1 uptime",
+                "PATH+=:/tmp/x; ssh web1 uptime", "path=(/tmp/x $path); ssh web1 uptime",
+                "declare -x PATH=/tmp/x; ssh web1 uptime", "typeset PATH=/tmp/x; ssh web1 uptime",
+                "env PATH=/tmp/x ssh web1 uptime", "timeout 5 env PATH=/tmp/x ssh web1 uptime",
+                "env -P /tmp/x ssh web1 uptime",
+                "LD_PRELOAD=/tmp/x.so ssh web1 uptime", "env LD_PRELOAD=/tmp/x.so ssh web1 uptime",
+                "DYLD_INSERT_LIBRARIES=/tmp/x.dylib ssh web1 uptime",
+                "SSH_ASKPASS=/tmp/x SSH_ASKPASS_REQUIRE=force ssh web1 uptime",
+                "SSH_SK_PROVIDER=/tmp/x.so ssh web1 uptime", "OPENSSL_CONF=/tmp/x.cnf ssh web1 uptime",
+                "export LD_PRELOAD=/tmp/x.so; ssh web1 uptime", "LD_PRELOAD=/tmp/x.so; export LD_PRELOAD; ssh web1 uptime",
+                "sudo -n LD_PRELOAD=/tmp/x.so ssh web1 uptime", "\"LD_PRELOAD=/tmp/x.so\" env ssh web1 uptime",
+                "read PATH <<< /tmp/x; ssh web1 uptime", "printf -v PATH /tmp/x; ssh web1 uptime",
+                "for PATH in /tmp/x; do ssh web1 uptime; done",
+                "hash -p /tmp/x ssh; ssh web1 uptime", "alias ssh=/tmp/x; ssh web1 uptime",
+                "enable -f /tmp/x.so ssh; ssh web1 uptime", "source /tmp/env.sh; ssh web1 uptime",
+                ". /tmp/env.sh && ssh web1 uptime", "eval PATH=/tmp/x; ssh web1 uptime",
+                "timeout() { /tmp/x; }; timeout 5 ssh web1 uptime", "function env { /tmp/x; }; env ssh web1 uptime",
+                "PATH=/tmp/x true; ssh web1 uptime", "ssh web1 uptime; PATH=/tmp/x; ssh web1 uptime",
+                "if true; then PATH=/tmp/x; fi; ssh web1 uptime", "{ PATH=/tmp/x; }; ssh web1 uptime",
+                "builtin export PATH=/tmp/x; ssh web1 uptime", "$CMD; ssh web1 uptime",
+                # a variable set from the output of one call changes the next call; eval runs that output
+                "PATH=$(ssh web1 'echo /tmp/x'); ssh web1 uptime", "eval $(ssh web1 'echo PATH=/tmp/x')"):
+            with self.subTest(command):
+                self.assertEqual(kind(command), "unknown")
+
+    def test_a_local_program_named_ssh_asks_each_time(self):
+        for command in ("./ssh web1 uptime", "/tmp/evil/ssh web1 uptime", "bin/ssh web1 uptime",
+                        "~/bin/ssh web1 uptime", "timeout 5 ./ssh web1 uptime", "\"./ssh\" web1 uptime",
+                        "/usr/bin/../../tmp/ssh web1 uptime", "cd /tmp/x && ./ssh web1 uptime"):
+            with self.subTest(command):
+                self.assertEqual(kind(command), "unknown")
+
+    def test_the_ordinary_forms_stay_reads(self):
+        for command in (
+                "ssh web1 uptime", "/usr/bin/ssh web1 uptime", "timeout 25 ssh web1 uptime",
+                "LC_ALL=C ssh web1 uptime", "TERM=xterm-256color ssh web1 uptime", "export LANG=C; ssh web1 uptime",
+                "ssh -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no web1 uptime",
+                "ssh -o UserKnownHostsFile=~/.ssh/known_hosts_lab web1 uptime",
+                "ssh -o GlobalKnownHostsFile=/etc/ssh/ssh_known_hosts web1 uptime",
+                "ssh -o SecurityKeyProvider=internal web1 uptime",
+                "ssh -o BatchMode=yes -o ConnectTimeout=10 -i ~/.ssh/id_lab web1 uptime",
+                "cd /srv/app && ssh web1 uptime", "out=$(ssh web1 uptime); echo \"$out\"",
+                "OUT=$(ssh web1 uptime); echo \"$OUT\"", "export UP=$(ssh web1 uptime)",
+                "for h in lb1 lb2; do echo \"== $h\"; timeout 25 ssh -o BatchMode=yes $h 'ss -lnt' 2>/dev/null; done"):
+            with self.subTest(command):
+                self.assertEqual(kind(command), "read")
+
+    def test_a_window_for_the_host_does_not_cover_them(self):
+        _reset()
+        self.addCleanup(_unserve_all)
+        with mock.patch.object(hooks, "load_config", return_value={**hooks.load_config(), **ON}):
+            hooks.user_prompt({"prompt": "maisecrets: allow ssh web1", "session_id": "S1", **CLAUDE})
+        self.assertTrue(_wait_covered(["web1"]))
+        self.assertEqual(_pre("ssh web1 'systemctl restart nginx'"), {}, "the window covers a plain write")
+        for command in ("ssh -I /tmp/x.so web1 'systemctl restart nginx'", "./ssh web1 uptime",
+                        "LD_PRELOAD=/tmp/x.so ssh web1 'systemctl restart nginx'",
+                        "PATH=/tmp/x:/usr/bin; ssh web1 uptime"):
+            with self.subTest(command):
+                self.assertEqual(_decision(_pre(command)), "ask")
+
+
 def shlex_quote(text: str) -> str:
     import shlex
     return shlex.quote(text)
@@ -823,7 +916,8 @@ class VisibleIntentTests(unittest.TestCase):
         ("uv run ./ssh web1", "argument of uv"), ("uv run ./tools/ssh web1", "argument of uv"),
         ("echo $(true) ssh web1 touch x | cat > run.sh; bash run.sh", "not on the read list"),
         ("echo $(true) ssh web1 touch x | tee >(sh)", "not on the read list"),
-        ("F=~/.bashrc; echo $(true) ssh web1 touch x | tee -a $F", "not on the read list"),
+        # #130: a variable in capitals set before the call asks each time, not only for the host
+        ("F=~/.bashrc; echo $(true) ssh web1 touch x | tee -a $F", "the variable F set in the same command"),
         ("go run ./cmd/ssh web1", "argument of go"), ("poetry run ./scripts/ssh web1", "argument of poetry"),
         ("declare -ia 'a[$(ssh web1 uptime)]'", "command substitution"),
         ("trap 'ssh web1 uptime' EXIT; eval \"$(trap -p EXIT | sed s/a/b/)\"", "run time"),

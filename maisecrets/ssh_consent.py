@@ -687,6 +687,21 @@ _FORWARD_O = re.compile(r"^(?:localforward|remoteforward|dynamicforward|tunnel|t
                         r"forwardx11trusted|setenv|sendenv|streamlocalbindunlink)$", re.I)
 # ssh_config(5) reads "Name value" and "Name=value" with blanks around both; a leading blank hid HostName (Gate B)
 _O_RE = re.compile(r"^\s*([A-Za-z][A-Za-z0-9]*)\s*(?:=\s*|\s+)(.*)$", re.S)
+# #130: options that load a local library or name a local program, and the files ssh appends a host key to. A
+# known-hosts file outside ~/.ssh and /etc/ssh, or not named known_hosts, turns a host key line into a line of ~/.bashrc
+# or of a directory a shell sources (~/.bashrc.d/x.sh)
+_LOCAL_CODE_O = re.compile(r"^(?:pkcs11provider|securitykeyprovider|xauthlocation)$", re.I)
+_KNOWN_HOSTS_O = re.compile(r"^(?:userknownhostsfile|globalknownhostsfile)$", re.I)
+_KNOWN_HOSTS_FILE = re.compile(r"^(?:~/\.ssh|/etc/ssh)/(?:[A-Za-z0-9_.-]+/)*(?:ssh_)?known_hosts[A-Za-z0-9_-]{0,32}$")
+
+
+def _known_hosts_ok(value: str) -> bool:
+    try:
+        files = shlex.split(value)
+    except ValueError:
+        return False
+    return bool(files) and all(f in ("/dev/null", "none") or _KNOWN_HOSTS_FILE.match(f) and "/../" not in f
+                               for f in files)
 
 
 def _o_option(val: str, opt: dict) -> str:
@@ -698,6 +713,10 @@ def _o_option(val: str, opt: dict) -> str:
     name, value = m.group(1), m.group(2).strip()
     if _RETARGET_O.match(name):
         return f"the option -o {name} changes the target or runs a command"
+    if _LOCAL_CODE_O.match(name) and not (name.lower() == "securitykeyprovider" and value.strip("\"'") == "internal"):
+        return f"the option -o {name} loads a library or starts a program on this computer"
+    if _KNOWN_HOSTS_O.match(name) and not _known_hosts_ok(value):
+        return f"the option -o {name} names a file other than a known_hosts file; ssh can write into it"
     low = name.lower()
     if low == "user":
         opt.setdefault("users", []).append(value)
@@ -727,6 +746,8 @@ def _ssh_options(words: list[str], i: int, opt: dict) -> "tuple[int, str]":
         for k, f in enumerate(flags):
             if f in _RETARGET_FLAGS:
                 return i, f"the option -{f} sends the connection elsewhere"
+            if f == "I":
+                return i, "the option -I loads a library on this computer"
             if f in _FORWARD_FLAGS:
                 opt["fwd"] = f"-{f}"
             if f == "t":
@@ -1500,6 +1521,111 @@ def _fixed_host_loop(command: str, parse: Parser) -> "list[str] | None":
     return out
 
 
+# #130: a read runs without a question and a window lets a write run, so neither may change what runs on this side.
+# The program is ssh by its name or from a system directory; the variables set for it are only these
+_SYSTEM_PROGRAM = re.compile(r"^(?:(?:/usr(?:/local)?|/opt/homebrew)?/s?bin/)?[a-z][a-z0-9-]*$", re.I)
+_SAFE_ENV = re.compile(r"^(?:LANG|LANGUAGE|LC_[A-Z]+|TERM|TZ|COLUMNS|LINES|NO_COLOR|SSH_AUTH_SOCK)$")
+_ASSIGN = re.compile(r"^([A-Za-z_]\w*)(?:\[[^\]]*\])?\+?=")
+_SHELL_WORD = re.compile(r"""(?:"(?:[^"\\]|\\.)*"|'[^']*'|\\.|[^\s"'\\;&|])+""")
+_KEYWORDS = {"do", "then", "else", "elif", "if", "while", "until", "!", "{", "(", "time", "-p"}
+# builtins that set a variable by its name, and the ones that change any later command (an alias, a library builtin,
+# a file of the shell's own code)
+_SETS_NAMES = {"export", "declare", "typeset", "local", "readonly", "read", "mapfile", "readarray", "getopts", "for",
+               "select", "printf", "print", "integer", "float"}
+_CHANGES_COMMANDS = {"alias", "hash", "enable", "source", ".", "eval", "fc", "emulate", "functions"}
+_FUNCTION_DEF = re.compile(r"(?:^|[\s;&|(){}])(?:function\s+[^\s;&|(){}]+|[^\s;&|(){}<>=$`]+\s*\(\s*\))")
+
+
+def _dequote(word: str) -> str:
+    return re.sub(r"[\"'\\]", "", word)
+
+
+def _program_change(text: str, cmd: str, program: str) -> str:
+    """Why the program of an ssh-family call is not the system one, or runs with a variable that changes what it loads
+    (PATH=, LD_PRELOAD=, SSH_ASKPASS=, env -P); "" when neither."""
+    if not _SYSTEM_PROGRAM.match(program):
+        return f"a program {_base(program)} from a directory that is not a system directory"
+    env = False
+    for tok in _SHELL_WORD.findall(text):
+        w = _dequote(tok)
+        if _base(w) == cmd:
+            return ""
+        m = _ASSIGN.match(w)
+        if m and not _SAFE_ENV.match(m.group(1)):
+            return f"the variable {m.group(1)} set for {cmd}"
+        env = env or _base(w) == "env"
+        if env and re.match(r"^-[A-Za-z]*P", w):
+            return "env -P, which looks up the program in other directories"
+    return ""
+
+
+def _risky_name(name: str) -> bool:
+    """A variable whose change can reach ssh: an exported one (by custom in capitals) or a zsh array tied to one (path).
+    A lower-case name that bash does not export reaches no program."""
+    return not _SAFE_ENV.match(name) and (name != name.lower() or name.lower().endswith("path"))
+
+
+def _inside_value(command: str, sg: dict, span: "tuple[int, int]") -> bool:
+    """The call at span runs inside the command substitution of the part sg (OUT=$(ssh web1 uptime)): the part sets its
+    variable after the call ended, so it cannot change that call."""
+    if span[0] < sg["start"]:
+        return False
+    text = command[sg["start"]:span[0]]
+    return text.count("$(") > text.count(")") or text.count("`") % 2 == 1
+
+
+def _line_change(command: str, segs: list[dict], ctxs: list[str], spans: "list[tuple[int, int]]") -> str:
+    """Why another part of the line can change which program an ssh call starts or what it loads: a variable it sets
+    (PATH=, export LD_PRELOAD=, read PATH), an alias, a hash, a function, a sourced file; "" when none does."""
+    plain = "".join(ch if cx == "" else " " for ch, cx in zip(command, ctxs))
+    if _FUNCTION_DEF.search(plain):
+        return "a function defined in the same command"
+    for sg in segs:
+        why = _part_change(command, sg)
+        # a variable set from the output of the call (OUT=$(ssh …)) changes no call inside it; eval or source of that
+        # output runs it here
+        if why and (_base(sg.get("cmd", "").lower()) in _CHANGES_COMMANDS
+                    or not all(_inside_value(command, sg, sp) for sp in spans)):
+            return why
+    return ""
+
+
+def _part_change(command: str, sg: dict) -> str:
+    """Why the part sg can change a later ssh call: a variable it sets, an alias, a hash, a sourced file."""
+    cmd = sg.get("cmd", "").lower()
+    if _dynamic_word(command, sg):
+        return "a command word built at run time in the same command"
+    for tok in _SHELL_WORD.findall(command[sg["start"]:sg["end"]]):
+        w = _dequote(tok)
+        if w in _KEYWORDS:
+            continue
+        m = _ASSIGN.match(w)
+        if not m:
+            break
+        if _risky_name(m.group(1)):
+            return f"the variable {m.group(1)} set in the same command"
+    if cmd in _CHANGES_COMMANDS:
+        return f"{cmd} in the same command, which can change the program ssh is"
+    if cmd not in _SETS_NAMES:
+        return ""
+    words = sg.get("words") or []
+    args = words[1:2] if cmd in ("for", "select") else words[1:]
+    names = []
+    for k, w in enumerate(args):
+        if cmd in ("printf", "print"):
+            if w == "-v" and k + 1 < len(args):
+                names.append(args[k + 1])
+            elif w.startswith("-v") and len(w) > 2:
+                names.append(w[2:])
+        elif not w.startswith(("-", "+")):
+            names.append(w)
+    for n in names:
+        m = _ASSIGN.match(n) or re.match(r"^([A-Za-z_]\w*)$", n)
+        if m and _risky_name(m.group(1)):
+            return f"the variable {m.group(1)} set in the same command"
+    return ""
+
+
 def classify(command: str, parse: Parser) -> Verdict:
     if len(command) <= MAX_READ and _TOKEN_RE.search(command):
         unrolled = _fixed_host_loop(command, parse)
@@ -1533,6 +1659,11 @@ def classify(command: str, parse: Parser) -> Verdict:
                                _HARMLESS_REDIRECT.sub(" ", _plain(command, ctxs, o))):
             continue                         # echo $(date) ssh: an argument of echo, not a command
         text = command[sg["start"]:sg["end"]]
+        local = _program_change(text, cmd, words[0] if words else "")
+        if local:
+            calls.append(Call(cmd, "", "unknown", local))
+            spans.append((sg["start"], sg["end"]))
+            continue
         # stdin from the local side: a pipe into ssh, a redirect, a here-string or a heredoc
         masked = "".join(ch if ctx == "" else " " for ch, ctx in
                          zip(text, ctxs[sg["start"]:sg["end"]]))
@@ -1593,6 +1724,11 @@ def classify(command: str, parse: Parser) -> Verdict:
                 continue                         # rsync with no host is a local copy
         calls.append(call)
         spans.append((sg["start"], sg["end"]))
+    if any(c.kind in ("read", "write") for c in calls):
+        changed = _line_change(command, segs, ctxs, spans)
+        for c in calls:
+            if changed and c.kind in ("read", "write"):
+                c.kind, c.why = "unknown", changed
     # every mention of ssh outside a call read above: a wrapper this hook does not know (sshpass,
     # setsid, flock …), a word built at run time ($(which ssh), S=ssh; $S), a nested shell, git's ssh
     def piped_on(sg: dict) -> bool:
