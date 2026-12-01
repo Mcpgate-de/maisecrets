@@ -1,0 +1,11 @@
+# c1-a-browser-version-after-its-product-token-is-no-address: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c1-a-browser-version-after-its-product-token-is-no-address"
+control = "C1"
+serves = ["M1.3"]
+statement = "Four numbers right after a browser or engine token of a User-Agent (Chrome/, Edg/, Firefox/, Version/, Safari/, AppleWebKit/ and the other names of a closed list) are a version, not an IP address; the client and server addresses of the same access log line stay hits (#128)."
+runner = ["tests/test_api_answer_fields.py::UserAgentVersionTests::test_the_versions_in_an_access_log_line_stay_text_and_its_addresses_are_masked", "tests/test_api_answer_fields.py::UserAgentVersionTests::test_each_product_token_takes_the_version"]
+
+[proof]
+file = "maisecrets/detection/value_checks.py"
+find = '''                or (_UA_PRODUCT_BEFORE_RE.search(text, max(line_start, start - 16), start)'''
+replace = '''                or (False'''

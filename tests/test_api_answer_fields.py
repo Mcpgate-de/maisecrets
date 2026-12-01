@@ -259,5 +259,73 @@ class VersionQuadTests(unittest.TestCase):
                 self.assertEqual(self.ips(text), [a])
 
 
+class UserAgentVersionTests(unittest.TestCase):
+    """#128: a browser version in a User-Agent (`Chrome/<four numbers>`) read as an IPv4 address. Each number here is
+    a routable address, so the premise checks that it is a hit in another place."""
+    def ips(self, text: str) -> list:
+        return [text[m.start:m.end] for m in detect.scan(text, channel="tool") if m.type == "IP"]
+
+    def setUp(self):
+        rng = random.Random(128)
+        self.v = ".".join(str(n) for n in (rng.randrange(130, 190), 0, rng.randrange(100, 250), rng.randrange(1, 250)))
+        self.client = ".".join(str(n) for n in (85, 214, rng.randrange(1, 250), rng.randrange(1, 250)))
+        self.server = ".".join(str(n) for n in (91, 198, rng.randrange(1, 250), rng.randrange(1, 250)))
+        for ip in (self.v, self.client, self.server):
+            self.assertEqual(self.ips(f"client {ip} blocked"), [ip])
+
+    def test_the_versions_in_an_access_log_line_stay_text_and_its_addresses_are_masked(self):
+        v = self.v
+        ua = (f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{v} "
+              f"Safari/537.36 Edg/{v}")
+        line = (f'{self.client} - - [30/Nov/2026:10:00:00 +0100] "GET /index.html HTTP/1.1" 200 512 "-" "{ua}" '
+                f'{self.server}\n')
+        self.assertEqual(self.ips(line), [self.client, self.server])
+        self.assertEqual(self.ips(f"User-Agent: {ua}"), [])
+
+    def test_each_product_token_takes_the_version(self):
+        for token in ("Chrome", "Chromium", "HeadlessChrome", "CriOS", "Edg", "EdgA", "EdgiOS", "Edge", "Firefox",
+                      "FxiOS", "Focus", "Safari", "Version", "AppleWebKit", "Gecko", "Mobile", "Trident", "Presto",
+                      "OPR", "OPT", "Opera", "YaBrowser", "SamsungBrowser", "UCBrowser", "Vivaldi", "Silk", "Electron",
+                      "Thunderbird", "SeaMonkey", "Brave", "DuckDuckGo", "Ddg"):
+            with self.subTest(token=token):
+                self.assertEqual(self.ips(f"Mozilla/5.0 (X11; Linux x86_64) {token}/{self.v} Safari/537.36"), [])
+                self.assertEqual(self.ips(f"user_agent={token}/{self.v}"), [])
+                self.assertEqual(self.ips(f"upstream={token}/{self.v}"), [self.v])
+
+    def test_a_product_name_outside_a_user_agent_keeps_the_address(self):
+        a = self.v
+        for text in (f"upstream=Edge/{a}", f"route Mobile/{a} up", f'{{"backend": "Version/{a}"}}',
+                     f"C:\\Edge/{a}", f"proxy Safari/{a} via Chrome/{a}",
+                     f'ua="Mozilla/5.0 (X11; Linux x86_64) Safari/537.36" upstream=Edge/{a}',
+                     f'{{"user_agent": "Mozilla/5.0 (X11)", "backend": "Version/{a}"}}',
+                     f'"Mozilla/5.0 (X11; Linux x86_64) Firefox/120.0" via=Chrome/{a}',
+                     f"the user agent field shows Mobile/{a} as the route",
+                     f"Mozilla/5.0 (X11)\nroute Mobile/{a}",
+                     f"User-Agent: Mozilla/5.0 (X11) Firefox/120.0 upstream=Edge/{a}",
+                     f"{{'user_agent': 'Mozilla/5.0 (X11) Safari/537.36', 'backend': 'Version/{a}'}}"):
+            with self.subTest(text=text):
+                self.assertEqual(set(self.ips(text)), {a})
+
+    def test_each_user_agent_marker_opens_the_context(self):
+        v = self.v
+        for text in (f"User-Agent: Edge/{v}", f"USER_AGENT=Edge/{v}", f'"userAgent": "Edge/{v}"',
+                     f"Opera/9.80 (X11; Linux x86_64) Presto/2.12.388 Version/{v}",
+                     f"Mozilla/5.0 (Windows NT 10.0) Edge/{v}"):
+            with self.subTest(text=text):
+                self.assertEqual(self.ips(text), [])
+
+    def test_an_address_after_a_label_or_in_a_path_stays_a_hit(self):
+        a = self.v
+        for text in (f"ip/{a}", f"host/{a}", f"addr/{a} up", f"from {a}", f"X-Forwarded-For: {a}",
+                     f"http://{a}/index.html", f"GET /chrome/{a}", f"/srv/Chrome/{a}", f"MyChrome/{a}",
+                     f"chrome/{a}", f"Chrome-{a}", f"x.Chrome/{a}", f"edge router Edge {a}"):
+            # also after a User-Agent, quoted or unquoted (a W3C log line: the fields after it stand in its context)
+            for before in ("", '"Mozilla/5.0 (X11; Linux x86_64) Firefox/120.0" ',
+                           "Mozilla/5.0+(X11;+Linux+x86_64)+Firefox/120.0 200 0 "):
+                with self.subTest(text=before + text):
+                    self.assertEqual(self.ips(before + text), [a])
+        self.assertEqual(self.ips(f"X-Forwarded-For: {self.client}, {self.server}"), [self.client, self.server])
+
+
 if __name__ == "__main__":
     unittest.main()
