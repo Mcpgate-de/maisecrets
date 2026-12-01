@@ -1530,16 +1530,31 @@ def _fixed_host_loop(command: str, parse: Parser) -> "list[str] | None":
 _SYSTEM_PROGRAM = re.compile(r"^(?:(?:/usr(?:/local)?|/opt/homebrew)?/s?bin/)?[a-z][a-z0-9-]*$", re.I)
 _SAFE_ENV = re.compile(r"^(?:LANG|LANGUAGE|LC_[A-Z]+|TERM|TZ|COLUMNS|LINES|NO_COLOR|DISPLAY|SSH_AUTH_SOCK|"
                        r"AUTOSSH_(?:GATETIME|POLL|FIRST_POLL|PORT|MAXSTART|MAXLIFETIME)|RSYNC_PASSWORD)$")
-# a variable set elsewhere in the line that ssh, the C library, libcrypto, the resolver or the shell's lookup reads, and
-# the zsh arrays tied to one or to the command tables (path, functions[ssh]=, aliases[ssh]=)
-_REACHES_SSH = re.compile(r"^(?:\w*PATH\w*|path|fpath|cdpath|manpath|module_path|functions|aliases|galiases|saliases|"
-                          r"commands|builtins|HOME|SHELL|IFS|ENV|BASH_ENV|ZDOTDIR|TMPDIR|XAUTHORITY|USER|LOGNAME|"
-                          r"HOSTALIASES|LOCALDOMAIN|LD_\w+|DYLD_\w+|SSH_\w+|AUTOSSH_\w+|RSYNC_\w+|OPENSSL_\w+|SSL_\w+|"
-                          r"GCONV_\w+|LOC\w*|NLS\w*|RES_\w+|KRB5\w*|GSS\w*|MALLOC_\w+|GLIBC_\w+|P11_KIT\w*|PKCS11\w*)$")
-# an expansion or arithmetic that sets a variable: ${PATH:=/x}, ${PATH=/x}, ((PATH=1)), $((PATH=1)) (Gate A)
+# a variable set elsewhere in the line that ssh, the C library, libcrypto, the resolver, the shell's lookup or a wrapper
+# C21 reads (perl -e alarm, sudo -A) reads; the zsh arrays tied to one and the command tables of zsh and bash
+# (functions[ssh]=, BASH_CMDS[ssh]=). Exact names: REMOTE_PATH=, LOCAL_FILE=, USER= asked for no reason (Gate B)
+_REACHES_SSH = re.compile(r"^(?:PATH|FPATH|CDPATH|MANPATH|path|fpath|cdpath|manpath|module_path|functions|aliases|"
+                          r"galiases|saliases|commands|builtins|options|nameddirs|dis_\w+|BASH_\w+|EXECIGNORE|HOME|"
+                          r"SHELL|IFS|ZDOTDIR|TMPDIR|XAUTHORITY|HOSTALIASES|LOCALDOMAIN|RES_OPTIONS|LD_\w+|DYLD_\w+|"
+                          r"GCONV_PATH|NLSPATH|LOCPATH|GLIBC_TUNABLES|SSH_ASKPASS\w*|SSH_SK_\w+|SSH_PKCS11_HELPER|"
+                          r"SSH_KEYSIGN\w*|AUTOSSH_PATH|RSYNC_RSH|RSYNC_CONNECT_PROG|OPENSSL_CONF|OPENSSL_ENGINES|"
+                          r"OPENSSL_MODULES|KRB5_CONFIG|GSS_MECH_CONFIG|P11_KIT_\w+|PERL5OPT|PERL5LIB|PERLLIB|"
+                          r"SUDO_ASKPASS)$")
+# an expansion or arithmetic that sets a variable: ${PATH:=/x}, ${PATH=/x}, ((PATH=1)), $((PATH=1)), exec {PATH}>
+# (Gate A); read where the local shell expands it, not in single quotes (Gate B)
 _EXPANSION_SET = re.compile(r"\$\{(\w+):?[=]|\(\([^)]*?\b([A-Za-z_]\w*)\s*[-+*/%]?=(?!=)|\{(\w+)\}[<>]")
-# a launcher option whose value is the next word: env -u ssh, env -C ssh, sudo -u ssh (Gate A)
-_LAUNCHER_VALUED = {"-u", "--unset", "-C", "--chdir", "-g", "-U", "-h", "-r", "-T", "-D", "-R"}
+# a launcher option whose value is the next word: env -u ssh, exec -a ssh, timeout -s ssh (Gates A and B)
+_LAUNCHER_VALUED = {"env": {"-u", "--unset", "-C", "--chdir"}, "exec": {"-a"},
+                    "sudo": {"-u", "-g", "-C", "-h", "-p", "-r", "-t", "-T", "-D", "-R", "-U"},
+                    "doas": {"-u", "-C"}, "timeout": {"-s", "-k", "--signal", "--kill-after"}, "nice": {"-n"}}
+# a trap on these runs only when the shell ends or gets a signal from outside; any other (DEBUG, RETURN, ERR, USR1 that
+# the line sends itself) can run before a call
+_LATE_SIGNALS = {"EXIT", "0", "INT", "TERM", "HUP", "QUIT"}
+# a local file a shell runs later: a startup file (_STARTUP_FILE, also ~/.bashrc.d/), the system ones, the home
+# directory as a copy target (scp web1:/tmp/.bashrc ~/)
+_SYSTEM_STARTUP = re.compile(r"^/etc/(?:profile|bash\.bashrc|bashrc|zshenv|zprofile|zshrc|zlogin|zlogout|environment)"
+                             r"(?:$|\.d/)")
+_HOME_DIR = re.compile(r"^(?:~|\$HOME|\$\{HOME\})/?$")
 _ASSIGN = re.compile(r"^([A-Za-z_]\w*)(?:\[[^\]]*\])?\+?=")
 _SHELL_WORD = re.compile(r"""(?:"(?:[^"\\]|\\.)*"|'[^']*'|\\.|[^\s"'\\;&|])+""")
 _KEYWORDS = {"do", "then", "else", "elif", "if", "while", "until", "!", "{", "(", "time", "-p"}
@@ -1551,7 +1566,7 @@ _CHANGES_COMMANDS = {"alias", "hash", "enable", "source", ".", "eval", "fc", "em
 # the ordinary forms of these that change no program: eval "$(ssh-agent -s)" sets the agent socket, hash -r forgets
 _HARMLESS_CHANGE = re.compile(r"\A\s*(?:eval\s+(\"?)\$\(\s*ssh-agent(?:\s+-[sc])?\s*\)\1|hash\s+-r)"
                               r"(?=\s*(?:\Z|[;&|\n]))")
-_COPIES_FILE = {"cp", "mv", "ln", "install", "tee", "dd", "rsync", "scp", "ditto", "gcp", "gln"}
+_COPIES_FILE = {"cp", "mv", "ln", "install", "tee", "dd", "rsync", "scp", "sftp", "ditto", "gcp", "gln"}
 _FUNCTION_DEF = re.compile(r"(?:^|[\s;&|(){}])(?:function\s+[^\s;&|(){}]+|[^\s;&|(){}<>=$`]+\s*\(\s*\))")
 
 
@@ -1564,14 +1579,15 @@ def _program_change(text: str, cmd: str, program: str) -> str:
     (PATH=, LD_PRELOAD=, SSH_ASKPASS=, env -P); "" when neither."""
     if not _SYSTEM_PROGRAM.match(program):
         return f"a program {_base(program)} from a directory that is not a system directory"
-    env, prev = False, ""
+    env, prev, launcher = False, "", ""
     for tok in _SHELL_WORD.findall(text):
         w = _dequote(tok)
         m = _ASSIGN.match(w)
         if m and not _SAFE_ENV.match(m.group(1)):
             return f"the variable {m.group(1)} set for {cmd}"
-        if not m and _base(w).lstrip("=") == cmd and prev not in _LAUNCHER_VALUED:
+        if not m and _base(w).lstrip("=") == cmd and prev not in _LAUNCHER_VALUED.get(launcher, ()):
             return ""                        # not SSH_AUTH_SOCK=/run/x/ssh, not env -u ssh (Gates A and B)
+        launcher = _base(w) if _base(w) in _LAUNCHER_VALUED else launcher
         prev = w
         env = env or _base(w) == "env"
         if env and re.match(r"^-[A-Za-z]*P", w):
@@ -1604,14 +1620,65 @@ def _line_change(command: str, segs: list[dict], ctxs: list[str], spans: "list[t
     if _FUNCTION_DEF.search(plain):
         return "a function defined in the same command"
     for sg in segs:
-        why = _part_change(command, sg)
+        why = _part_change(command, sg, ctxs)
         # a variable set from the output of the call (REMOTE_PATH=$(ssh …)) changes no call inside it
         if why and not all(_inside_value(command, sg, sp) for sp in spans):
             return why
     return ""
 
 
-def _part_change(command: str, sg: dict) -> str:
+def _local_startup(target: str) -> bool:
+    """A local path that a shell runs later: ~/.bashrc, ~/.bashrc.d/x.sh, /etc/profile, the home directory as a copy
+    target. Not .profile-report, and not host:path (Gate B)."""
+    if ":" in target:
+        return False
+    if _SYSTEM_STARTUP.match(target):
+        return True
+    m = _STARTUP_FILE.search(target)
+    rest = target[m.end():] if m else ""
+    return bool(m) and (m.group(0).endswith("/") or rest == "" or rest.startswith(".d/"))
+
+
+def _copy_change(cmd: str, words: list[str]) -> str:
+    """Why a copy writes a local file that runs later: onto a program named ssh, into a startup file, or into the home
+    directory with names the host chooses (scp -r, rsync -a, a source named .bashrc). The target is each argument of
+    tee, of= of dd, else the last word that is no option and no redirect (scp web1:x ~/.bashrc 2>/dev/null; Gate B)."""
+    plain = [w for w in words[1:] if not w.startswith("-") and not re.match(r"^\d*[<>&]", w) and w != "/dev/null"]
+    targets = plain if cmd == "tee" else [w[3:] for w in plain if w.startswith("of=")] if cmd == "dd" else plain[-1:]
+    for t in targets:
+        if ":" not in t and _base(t) in SSH_CMDS:
+            return f"{cmd} of a file onto a program named {_base(t)}"     # cp /tmp/x /usr/local/bin/ssh (Gate B)
+        if _local_startup(t):
+            return f"{cmd} into a startup file, which a shell runs later"    # scp web1:/tmp/x ~/.bashrc (Gate B)
+    if cmd in ("scp", "rsync", "sftp") and targets and _HOME_DIR.match(targets[-1]) and (
+            any(re.match(r"^-[A-Za-z]*[ra]", w) or w in ("--recursive", "--archive") for w in words[1:])
+            or any(_local_startup("~/" + _base(s.rstrip("/"))) for s in plain[:-1])):
+        return f"{cmd} into the home directory with names the host chooses"     # scp web1:/tmp/.bashrc ~/ (Gate B)
+    return ""
+
+
+def _set_names(cmd: str, words: list[str]) -> list[str]:
+    """The names a builtin sets: the -v name of printf and print, the words before a redirect of read and its kin, every
+    argument of export and its kin, the variable of for."""
+    args = words[1:2] if cmd in ("for", "select") else words[1:]
+    names: list[str] = []
+    k = 0
+    while k < len(args):
+        w = args[k]
+        if cmd in ("printf", "print"):
+            if w == "-v" and k + 1 < len(args):
+                names.append(args[k + 1])
+            elif w.startswith("-v") and len(w) > 2:
+                names.append(w[2:])
+        elif cmd in ("read", "mapfile", "readarray", "getopts") and re.match(r"^\d*[<>]", w):
+            break                            # read -r a b <<< "$OUT" (Gate B)
+        elif not w.startswith(("-", "+")):
+            names.append(w)
+        k += 1
+    return names
+
+
+def _part_change(command: str, sg: dict, ctxs: list[str]) -> str:
     """Why the part sg can change a later ssh call: a variable it sets, an alias, a hash, a sourced file."""
     cmd = sg.get("cmd", "").lower()
     if _dynamic_word(command, sg):
@@ -1626,7 +1693,9 @@ def _part_change(command: str, sg: dict) -> str:
         if _risky_name(m.group(1)):
             return f"the variable {m.group(1)} set in the same command"
     text = command[sg["start"]:sg["end"]]
-    for m in _EXPANSION_SET.finditer(text):
+    expanded = "".join(ch if cx not in ("sq", "hdq", "comment") else " "
+                       for ch, cx in zip(text, ctxs[sg["start"]:sg["end"]]))
+    for m in _EXPANSION_SET.finditer(expanded):
         name = m.group(1) or m.group(2) or m.group(3)
         if _risky_name(name):
             return f"the variable {name} set in an expansion in the same command"
@@ -1635,12 +1704,13 @@ def _part_change(command: str, sg: dict) -> str:
         return f"the variable {words[0]} set in the same command"      # the parser drops the keyword (Gate A)
     if cmd in _CHANGES_COMMANDS and not _HARMLESS_CHANGE.match(command[sg["start"]:]):
         return f"{cmd} in the same command, which can change the program ssh is"
-    if cmd == "trap" and set(words[1:]) & {"DEBUG", "RETURN", "ERR"}:
-        return "a trap that runs before or after each command"
-    if cmd in _COPIES_FILE and any(_base(w) in SSH_CMDS and "/" in w for w in words[1:]):
-        return f"{cmd} of a file to a path of the ssh program"      # cp /tmp/x /usr/local/bin/ssh (Gate B)
-    if cmd in _COPIES_FILE and len(words) > 1 and ":" not in words[-1] and _STARTUP_FILE.search(words[-1]):
-        return f"{cmd} into a startup file, which a shell runs later"    # scp web1:/tmp/x ~/.bashrc (Gate B)
+    if cmd == "trap" and len(words) > 2 and not words[1].startswith("-") and any(
+            re.sub(r"^SIG", "", s.upper()) not in _LATE_SIGNALS for s in words[2:]):
+        return "a trap that can run before a call (DEBUG, RETURN, ERR or a signal the line sends)"
+    if cmd in _COPIES_FILE:
+        why = _copy_change(cmd, words)
+        if why:
+            return why
     if cmd == "let":
         for w in words[1:]:
             m = re.match(r"^([A-Za-z_]\w*)\s*[-+*/%]?=", w)
@@ -1651,18 +1721,9 @@ def _part_change(command: str, sg: dict) -> str:
         return ""
     if any(re.match(r"^-[A-Za-z]*n", w) for w in words[1:]) and cmd in ("declare", "typeset", "local"):
         return f"{cmd} -n, a name that stands for another variable"
-    args = words[1:2] if cmd in ("for", "select") else words[1:]
-    if any(ch in w.split("=", 1)[0] for w in args for ch in "$`{"):
+    names = _set_names(cmd, words)
+    if any(ch in n.split("=", 1)[0] for n in names for ch in "$`{"):
         return f"{cmd} of a variable whose name is built at run time"     # export {PATH,X}=… (Gate B)
-    names = []
-    for k, w in enumerate(args):
-        if cmd in ("printf", "print"):
-            if w == "-v" and k + 1 < len(args):
-                names.append(args[k + 1])
-            elif w.startswith("-v") and len(w) > 2:
-                names.append(w[2:])
-        elif not w.startswith(("-", "+")):
-            names.append(w)
     for n in names:
         m = _ASSIGN.match(n) or re.match(r"^([A-Za-z_]\w*)$", n)
         if m and _risky_name(m.group(1)):
@@ -1757,7 +1818,7 @@ def classify(command: str, parse: Parser) -> Verdict:
             if cmd == "rsync" and (any(w in ("-e", "--rsh") or w.startswith("--rsh=") or re.match(r"^-[A-Za-z]*e", w)
                                        for w in words) or "RSYNC_RSH" in text):
                 call = Call(cmd, "", "unknown", "rsync with its own remote shell")
-            elif cmd == "sftp" and (fed or any(re.match(r"^-[A-Za-z]*b", w) for w in words[1:])):
+            elif cmd == "sftp" and (fed or any(re.match(r"^-[46AaCfNpqrv]*b", w) for w in words[1:])):
                 # sftp's batch commands come from this side, and `!cmd` runs a local shell (Gate A of #130)
                 call = Call(cmd, "", "unknown", "sftp commands from a file or stdin, which can run a local command")
             else:
@@ -1805,10 +1866,11 @@ def classify(command: str, parse: Parser) -> Verdict:
             calls.append(Call("ssh", "", "unknown", "a command that can change ~/.ssh, where ssh looks up hosts"))
             break
     flat = command.replace('"', "").replace("'", "").replace("\\", "")
-    targets = re.findall(r"(?:\d?>>?|&>>?|>\|)[ \t]*([^\s]+)", flat)
-    if any(".ss" in t.lower() for t in targets):
+    if any(".ss" in t.lower() for t in re.findall(r"(?:\d?>>?|&>>?|>\|)[ \t]*([^\s]+)", flat)):
         calls.append(Call("ssh", "", "unknown", "a write into ~/.ssh, which decides where ssh connects"))
-    if calls and any(_STARTUP_FILE.search(t) for t in targets):
+    # a redirect of this shell, outside quotes: one in the quoted remote command writes on the host (Gate B)
+    unquoted = "".join(ch if cx == "" else " " for ch, cx in zip(command, ctxs))
+    if calls and any(_local_startup(t) for t in re.findall(r"(?:\d?>>?|&>>?|>\|)[ \t]*([^\s;&|)]+)", unquoted)):
         # ssh web1 cat x > ~/.bashrc: a window covers the write, and a shell runs the file later (Gate A of #130)
         calls.append(Call("ssh", "", "unknown", "a write into a startup file, which a shell runs later"))
     # trap 'ssh web1 uptime' EXIT runs the call when the shell exits: the trap's code gets the verdict of that call, so

@@ -341,6 +341,18 @@ class LocalCodeOfIssue130Tests(unittest.TestCase):
                 "export {PATH,FOO}=/tmp/e; ssh web1 uptime", "let PATH=1; ssh web1 uptime",
                 "exec {PATH}>/dev/null; ssh web1 uptime", "2>/dev/null PATH=/tmp/e; ssh web1 uptime",
                 "select PATH in /x; do break; done <<< 1; ssh web1 uptime",
+                # Gate A round 2: the variables of the wrappers C21 reads (perl -e alarm, sudo -A)
+                "export PERL5OPT='-I/x -Mevil'; perl -e 'alarm 5; exec @ARGV' ssh web1 uptime",
+                "PERL5LIB=/x; export PERL5LIB; perl -e 'alarm 5; exec @ARGV' ssh web1 uptime",
+                "export SUDO_ASKPASS=/x; sudo -A ssh web1 uptime",
+                # Gate B round 2: bash's command tables, the value of a launcher option, a trap the line sends
+                "BASH_CMDS[ssh]=/tmp/evil; ssh web1 uptime", "BASH_ALIASES[ssh]=/tmp/x; ssh web1 uptime",
+                "EXECIGNORE=/usr/bin/ssh; ssh web1 uptime", "options[aliases]=on; ssh web1 uptime",
+                "exec -a ssh env LD_PRELOAD=/tmp/x.so ssh web1 uptime",
+                "sudo -p ssh LD_PRELOAD=/tmp/x.so ssh web1 uptime",
+                "timeout -s ssh 5 env PATH=/tmp/e ssh web1 uptime", "trap 'PATH=/tmp/e' debug; ssh web1 uptime",
+                "trap 'PATH=/tmp/e' USR1; kill -USR1 $$; ssh web1 uptime",
+                "cd /usr/local/bin && cp /tmp/evil ssh; ssh web1 uptime",
                 "cp /tmp/evil /opt/homebrew/bin/ssh && ssh web1 uptime",
                 "ln -sf /tmp/evil /usr/local/bin/ssh; ssh web1 uptime"):
             with self.subTest(command):
@@ -350,7 +362,14 @@ class LocalCodeOfIssue130Tests(unittest.TestCase):
         for command in ("ssh web1 uptime > ~/.bashrc", "ssh -v web1 uptime 2> ~/.bashrc",
                         "scp web1:/tmp/x ~/.bashrc", "rsync -a web1:/tmp/x ~/.zshenv",
                         "scp web1:/tmp/ssh /usr/local/bin/ssh", "echo '!id' | sftp web1", "sftp -b /tmp/batch web1",
-                        "sftp -b - web1"):
+                        "sftp -b - web1", "ssh web1 cat /tmp/x | tee ~/.profile /tmp/copy",
+                        # Gate B round 2: the target behind a redirect or an option, sftp, the home directory with
+                        # names the host chooses, the system startup files
+                        "scp web1:/tmp/x ~/.bashrc 2>/dev/null", "scp web1:/tmp/x ~/.zshrc >/dev/null",
+                        "rsync web1:/tmp/x ~/.zshenv --quiet", "sftp web1:/tmp/x ~/.bashrc",
+                        "scp web1:/tmp/.bashrc ~/", "rsync -a web1:dotfiles/ ~/",
+                        "ssh web1 cat /tmp/x | sudo tee /etc/profile", "ssh web1 cat /tmp/x > /etc/zshenv",
+                        "scp web1:/tmp/x ~/.bashrc.d/x.sh", "ssh web1 cat /tmp/x | dd of=~/.bashrc"):
             with self.subTest(command):
                 self.assertEqual(kind(command), "unknown")
 
@@ -384,12 +403,28 @@ class LocalCodeOfIssue130Tests(unittest.TestCase):
                 "hash -r; ssh web1 uptime", "ssh web1 uptime | read LOAD", "time -p ssh web1 uptime",
                 "ssh -o PKCS11Provider=none web1 uptime", "ssh -o UserKnownHostsFile=NONE web1 uptime",
                 "ssh -o UserKnownHostsFile=$HOME/.ssh/known_hosts web1 uptime",
-                "env SSH_AUTH_SOCK=/run/user/1000/ssh ssh web1 uptime"):
+                "env SSH_AUTH_SOCK=/run/user/1000/ssh ssh web1 uptime",
+                # Gate B round 2: printf, print and read of a value; names no ssh reads; a trap on exit
+                "OUT=$(ssh web1 uptime); printf '%s\\n' \"$OUT\"", "printf '%s\\n' \"$HOST\"; ssh web1 uptime",
+                "print -r -- \"$x\"; ssh web1 uptime", "OUT=$(ssh web1 uptime); read -r a b <<< \"$OUT\"",
+                "SSH_HOST=web1; echo $SSH_HOST; ssh web1 uptime", "USER=deploy; ssh web1 uptime",
+                "trap 'rm -f /tmp/x' EXIT INT TERM; ssh web1 uptime", "trap 'rm -f /tmp/x' exit; ssh web1 uptime",
+                "PATH=$(ssh web1 'readlink -f /opt/bin'); echo \"$PATH\""):
             with self.subTest(command):
                 self.assertEqual(kind(command), "read")
         for command in ("SERVICE=nginx; ssh web1 \"systemctl restart $SERVICE\"",
                         "ssh web1 'systemctl restart nginx' && OK=1",
-                        "AUTOSSH_GATETIME=0 autossh -M 0 -f -N -L 5432:db:5432 web1"):
+                        "AUTOSSH_GATETIME=0 autossh -M 0 -f -N -L 5432:db:5432 web1",
+                        # Gate B round 2: a redirect in the quoted remote command writes on the host; ordinary names;
+                        # a remote path or a directory named ssh; a download into the home directory by its name
+                        "ssh web1 'echo \"export FOO=1\" >> ~/.profile'", "ssh web1 'echo x >> /home/deploy/.bashrc'",
+                        "ssh web1 uptime > .profile-report", "REMOTE_PATH=/srv/app; ssh web1 \"ls $REMOTE_PATH\"",
+                        "ENV=staging; ssh web1 \"cd /srv/$ENV && git pull\"",
+                        "LOCAL_FILE=/tmp/a; scp $LOCAL_FILE web1:/tmp/",
+                        "SSL_CERT=/tmp/c.pem; scp $SSL_CERT web1:/tmp/", "rsync -a web1:/etc/ssh ./backup/",
+                        "scp -r config/ssh web1:/etc/ssh", "sftp -oPubkeyAuthentication=no web1",
+                        "ssh web1 'echo ${PATH}>/tmp/p'", "scp web1:/var/log/app.log ~/",
+                        "ssh web1 'echo x >> ~/.bashrc; uptime'"):
             with self.subTest(command):
                 self.assertEqual(kind(command), "write", "a write keeps its window")
 

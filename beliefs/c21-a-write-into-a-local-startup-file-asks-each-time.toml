@@ -7,5 +7,5 @@ runner = ["tests/test_ssh_consent.py::LocalCodeOfIssue130Tests::test_a_write_int
 
 [proof]
 file = "maisecrets/ssh_consent.py"
-find = "    if calls and any(_STARTUP_FILE.search(t) for t in targets):"
-replace = "    if False:"
+find = "    if calls and any(_local_startup(t) for t in re.findall("
+replace = "    if False and any(_local_startup(t) for t in re.findall("
