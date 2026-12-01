@@ -7,5 +7,5 @@ runner = ["tests/test_detect_rules.py::PlaceholderValueTests::test_a_placeholder
 
 [proof]
 file = "maisecrets/detection/value_checks.py"
-find = "bool(_PLACEHOLDER_PART_RE.search(low))"
+find = "bool(parts.search(low))"
 replace = "any(p in low for p in PLACEHOLDER_PARTS)"
