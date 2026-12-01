@@ -29,7 +29,6 @@ from __future__ import annotations
 import bisect
 import hashlib
 import hmac
-import http.client
 import ipaddress
 import json
 import math
@@ -121,43 +120,80 @@ def _loopback(addr: str) -> bool:
         return False
 
 
-class _PinnedConnection(http.client.HTTPConnection):
-    """A connection to the address that _connection checked, not to a second lookup of the name; TLS still checks the
-    certificate against the name. Without allow_network the peer is checked again before a byte is sent."""
-
-    def __init__(self, host: str, port: int, addr, timeout: float, tls: bool, allow_network: bool,
-                 cafile: str = ""):
-        super().__init__(host, port, timeout=timeout)
-        self._addr, self._tls, self._allow, self._cafile = addr, tls, allow_network, cafile
-
-    def connect(self) -> None:
-        family, type_, proto, _canon, sockaddr = self._addr
-        s = socket.socket(family, type_, proto)
-        s.settimeout(self.timeout)
-        try:
-            s.connect(sockaddr)
-            if not self._allow and not _loopback(s.getpeername()[0]):
-                raise ConnectionError("not a loopback peer")
-            if self._tls:
-                import ssl
-                ctx = ssl.create_default_context(cafile=self._cafile) if self._cafile else ssl.create_default_context()
-                s = ctx.wrap_socket(s, server_hostname=self.host)
-        except BaseException:
-            s.close()
-            raise
-        self.sock = s
+_CONNECTIONS: dict = {}            # name -> class, made once (_define_connections)
+_CONNECTIONS_LOCK = threading.Lock()
 
 
-class _UnixConnection(http.client.HTTPConnection):
-    def __init__(self, path: str, timeout: float):
-        super().__init__("localhost", timeout=timeout)
-        self._path = path
+def _define_connections() -> None:
+    """The two connection classes, made once at the first request: http.client (with ssl and the email parser) is not
+    imported by each hook process that only imports the detector (#129). Under a lock, so two first requests in two
+    threads get the same classes."""
+    with _CONNECTIONS_LOCK:
+        if not _CONNECTIONS:
+            _CONNECTIONS.update(_connection_classes())
 
-    def connect(self) -> None:
-        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        s.settimeout(self.timeout)
-        s.connect(self._path)
-        self.sock = s
+
+def _connection_classes() -> dict:
+    import http.client
+
+    class _PinnedConnection(http.client.HTTPConnection):
+        """A connection to the address that _connection checked, not to a second lookup of the name; TLS still
+        checks the certificate against the name. Without allow_network the peer is checked again before a byte is
+        sent."""
+
+        def __init__(self, host: str, port: int, addr, timeout: float, tls: bool, allow_network: bool,
+                     cafile: str = ""):
+            super().__init__(host, port, timeout=timeout)
+            self._addr, self._tls, self._allow, self._cafile = addr, tls, allow_network, cafile
+
+        def connect(self) -> None:
+            family, type_, proto, _canon, sockaddr = self._addr
+            s = socket.socket(family, type_, proto)
+            s.settimeout(self.timeout)
+            try:
+                s.connect(sockaddr)
+                if not self._allow and not _loopback(s.getpeername()[0]):
+                    raise ConnectionError("not a loopback peer")
+                if self._tls:
+                    import ssl
+                    ctx = (ssl.create_default_context(cafile=self._cafile) if self._cafile
+                           else ssl.create_default_context())
+                    s = ctx.wrap_socket(s, server_hostname=self.host)
+            except BaseException:
+                s.close()
+                raise
+            self.sock = s
+
+
+    class _UnixConnection(http.client.HTTPConnection):
+        def __init__(self, path: str, timeout: float):
+            super().__init__("localhost", timeout=timeout)
+            self._path = path
+
+        def connect(self) -> None:
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            s.settimeout(self.timeout)
+            s.connect(self._path)
+            self.sock = s
+
+    for cls in (_PinnedConnection, _UnixConnection):
+        cls.__qualname__ = cls.__name__        # as a module-level class: pickle finds it through __getattr__
+    return {"_PinnedConnection": _PinnedConnection, "_UnixConnection": _UnixConnection}
+
+
+def _conn(name: str):
+    """A connection class by its name; a class that a test put in its place (a module attribute) wins."""
+    if name in globals():                  # a patch of the module attribute, also to None
+        return globals()[name]
+    if not _CONNECTIONS:
+        _define_connections()
+    return _CONNECTIONS[name]
+
+
+def __getattr__(name: str):
+    if name in ("_PinnedConnection", "_UnixConnection"):
+        return _conn(name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def is_local(url: str) -> bool:
@@ -271,7 +307,7 @@ class RemoteDetector:
         if self.url.startswith("unix:"):
             path = self.url[len("unix:"):]
             path = path[2:] if path.startswith("//") else path
-            return _UnixConnection(path, left), "/"
+            return _conn("_UnixConnection")(path, left), "/"
         p = urlsplit(self.url)
         port = p.port or (443 if p.scheme == "https" else 80)
         # one lookup for the proof and the text of one ask(): `pin` keeps it, so the text goes to the address that
@@ -287,7 +323,7 @@ class RemoteDetector:
         if self.private_http_only and p.scheme == "http" and not all(_private(a[4][0]) for a in addrs):
             raise _Policy("plain http to an address that is not private")
         target = (p.path or "/") + (f"?{p.query}" if p.query else "")
-        return _PinnedConnection(p.hostname, port, addrs[0], left, p.scheme == "https", self.allow_network,
+        return _conn("_PinnedConnection")(p.hostname, port, addrs[0], left, p.scheme == "https", self.allow_network,
                                  self.cafile), target
 
     @property
@@ -435,6 +471,13 @@ class RemoteDetector:
         the proof) waits at most `timeout`; `deadline`, when given, ends the whole text, all its pieces and retries,
         earlier than their caps when it comes first (#105). Without a deadline the whole text gets `timeout`.
         `kind` ("prompt" or "result"): sent as a top-level field of an hf request, for a service that orders by it."""
+        if not _CONNECTIONS and deadline is None:
+            # before the clock: the import of http.client takes no time of the request (#129). With a deadline the
+            # request makes them inside its guard and its deadline; a failure here is met again there and reported
+            try:
+                _define_connections()
+            except BaseException:  # noqa: BLE001 - ask() never raises; the request's guard meets it again
+                pass
         t0 = time.monotonic()
         total = len(text)
         if not self.pieces and total > self.max_chars:
