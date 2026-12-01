@@ -1,0 +1,11 @@
+# c1-a-gate-word-inside-a-longer-gate-word-still-opens-its-rule: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c1-a-gate-word-inside-a-longer-gate-word-still-opens-its-rule"
+control = "C1"
+serves = ["M1.3"]
+statement = "On a long text the gates of the rule loop answer from one pass over a tree of all gate words (prefilter.Gates); a gate word that starts a longer gate word at the same place (pass in password) counts as found, so no rule is skipped that the search word by word would run (#129)."
+runner = ["tests/test_gate_pass.py::GatePassTests::test_every_gate_word_of_a_text_is_found_once_per_place"]
+
+[proof]
+file = "maisecrets/detection/prefilter.py"
+find = '''        for i in range(1, len(w) + 1):'''
+replace = '''        for i in (len(w),):'''

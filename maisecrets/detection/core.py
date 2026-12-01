@@ -1631,6 +1631,7 @@ class Detector(_LabelNumbers):
         self._shape_ids = None              # the ids of the shape rules of the list (is_fixture)
         self._order = (None, ())            # a rule list and its scan order (_in_scan_order)
         self._alphabet_orders = (None, {})  # prefilter.alphabet_order
+        self._gate_words = (None, None)     # prefilter.gates: an order and its gate words
         self._label_class = {}              # the class of each label, under the label words of the languages
         self._pw_last_on = None             # the password label words of the languages (_pw_words)
         self._active = None                 # the regions and languages the rule list was loaded for
@@ -2635,10 +2636,14 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
             take(m)
         if lap:
             lap(None, time.monotonic())
-    keywords_in: dict = {}      # keyword -> whether the text holds it: the 652 keywords of the rules are 519 texts
     until = _deadline.current()
     order = rule_list if rule_list is not None else (
         _response_rules(text) or _prefilter.alphabet_order(_det(), _in_scan_order(rules()), text, low))
+    # a long text: every gate word in one pass (#129); a scan of chosen rules or of a caller's own list asks as before
+    gates = None if enabled is not None or rule_list is not None or len(text) < _prefilter.GATES_MIN else \
+        _prefilter.gates(_det(), _in_scan_order(rules()), text, low, until)
+    # keyword -> whether the text holds it: the 652 keywords of the rules are 519 texts
+    keywords_in: dict = {} if gates is None else gates.keywords
     for rule in order:
         if until is not None or lap:
             now = time.monotonic()
@@ -2667,14 +2672,15 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
             continue
         if rule.keywords and not _any_keyword(rule.keywords, low, keywords_in):
             continue
-        if _lacks_prefix(rule.prefix, text, low):
+        if _lacks_prefix(rule.prefix, text, low) if gates is None else gates.lacks_prefix(rule.prefix, text, low):
             continue
         if _lacks_required(rule.need, text, low):
             continue
         # a rule that cannot fire without a context word need not run its regex without one
         alone = channel == "tool" and rule.id in CARD_ALONE_IN_TOOL
         if (rule.context and (rule.require_context or rule.score < 0.5) and not alone
-                and not _has_context_word(low, rule.context)):
+                and not (_has_context_word(low, rule.context) if gates is None
+                         else gates.has_context_word(rule.context, low, _has_context_word))):
             continue
         own = _runs_after_personal(rule)
         form = rule.form or _registry.form_of(rule.id)    # a rule list a caller built has no form set
