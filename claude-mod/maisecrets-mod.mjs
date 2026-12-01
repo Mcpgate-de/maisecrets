@@ -1910,6 +1910,7 @@ function registerSettingsPane(on) {
     const r = await next(e)
     try { void statusSoon($).catch(() => {}) } catch { /* the line stays */ }
     // the end of the main turn only: a subagent's end comes while the turn still runs and the person may type
+    if (!e.agentId) namesSeen()
     if (loginOfferDue && !e.agentId) void offerLogin($).catch(() => {})
     return r
   })
@@ -2179,19 +2180,21 @@ async function askResult($, session, cwd, tool, agent, texts) {
   try { a = r ? JSON.parse(r.stdout) : null } catch { a = null }
   if (!a || a.maisecrets !== 'mod-result') return null
   const rest = restOf(a.rest)
-  if (a.withheld === true) return { withheld: true, rest }
+  const checked = a.checked === true
+  if (a.withheld === true) return { withheld: true, rest, checked }
   if (!Array.isArray(a.texts) || a.texts.length !== texts.length || !a.texts.every(t => typeof t === 'string')) {
     return null
   }
-  return { texts: a.texts, changed: a.changed === true, note: typeof a.note === 'string' ? a.note : '', rest }
+  return { texts: a.texts, changed: a.changed === true, note: typeof a.note === 'string' ? a.note : '', rest, checked }
 }
 
 // a passed receipt: its rest for the band, and a reference that only the raw result showed (#91: the hook masks a
 // reference of a server that is not bound yet whole, and the connector that showed it must still be asked)
-function usePassed($, r, now) {
+function usePassed($, r, now, session) {
   noteUsed(r.id, now)
-  const m = /^(\d{1,2}) (rules|cut|whole|long)$/.exec(r.rest)
-  if (m) addRest($, { share: Number(m[1]), mode: m[2] })
+  const m = /^(\d{1,2}) (rules|cut|whole|long)(?: (\S{1,32}))?$/.exec(r.rest)
+  if (m) addRest($, { share: Number(m[1]), mode: m[2], ...(m[3] ? { cause: m[3] } : {}) }, session)
+  else if (r.rest === 'ok') namesUp($, session)
   if (r.sref) try { noteReferences({ tool: r.tool }, '\u27e6sref:') } catch { /* no offer */ }
 }
 
@@ -2206,7 +2209,7 @@ async function secondNet($, e, next) {
     if (b?.type !== 'tool_result' || refused(session, b)) continue
     let r = null
     try { r = await passingReceipt($, session, b) } catch { r = null }
-    if (r) { usePassed($, r, r.checkedAt); passed += 1; continue }
+    if (r) { usePassed($, r, r.checkedAt, session); passed += 1; continue }
     due.push(i)
   }
   if (passed) try { $.ui.log(`maisecrets second net: ${passed} result(s) passed by receipt`, { to: 'debug' }) } catch { /* no log */ }
@@ -2229,7 +2232,8 @@ async function secondNet($, e, next) {
     const ms = Math.round((await $.clock.now()) - t0)
     $.ui.log(`maisecrets second net: ${due.length} result(s) of ${tool} checked in ${ms} ms`, { to: 'debug' })
   } catch { /* no log */ }
-  if (a !== null) addRest($, a.rest)
+  if (a !== null) addRest($, a.rest, session)
+  if (a?.checked === true) namesUp($, session)
   let at = 0
   let masked = false
   due.forEach((i, n) => {
@@ -2248,16 +2252,20 @@ async function secondNet($, e, next) {
 
 // The band (#105, B11): when the name check of a tool result of this turn (since the person's last prompt, parallel
 // calls and subagents included) left a rest, one line above the prompt says how much was checked and where the rest
-// went, for the worst such result. The share and the mode come from the marker of the result hook or from the answer
-// of the second net, never a text of the result. A result without a rest never takes the line away: only the person's
+// went, for the worst such result, with no count of results (#132). The share and the mode come from the marker of the
+// result hook or from the answer of the second net, never a text of the result. A result without a rest never takes the line away: only the person's
 // next prompt does, so a line about an old result never stands over a new question
 const BAND_RANK = { whole: 0, cut: 1, rules: 2, long: 3 }          // the worse first, at the same share
 const BAND_REST = { rules: 'the rest went to the AI with the rules only', cut: 'the rest was withheld from the AI',
                     whole: 'the whole result was withheld from the AI' }
-let band = null                // { n: results with a rest in this turn, worst: { share, mode } }
+let band = null                // { worst: { share, mode } } of this turn
 
+// a cause of another form is dropped: the result keeps its band
+const CAUSE = /^[a-z_]{1,32}$/
 const restOf = (r) => (r && typeof r === 'object' && Number.isInteger(r.share) && r.share >= 0 && r.share <= 99 &&
-  Object.hasOwn(BAND_RANK, r.mode)) ? { share: r.share, mode: r.mode } : null
+  Object.hasOwn(BAND_RANK, r.mode))
+  ? { share: r.share, mode: r.mode, ...(typeof r.cause === 'string' && CAUSE.test(r.cause) ? { cause: r.cause } : {}) }
+  : null
 
 const worse = (a, b) => b.share < a.share || (b.share === a.share && BAND_RANK[b.mode] < BAND_RANK[a.mode])
 
@@ -2272,10 +2280,21 @@ function bandWhat(b) {
   return 'was not checked for names; it was withheld from the AI'
 }
 
-function bandLine(state) {
-  if (state.n === 1) return `maisecrets: a result of this turn ${bandWhat(state.worst)}`
-  return `maisecrets: ${state.n} results of this turn were not fully checked for names; the worst ${bandWhat(state.worst)}`
-}
+// the worst result of the turn only: a count of results changes with the work, not with the risk (#132)
+const bandLine = (state) => `maisecrets: a result of this turn ${bandWhat(state.worst)}`
+
+// The state of the name source (#132): a source that cannot be asked is a state of the session, not of a result. Its
+// rest carries the cause (maisecrets/ner_health.py CAUSES) and goes into no band. One line above the prompt says it
+// when the state changes (a new cause, or names checked again), with since when, the reason and the one step that
+// Python words (hub names_state); the person's first prompt after the end of a turn that showed it takes it away, and
+// later turns of the same state say nothing. A partial check (a share) proves the source answers. A service that
+// works under load (too slow, busy) gives no cause: its results keep the band. When the source answers again within
+// the turn of a result it could not check, that result goes into the band: the state line no longer names it
+const NAMES_UP = 'maisecrets: names are checked again'
+const NAMES_DOWN = 'maisecrets: names are not checked (secrets still are) → /maisecrets ner'
+const namesDown = new Map()     // session id -> { cause the person hears of, shown: its line was drawn }
+let namesLine = null            // { text, seen: a turn ended while it stood }
+let turnDown = null             // the worst rest of this turn that a down state took from the band
 
 function drawBand($) {
   // the debug log too: claude -p draws no band, and the harness reads this line (harness/run.py ner_rest_*)
@@ -2283,16 +2302,72 @@ function drawBand($) {
   try { $.ui.invalidate('ui.render') } catch { /* the next drawing shows it */ }
 }
 
+function showNames($, line) {
+  namesLine = { text: line, seen: false }
+  try { $.ui.log(`maisecrets names: ${line}`, { to: 'debug' }) } catch { /* no log */ }
+  try { $.ui.invalidate('ui.render') } catch { /* the next drawing shows it */ }
+}
+
+const toBand = (r) => { band = band === null ? { worst: r } : { worst: worse(band.worst, r) ? r : band.worst } }
+
+// a result the source checked (in full or in part): a down state ends. "Checked again" only after its line was drawn;
+// an unchecked result of this turn goes into the band
+function namesUp($, session) {
+  const d = namesDown.get(session ?? '')
+  if (!d) return
+  namesDown.delete(session ?? '')
+  if (turnDown) {
+    toBand(turnDown)
+    turnDown = null
+    drawBand($)
+  }
+  if (d.shown || d.told) showNames($, NAMES_UP)
+}
+
+// a result the source could not be asked for: said when the cause is new for this session. Python words the line in
+// the background; the row goes on at once
+function namesDownBy($, session, cause) {
+  const key = session ?? ''
+  const old = namesDown.get(key)
+  if (old?.cause === cause) return
+  // told: the person saw a line of this down state, under an earlier cause too
+  const d = { cause, shown: false, told: old ? old.shown || old.told : false }
+  namesDown.set(key, d)
+  const show = (line) => {
+    if (namesDown.get(key) !== d) return       // the state changed while Python worded it
+    d.shown = true
+    showNames($, line)
+  }
+  askEntry($, { action: 'names_state', cause })
+    .then(a => show(a && typeof a.line === 'string' && a.line ? a.line : NAMES_DOWN), () => show(NAMES_DOWN))
+}
+
 // a result of this turn: its rest counts; a result without one changes nothing
-function addRest($, rest) {
+function addRest($, rest, session) {
   const r = restOf(rest)
   if (r === null) return
-  band = band === null ? { n: 1, worst: r } : { n: band.n + 1, worst: worse(band.worst, r) ? r : band.worst }
+  if (r.cause) {
+    const { cause, ...rest } = r
+    turnDown = turnDown === null || worse(turnDown, rest) ? rest : turnDown
+    return namesDownBy($, session, cause)
+  }
+  if (r.share > 0) namesUp($, session)
+  toBand(r)
   drawBand($)
 }
 
-// the person's prompt: a new turn
+// the end of the main turn: a state line that stood through it was seen
+function namesSeen() {
+  if (namesLine) namesLine.seen = true
+}
+
+// the person's prompt: a new turn. A state line that came after the last end of a turn stays for this one
 function clearBand($) {
+  turnDown = null
+  if (namesLine?.seen) {
+    namesLine = null
+    try { $.ui.invalidate('ui.render') } catch { /* the next drawing shows it */ }
+  }
   if (band === null) return
   band = null
   drawBand($)
@@ -2300,9 +2375,12 @@ function clearBand($) {
 
 function registerBand(on) {
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    if (band === null || e.props?.hasSurvey) return next(e)
-    const { Text } = $.ui.resolve(e)
-    return h(Text, { color: 'warning', wrap: 'truncate-end' }, bandLine(band))
+    if ((band === null && namesLine === null) || e.props?.hasSurvey) return next(e)
+    const { Box, Text } = $.ui.resolve(e)
+    // the state line wraps: it comes once, and its step stands at its end
+    const lines = [[namesLine?.text, 'wrap'], [band ? bandLine(band) : null, 'truncate-end']].filter(([t]) => t)
+      .map(([t, wrap], i) => h(Text, { key: i, color: 'warning', wrap }, t))
+    return lines.length === 1 ? lines[0] : h(Box, { flexDirection: 'column' }, ...lines)
   })
 }
 

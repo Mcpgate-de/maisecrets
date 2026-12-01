@@ -1,0 +1,13 @@
+# c30-a-source-that-cannot-be-asked-gives-the-band-its-cause: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c30-a-source-that-cannot-be-asked-gives-the-band-its-cause"
+control = "C30"
+serves = ["M1.2"]
+statement = "When the name service could not be asked for a tool result, the tool-result hook gives the mod the cause of that state (the one /maisecrets ner names) in its marker and in the second net's answer, so the mod says the state once instead of a band per turn; a partial check and a service under load (too slow, busy, its limit per minute) give no cause and keep the band, until that cause lasts 10 minutes with no checked result (#132)."
+runner = [
+  "tests/test_remote_layer.py::RestWithheldTests::test_a_result_with_no_answer_has_a_band_withheld_or_with_the_rules",
+]
+
+[proof]
+file = "maisecrets/tool_withhold.py"
+find = "        if cause and (cause not in ner_health.UNDER_LOAD or ner_health.lasting(conf_, cause)):\n"
+replace = "        if False:\n"

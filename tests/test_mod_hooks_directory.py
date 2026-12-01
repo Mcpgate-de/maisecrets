@@ -32,7 +32,7 @@ ALLOWED = {
     "turn.step": "the demo answers each model step",
     "tool.call": "refuses a call with the pairing nonce, notes the references a result used and a hook's refusal",
     "tool.run": "notes that a call runs (passes it on with next(e)): its error is never taken for a refusal",
-    "turn.complete": "refreshes the status line and offers a gateway login",
+    "turn.complete": "refreshes the status line, offers a gateway login, notes that the name state line was seen",
     "command.run": "the /maisecrets menu and the commands typed as /maisecrets:NAME",
     "session.append": "masks a tool result no receipt fits (door tool-result only, #112)",
     "prompt.submit": "replaces values in the prompt with placeholders: the core of the mod",

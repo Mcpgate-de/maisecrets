@@ -673,6 +673,20 @@ SCENARIOS = {
         "expect_not_in_requests": ["the name service checked only", "the name service did not check"],
         "expect_no_debug": ["of this turn was checked for names", "of this turn was not checked for names"],
     },
+    # #132: a name service that cannot be asked is a state: with the mod one state line with the reason and the step,
+    # and no band for the results of the turn (the debug log, as ner_rest_band)
+    "ner_down_state_line": {
+        "prompt": "print both files",
+        "config": {"remote_detector": {"url": "http://127.0.0.1:9/", "format": "hf", "timeout_ms": 1000}},
+        "files": {"a.txt": "the first file, nothing personal in it\n", "b.txt": "the second file\n"},
+        "turns": [{"tool": "Bash", "input": {"command": "cat a.txt"}},
+                  {"tool": "Bash", "input": {"command": "cat b.txt"}}, {"text": "done"}],
+        "expect_requests": 3,
+        "expect_in_requests": ["maisecrets: the name service did not check the names in this tool result"],
+        "expect_debug": ["the name service does not answer"],
+        "with_mod": {"expect_debug": ["maisecrets names: ", "the name service does not answer → /maisecrets ner"],
+                     "expect_no_debug": ["of this turn was not checked for names"]},
+    },
     "bash_echo": {
         "prompt": "print the env",
         "files": {".env": f"TOKEN={MARK}\n"},

@@ -1173,9 +1173,16 @@ and keeps its other keys. Written by hand, the setting looks like this:
   that the rest had the rules alone. With the mod in Claude Code, one line above the prompt says it for the
   results of the turn too, for example `maisecrets: a result of this turn was checked for names in part (70 %); the
   rest went to the AI with the rules only` (with `withhold`: `the rest was withheld from the AI`). With several such
-  results it names their count and the worst. A text that a gateway did not take because it was too long gets `was
-  not checked for names (too long for one request to the name service)`, and a result the service did not answer
-  for gets `(the name service did not answer)`. Your next prompt takes the line away. Codex has no such line: there the line under the result names the share. A gateway gets a text longer than
+  results it names the worst, never a count. A text that a gateway did not take because it was too long gets `was
+  not checked for names (too long for one request to the name service)`, and a result that a working service did
+  not answer in time (too slow, busy, its limit per minute) gets `(the name service did not answer)`; after 10
+  minutes under load with no result checked, not even in part, it counts as a state, as below. Your next
+  prompt takes the line away. A name service that cannot be asked at all (it is down, the login ended) is a state
+  of the session, not of a result: the mod says it once, when the state begins or its cause changes, for example
+  `maisecrets: names are not checked since 07:42 (secrets still are): the gateway ended the login → /maisecrets sref
+  login NAME`, with the reason and the step of `/maisecrets ner`, and once `maisecrets: names are checked again`
+  when a result is checked again. The line stays until your first prompt after a turn ended; the turns between
+  show no line (#132). Codex has no such line: there the line under the result names the share. A gateway gets a text longer than
   `max_chars` in pieces only when its metadata says `ner_pieces: true` (ai-gateway #2141; each piece counts against
   your quota of the minute). An older gateway does not get such a text: it stays `too_long`. `/maisecrets ner`
   shows which of the two holds (`long texts`). When a piece answers `rate_limited` (your quota of the minute is

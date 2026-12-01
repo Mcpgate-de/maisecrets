@@ -1,0 +1,14 @@
+# c30-the-mod-says-a-name-service-that-cannot-be-asked-once: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c30-the-mod-says-a-name-service-that-cannot-be-asked-once"
+control = "C30"
+serves = ["M1.2"]
+statement = "With the mod, a name service that cannot be asked is a state of the session: one line above the prompt names it with since when, the reason and the step when the state begins or its cause changes, and once when names are checked again; the results of the turns between show no band and no line (#132)."
+runner = ["tests/mod.test.ts::the name service down: one state line with the reason and the step, no band, and no new line while the state holds (#132)",
+          "tests/mod.test.ts::a new cause and the names checked again are each said once (#132)"]
+
+[proof]
+file = "claude-mod/maisecrets-mod.mjs"
+find = '''  if (old?.cause === cause) return
+'''
+replace = '''
+'''

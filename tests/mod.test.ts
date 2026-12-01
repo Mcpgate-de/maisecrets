@@ -2313,7 +2313,7 @@ test("a rest shows the share above the prompt; a later result without a rest kee
   expect(await bandText($)).toBeUndefined()
 })
 
-test('parallel results by receipt: the band names the count and the worst rest of the turn', async ($, on) => {
+test('parallel results by receipt: the band names the worst rest of the turn, no count (#132)', async ($, on) => {
   const files = bandWorld(on, 'band-2', () => resultAnswer({ texts: ['x'], changed: false }))
   await newTurn($)
   const rests = { 'tu-band-3': '70 rules', 'tu-band-4': '40 cut', 'tu-band-5': '' }
@@ -2321,11 +2321,11 @@ test('parallel results by receipt: the band names the count and the worst rest o
     await receipt(files, { id, session: 'band-2', rest })
     await $.session.append(resultRow(id))
   }
-  expect(await bandText($)).toBe('maisecrets: 2 results of this turn were not fully checked for names; the worst ' +
+  expect(await bandText($)).toBe(ONE +
     'was checked for names in part (40 %); the rest was withheld from the AI')
   await receipt(files, { id: 'tu-band-6', session: 'band-2', rest: '40 whole' })   // the same share: whole is worse
   await $.session.append(resultRow('tu-band-6'))
-  expect(await bandText($)).toBe('maisecrets: 3 results of this turn were not fully checked for names; the worst ' +
+  expect(await bandText($)).toBe(ONE +
     'was checked for names in part (40 %); the whole result was withheld from the AI')
 })
 
@@ -2361,7 +2361,7 @@ test('a result too long for one request, and one the service did not answer for:
       'it went to the AI with the rules only')
     await receipt(files, { id: 'tu-band-12', session: 'band-5', rest: '0 rules' })
     await $.session.append(resultRow('tu-band-12'))
-    expect(await bandText($)).toBe('maisecrets: 2 results of this turn were not fully checked for names; the worst ' +
+    expect(await bandText($)).toBe(ONE +
       'was not checked for names (the name service did not answer); it went to the AI with the rules only')
   })
 
@@ -2373,4 +2373,202 @@ test('a rest that is no share and mode of its form shows nothing', async ($, on)
   expect(await bandText($)).toBeUndefined()
   await $.session.append(resultRow('tu-band-14'))       // Python's rest of the wrong form is none
   expect(await bandText($)).toBeUndefined()
+})
+
+// ---- #132: the name service cannot be asked: one state line with the reason and the step, not a band per turn
+
+const stateText = async ($) => {
+  const ui = await $.ui.mount(BAND as any)
+  const t = await ui.find({ type: 'Text', text: /^maisecrets: names / })
+  await ui.unmount()
+  return t?.text
+}
+// the state line is asked of Python in the background: a short wait for its answer
+const settle = () => new Promise(resolve => setTimeout(resolve, 50))
+const DOWN = 'maisecrets: names are not checked since 07:42 (secrets still are): the name service does not answer → ' +
+  '/maisecrets ner'
+const UP = 'maisecrets: names are checked again'
+const NOT_ASKED = ONE + 'was not checked for names (the name service did not answer); it went to the AI with the rules only'
+const downOf = (cause) => `maisecrets: names are not checked (secrets still are): ${cause}`
+// Python's answer to names_state (asked: the questions; line: null gives no answer); result: the second net's answer
+function stateWorld(on, session, asked: any[], line: any = (q) => (q.cause === 'no_answer' ? DOWN : downOf(q.cause)),
+                    result: any = () => ({ texts: ['x'], changed: false })) {
+  on('turn.complete', ($, e) => ({ text: e.answer }))
+  return bandWorld(on, session, async ($, e) => {
+    if (e.argv[2] === 'mod-settings') {
+      const q = JSON.parse(e.init.stdin)
+      if (q.action !== 'names_state') return watchAnswer({})
+      asked.push(q)
+      const l = await line(q)
+      return l === null ? { value: { exitCode: 1, stderr: '', stdout: '' } } : watchAnswer({ line: l })
+    }
+    return resultAnswer(result())
+  })
+}
+async function rowWith(files, $, session, id, rest) {
+  await receipt(files, { id, session, rest })
+  await $.session.append(resultRow(id))
+  await settle()
+}
+// the end of the main turn, then the person's next prompt
+const endTurn = ($) => $.turn.complete({ answer: 'done', reason: 'answer' } as any)
+const nextTurn = async ($) => { await endTurn($); await newTurn($) }
+
+test('the name service down: one state line with the reason and the step, no band, and no new line while the state holds (#132)',
+  async ($, on) => {
+    const asked: any[] = []
+    const files = stateWorld(on, 'state-1', asked)
+    await newTurn($)
+    await rowWith(files, $, 'state-1', 'tu-st-1', '0 rules no_answer')
+    expect(await stateText($)).toBe(DOWN)
+    expect(await bandText($)).toBeUndefined()
+    expect(asked).toEqual([{ action: 'names_state', cause: 'no_answer' }])
+    await rowWith(files, $, 'state-1', 'tu-st-2', '0 whole no_answer')
+    expect(asked.length).toBe(1)
+    expect(await bandText($)).toBeUndefined()
+    await nextTurn($)
+    expect(await stateText($)).toBeUndefined()
+    await rowWith(files, $, 'state-1', 'tu-st-3', '0 rules no_answer')
+    expect(await stateText($)).toBeUndefined()
+    expect(await bandText($)).toBeUndefined()
+    expect(asked.length).toBe(1)
+  })
+
+test('a prompt before the end of the turn keeps the state line for the next turn (#132)', async ($, on) => {
+  const files = stateWorld(on, 'state-8', [])
+  await newTurn($)
+  await rowWith(files, $, 'state-8', 'tu-st-18', '0 rules no_answer')
+  await newTurn($)                                  // typed while the turn ran: the line was not seen yet
+  expect(await stateText($)).toBe(DOWN)
+  await $.turn.complete({ answer: 'done', reason: 'answer', agentId: 'agent-st' } as any)   // a subagent's end
+  await newTurn($)
+  expect(await stateText($)).toBe(DOWN)
+  await nextTurn($)
+  expect(await stateText($)).toBeUndefined()
+})
+
+test('a new cause and the names checked again are each said once (#132)', async ($, on) => {
+  const asked: any[] = []
+  const files = stateWorld(on, 'state-2', asked)
+  await newTurn($)
+  await rowWith(files, $, 'state-2', 'tu-st-4', '0 rules no_answer')
+  expect(await stateText($)).toBe(DOWN)
+  await nextTurn($)
+  await rowWith(files, $, 'state-2', 'tu-st-5', '0 rules login_ended')
+  expect(await stateText($)).toBe(downOf('login_ended'))
+  await nextTurn($)
+  await rowWith(files, $, 'state-2', 'tu-st-6', 'ok')
+  expect(await stateText($)).toBe(UP)
+  expect(await bandText($)).toBeUndefined()
+  await nextTurn($)
+  await rowWith(files, $, 'state-2', 'tu-st-7', 'ok')
+  expect(await stateText($)).toBeUndefined()
+  await nextTurn($)
+  await rowWith(files, $, 'state-2', 'tu-st-8', '0 rules no_answer')
+  expect(await stateText($)).toBe(DOWN)
+  expect(asked.map(q => q.cause)).toEqual(['no_answer', 'login_ended', 'no_answer'])
+})
+
+test('a partial check while the service works keeps the band and ends the down state (#132)', async ($, on) => {
+  const files = stateWorld(on, 'state-3', [])
+  await newTurn($)
+  await rowWith(files, $, 'state-3', 'tu-st-9', '0 rules no_answer')
+  await nextTurn($)
+  await rowWith(files, $, 'state-3', 'tu-st-10', '70 rules')
+  expect(await bandText($)).toBe(ONE + 'was checked for names in part (70 %); the rest went to the AI with the rules only')
+  expect(await stateText($)).toBe(UP)
+})
+
+test('the source answers again in the turn of a result it could not check: that result goes into the band (#132)',
+  async ($, on) => {
+    const files = stateWorld(on, 'state-9', [])
+    await newTurn($)
+    await rowWith(files, $, 'state-9', 'tu-st-19', '0 rules no_answer')
+    await rowWith(files, $, 'state-9', 'tu-st-20', 'ok')
+    expect(await bandText($)).toBe(NOT_ASKED)
+    expect(await stateText($)).toBe(UP)
+  })
+
+test('checked again before Python worded the down line: no line of either, the band names the result (#132)',
+  async ($, on) => {
+    let release: any = null
+    const late = new Promise(resolve => { release = resolve })
+    const files = stateWorld(on, 'state-6', [], async () => { await late; return DOWN })
+    await newTurn($)
+    await rowWith(files, $, 'state-6', 'tu-st-15', '0 rules no_answer')
+    expect(await stateText($)).toBeUndefined()
+    await rowWith(files, $, 'state-6', 'tu-st-16', 'ok')
+    expect(await stateText($)).toBeUndefined()
+    expect(await bandText($)).toBe(NOT_ASKED)
+    release(null)
+    await settle()
+    expect(await stateText($)).toBeUndefined()
+  })
+
+test('a new cause still being worded, then checked again: the person who saw the first line hears it (#132)',
+  async ($, on) => {
+    let hold = false
+    let release: any = null
+    const late = new Promise(resolve => { release = resolve })
+    const files = stateWorld(on, 'state-10', [], async (q) => { if (hold) await late; return downOf(q.cause) })
+    await newTurn($)
+    await rowWith(files, $, 'state-10', 'tu-st-21', '0 rules no_answer')
+    expect(await stateText($)).toBe(downOf('no_answer'))
+    await nextTurn($)
+    hold = true
+    await rowWith(files, $, 'state-10', 'tu-st-22', '0 rules login_ended')
+    await rowWith(files, $, 'state-10', 'tu-st-23', 'ok')
+    expect(await stateText($)).toBe(UP)
+    release(null)
+  })
+
+test('the state line wraps, so its step at the end is never cut; the band is cut at the end (#132)', async ($, on) => {
+  const files = stateWorld(on, 'state-11', [])
+  await newTurn($)
+  await rowWith(files, $, 'state-11', 'tu-st-24', '0 rules no_answer')
+  await rowWith(files, $, 'state-11', 'tu-st-25', '70 rules')
+  const ui = await $.ui.mount(BAND as any)
+  const state = await ui.find({ type: 'Text', text: /^maisecrets: names / })
+  const line = await ui.find({ type: 'Text', text: /^maisecrets: a result of this turn/ })
+  await ui.unmount()
+  expect(state?.props?.wrap).toBe('wrap')
+  expect(line?.props?.wrap).toBe('truncate-end')
+})
+
+test('the second net\'s answer carries the cause and the checked mark too (#132)', async ($, on) => {
+  const asked: any[] = []
+  let a: any = { texts: [RAW], changed: false, rest: { share: 0, mode: 'rules', cause: 'local_down' } }
+  stateWorld(on, 'state-4', asked, undefined, () => a)
+  await newTurn($)
+  expect(stored(await $.session.append(resultRow('tu-st-11')))).toBe(RAW)
+  await settle()
+  expect(await stateText($)).toBe(downOf('local_down'))
+  expect(await bandText($)).toBeUndefined()
+  a = { texts: [RAW], changed: false, checked: true }
+  await nextTurn($)
+  await $.session.append(resultRow('tu-st-12'))
+  await settle()
+  expect(await stateText($)).toBe(UP)
+})
+
+test('without an answer of Python the state line names the step of /maisecrets ner (#132)', async ($, on) => {
+  const files = stateWorld(on, 'state-5', [], () => null)
+  await newTurn($)
+  await rowWith(files, $, 'state-5', 'tu-st-14', '0 rules no_answer')
+  expect(await stateText($)).toBe('maisecrets: names are not checked (secrets still are) → /maisecrets ner')
+})
+
+test('a cause of another form is dropped: the result keeps its band and no state is asked (#132)', async ($, on) => {
+  const asked: any[] = []
+  const files = stateWorld(on, 'state-7', asked, undefined, () => ({ texts: [RAW], changed: false,
+                                                                     rest: { share: 0, mode: 'rules', cause: 'No Answer!' } }))
+  await newTurn($)
+  await rowWith(files, $, 'state-7', 'tu-st-13', '0 rules no-answer!')
+  expect(await bandText($)).toBe(NOT_ASKED)
+  await nextTurn($)
+  expect(stored(await $.session.append(resultRow('tu-st-17')))).toBe(RAW)
+  await settle()
+  expect(await bandText($)).toBe(NOT_ASKED)
+  expect(await stateText($)).toBeUndefined()
+  expect(asked.length).toBe(0)
 })
