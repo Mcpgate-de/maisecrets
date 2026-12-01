@@ -35,7 +35,6 @@ slightly different rules is how a redaction leaks.
 
 from __future__ import annotations
 
-import base64
 import bisect
 import contextvars
 import functools
@@ -90,8 +89,8 @@ from .value_checks import (  # noqa: F401
     _IBAN_GROUP_SEP_UPSTREAM, PRESIDIO_GROUP_SEP,
     _de_tax_id_ok, _de_social_security_ok, _de_health_insurance_ok, _de_lanr_ok, _de_vat_id_ok, _B64_PEM_PRIVATE_RE,
     _OPENSSH_MAGIC, _pem_body_ok, _B64_LINE_RE, _B64_PEM_STARTS, _b64_needles, _PRIVATE_KEY_NEEDLES, _PEM_END_RE,
-    _pem_ended, _base64_wrapped_end, _base64_pem_ok, _us_ssn_ok, _DS_TEMPLATED, _DS_INDIRECT, _DS_REFERENCE,
-    _FORMAT_ONLY_RE, _SHORT_WORDS, _CAMEL_RE, _LABEL_SHAPE, _NAME_LABEL_RE, _GENERIC_TYPE, _VERSION_RE,
+    _pem_ended, _base64_wrapped_end, _base64_pem_ok, _pem_banner, _us_ssn_ok, _DS_TEMPLATED, _DS_INDIRECT,
+    _DS_REFERENCE, _FORMAT_ONLY_RE, _SHORT_WORDS, _CAMEL_RE, _LABEL_SHAPE, _NAME_LABEL_RE, _GENERIC_TYPE, _VERSION_RE,
     _PART_TEMPLATE_RE, _SHELL_EXPANSION_RE, _ANCHOR_OR_TAG_RE, _PATH_IN_VALUE_RE, _ESCAPED_TAIL_RE, _SUBSCRIPT_RE,
     _GLOB_RE, _NUMBER_RE, _PRIVATE_NAME_RE, _EMAIL_VALUE_RE, _UUID_RE, _FIXTURE_WORD, _LEET, _deleet, _FIXTURE_PARTS,
     _names_itself, _IDENT_WORDS, _short_word, _LOWER_WORDS_RE, _MARKER_RE, _LABEL_NOT_A_VALUE_RE, _label_value_ok,
@@ -2393,27 +2392,6 @@ def _line_of(text: str, start: int, end: int) -> str:
     a = text.rfind("\n", 0, start) + 1
     b = text.find("\n", end)
     return text[a: b if b >= 0 else len(text)]
-
-
-_PROSE_RE = _LazyRx(r"[a-z]{2,} [a-z]{2,} [a-z]{2,}")
-_PEM_HEADER_LINE_RE = _LazyRx(r"\s*[A-Za-z][A-Za-z-]*: ")
-
-
-def _pem_banner(run: str) -> bool:
-    """base64 of a PEM header over prose, without key material (a banner in a document): the PEM rules own such a run,
-    and its header gives a stop word (`crud`) as on the base. A key body is no prose, also in a form the PEM rules do
-    not read (one line, joined with spaces, \\n escapes), so it keeps generic-api-key's hit (#115, Gate B)."""
-    if not run.startswith(_B64_PEM_STARTS):
-        return False
-    head = run[:400]
-    try:
-        text = base64.b64decode(head[:len(head) // 4 * 4]).decode("utf-8", "replace")
-    except ValueError:
-        return False
-    parts = text.replace("\\r", "\n").replace("\\n", "\n").split("-----")
-    body = parts[2] if len(parts) > 2 else ""   # between the BEGIN line and the next line of dashes
-    # headers of a key (Proc-Type, a PGP Comment) are no prose: a key with words there is no banner (Gate B)
-    return bool(_PROSE_RE.search("\n".join(x for x in body.splitlines() if not _PEM_HEADER_LINE_RE.match(x))))
 
 
 # generic-api-key's first value branch ends at 150 characters; a longer value is a run of its base64 branch, where one
