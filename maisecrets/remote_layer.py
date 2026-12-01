@@ -253,6 +253,17 @@ def prepare(*args, **kw) -> Layer | None:
         return _prepare(*args, **kw)
 
 
+def _warm_connections() -> None:
+    """The connection classes of the detector (and http.client), made before the clock of a request starts: since #129
+    a hook process imports http.client only when a source is set, and its first request must not pay for it in its
+    timeout, its rate sample or its log time (Gate B). A failure here is met again inside the request's guard. It runs
+    inside the hook's watchdog; before #129 the same import ran at the start of the process, before the watchdog."""
+    try:
+        remote._define_connections()
+    except BaseException:  # noqa: BLE001 - the request reports it, as ask() does
+        pass
+
+
 def _prepare(cfg: dict, strings: list, scan, protect=None, use_fallback: bool = True,
              kind: str = "tool", deadline: float | None = None) -> Layer | None:
     """One request for all strings of a tool result. `scan(text)` gives the rules' findings of a string; `protect(text)`
@@ -277,6 +288,8 @@ def _prepare(cfg: dict, strings: list, scan, protect=None, use_fallback: bool = 
         ner_setup.log("rules", kind, sum(len(s) for s in found), 0, why=late, ms=0.0)
         return Layer(found, remote.RemoteStatus(state="unavailable", reason=late))
     from .detection.core import Match
+    if any(s.strip() for s in strings):
+        _warm_connections()              # only when a configured source may be asked (codex review)
     found: dict = {}
     pieces: list = []          # (text, offset in the joined text)
     at = 0
@@ -438,6 +451,7 @@ def prompt_names(cfg: dict, prompt: str, matches: list, protect_of, typed: bool 
         wait = own
     if WAIT_CAP_MS["v"] is not None:
         wait = min(wait, WAIT_CAP_MS["v"])
+    _warm_connections()
     end = time.monotonic() + wait / 1000          # one end for the discovery, the token and the request
     # a service on this computer: the network stays shut for a prompt whatever the setting says, so a "localhost" that
     # resolves to another host is refused when it connects (codex review of 0.8.7)
