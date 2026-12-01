@@ -296,6 +296,17 @@ class TokenFormatTests(unittest.TestCase):
                     self.assertIn(("dockerhub-personal-access-token", "SECRET", tok), found(text, "tool"))
             self.assertNotIn("dockerhub-personal-access-token", [k for k, _t, _v in found(f"see {miss} there")])
 
+    def test_an_ory_signature_is_masked_to_its_end_and_an_azure_key_needs_a_full_signature(self):
+        """Gate A of #131: a short Ory signature is no leftover after the hit; an Azure signature has 86 characters."""
+        r = random.Random(1311)
+        ory = J(["ory_", "at_"]) + rd(r, 43, B64U) + "." + rd(r, 30, B64U)
+        self.assertIn(("ory-oauth2-token", "SECRET", ory), found(ory, "tool"))
+        head = J(["Gateway", "Key ", "demo-gw&", "202701011200", "&"])
+        sig = base64.b64encode(bytes(r.randrange(256) for _ in range(64))).decode()
+        self.assertIn(("azure-apim-gateway-key", "SECRET", head + sig), found(head + sig, "tool"))
+        short = base64.b64encode(bytes(r.randrange(256) for _ in range(45))).decode()
+        self.assertNotIn("azure-apim-gateway-key", [k for k, _t, _v in found(head + short, "tool")])
+
     def test_stripe_and_other_sk_keys_stay_with_their_own_rules(self):
         r = random.Random(21)
         stripe = J(["sk", "_live_"]) + rd(r, 48, HEXL)
