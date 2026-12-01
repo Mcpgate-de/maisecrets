@@ -1484,18 +1484,22 @@ def _login_once(cfg: dict, backend, found: dict, open_browser, wait: float = 300
 # and path are shown, each of a narrow shape.
 _DEVICE_PREFIX = "_maisecrets_sref_device_"
 # what the person types on the gateway's page: letters, digits and dashes only (RFC 8628 6.1 suggests 8 characters)
-_USER_CODE_RE = re.compile(r"[A-Za-z0-9-]{4,24}")
-# the path of the gateway's page: printable ASCII of a path only (no query, no fragment, no percent sign)
-_PAGE_PATH_RE = re.compile(r"/[A-Za-z0-9._~/-]{0,128}")
+_USER_CODE_RE = re.compile(r"[A-Za-z0-9-]{4,16}")
+# the path of the gateway's page: printable ASCII of a path only (no query, no fragment, no percent sign), short, and
+# no empty, `.` or `..` segment (the answer goes to the model: room for a code word, not for a sentence)
+_PAGE_PATH_RE = re.compile(r"/[A-Za-z0-9._~/-]{0,48}")
 DEVICE_EXPIRES_MAX = 1800          # a code that claims more is held for this long only
 DEVICE_INTERVAL = 5                # RFC 8628 3.2: the default poll interval
 DEVICE_INTERVAL_MAX = 60           # ai-gateway: each slow_down adds 5 s, up to 60 s
+DEVICE_INTERVAL_CAP = 300          # an interval the gateway gives is kept up to this; a longer one would outlast a code
 DEVICE_RETRY_AFTER_MAX = 3600      # a Retry-After of the device endpoint is named up to this many seconds
 # the longest wait for a lock in a step of the device login (the step has a few seconds only)
 STEP_LOCK_WAIT = 0.5
 # the time a step keeps after the answer of a one-time request (a device code, the tokens): two lock waits and the
 # writes, so the answer is stored before the run ends; the request itself must end this long before the step
 AFTER_ANSWER = 2 * STEP_LOCK_WAIT + 0.3
+# the time a store write takes after its locks are held (a JSON file or a keychain entry)
+STORE_WRITE_S = 0.3
 # the one-time ask for the token goes out only with this much time left in the step: the request and AFTER_ANSWER
 POLL_RESERVE = AFTER_ANSWER + 0.5
 # answers of device_poll
@@ -1537,6 +1541,19 @@ def _device_keep(backend, origin: str, data: dict, wait: float = STORE_WAIT) -> 
         backend.put(_device_entry(origin), json.dumps(data), label=f"maisecrets resolver device login {origin}")
 
 
+def _device_update(backend, origin: str, code: str, changes: dict, wait: float = STORE_WAIT) -> bool:
+    """Write `changes` into the record of this origin only while it still holds the device code `code`, read again
+    under the store lock (two steps that ran at once must not bring back a code the other one ended). False when the
+    record holds another code or none."""
+    with _store_lock(wait):
+        rec = device_pending(backend, origin)
+        if rec.get("device_code") != code:
+            return False
+        backend.put(_device_entry(origin), json.dumps({**rec, **changes}),
+                    label=f"maisecrets resolver device login {origin}")
+        return True
+
+
 def device_forget(backend, origin: str, keep_client: bool = False, wait: float = STORE_WAIT, **marks) -> None:
     """Drop the code that waits at this origin. `keep_client`: the registration stays (a declined or an expired code:
     the next code needs no new client at the gateway), with `marks` added (drop_ner). Else the whole record goes."""
@@ -1567,7 +1584,8 @@ def shown_page(url: object, origin: str, hidden: tuple = ()) -> str | None:
         return None
     path = parts.path or "/"
     if parts.query or parts.fragment or "?" in url or "#" in url or parts.username or parts.password \
-            or not _PAGE_PATH_RE.fullmatch(path):
+            or not _PAGE_PATH_RE.fullmatch(path) \
+            or any(seg in ("", ".", "..") for seg in path.split("/")[1:-1]) or path.split("/")[-1] in (".", ".."):
         return None
     # a short one (a client id of a few characters) as a whole path segment, a longer one anywhere in the path
     if any(isinstance(h, str) and h and (h in path if len(h) >= 4 else h in path.split("/")) for h in hidden):
@@ -1658,7 +1676,8 @@ def device_start(cfg: dict, backend, found: dict, deadline: float) -> dict:
         err.retry_after = retry if err.busy else None
         raise err
     expires = min(_whole(data.get("expires_in"), 600), DEVICE_EXPIRES_MAX)
-    interval = _whole(data.get("interval"), DEVICE_INTERVAL)
+    # a longer interval than the slow_down cap is kept, but never one that outlasts a code
+    interval = min(_whole(data.get("interval"), DEVICE_INTERVAL), DEVICE_INTERVAL_CAP)
     now = time.time()
     _device_keep(backend, origin, {**{k: v for k, v in old.items() if k not in _CODE_FIELDS},
                                    "scope": found["scope"], "device_code": code, "user_code": user, "verify": verify,
@@ -1723,8 +1742,15 @@ def device_poll(cfg: dict, backend, found: dict, deadline: float) -> tuple:
         try:
             _store_login(backend, {**found, "scope": scope}, client_id, data, STEP_LOCK_WAIT, STEP_LOCK_WAIT)
         except LockTimeout:
-            # no second wait for the same busy lock: the spent code stays, and the next step ends it (invalid_grant)
-            raise Refused("the store of this computer was busy, so the login could not be kept") from None
+            # the gateway spent the code, so this pair is the only one: wait once more with the rest of the step (less
+            # the time of the write), split over the two locks; else the next step ends the code (invalid_grant)
+            rest = (deadline - time.monotonic() - STORE_WRITE_S) / 2
+            try:
+                if rest < 0.1:
+                    raise LockTimeout("no time left in this step")
+                _store_login(backend, {**found, "scope": scope}, client_id, data, rest, rest)
+            except LockTimeout:
+                raise Refused("the store of this computer was busy, so the login could not be kept") from None
         try:
             device_forget(backend, origin, wait=STEP_LOCK_WAIT)
         except LockTimeout:
@@ -1737,7 +1763,8 @@ def device_poll(cfg: dict, backend, found: dict, deadline: float) -> tuple:
         if error == "slow_down":
             # RFC 8628 3.5: each slow_down adds 5 seconds; the gateway stops at 60 s, a longer interval it gave stays
             interval = max(interval, min(interval + 5, DEVICE_INTERVAL_MAX))
-        _device_keep(backend, origin, {**rec, "interval": interval, "next": time.time() + interval}, STEP_LOCK_WAIT)
+        # only into the same code: a parallel step may have ended it meanwhile (a login, a new code)
+        _device_update(backend, origin, code, {"interval": interval, "next": time.time() + interval}, STEP_LOCK_WAIT)
         return DEVICE_WAIT, interval
     if error == "access_denied":
         device_forget(backend, origin, keep_client=True, wait=STEP_LOCK_WAIT)

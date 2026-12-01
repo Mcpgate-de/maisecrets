@@ -245,6 +245,8 @@ COWORK_SREF_MASK_S = 1.0
 # a step of the device login (#134) gets one second more: a discovery, a registration and a device code, each with
 # its store write. With the mask and the mod's own start it stays inside BUDGET_MS
 COWORK_SREF_LOGIN_RUN_S = 5.0
+# the longest wait to take back the typed mark of a login step after its run (#134); it stays inside BUDGET_MS too
+COWORK_SREF_MARK_WAIT = 0.5
 # the child's environment: the run is this one, so cmd_sref ends its discovery early (an AI's own run keeps its time)
 COWORK_SREF_ENV = "MAISECRETS_COWORK_SREF"
 # the wall-clock time at which the run is ended (#134): the child's steps end before it, counted from the start of the
@@ -316,6 +318,12 @@ def _cowork_sref(payload: dict, prompt: str) -> dict | None:
         output = COWORK_SREF_LOGIN_SLOW if login else COWORK_SREF_SLOW
     except (OSError, subprocess.SubprocessError):
         output = "maisecrets: the sref command could not run. Send it again."
+    finally:
+        if login and len(words) == 2:
+            # the mark serves this one prompt: a step that started no code (it asked for the tokens, or failed) leaves
+            # none behind for a later run of the AI (#134)
+            from .events import take_typed_device_login
+            take_typed_device_login(words[1], [session], COWORK_SREF_MARK_WAIT)
     return shown(output)
 
 

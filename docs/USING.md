@@ -283,7 +283,11 @@ knows no MCP server of the gateway; a gateway there is a claude.ai connector):
    consent it says that the code still waits; send it again a little later.
 4. For the gateway's name service, send `maisecrets: ner gateway URL`.
 
-Only you start a code: a login that the AI sends starts nothing. Each Cowork
+Only you start a code: a login that the AI sends starts nothing. Give the
+consent only to a code that the answer to your own prompt showed, right after you sent
+it, and check that the consent page names the program `maisecrets resolver`: a
+model could show you a code of its own for the same gateway. After each approval
+the gateway sends you a notice with a link to sign the program out. Each Cowork
 task starts with an empty store, so the login lasts for one task. It works
 where the gateway's metadata names a `device_authorization_endpoint` (the
 mcpgate AI Gateway from v2.0.4401); else the command says so, and you use the

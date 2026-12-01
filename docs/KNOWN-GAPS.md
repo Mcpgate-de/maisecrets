@@ -300,7 +300,11 @@ a to-do.
   empty store, so the login lasts for one task. Each step of the login has the few seconds of a typed command in
   Cowork: when the store is busy at the moment the gateway hands over the tokens, the login is lost and the next
   `maisecrets: sref login URL` asks for a new code. The user code and the page reach the model, because Cowork shows
-  you only what the model writes. The mcpgate AI Gateway offers the device login from v2.0.4401. Not yet measured
+  you only what the model writes. So a model can also show a code of its own: it can register a device client at the
+  same gateway from the VM and show that code in place of the one maisecrets got. The page then names the right gateway.
+  Approve a code only right after your own `maisecrets: sref login URL`, and check the program on the consent page; the
+  gateway sends a notice after each approval, with the link to sign the program out. The mcpgate AI Gateway offers the
+  device login from v2.0.4401. Not yet measured
   in the Cowork app: a whole device login against it.
 - **A gateway's refusal of a deposit reaches the AI as raw text, next to its line.** When the gateway refuses a
   call that carried a deposit handle, its tool result is `deposit_refused: <code>` with `isError: true`. Claude

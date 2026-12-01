@@ -1344,15 +1344,14 @@ def _device_step(cfg: dict, backend, server: str, f: dict, end: float, host: str
                   f"{rec.get('verify')}, then send {again} again (in {n} s or later).")
             return 0
         if state == sref_client.DEVICE_RETRY:
-            print(f"maisecrets: {host} gave no answer to the ask (HTTP {n}); the code {rec.get('user_code')} still "
-                  f"waits. Send {again} again in a few seconds.")
+            print(f"maisecrets: {host} gave no answer to the ask (HTTP {n}). Send {again} again in a few seconds: "
+                  f"it says whether the code {rec.get('user_code')} still waits for your consent.")
             return 1
         if state == sref_client.DEVICE_DONE:
-            who = sref_client.account(backend, f["origin"])
             granted = str(sref_client._load(backend, f["origin"]).get("scope") or "").split()
             names = ("" if not (ner_scope and ner_scope in granted) else
                      " To check names through the gateway, send maisecrets: ner gateway " + shlex.quote(server) + ".")
-            print(f"maisecrets: logged in to {host}" + (" (the account is shown to you only)" if who else "")
+            print(f"maisecrets: logged in to {host}"
                   + ". This login lasts for this Cowork task only." + names)
             return 0
         # a new code: only for the person's own typed prompt, and the mark is taken only here

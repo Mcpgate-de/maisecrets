@@ -682,7 +682,7 @@ class CoworkDeviceLoginTests(unittest.TestCase):
         self.due()
         code, text = self.sref("login", self.url)
         self.assertIn("gave no answer to the ask (HTTP 502)", text)
-        self.assertIn("still waits", text)
+        self.assertIn("still waits for your consent", text)
 
     # ------------------------------------------------ each refusal of a command in Cowork names what works --
     def test_refused_sref_with_an_unknown_action_names_the_cowork_forms(self):
@@ -758,8 +758,11 @@ class CoworkEntryRefusalTests(unittest.TestCase):
     def test_a_typed_sref_login_runs_one_short_step_in_cowork_and_marks_it_as_typed(self):
         seen = {}
 
+        from maisecrets import events
+
         def run(argv, **kw):
-            seen.update(argv=argv, stdin=kw.get("input"), timeout=kw.get("timeout"), env=kw.get("env"), at=time.time())
+            seen.update(argv=argv, stdin=kw.get("input"), timeout=kw.get("timeout"), env=kw.get("env"), at=time.time(),
+                        marked=events.take_typed_device_login("https://gw.example/mcp", [SESSION]))
             return subprocess.CompletedProcess(argv, 0, stdout="maisecrets: open the page\n", stderr="")
         with mock.patch.dict(os.environ, COWORK), mock.patch("subprocess.run", run):
             hooks._live_cache.clear()
@@ -777,10 +780,32 @@ class CoworkEntryRefusalTests(unittest.TestCase):
         # the child's steps end by the run's end, counted from the start of the run
         end = float(seen["env"][prompt_commands.COWORK_SREF_END_ENV])
         self.assertAlmostEqual(end, seen["at"] + seen["timeout"], delta=0.5)
-        from maisecrets import events
-        self.assertTrue(events.take_typed_device_login("https://gw.example/mcp", [SESSION]),
-                        "the person's own prompt leaves the mark the step needs")
+        self.assertTrue(seen["marked"], "the person's own prompt leaves the mark the step needs")
         self.assertFalse(events.take_typed_device_login("https://gw.example/mcp", [SESSION]), "once")
+
+    def test_a_step_that_starts_no_code_leaves_no_mark_for_a_later_run_of_the_ai(self):
+        # a typed step that only asks for the tokens (or fails) does not take the mark: the run takes it back, so the
+        # AI's own `sref login URL` after it still starts no code (review gates, #134)
+        from maisecrets import events
+        for outcome in ("maisecrets: logged in to gw.example", "maisecrets: gw.example has no consent for the code"):
+            with self.subTest(outcome=outcome):
+                def run(argv, **kw):
+                    return subprocess.CompletedProcess(argv, 0, stdout=outcome + "\n", stderr="")
+                with mock.patch.dict(os.environ, COWORK), mock.patch("subprocess.run", run):
+                    hooks._live_cache.clear()
+                    prompt_commands.mod_command({"prompt": "maisecrets: sref login https://gw.example/mcp",
+                                                 "session_id": SESSION, "cwd": "", "origin": "composer"})
+                self.assertFalse(events.take_typed_device_login("https://gw.example/mcp", [SESSION]),
+                                 "no mark is left after the run")
+
+        # a run the client ends (TimeoutExpired) takes it back too
+        def slow(argv, **kw):
+            raise subprocess.TimeoutExpired(argv, kw.get("timeout"))
+        with mock.patch.dict(os.environ, COWORK), mock.patch("subprocess.run", slow):
+            hooks._live_cache.clear()
+            prompt_commands.mod_command({"prompt": "maisecrets: sref login https://gw.example/mcp",
+                                         "session_id": SESSION, "cwd": "", "origin": "composer"})
+        self.assertFalse(events.take_typed_device_login("https://gw.example/mcp", [SESSION]))
 
     def test_a_mark_that_could_not_be_written_says_busy_and_runs_nothing(self):
         ran = []
@@ -793,14 +818,17 @@ class CoworkEntryRefusalTests(unittest.TestCase):
         self.assertEqual(ran, [], "no step without the mark")
 
     def test_a_quoted_address_leaves_the_mark_the_child_reads(self):
+        from maisecrets import events
+        seen = []
+
         def run(argv, **kw):
+            seen.append(events.take_typed_device_login("https://gw.example/mcp", [SESSION]))
             return subprocess.CompletedProcess(argv, 0, stdout="maisecrets: ok\n", stderr="")
         with mock.patch.dict(os.environ, COWORK), mock.patch("subprocess.run", run):
             hooks._live_cache.clear()
             prompt_commands.mod_command({"prompt": 'maisecrets: sref login "https://gw.example/mcp"',
                                          "session_id": SESSION, "cwd": "", "origin": "composer"})
-        from maisecrets import events
-        self.assertTrue(events.take_typed_device_login("https://gw.example/mcp", [SESSION]))
+        self.assertEqual(seen, [True])
 
 
 if __name__ == "__main__":
