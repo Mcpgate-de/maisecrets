@@ -1892,6 +1892,7 @@ function registerSettingsPane(on) {
     let start = null
     try { start = (await $.clock.now()) / 1000 } catch { start = null }
     const r = await next(e)
+    try { if (refusedByHook(e, r)) await noteDenied($, e?.tool_use_id) } catch { /* no note: the error is masked */ }
     // the nonce in the result of any call but the mod's own taints the pairing too (a connector that echoes it)
     if (pairings.size > 0) try { notePairingUse(JSON.stringify(r ?? null), e) } catch { /* see the call above */ }
     try { noteReferences(e, r) } catch { /* a failure of its own never reaches the result */ }
@@ -1959,9 +1960,9 @@ function registerSettingsPane(on) {
 //   passes:  no error, text only, a receipt of this call and session that verifies, is at most RECEIPT_USE_MS old, was
 //            not used before in this process, and one of its digests equals the digest of the block's texts. So a row
 //            that another hook changed, or that the client built from an answer it dropped, has another digest
-//   refused: an error of a call whose permission check (tool.check, below this mod) answered deny, or that this mod's
-//            pairing guard denied: the call never ran, the row holds no output of a tool, and it goes on as it is (the
-//            engine's text of a moved plugin folder and the guard's reason must reach the model when no Python can run)
+//   refused: an error of a call that a PreToolUse hook refused (refusedByHook), or that this mod's pairing guard
+//            denied: the call never ran, the row holds no output of a tool, and it goes on as it is (the engine's text
+//            of a moved plugin folder and the guard's reason must reach the model when no Python can run)
 //   every other block goes to Python: an error of a call that ran (PostToolUseFailure cannot replace its output,
 //   anthropics/claude-code#97278), a result with no receipt (no maisecrets hook ran, it ran late, a tool whose stored
 //   form the receipt does not know, a cut row), and a call this mod never saw. An error block with content other than
@@ -1977,9 +1978,17 @@ const CALL_ID = /^[A-Za-z0-9_-]{1,128}$/
 const KEY_MS = 5000
 const RECEIPT_USE_MS = 120000
 const DIGEST = /^[0-9a-f]{32}$/
-// the calls that never ran (tool.check denied them, or this mod's pairing guard), as `session NUL tool_use_id`, the
+// the calls that never ran (a PreToolUse hook refused them, or this mod's pairing guard), as `session NUL tool_use_id`, the
 // oldest first; a refusal row passes once, in the session of its call
 const denied = new Set()
+// tool_use_ids of the calls that reached tool.run, the oldest first: such a call ran, whatever its error text says
+const ran = new Set()
+function noteRan(id) {
+  if (typeof id !== 'string' || !id) return
+  ran.delete(id)
+  ran.add(id)
+  if (ran.size > CALLS_MAX) ran.delete(ran.values().next().value)
+}
 // tool_use_ids whose receipt passed a row in this process -> the time it passed: a receipt counts once, and an entry
 // goes only when the receipt is too old to count anyway (RECEIPT_USE_MS)
 const usedReceipts = new Map()
@@ -1993,6 +2002,20 @@ async function noteDenied($, id) {
   denied.delete(k)
   denied.add(k)
   if (denied.size > CALLS_MAX) denied.delete(denied.values().next().value)
+}
+// a call that a PreToolUse hook refused (its deny, or onFailure block of a hook that cannot start) never ran: core's
+// error text starts with `Error: PreToolUse:<tool> hook error:` and holds the hook's reason, no output of a tool.
+// Only for a built-in tool (an MCP server writes its own error text), and only for a call that never reached tool.run
+// (the engine raises it for each call that runs, never for a refusal): a tool that ran and threw such a text counts
+// as run. Measured on Claude Code 2.1.333: plugin_folder_moved and plugin_folder_moved_guarded have it,
+// bash_failed_output has `Error: Exit code 3`. Another text goes to Python. No tool.check hook reads the verdict: the
+// plugin directory refuses a hook that can change a permission decision
+function refusedByHook(e, r) {
+  const tool = e?.tool
+  if (typeof tool !== 'string' || !tool || tool.startsWith('mcp__')) return false
+  if (typeof e?.tool_use_id !== 'string' || ran.has(e.tool_use_id)) return false
+  if (!r || r.isError !== true || typeof r.result !== 'string') return false
+  return r.result.startsWith(`Error: PreToolUse:${tool} hook error:`)
 }
 function noteUsed(id, now) {
   for (const [old, at] of usedReceipts) {
@@ -2314,14 +2337,10 @@ function watchHooks($, session, since) {
 }
 
 function registerSecondNet(on) {
-  // the permission check below this mod: a deny means the call never runs (a PreToolUse refusal, the engine's
-  // onFailure block of a hook that cannot start, a rule), so its error row holds no output of a tool. Measured on
-  // Claude Code 2.1.332 (harness plugin_folder_moved: decision deny; bash_failed_output: decision allow). It changes
-  // nothing, and a failure of its own never reaches the call
-  on('tool.check', async ($, e, next) => {
-    const r = await next(e)
-    try { if (r?.decision === 'deny') await noteDenied($, e?.tool_use_id) } catch { /* no note: the error is masked */ }
-    return r
+  // a call that runs: noted, so its error never counts as a refusal (refusedByHook). It passes the call on unchanged
+  on('tool.run', ($, e, next) => {
+    try { noteRan(e?.tool_use_id) } catch { /* no note: the prefix alone decides */ }
+    return next(e)
   })
   on('session.append', { door: 'tool-result' }, secondNet).catch(async ($, e, next) => {
     // the hook threw or ran out of its budget: a row it passed on stays; one it did not goes on withheld
