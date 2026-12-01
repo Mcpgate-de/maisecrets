@@ -356,6 +356,11 @@ class LocalCodeOfIssue130Tests(unittest.TestCase):
                 # Gates A and B round 3: trap -- and a signal the line sends itself
                 "trap -- 'PATH=/tmp/x' DEBUG; ssh web1 uptime",
                 "trap 'PATH=/tmp/e' INT; kill -INT $$; ssh web1 uptime",
+                # round 4: a quoted or pathed kill, an assignment with only a redirect
+                "trap 'PATH=/x' INT; \\kill -INT $$; ssh web1 uptime",
+                "trap 'PATH=/tmp/e' INT; /bin/kill -INT $$; ssh web1 uptime",
+                "trap 'PATH=/tmp/e' TERM; pkill -TERM -f x; ssh web1 uptime",
+                "PATH=/tmp/e > /dev/null; ssh web1 uptime",
                 "cp /tmp/evil /opt/homebrew/bin/ssh && ssh web1 uptime",
                 "ln -sf /tmp/evil /usr/local/bin/ssh; ssh web1 uptime"):
             with self.subTest(command):
@@ -376,7 +381,12 @@ class LocalCodeOfIssue130Tests(unittest.TestCase):
                         # Gates A and B round 3: a quoted redirect target, the home directory as ~/.
                         "ssh web1 cat /tmp/x > \"$HOME/.bashrc\"", "ssh web1 cat /tmp/x >> \"${HOME}/.zshrc\"",
                         "ssh web1 cat /tmp/x > ~/\".bashrc\"", "ssh web1 cat /tmp/x > '/Users/me/.profile'",
-                        "scp web1:/tmp/.bashrc ~/."):
+                        "scp web1:/tmp/.bashrc ~/.",
+                        # round 4: project files a tool runs later, other spellings of a home path
+                        "ssh web1 cat /tmp/x > /srv/repo/.envrc", "scp web1:/tmp/x /srv/repo/.git/hooks/pre-commit",
+                        "ssh web1 cat /tmp/x > //Users/me/.bashrc",
+                        "ssh web1 cat /tmp/x > /System/Volumes/Data/Users/me/.zshrc",
+                        "ssh web1 cat /tmp/x > ~/.bash\\rc", "ssh web1 cat /tmp/x >> /tmp/../Users/a/.bashrc"):
             with self.subTest(command):
                 self.assertEqual(kind(command), "unknown")
 

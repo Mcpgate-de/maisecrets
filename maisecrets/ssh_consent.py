@@ -1560,7 +1560,9 @@ _SYSTEM_STARTUP = re.compile(r"^/etc/(?:profile|bash\.bashrc|bashrc|zshenv|zprof
 _HOME_DIR = re.compile(r"^(?:~|\$HOME|\$\{HOME\})(?:/\.?)?/?$")
 # the word after a redirect operator: it ends at the next operator, so a line of > stays linear (the 8 KB timing test)
 _TARGET_WORD = re.compile(r"""(?:"[^"]*"|'[^']*'|\\.|[^\s"'\\;&|<>()])+""")
-_HOME_PATH = re.compile(r"^(?:/Users/[^/]+|/home/[^/]+|/root|/var/root)/")
+_HOME_PATH = re.compile(r"^(?:/System/Volumes/Data)?(?:/Users/[^/]+|/home/[^/]+|/root|/var/root)/")
+# a file a tool runs later at any path, not only in a home directory: direnv, git (Gate B)
+_PROJECT_STARTUP = re.compile(r"(?:^|/)(?:\.envrc|\.gitconfig|\.git/(?:config|hooks/))")
 _ASSIGN = re.compile(r"^([A-Za-z_]\w*)(?:\[[^\]]*\])?\+?=")
 _SHELL_WORD = re.compile(r"""(?:"(?:[^"\\]|\\.)*"|'[^']*'|\\.|[^\s"'\\;&|])+""")
 _KEYWORDS = {"do", "then", "else", "elif", "if", "while", "until", "!", "{", "(", "time", "-p"}
@@ -1638,9 +1640,11 @@ def _local_startup(target: str) -> bool:
     target. Not .profile-report, and not host:path (Gate B)."""
     if ":" in target:
         return False
+    target = re.sub(r"/+", "/", target.replace("\\", ""))      # //Users/me/.bashrc, ~/.bash\rc (Gate B)
     if _SYSTEM_STARTUP.match(target):
         return True
-    if target.startswith("/") and not _HOME_PATH.match(target):
+    if target.startswith("/") and not _HOME_PATH.match(target) and "/.." not in target \
+            and not _PROJECT_STARTUP.search(target):
         return False                         # /tmp/backup/.bashrc is a copy, no startup file (Gate B)
     m = _STARTUP_FILE.search(target)
     rest = target[m.end():] if m else ""
@@ -1691,10 +1695,11 @@ def _part_change(command: str, sg: dict, ctxs: list[str]) -> str:
     cmd = sg.get("cmd", "").lower()
     if _dynamic_word(command, sg):
         return "a command word built at run time in the same command"
-    risky = ""
+    risky, after_op = "", False
     for tok in _SHELL_WORD.findall(command[sg["start"]:sg["end"]]):
         w = _dequote(tok)
-        if w in _KEYWORDS or re.match(r"^\d*[<>]", w):
+        if after_op or w in _KEYWORDS or re.match(r"^\d*[<>]", w):
+            after_op = bool(re.fullmatch(r"\d*(?:[<>]+|>&|<&|&>+)", w))     # PATH=/x > /dev/null: its target
             continue                         # 2>/dev/null PATH=/x (Gate B)
         m = _ASSIGN.match(w)
         if not m:
@@ -1718,7 +1723,8 @@ def _part_change(command: str, sg: dict, ctxs: list[str]) -> str:
         return f"{cmd} in the same command, which can change the program ssh is"
     trap_args = words[2:] if words[1:2] == ["--"] else words[1:]       # trap -- 'code' DEBUG (Gate A)
     # the line can send a signal itself (kill -INT $$), then only EXIT is late (Gate B); trap "" PIPE runs nothing
-    late = {"EXIT", "0"} if re.search(r"(?:^|[\s;&|(])kill\s", command) else _LATE_SIGNALS
+    sends = re.search(r"(?:^|[\s;&|(])(?:\S*/)?(?:kill|pkill|killall)\s", _dequote(command))     # \kill, /bin/kill
+    late = {"EXIT", "0"} if sends else _LATE_SIGNALS
     if cmd == "trap" and len(trap_args) > 1 and trap_args[0] not in ("", "-") and not trap_args[0].startswith("-") \
             and any(re.sub(r"^SIG", "", s.upper()) not in late for s in trap_args[1:]):
         return "a trap that can run before a call (DEBUG, RETURN, ERR or a signal the line sends)"
