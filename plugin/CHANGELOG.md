@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+## [0.9.39] - 2026-12-01
+
+### Features
+
+- in Cowork a gateway login works with a code you confirm in any browser, where the gateway offers it (c9c6961)
+
+### Fixes
+
+- the Cowork login follows the gateway's device contract: a busy gateway names its wait, slow_down stops at 60 s, a spent code keeps the client (2b6144e)
+- a slow lock or a proxy error in a Cowork login step no longer costs the code or the client (2b3bf5c)
+- each step of the device login in Cowork keeps time to store what the gateway handed over (a3c7ca6)
+- the device login in Cowork shows only a checked page, starts only from your own prompt, and keeps its code across slow steps (1538dfe)
+- the plugin directory can read the detection core again; what is detected stays the same (12f6f59)
+- an error of a tool that ran is never taken for a refusal (0b217cb)
+- the plugin directory accepts maisecrets again: the mod no longer hooks the permission check (54a48cb)
+- a long random key after a bare label such as KEY= is masked, also when a short word occurs in it by chance (085c87b)
+
+### Security
+
+- a parallel step of the Cowork login never brings back an ended code, and the docs no longer promise a check the consent page cannot give (bfbd6b0)
+- in Cowork the AI cannot reuse your typed login mark, and the login answer leaves less room for gateway text (fe60926)
+
 ## [0.9.38] - 2026-12-01
 
 ### Features

@@ -186,18 +186,39 @@ _MISSING = {"gateway": ("a server name or URL", "NAME"), "url": ("the address of
             "fallback": ("url URL or off", "url URL")}
 
 
-# Cowork: a gateway there is a claude.ai connector, not an MCP server of the VM's configuration, and a login there
-# would last one task (prompt_commands.COWORK_SREF_LOGIN): `ner gateway NAME` or `ner gateway URL` changes nothing
-COWORK_GATEWAY = ("maisecrets: a gateway name service is not available in Cowork yet. Set it in Claude Code in the "
-                  "terminal or in the desktop app's Code tab. Nothing was changed.")
+# Cowork: a gateway there is a claude.ai connector, not an MCP server of the VM's configuration, so only its address
+# names it; and it needs a login of this task (#134: the device login, `maisecrets: sref login URL`). Without that
+# login `ner gateway NAME` or `ner gateway URL` changes nothing
+COWORK_GATEWAY = ("maisecrets: in Cowork a gateway name service needs a login to the gateway in this task first. "
+                  "Send maisecrets: sref login URL (the address of the gateway's MCP server), then maisecrets: ner "
+                  "gateway URL. If the gateway offers no login for Cowork, set it in Claude Code in the terminal. "
+                  "Nothing was changed.")
+
+
+def _cowork_login(url: str) -> bool:
+    """Whether this Cowork task holds a gateway login for the origin of `url` (a device login, #134)."""
+    from . import sref_client
+    from .vault import load_config, make_backend
+    from .vault_refs import origin_of
+    origin = origin_of(url)
+    if not origin:
+        return False
+    try:
+        return sref_client.logged_in(make_backend(load_config()), origin)
+    except Exception:  # noqa: BLE001 - a store that cannot be read holds no login that can be used
+        return False
 
 
 def typed_word(word: str, slash: bool = True) -> tuple:
     """(the word to write, "") or (None, the answer) for a word of parse. A server name of the person's
     configuration becomes `gateway:<its URL>`: after `gateway`, or alone when it is no keyword. Any other argument is
-    answered with the valid forms, and nothing changes. In Cowork a gateway (a name or a URL) gets COWORK_GATEWAY."""
+    answered with the valid forms, and nothing changes. In Cowork a gateway URL with a login of this task (#134) is
+    taken; a name, or a URL without that login, gets COWORK_GATEWAY."""
     from . import cowork
     if word.startswith("gateway:") and cowork.active():
+        url = word[len("gateway:"):]
+        if "://" in url and _cowork_login(url):
+            return word, ""
         return None, COWORK_GATEWAY
     out = _resolve_word(word, slash)
     # a bare server name (`ner NAME`) resolves to a gateway only here; in Cowork its list holds claude.ai connectors

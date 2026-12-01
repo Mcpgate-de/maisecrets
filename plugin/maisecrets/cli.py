@@ -1259,6 +1259,148 @@ SREF_LOGIN_REQUEST_S = 15.0
 SREF_LOGIN_END_S = 115.0
 
 
+# #134: a step of the device login in Cowork ends this long before the run of a typed `maisecrets: sref` is ended
+# (prompt_commands.COWORK_SREF_END_ENV), so the answer gets out; without that time (the AI's run) a step gets
+# SREF_LOGIN_REQUEST_S
+SREF_COWORK_STEP_MARGIN_S = 0.3
+COWORK_NO_SERVER = ("maisecrets: in Cowork maisecrets knows no gateway by name: a gateway there is a claude.ai "
+                    "connector. Name it by the address of its MCP server: maisecrets: sref login URL (after a login, "
+                    "maisecrets: sref status URL shows it). That works where the gateway offers a device login; else "
+                    "use Sensitive References in Claude Code in the terminal or in the desktop app's Code tab.")
+COWORK_SREF_USAGE = ("maisecrets: sref takes status, login or logout. In Cowork: maisecrets: sref status URL, "
+                     "maisecrets: sref login URL, maisecrets: sref logout URL (URL: the address of the gateway's MCP "
+                     "server). Nothing ran.")
+# a gateway address the person types in Cowork: https, a host, a port, a path of plain characters; no user part, no
+# query and no fragment, so the answers that repeat it (and go to the model in Cowork) carry nothing else
+_ADDRESS_PATH_RE = re.compile(r"(?:/[A-Za-z0-9._~/-]{0,200})?")
+
+
+def _https_url(word: str) -> bool:
+    """A gateway address as `_ADDRESS_PATH_RE` says."""
+    from urllib.parse import urlsplit
+    if not isinstance(word, str) or len(word) > 256 or any(c.isspace() or not 33 <= ord(c) < 127 for c in word) \
+            or "?" in word or "#" in word or "@" in word:
+        return False
+    try:
+        parts = urlsplit(word)
+        parts.port                                          # noqa: B018 - raises ValueError for a bad port
+        return parts.scheme == "https" and bool(parts.hostname) and _ADDRESS_PATH_RE.fullmatch(parts.path) is not None
+    except ValueError:
+        return False
+
+
+def _cowork_step_end() -> float | None:
+    """The monotonic time by which a step of the device login ends in maisecrets' own run of a typed sref in Cowork
+    (the run's end, less a margin), or None outside that run."""
+    from .prompt_commands import COWORK_SREF_END_ENV
+    try:
+        end = float(os.environ.get(COWORK_SREF_END_ENV, ""))
+    except ValueError:
+        return None
+    return time.monotonic() + (end - time.time()) - SREF_COWORK_STEP_MARGIN_S
+
+
+def _sref_device_login(cfg: dict, backend, server: str, f: dict, end: float) -> int:
+    """One step of the device login (RFC 8628, #134): with no code that waits, a new code and the page to give the
+    consent; with one, a single ask whether the consent came. Each answer names the next command. A new code starts
+    only for the person's own typed prompt (prompt_commands._cowork_sref leaves a mark): the AI starts no login.
+    Of the gateway's strings only the user code and the page (both checked by sref_client) are printed."""
+    from urllib.parse import urlsplit
+
+    from .vault import LockTimeout
+    host = urlsplit(f["origin"]).hostname
+    if not f.get("device"):
+        print(f"maisecrets: {host} offers no login that works in Cowork yet: its metadata names no device login "
+              "(RFC 8628). Log in to it in Claude Code in the terminal or in the desktop app's Code tab; that login "
+              "does not reach this Cowork task.")
+        return 1
+    try:
+        return _device_step(cfg, backend, server, f, end, host)
+    except LockTimeout:
+        import shlex
+        print("maisecrets: the store of this Cowork task was busy for a moment. Send the same maisecrets: sref login "
+              f"{shlex.quote(server)} again.")
+        return 1
+
+
+def _device_step(cfg: dict, backend, server: str, f: dict, end: float, host: str) -> int:
+    """_sref_device_login without the busy store (LockTimeout goes to the caller)."""
+    import shlex
+
+    from . import events, sref_client
+    from .selftest import sessions_of_this_command
+    again = f"maisecrets: sref login {shlex.quote(server)}"
+    rec = sref_client.device_pending(backend, f["origin"])
+    ner = f.get("ner")
+    ner_scope = ner.get("scope") if isinstance(ner, dict) else None
+    try:
+        state, n = sref_client.device_poll(cfg, backend, f, end)
+        if state == sref_client.DEVICE_WAIT and n == 0:
+            print(f"maisecrets: no time was left in this step to ask {host}; the code {rec.get('user_code')} still "
+                  f"waits. Send {again} again.")
+            return 0
+        if state == sref_client.DEVICE_WAIT:
+            print(f"maisecrets: {host} has no consent for the code {rec.get('user_code')} yet. Give it at "
+                  f"{rec.get('verify')}, then send {again} again (in {n} s or later).")
+            return 0
+        if state == sref_client.DEVICE_RETRY:
+            print(f"maisecrets: {host} gave no answer to the ask (HTTP {n}). Send {again} again in a few seconds: "
+                  f"it says whether the code {rec.get('user_code')} still waits for your consent.")
+            return 1
+        if state == sref_client.DEVICE_DONE:
+            granted = str(sref_client._load(backend, f["origin"]).get("scope") or "").split()
+            names = ("" if not (ner_scope and ner_scope in granted) else
+                     " To check names through the gateway, send maisecrets: ner gateway " + shlex.quote(server) + ".")
+            print(f"maisecrets: logged in to {host}"
+                  + ". This login lasts for this Cowork task only." + names)
+            return 0
+        # a new code: only for the person's own typed prompt, and the mark is taken only here
+        typed = events.take_typed_device_login(server, sessions_of_this_command(), sref_client.STEP_LOCK_WAIT)
+        if typed is None:
+            print(f"maisecrets: the store of this Cowork task was busy for a moment. Send {again} again.")
+            return 1
+        if not typed:
+            print("maisecrets: the AI does not start a login. Type it as text, as your own prompt: "
+                  f"{again}. Nothing was sent to {host}.")
+            return 2
+        found = f
+        if rec.get("drop_ner") and ner_scope:
+            # the gateway refused the name scope to this person: the code asks without it, as login() does
+            found = {**f, "scope": " ".join(w for w in f["scope"].split() if w != ner_scope)}
+        got = sref_client.device_start(cfg, backend, found, end)
+    except sref_client.Refused as exc:
+        if getattr(exc, "again", False):
+            print(f"maisecrets: no time was left in this step for {host}. Send {again} again; it goes on from here.")
+            return 1
+        if getattr(exc, "scope_refused", False):
+            # the name scope is the one a person may lack: the next code asks without it, once. Any other refused
+            # scope (or a second refusal) is the gateway's decision for this account, and a new code does not help
+            if ner_scope and ner_scope in f["scope"].split() and not rec.get("drop_ner"):
+                sref_client.device_forget(backend, f["origin"], keep_client=True,
+                                          wait=sref_client.STEP_LOCK_WAIT, drop_ner=True)
+                print(f"maisecrets: {host} did not grant one of the scopes of this login (most likely its name "
+                      f"service). Send {again} again: the next code asks without it.")
+                return 1
+            print(f"maisecrets: {host} refused a scope of this login for your account (invalid_scope), also without "
+                  "the name service. Ask the gateway's administrator; a new code does not change it.")
+            return 1
+        if getattr(exc, "busy", False):
+            # ai-gateway: too many codes in 10 minutes (429, Retry-After) or its store is not available (503)
+            later = exc.retry_after
+            print(f"maisecrets: {host} gives no new code at the moment ({exc}). Send {again} again "
+                  + (f"in {later} s or later." if later else "in a minute.") + " Nothing waits for your consent.")
+            return 1
+        still = sref_client.waiting(sref_client.device_pending(backend, f["origin"]))
+        print(f"maisecrets: the login to {host} did not complete: {exc}. "
+              + (f"The code still waits; send {again} again." if still else f"Send {again} for a new code."))
+        return 1
+    minutes = max(1, got["expires"] // 60)
+    print(f"maisecrets: open {got['verify']} in any browser, on any device, and enter the code {got['user_code']}. "
+          f"Check that the page names {host}, then give the consent. Then send {again} again. The code works for "
+          f"{minutes} minutes.")
+    return 0
+
+
 def cmd_sref(args: list[str]) -> int:
     """Sensitive References (/maisecrets sref): `status` (the default) names each user-scope server whose gateway
     offers a resolver and whether maisecrets is logged in there; `login [NAME]` logs in in the browser (the person
@@ -1271,6 +1413,10 @@ def cmd_sref(args: list[str]) -> int:
     from .vault import make_backend
     action, name = (args[0] if args else "status"), (args[1] if len(args) > 1 else None)
     if action not in ("status", "login", "logout"):
+        from . import cowork as _cw
+        if _cw.active():
+            print(COWORK_SREF_USAGE)
+            return 2
         print("usage: sref [status | login [NAME] | logout [NAME]]", file=sys.stderr)
         return 2
     cfg = load_config()
@@ -1290,11 +1436,18 @@ def cmd_sref(args: list[str]) -> int:
         servers = {k: v for k, v in servers.items() if k == name}
         if not servers:
             return 0
+    from . import cowork
+    if name is not None and cowork.active() and name not in servers and _https_url(name):
+        # #134: the VM has no MCP server of the gateway (a gateway in Cowork is a claude.ai connector), so the person
+        # names it by the address of its MCP server
+        servers = {name: name}
     if name is not None:
         servers = {k: v for k, v in servers.items() if k == name}
         if not servers:
             # never the typed name: only the names of the configuration are named
-            print("maisecrets: no MCP server of that name in your user configuration.")
+            print("maisecrets: no MCP server of that name in your user configuration."
+                  + (" In Cowork name the gateway by its address: maisecrets: sref " + action + " URL (the address "
+                     "of the gateway's MCP server)." if cowork.active() else ""))
             return 1
     start = time.monotonic()
     # the whole discovery ends after this, however many servers are slow: the client ends a command after 2 minutes,
@@ -1302,12 +1455,27 @@ def cmd_sref(args: list[str]) -> int:
     # server never takes the time of the gateway after it (a login with a NAME asks that server only)
     # the short time only for the run of a typed `maisecrets: sref` in Cowork (prompt_commands._cowork_sref), which
     # ends inside the mod's budget; the AI's own run through the entry keeps the time of a command
-    from . import cowork
     from .prompt_commands import COWORK_SREF_ENV
     quick = cowork.active() and os.environ.get(COWORK_SREF_ENV) == "1"
-    phase_end = start + (SREF_LOGIN_DISCOVERY_S if action == "login" else
-                         SREF_COWORK_DISCOVERY_S if quick else SREF_DISCOVERY_S)
+    # in Cowork a login is a step of the device login (#134): it ends inside the same short time as the status
+    phase_end = start + (SREF_COWORK_DISCOVERY_S if quick else
+                         SREF_LOGIN_DISCOVERY_S if action == "login" else SREF_DISCOVERY_S)
+    step_end = _cowork_step_end() if quick else None
+    if step_end is not None and action == "login" and cowork.active():
+        # the discovery of a login step leaves the time of a registration and its store write (#134)
+        phase_end = min(phase_end, step_end - sref_client.AFTER_ANSWER - 1.0)
     found, failed, live = {}, [], set()
+    if quick and action == "login" and len(servers) == 1:
+        # #134: a step of a device login in Cowork goes on from the discovery of an earlier step of this task (younger
+        # than the longest code; a Cowork task starts with an empty home), so the steps make progress on a slow
+        # network; the record is checked again (every endpoint on the typed address's origin)
+        from . import ner_gateway
+        (server, url), = servers.items()
+        origin = vault_refs.origin_of(url)
+        old = ner_gateway.last_good(origin, url, sref_client.DEVICE_EXPIRES_MAX) if origin else None
+        if old and sref_client._same_origin(old[0], origin) and old[0].get("device"):
+            found[server] = old[0]
+            servers = {}
     for i, (server, url) in enumerate(servers.items()):
         now = time.monotonic()
         share = max(0.0, phase_end - now) / (len(servers) - i)
@@ -1328,8 +1496,7 @@ def cmd_sref(args: list[str]) -> int:
         if failed:
             return 1
         if cowork.active():
-            print("maisecrets: in Cowork no gateway offers Sensitive References yet, and Sensitive References are not "
-                  "tested in Cowork. Use them in Claude Code in the terminal or in the desktop app's Code tab.")
+            print(COWORK_NO_SERVER)
         elif proposed:
             # the line above names the proposal: this line says only what is missing besides it
             print("maisecrets: no MCP server of your user configuration offers Sensitive References.")
@@ -1342,7 +1509,10 @@ def cmd_sref(args: list[str]) -> int:
         return 0 if action == "status" else 1
     if action == "status":
         for server, f in found.items():
-            if not sref_client.logged_in(backend, f["origin"]):
+            if not sref_client.logged_in(backend, f["origin"]) and \
+                    sref_client.waiting(sref_client.device_pending(backend, f["origin"])):
+                state = f"a login waits for your consent (then: /maisecrets sref login {shlex.quote(server)})"
+            elif not sref_client.logged_in(backend, f["origin"]):
                 state = f"not logged in (/maisecrets sref login {shlex.quote(server)})"
             else:
                 now, then = sref_client.allows(backend, f), sref_client.could_allow(f)
@@ -1372,9 +1542,23 @@ def cmd_sref(args: list[str]) -> int:
     server, f = next(iter(found.items()))
     host = urlsplit(f["origin"]).hostname
     if action == "logout":
-        sref_client.forget(backend, f["origin"])
+        if quick:
+            # a step in Cowork has a few seconds: short lock waits, and a busy store says so (#134)
+            from .vault import LockTimeout
+            try:
+                sref_client.forget(backend, f["origin"], sref_client.STEP_LOCK_WAIT, sref_client.STEP_LOCK_WAIT)
+            except LockTimeout:
+                print("maisecrets: the store of this Cowork task was busy for a moment. Send the same maisecrets: "
+                      f"sref logout {shlex.quote(server)} again.")
+                return 1
+        else:
+            sref_client.forget(backend, f["origin"])
         print(f"maisecrets: logged out of {host}.")
         return 0
+    if cowork.active():
+        # #134: no browser and no loopback in the VM: the device login, one step per command
+        return _sref_device_login(cfg, backend, server, f,
+                                  step_end if step_end is not None else time.monotonic() + SREF_LOGIN_REQUEST_S)
 
     def open_browser(url: str) -> None:
         import webbrowser
@@ -1501,7 +1685,8 @@ def cmd_entry(args: list[str]) -> int:
             print(prompt_commands.COWORK_SREF_LOGIN)
         elif name == "sref":
             # Cowork answers only the text form of sref (prompt_commands._cowork_sref)
-            print("maisecrets: the AI does not start a logout. Send maisecrets: sref logout as your own prompt.")
+            print("maisecrets: the AI does not start a logout. Type it as text, as your own prompt: maisecrets: sref "
+                  "logout URL (the address of your gateway's MCP server).")
         else:
             print("maisecrets: the AI does not start a report. In Cowork send maisecrets: report incident as your own "
                   "prompt; another report starts in Claude Code in the terminal.")
