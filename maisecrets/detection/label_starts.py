@@ -19,7 +19,9 @@ Why no match is lost:
 A pattern without such literals, and a short text, take `rx.finditer(text)` as before."""
 from __future__ import annotations
 
+import hashlib
 import re
+import sys
 import threading
 
 MIN_TEXT = 32768       # below it the copy and the groups cost more than they save
@@ -31,7 +33,7 @@ _LIM, _LEN = 512, 3    # at most this many literals, each cut to this length: lo
 _LEADS: dict = {}      # (pattern, flags) -> its leading literals or None; a cache of the process
 _FINDERS: dict = {}    # (literals, the groups of their characters) -> the finder
 _CANON: dict = {}      # alphabet -> its groups
-_ANY_OF: dict = {}     # alphabet -> the alternation of its characters under re.IGNORECASE
+_BY_GROUP: dict = {}   # alphabet -> its groups and their alternations under re.IGNORECASE (_group_finders)
 _GROUP_OF: dict = {}   # (alphabet, character) -> its group; the case rules of this Python, the same for every text
 _SLOT = threading.local()   # the last text of this thread and its copies: a scan in another thread has its own
 
@@ -176,14 +178,40 @@ def leads_near(pattern: str, flags: int, room: int) -> dict | None:
     return dict(sorted(keep.items()))
 
 
+def table_key(pattern: str, flags: int, room: int) -> str:
+    """The key of a pattern in label_tables.LEADS."""
+    return hashlib.sha256(f"{int(flags)}\n{room}\n{pattern}".encode("utf-8", "surrogatepass")).hexdigest()[:24]
+
+
+def _tables():
+    """The tables built ahead (label_tables.py), imported at the first long text: a short text never needs them. Only
+    on an exact runtime (implementation, the whole Python version, Unicode data) on which the generator gave the same
+    tables; elsewhere empty ones, so each entry is computed as before."""
+    from . import label_tables
+    import unicodedata
+    if (sys.implementation.name, tuple(sys.version_info), unicodedata.unidata_version) in label_tables.RUNTIMES:
+        return label_tables
+    return _NO_TABLES
+
+
+class _NO_TABLES:
+    LEADS: dict = {}
+    CANON: dict = {}
+
+
 def _leads_of(rx, room: int = 0):
     key = (rx.pattern, rx.flags, room)
     if key not in _LEADS:
         if len(_LEADS) > 512:
             _LEADS.clear()    # the label rules of core take a pattern per set of label languages: kept bounded
-        got = _LEADS[key] = leads_near(rx.pattern, rx.flags, room)
+        got = _tables().LEADS.get(table_key(rx.pattern, rx.flags, room), _MISSING)
+        got = _LEADS[key] = leads_near(rx.pattern, rx.flags, room) if got is _MISSING else (
+            None if got is None else dict(got))
         return got           # not read back: another thread may clear the cache in between (Gate B)
     return _LEADS.get(key)
+
+
+_MISSING = object()
 
 
 _ASCII = frozenset(map(chr, range(0x20, 0x7F)))
@@ -191,19 +219,27 @@ _ASCII = frozenset(map(chr, range(0x20, 0x7F)))
 
 def _canon(alphabet: frozenset) -> dict:
     """One character for each group of the alphabet that `re` matches to each other under re.IGNORECASE (S, s and
-    the long s are one group). A group that is more than an equivalence only gives more places."""
+    the long s are one group). A group that is more than an equivalence only gives more places. From the table built
+    ahead when it holds the alphabet (the pairwise search cost 5 to 7 ms of each process, #129)."""
     out = _CANON.get(alphabet)
     if out is None:
-        out, done = {}, []
-        for c in sorted(alphabet):
-            for d in done:
-                if re.fullmatch(re.escape(d), c, re.IGNORECASE) or re.fullmatch(re.escape(c), d, re.IGNORECASE):
-                    out[c] = out[d]
-                    break
-            else:
-                out[c] = c
-            done.append(c)
-        _CANON[alphabet] = out
+        chars = "".join(sorted(alphabet))
+        groups = _tables().CANON.get(chars)
+        out = _CANON[alphabet] = dict(zip(chars, groups)) if groups is not None else _canon_computed(alphabet)
+    return out
+
+
+def _canon_computed(alphabet: frozenset) -> dict:
+    """_canon by asking `re` for each pair of characters: the reference of the table."""
+    out, done = {}, []
+    for c in sorted(alphabet):
+        for d in done:
+            if re.fullmatch(re.escape(d), c, re.IGNORECASE) or re.fullmatch(re.escape(c), d, re.IGNORECASE):
+                out[c] = out[d]
+                break
+        else:
+            out[c] = c
+        done.append(c)
     return out
 
 
@@ -211,22 +247,37 @@ _TWO = object()   # a character that re matches to two groups
 
 
 def _group_of(alphabet: frozenset, canon: dict, x: str):
-    """The group of the alphabet that `re` matches x to under re.IGNORECASE: a character, None for no group, _TWO."""
+    """The group of the alphabet that `re` matches x to under re.IGNORECASE: a character, None for no group, _TWO.
+    Two calls of `re` per character: one alternation of the groups in order and one in the reverse order. Each gives
+    the first group that matches x, so both give the same group exactly when x matches one group only (each character
+    asked against each letter of the alphabet cost about 3 ms of each process, #129)."""
     key = (alphabet, x)
     got = _GROUP_OF.get(key)
     if got is not None:
         return got
-    anyof = _ANY_OF.get(alphabet)
-    if anyof is None:
-        anyof = _ANY_OF[alphabet] = re.compile("|".join(re.escape(c) for c in sorted(alphabet)), re.IGNORECASE)
-    # the alternation of the same literals first: it matches x exactly when one of them does. A character of no group
-    # is not kept: only the case forms of the alphabet are, so the cache stays small (codex review)
-    if not anyof.fullmatch(x):
-        return None
-    to = {canon[c] for c in alphabet if re.fullmatch(re.escape(c), x, re.IGNORECASE)}
-    if not to:
-        return None
-    got = _GROUP_OF[key] = _TWO if len(to) > 1 else to.pop()
+    groups, forward, backward = _group_finders(alphabet, canon)
+    first = forward.fullmatch(x)
+    if first is None:
+        return None     # a character of no group is not kept: only the case forms of the alphabet are (codex review)
+    last = backward.fullmatch(x)
+    a = groups[first.lastindex - 1]
+    got = _GROUP_OF[key] = a if last is not None and groups[len(groups) - last.lastindex] == a else _TWO
+    return got
+
+
+def _group_finders(alphabet: frozenset, canon: dict) -> tuple:
+    """(the groups in order, their alternation in that order, and in the reverse order), each group one capture
+    group of its characters."""
+    got = _BY_GROUP.get(alphabet)
+    if got is None:
+        groups = sorted(set(canon.values()))
+        members: dict = {}
+        for c in sorted(alphabet):
+            members.setdefault(canon[c], []).append(re.escape(c))
+
+        def alternation(order):
+            return re.compile("|".join("(" + "|".join(members[g]) + ")" for g in order), re.IGNORECASE)
+        got = _BY_GROUP[alphabet] = (groups, alternation(groups), alternation(groups[::-1]))
     return got
 
 
