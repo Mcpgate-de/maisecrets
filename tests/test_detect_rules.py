@@ -1045,6 +1045,80 @@ class OwnRuleAllowlistTests(unittest.TestCase):
             with self.subTest(length=n):
                 self.assertEqual(kinds("KEY=" + v + "\n", channel="tool"), [("generic-api-key", v)] if hit else [])
 
+    def test_a_random_base64_value_that_starts_with_a_slash_or_a_plus_is_masked(self):
+        """#125: the base64 branch of generic-api-key started with [a-z0-9]; a random run that starts with / or + (1 in
+        32) stayed text after KEY=. Right after = or : it may start with / or + when 15 characters follow and the
+        value holds a capital and a small letter: keys of 12 bytes and more."""
+        ran = 0
+        for nbytes in (12, 16, 24, 30, 32, 120, 600, 2373):
+            for seed in range(3):
+                r = random.Random(nbytes * 10 + seed)
+                body = base64.b64encode(bytes(r.randrange(256) for _ in range(nbytes))).decode()[1:]
+                if not kinds("KEY=A" + body + "\n", channel="tool"):
+                    continue          # a stop word in a short value by chance (#115); not the case under test
+                ran += 1
+                for first in "/+":
+                    v = first + body
+                    for text in ("KEY=" + v + "\n", "export SVC_KEY=" + v, "auth_token:" + v + "\n"):
+                        for channel in ("prompt", "tool"):
+                            with self.subTest(length=len(v), first=first, form=text[:6], channel=channel):
+                                # after auth_token: the keyword rule of detect-secrets may take it first; whole
+                                got = [(m.start, m.end) for m in scan(text, channel=channel) if m.type == "SECRET"]
+                                self.assertEqual(got, [(text.index(v), text.index(v) + len(v))])
+        self.assertGreaterEqual(ran, 20, "the premise: most seeds give a hit with a letter first")
+
+    def test_a_short_value_or_a_path_that_starts_with_a_slash_stays_text(self):
+        """#125: a / or + starts the value only with 15 characters after it, a capital and a small letter in it, and
+        only right after = or :; a path or a route with a hex id after a label stays text (Gate A of #125)."""
+        tail = "Qa7" + rnd(57, AN, random.Random(1251))
+        self.assertEqual(kinds("KEY=/" + tail[:14] + "\n", channel="tool"), [])         # 15 characters in all
+        self.assertIn(("generic-api-key", "/" + tail[:15]), kinds("KEY=/" + tail[:15] + "\n", channel="tool"))
+        self.assertEqual(kinds("KEY= /" + tail + "\n", channel="tool"), [])             # not right after the =
+        for case, v in (("no capital", tail.lower()), ("no small letter", tail.upper())):
+            with self.subTest(case=case):
+                self.assertIn(("generic-api-key", "A" + v[1:]), kinds("KEY=A" + v[1:] + "\n", channel="tool"))
+                self.assertEqual(kinds("KEY=/" + v[1:] + "\n", channel="tool"), [])
+        hexid = hashlib.sha256(b"route").hexdigest()
+        for text in ("SECRET_PATH=/var/lib/secrets/token", "secret_key=/tmp/tmpa8f3kq0z/key",
+                     "TOKEN_DIR=/run/secrets/app/token", "api_key=/Users/someone/Library/Keys/Default",
+                     "auth:/v1/projects/1234567890/secrets/abcdef/versions/latest",
+                     "KEY=/dev/disk/by/uuid/" + hexid[:36], "api_key=/v1/keys/" + hexid,
+                     "KEY=/lorem/ipsum/dolor/sit/amet/consectetur/adipiscing/elit",
+                     # mixed case with digits (Gate B round 2 of #125)
+                     "KEY=/de/Phase6/Vocabulary/Trainer", "api_key=/S3/Bucket7/Prefix/Obj",
+                     "auth:/eu/Acme/Prod/Db2Secret", "KEY=/IMG4711/Holiday2023/Rome",
+                     "S3_KEY=/Invoices/2024/Nov/Inv4711", "s3_object_key:/Logs/App2/Prod/Today",
+                     "export BACKUP_KEY=/Backups/Db2/Weekly/Full7"):
+            for channel in ("prompt", "tool"):
+                with self.subTest(text=text, channel=channel):
+                    self.assertNotIn("generic-api-key", [k for k, _v in kinds(text, channel=channel)])
+
+    def test_a_placeholder_word_after_a_slash_in_a_long_base64_run_is_chance(self):
+        """#125: in a base64 run of more than 150 characters, / and + are letters, so /fake or +dummy inside it is
+        chance (about 1 in 10,000 runs of 3,164 characters) and no placeholder; a short value keeps the rule."""
+        for nbytes in (120, 2373):
+            r = random.Random(nbytes)
+            v = base64.b64encode(bytes(r.randrange(256) for _ in range(nbytes))).decode()
+            v = "A" + v[1:]
+            for word in ("/fake", "+dummy", "/example", "+sample", "/placeholder"):
+                w = v[:40] + word + v[40 + len(word):]
+                self.assertEqual(len(w), len(v))
+                self.assertFalse(detect.looks_like_placeholder(w), word)
+                for channel in ("prompt", "tool"):
+                    with self.subTest(length=len(w), word=word, channel=channel):
+                        self.assertIn(("generic-api-key", w), kinds("KEY=" + w + "\n", channel=channel))
+        short = "A" + rnd(60, AN, random.Random(3)) + "/fake" + rnd(60, AN, random.Random(4))
+        self.assertLessEqual(len(short), 150)
+        self.assertTrue(detect.looks_like_placeholder(short))
+        dashed = "A" + rnd(100, AN, random.Random(5)) + "-fake" + rnd(100, AN, random.Random(6))   # no base64 run
+        self.assertTrue(detect.looks_like_placeholder(dashed))
+        mixed = "A" + rnd(100, AN, random.Random(9)) + "-" + rnd(20, AN, random.Random(10)) + "/fake" + rnd(80)
+        self.assertTrue(detect.looks_like_placeholder(mixed))        # - and / together: no base64 run
+        exact = "A" + rnd(140, AN, random.Random(7)) + "/fake" + rnd(5, AN, random.Random(8))   # 151 characters
+        self.assertEqual(len(exact), 151)
+        self.assertFalse(detect.looks_like_placeholder(exact))
+        self.assertTrue(detect.looks_like_placeholder(exact[:150]))
+
 
 # ----------------------------------------------------------------- corpora --
 def _provider_tokens() -> dict[str, str]:
