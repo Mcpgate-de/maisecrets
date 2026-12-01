@@ -59,13 +59,18 @@ class _Det:
         return [], self.st
 
 
-def _gateway(answers=True, why="", doc=None):
+def _gateway(answers=True, why="", doc=None, cause=""):
     """The gateway source without a gateway: the detector of the login and the status document, as the report meets
-    them."""
+    them. `cause`: what the detector records when it gives none (ner_gateway.LAST)."""
     det = None if why else _Det(remote.RemoteStatus("hf", "", "ok" if answers else "unavailable",
                                                     "" if answers else "busy", ms=202.4))
     doc = doc if doc is not None else {"quota": {"requests_left": 58, "requests_per_minute": 60}}
-    return (mock.patch.object(remote_layer, "from_config", return_value=(det, why)),
+
+    def from_config(*_a, **_k):
+        ner_gateway.LAST["cause"] = cause
+        return det, why
+    return (mock.patch.object(remote_layer, "from_config", side_effect=from_config,
+                              return_value=(det, why)),
             mock.patch.object(ner_gateway, "status", return_value=(doc, "")),
             mock.patch.object(ner_setup, "gateway_server", return_value="team-gateway"))
 
@@ -140,7 +145,8 @@ class ViewTests(unittest.TestCase):
 
     def test_a_gateway_without_the_name_scope_exits_4_and_names_the_login(self):
         conf = ner_setup.updated({}, "gateway:" + GW)
-        a, b, c = _gateway(why="the login lacks the name scope; the person runs /maisecrets:sref login once more")
+        a, b, c = _gateway(why="the login lacks the name scope; the person runs /maisecrets:sref login once more",
+                           cause="no_scope")
         with a, b, c:
             code, lines = self.render(conf)
             self.assertEqual(code, 4)

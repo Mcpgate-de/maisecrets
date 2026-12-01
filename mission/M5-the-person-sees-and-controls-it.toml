@@ -21,7 +21,7 @@ says = "A stricter policy asks the person before a value leaves."
 
 [[part]]
 id = "M5.4"
-says = "In a session the person sees, a name service that cannot check the names is named to the person, with its cause and the step: at the session start and at a tool result, once per session, and again when the cause changes."
+says = "In a session the person sees, a name service that cannot check the names is named to the person, with its cause and the step (none for a state that passes by itself, such as a gateway out of reach): at the session start and at a tool result, once per session, and again when the cause changes."
 
 [measure]
 none = "no rate: each fault either blocks and names its cause or not (C13 beliefs)"

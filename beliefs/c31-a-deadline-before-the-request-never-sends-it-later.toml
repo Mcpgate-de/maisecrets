@@ -1,0 +1,13 @@
+# c31-a-deadline-before-the-request-never-sends-it-later: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c31-a-deadline-before-the-request-never-sends-it-later"
+control = "C31"
+serves = ["M3.3"]
+statement = "A request whose deadline came while it still connected counts as never sent, and its thread never sends it after that; a refresh token is never spent behind a record that says it was not sent (#133)."
+runner = ["tests/test_sref_client.py::SrefClientTests::test_a_deadline_inside_the_handshake_never_sends_the_request_later"]
+
+[proof]
+file = "maisecrets/vault_refs.py"
+find = '''            if box.get("cancelled"):
+                late = TimeoutError("no time left before the request")'''
+replace = '''            if False:
+                late = TimeoutError("no time left before the request")'''

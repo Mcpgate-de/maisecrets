@@ -133,9 +133,18 @@ def _gateway_checks(f: dict, client) -> list:
     login = f.get("login")
     if login in ("scope", "none"):
         name = f.get("server") or ""
-        fact = "lacks the name scope" if login == "scope" else "no login"
+        # #133: why the login is gone, once it really is; the login command only here
+        fact = {"login_ended": "the gateway ended the login", "renewal_uncertain": "login ended: renewal unclear",
+                "older_ended": "no login (an older maisecrets?)"}.get(f.get("cause") or "", "no login")
+        fact = "lacks the name scope" if login == "scope" else fact
         return [Check("FAIL", "login", fact, _cmd("/maisecrets sref login" + (" " + name if name else ""), client),
                       None)]
+    if login == "unreachable":
+        # #133: the login stays; no login command for a gateway that is only out of reach
+        since = f.get("since") or ""
+        return [Check("warn", "gateway", f"unreachable{' ' + since if since else ''}, retrying", None, None)]
+    if login == "store":
+        return [Check("warn", "login", "store not readable now, retrying", "unlock the keychain if asked", None)]
     if login != "ok":
         return [Check("FAIL", "gateway", str(f.get("why") or "not asked")[:FACT_MAX], "/maisecrets ner all", None)]
     checks = [Check("ok", "login", "has the name scope", None, None)]

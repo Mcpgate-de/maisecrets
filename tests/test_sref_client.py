@@ -78,7 +78,7 @@ class SrefClientTests(unittest.TestCase):
         self.backend = JsonFileBackend()           # the store of the temp home of tests/_isolate.py
         self.found = S.discover(self.cfg, self.srv.url + "/mcp")
         self.addCleanup(S.forget, self.backend, self.found["origin"])
-        for f in (S._inflight_path(), S._ended_path()):
+        for f in (S._inflight_path(), S._ended_path(), S._unreachable_path()):
             f.unlink(missing_ok=True)
             self.addCleanup(f.unlink, missing_ok=True)
 
@@ -582,6 +582,217 @@ class SrefClientTests(unittest.TestCase):
         self.assertIsNone(S._inflight(origin))
         self.assertTrue(S.logged_in(self.backend, origin))
 
+    # ---- #133: a refresh that never reached the gateway keeps the login (sleep, no network, a locked store) ----
+    def _offline(self, kind: str):
+        """http.client's connect fails as the OS fails it without a network: no route, no network, a connect or
+        handshake that times out, a reset in the handshake."""
+        import errno
+        import http.client
+        import socket
+
+        def connect(conn):
+            raise {"netunreach": OSError(errno.ENETUNREACH, "Network is unreachable"),
+                   "hostunreach": OSError(errno.EHOSTUNREACH, "No route to host"),
+                   "timeout": socket.timeout("timed out"),
+                   "reset": ConnectionResetError(errno.ECONNRESET, "reset in the handshake")}[kind]
+        return mock.patch.object(http.client.HTTPSConnection, "connect", connect)
+
+    def test_a_refresh_without_network_keeps_the_login_and_renews_when_the_network_is_back(self):
+        for window in (None, 30):
+            for kind in ("netunreach", "hostunreach", "timeout", "reset"):
+                with self.subTest(window=window, kind=kind):
+                    old = self._with_window(window)
+                    self.srv.refreshes.clear()
+                    with self._offline(kind):
+                        for _ in range(3):           # three hooks while the computer has no network
+                            with self.assertRaises(S.Unreachable) as cm:
+                                self._refresh_in_process(8)
+                            self.assertNotIn("sref login", str(cm.exception))
+                    self.assertEqual(self.srv.refreshes, [], "nothing reached the gateway")
+                    self.assertEqual(json.loads(self.backend.get(S._entry(self.found["origin"])))["refresh"], old,
+                                     "the login stays")
+                    self.assertIsNone(S._inflight(self.found["origin"]))
+                    self.assertFalse(S.ended(self.found["origin"]))
+                    self.assertIsNotNone(S.unreachable_since(self.found["origin"]))
+                    self._refresh_in_process(8)                   # the network is back: a normal renewal
+                    self.assertEqual(self.srv.refreshes, [old])
+                    self.assertEqual(self.srv.families_revoked, 0)
+                    self.assertIsNone(S.unreachable_since(self.found["origin"]), "the outage ended")
+
+    def test_a_deadline_inside_the_handshake_never_sends_the_request_later(self):
+        # the caller gives up while the thread still connects: the thread must not send the token after that, or
+        # the gateway rotates while the record says "never sent"
+        import http.client
+        old = self._with_window(None)
+        self.srv.refreshes.clear()
+        real = http.client.HTTPSConnection.connect
+
+        def slow_connect(conn):
+            time.sleep(1.0)
+            return real(conn)
+        with mock.patch.object(http.client.HTTPSConnection, "connect", slow_connect):
+            with self.assertRaises(S.Refused) as cm:
+                S._refresh_locked(self.cfg, self.backend, self.found, None, time.monotonic() + 0.4)
+            # the caller's time ended: no outage of the gateway (Gate B, #133)
+            self.assertNotIsInstance(cm.exception, S.Unreachable)
+            self.assertIn("no time was left", str(cm.exception))
+            time.sleep(1.5)                       # the thread ends its handshake now
+        self.assertEqual(self.srv.refreshes, [], "the request never went out after the deadline")
+        self.assertIsNone(S._inflight(self.found["origin"]))
+        self.assertIsNone(S.unreachable_since(self.found["origin"]))
+        self.assertTrue(S.logged_in(self.backend, self.found["origin"]))
+        self._refresh_in_process(8)
+        self.assertEqual(self.srv.refreshes, [old])
+
+    def test_a_deadline_while_the_record_says_sent_counts_as_sent(self):
+        # Gate B: the deadline comes while the worker writes "sent"; the caller waits for that write, sees the send
+        # start, and keeps the record of a possibly lost answer
+        old = self._with_window(None)
+        self.srv.refreshes.clear()
+        real = S._set_inflight
+
+        def slow_mark(origin, digest, at=None, retried=False, sent=True):
+            if digest is not None and sent and not retried:
+                time.sleep(1.0)
+            return real(origin, digest, at, retried, sent)
+        with mock.patch.object(S, "_set_inflight", slow_mark), self.assertRaises(S.Refused) as cm:
+            S._refresh_locked(self.cfg, self.backend, self.found, None, time.monotonic() + 0.4)
+        self.assertNotIsInstance(cm.exception, S.Unreachable)
+        entry = S._inflight_entry(self.found["origin"])
+        self.assertEqual(entry["old"], S._digest(old))
+        self.assertNotIn("sent", entry, "the record says: sent")
+        deadline = time.monotonic() + 5
+        while not self.srv.refreshes and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual(self.srv.refreshes, [old], "the worker sent it after the mark")
+        with self.assertRaises(S.Refused) as cm:
+            self._refresh_in_process(8)
+        self.assertIn("did not finish", str(cm.exception))
+        self.assertEqual(self.srv.refreshes, [old], "never sent twice")
+
+    def test_a_refused_certificate_is_no_outage(self):
+        self._with_window(None)
+        self.srv.refreshes.clear()
+        with mock.patch.object(S, "_request", side_effect=ssl.SSLCertVerificationError("refused")):
+            with self.assertRaises(S.Refused) as cm:
+                self._refresh_in_process(8)
+        self.assertNotIsInstance(cm.exception, S.Unreachable)
+        self.assertIsNone(S.unreachable_since(self.found["origin"]))
+        self.assertTrue(S.logged_in(self.backend, self.found["origin"]))
+        self.assertIsNone(S._inflight(self.found["origin"]))
+
+    def test_a_deadline_after_the_request_started_keeps_the_record_of_a_lost_answer(self):
+        old = self._with_window(None)
+        self.srv.refreshes.clear()
+        self.srv.refresh_delay = 2.0
+        with self.assertRaises(S.Refused) as cm:
+            self._refresh_in_process(0.8)
+        self.assertNotIsInstance(cm.exception, S.Unreachable)
+        self.assertEqual(S._inflight_entry(self.found["origin"])["old"], S._digest(old))
+        self.assertNotIn("sent", S._inflight_entry(self.found["origin"]), "the record says: sent")
+        time.sleep(1.5)
+        self.srv.refresh_delay = 0.0
+        with self.assertRaises(S.Refused) as cm:
+            self._refresh_in_process(8)
+        self.assertIn("did not finish", str(cm.exception))
+        self.assertEqual(self.srv.refreshes, [old], "a token the gateway may have rotated is never sent twice")
+
+    def _kill_in_the_handshake(self) -> None:
+        """The renewing child hangs in a handshake that never ends (a network that went away) and is killed (the
+        computer went to sleep, the hard lifetime)."""
+        import signal
+        import socket
+        lst = socket.socket()
+        lst.bind(("127.0.0.1", 0))
+        lst.listen(8)
+        self.addCleanup(lst.close)
+        hung = {**self.found, "token": f"https://127.0.0.1:{lst.getsockname()[1]}/token"}
+        with self.assertRaises(S.Renewing):
+            S._access(self.cfg, self.backend, hung, time.monotonic() + 0.3)
+        child = S._renewals[-1]
+        deadline = time.monotonic() + 10
+        while S._inflight_entry(self.found["origin"]) is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        os.kill(child.pid, signal.SIGKILL)   # at once: its handshake ends by itself after CONNECT_TIMEOUT
+        child.wait(10)
+        child.stdout.close()
+
+    def test_a_renewal_killed_before_its_request_left_does_not_end_the_login(self):
+        for window, slept in ((None, 0), (30, 0), (30, 7200), (None, 7200)):
+            with self.subTest(window=window, slept=slept):
+                old = self._with_window(window)
+                self.srv.refreshes.clear()
+                self._kill_in_the_handshake()
+                entry = S._inflight_entry(self.found["origin"])
+                self.assertEqual((entry["old"], entry.get("sent")), (S._digest(old), False))
+                if slept:
+                    S._set_inflight(self.found["origin"], entry["old"], entry["at"] - slept, sent=False)
+                self._refresh_in_process(8)
+                self.assertEqual(self.srv.refreshes, [old], "sent once, after the wake")
+                self.assertTrue(S.logged_in(self.backend, self.found["origin"]))
+                self.assertFalse(S.ended(self.found["origin"]))
+                self.assertIsNone(S._inflight(self.found["origin"]))
+
+    def test_a_record_that_cannot_say_sent_stops_the_request(self):
+        old = self._with_window(None)
+        self.srv.refreshes.clear()
+        real = S._set_inflight
+
+        def no_disk(origin, digest, at=None, retried=False, sent=True):
+            if digest is not None and sent:
+                raise S.Refused("the record of a renewal cannot be written; the token was not sent")
+            return real(origin, digest, at, retried, sent)
+        with mock.patch.object(S, "_set_inflight", no_disk), self.assertRaises(S.Refused) as cm:
+            self._refresh_in_process(8)
+        self.assertNotIsInstance(cm.exception, S.Unreachable, "a full disk is no outage of the gateway")
+        self.assertEqual(self.srv.refreshes, [])
+        self.assertIsNone(S._inflight(self.found["origin"]))
+        self._refresh_in_process(8)
+        self.assertEqual(self.srv.refreshes, [old])
+
+    def test_a_store_that_cannot_be_read_is_no_missing_login(self):
+        from maisecrets.home import CodedError
+        self._with_window(30)
+        self.srv.refreshes.clear()
+        real = JsonFileBackend.get
+        for err in (CodedError("keychain read failed (rc 36)", "store.keychain-readback", "rc", 36),
+                    CodedError("keychain call timed out", "store.timeout-keychain", "timeout")):
+            with self.subTest(err=str(err)):
+                def get(backend, key, _err=err):
+                    if key.startswith(S._STORE_PREFIX):
+                        raise _err
+                    return real(backend, key)
+                with mock.patch.object(JsonFileBackend, "get", get):
+                    with self.assertRaises(S.StoreUnreadable) as cm:
+                        S._access(self.cfg, self.backend, self.found, time.monotonic() + 3)
+                    self.assertNotIn("not logged in", str(cm.exception))
+                    with self.assertRaises(S.StoreUnreadable):
+                        S._refresh_locked(self.cfg, self.backend, self.found, None, time.monotonic() + 3)
+                self.assertTrue(S.logged_in(self.backend, self.found["origin"]))
+                self.assertFalse(S.ended(self.found["origin"]))
+                self.assertEqual(self.srv.refreshes, [])
+
+    def test_an_access_token_that_expired_hours_ago_is_renewed_normally(self):
+        old = self._with_window(30)
+        rec = json.loads(self.backend.get(S._entry(self.found["origin"])))
+        S._keep(self.backend, self.found["origin"], {**rec, "expires": time.time() - 5 * 3600})
+        self.srv.refreshes.clear()
+        self.assertTrue(self._refresh_in_process(8))
+        self.assertEqual(self.srv.refreshes, [old])
+        self.assertFalse(S.ended(self.found["origin"]))
+
+    def test_an_outage_starts_again_after_a_quiet_gap(self):
+        origin = self.found["origin"]
+        self.addCleanup(S.clear_unreachable, origin)
+        first = S.note_unreachable(origin)
+        self.assertEqual(S.note_unreachable(origin), first, "the same outage")
+        data = json.loads(S._unreachable_path().read_text())
+        data[origin]["last"] -= S.OUTAGE_GAP + 1
+        S._unreachable_path().write_text(json.dumps(data))
+        self.assertGreater(S.note_unreachable(origin), first, "a new outage after the gap")
+        S.clear_unreachable(origin)
+        self.assertIsNone(S.unreachable_since(origin))
+
     def _start_slow_refresh(self) -> None:
         """A refresh in a detached child that is inside the gateway's token endpoint now."""
         self.srv.access.clear()
@@ -1061,6 +1272,21 @@ class SrefClientTests(unittest.TestCase):
         found, note = self.typed(budget=3.0)
         self.assertEqual(found, self.found)
         self.assertEqual((note, self.srv.discovery_gets - before), ("", 2))
+
+    def test_a_typed_command_names_the_class_of_a_lost_connection_and_a_refused_certificate(self):
+        # field report 2026-12-01: "no connection to the gateway, twice" while the gateway answered elsewhere; the
+        # note now names which failure it was (a class name of Python, never a text of the gateway)
+        import errno
+        for exc, want in ((OSError(errno.EPERM, "Operation not permitted"),
+                           "no connection to the gateway (PermissionError)"),
+                          (ConnectionResetError(), "no connection to the gateway (ConnectionResetError)"),
+                          (ssl.SSLCertVerificationError("refused"), "this computer refused the gateway's certificate")):
+            with self.subTest(exc=type(exc).__name__):
+                with mock.patch.object(S, "_request", side_effect=exc), \
+                        mock.patch("maisecrets.ner_gateway.last_good", return_value=None):
+                    found, note = S.discover_typed(self.cfg, self.srv.url + "/mcp", budget=2.0, tries=2)
+                self.assertIsNone(found)
+                self.assertTrue(note.startswith(want), note)
 
     def test_a_typed_command_names_the_budget_and_the_retry_when_the_gateway_stays_silent(self):
         self.srv.discovery_delays = [1.6, 1.6]

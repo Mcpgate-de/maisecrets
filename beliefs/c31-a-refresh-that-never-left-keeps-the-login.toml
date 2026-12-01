@@ -1,0 +1,11 @@
+# c31-a-refresh-that-never-left-keeps-the-login: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c31-a-refresh-that-never-left-keeps-the-login"
+control = "C31"
+serves = ["M3.3"]
+statement = "A refresh whose request never left this computer (no network, no route, a connect or handshake that failed) keeps the login; the next call after the network is back renews it with one request (#133)."
+runner = ["tests/test_sref_client.py::SrefClientTests::test_a_refresh_without_network_keeps_the_login_and_renews_when_the_network_is_back"]
+
+[proof]
+file = "maisecrets/sref_client.py"
+find = '''    return isinstance(exc, (ConnectionRefusedError, _gaierror(), _cert_error())) or not sent_before(exc)'''
+replace = '''    return isinstance(exc, (ConnectionRefusedError, _gaierror(), _cert_error()))'''
