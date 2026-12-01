@@ -301,12 +301,81 @@ class TokenFormatTests(unittest.TestCase):
         r = random.Random(1311)
         ory = J(["ory_", "at_"]) + rd(r, 43, B64U) + "." + rd(r, 30, B64U)
         self.assertIn(("ory-oauth2-token", "SECRET", ory), found(ory, "tool"))
-        key = J(["ory_", "rt_"]) + rd(r, 40, L) + "7" + rd(r, 2, L)
+        key = J(["ory_", "rt_"]) + rd(r, 40, L) + "7Q" + rd(r, 2, L)
         self.assertIn(("ory-oauth2-token", "SECRET", key), found(f"token: {key}", "tool"))
         for ident in ("ory_at_token_lifespan_default_seconds", "ory_rt_refresh_token_rotation_grace_period",
                       "def ory_ac_exchange_code_for_session(self):", "/etc/ory_at_token_lifespan_default/config"):
             with self.subTest(ident=ident):
                 self.assertNotIn("ory-oauth2-token", [k for k, _t, _v in found(ident, "tool")])
+
+    def test_an_ory_token_needs_a_digit_and_a_capital_so_a_code_identifier_stays_text(self):
+        """#135: a snake_case name after an Ory prefix, with a digit or with a long dotted attribute, is no token of
+        the three Ory rules in either channel; a real token of random characters stays a hit."""
+        ory = {"ory-oauth2-token", "ory-api-key", "ory-session-token"}
+        idents = ("ory_at_oauth2_token_lifespan_default_seconds",
+                  "ory_ac_code_challenge_method_sha256",
+                  "ory_at_configuration_settings_object.default_lifespan_seconds",
+                  "ory_rt_refresh_token_repository.find_by_session_identifier",
+                  "def ory_rt_rotate_refresh_token_for_client_v2_handler(self):",
+                  "ory_rt_refresh_token_rotation_grace_v2", "ory_at_access_token_lifespan_config.lifespan_default_secs",
+                  "ory_ac_authorization_code_store_cfg.authorization_code_lifespan",
+                  "ory_pat_personal_access_token_settings_v2", "ory_wak_workspace_api_key_settings_handler",
+                  "ory_st_session_token_lifespan_default_seconds", "ory_st_session_token_lifespan_v2_seconds",
+                  # camelCase without a digit
+                  "ory_rt_refreshTokenRotationGracePeriod", "ory_pat_personalAccessTokenSettingsHandler",
+                  "ory_st_sessionTokenLifespanDefaultSeconds",
+                  # a digit or a capital only after a second dot is not part of the token
+                  "ory_at_accessTokenLifespanConfig.lifespanDefaultSecs.v2",
+                  "ory_at_access_token_lifespan_v2.lifespan_default_secs.V",
+                  # words joined by _ with a capital and a version digit (Gate B of #135)
+                  "ory_at_token_introspection_handler_V2", "ory_rt_refresh_token_rotation_v2_Handler",
+                  "ory_st_SESSION_TOKEN_LIFESPAN_SECONDS_2", "ory_pat_Personal-Access-Token-Settings-V2",
+                  "ory_rt_Rotate_Token2_For_Client_Handler", "ory_at_Token2_Introspection_Handler_Default",
+                  "ory_at_V2_Token_Introspection_Handler", "ory_pat_V2_Personal_Access_Token_Settings",
+                  "ory_pat_Personal2_Access_Token_Settings", "ory_st_Session2_Token_Lifespan_Default",
+                  "ory_st_V2_Session_Token_Lifespan",
+                  # exactly 3 words, the last with 2 digits at its end
+                  "ory_st_Session_Token_Lifespan42", "ory_pat_Personal_Access_Tokens42",
+                  "ory_at_Token_Introspection_Handler42",
+                  # a word of one letter: only the missing capital keeps these text
+                  "ory_st_get_a_session_token_lifespan_v2", "ory_pat_get_a_personal_access_token_v2",
+                  "ory_at_get_a_token_lifespan_cfg_v2.default_lifespan_secs",
+                  "ory_at_get_a_token_lifespan_cfg_v2.lifespan_default_secs.V")
+        for ident in idents:
+            for channel in ("prompt", "tool"):
+                with self.subTest(ident=ident[:12], channel=channel):
+                    self.assertFalse(ory & {k for k, _t, _v in found(f"see {ident} there", channel)})
+        r = random.Random(135)
+        for _ in range(20):
+            toks = (("ory-oauth2-token", J(["ory_", r.choice(["at", "rt", "ac"]), "_", _b64url(r, 32), ".",
+                                            _b64url(r, 32)])),
+                    ("ory-oauth2-token", J(["ory_", r.choice(["at", "rt", "ac"]), "_", _b64url(r, 32)])),
+                    ("ory-api-key", J(["ory_", r.choice(["pat", "apikey", "wak"]), "_"]) + rd(r, 32, AN)),
+                    ("ory-session-token", J(["ory_", "st_"]) + rd(r, 32, AN)),
+                    # a random body without a digit (about 1 in 270 at 32 characters) has many capitals
+                    ("ory-api-key", J(["ory_", "pat_"]) + rd(r, 32, string.ascii_letters)),
+                    ("ory-session-token", J(["ory_", "st_"]) + rd(r, 32, string.ascii_letters)),
+                    ("ory-oauth2-token", J(["ory_", "rt_"]) + rd(r, 43, string.ascii_letters)),
+                    # 3 word-like parts, then random characters: the word filter needs the whole body
+                    ("ory-api-key", J(["ory_", "pat_", "Abc_Def_Ghi"]) + rd_mixed(r, 30, AN)),
+                    ("ory-session-token", J(["ory_", "st_", "Abc_Def_Ghi"]) + rd_mixed(r, 30, AN)),
+                    ("ory-oauth2-token", J(["ory_", "rt_", "Abc_Def_Ghi"]) + rd_mixed(r, 32, AN)),
+                    # a digit and few capitals
+                    ("ory-api-key", J(["ory_", "pat_"]) + rd_mixed(r, 31, L + D) + "Q"),
+                    ("ory-session-token", J(["ory_", "st_"]) + rd_mixed(r, 31, L + D) + "Q"),
+                    ("ory-api-key", J(["ory_", "wak_", rd(r, 10, string.ascii_letters), "_",
+                                       rd(r, 10, string.ascii_letters), "-", rd(r, 10, string.ascii_letters), "7"])),
+                    ("ory-session-token", J(["ory_", "st_", rd(r, 10, string.ascii_letters), "-",
+                                             rd(r, 10, string.ascii_letters), "_", rd(r, 10, string.ascii_letters),
+                                             "7"])),
+                    # random letters in parts joined by _ and - are no words
+                    ("ory-oauth2-token", J(["ory_", "at_", rd(r, 12, string.ascii_letters), "_",
+                                            rd(r, 12, string.ascii_letters), "-", rd(r, 12, string.ascii_letters),
+                                            ".", _b64url(r, 32)])))
+            for rule_id, tok in toks:
+                for channel in ("prompt", "tool"):
+                    with self.subTest(rule=rule_id, channel=channel):
+                        self.assertIn((rule_id, "SECRET", tok), found(f"token: {tok} done", channel))
 
     def test_the_lengths_and_the_end_of_the_new_rules_are_exact(self):
         """Gate B of #131: a look-alike that changes only the length or the end under test is no hit."""
@@ -316,7 +385,7 @@ class TokenFormatTests(unittest.TestCase):
             return [k for k, _t, _v in found(text, "tool")]
 
         head = J(["Gateway", "Key ", "demo-gw&", "202701011200", "&"])
-        for n in (80, 87, 60):
+        for n in (80, 85, 87, 60):
             with self.subTest(azure=n):
                 self.assertNotIn("azure-apim-gateway-key", kinds(head + rd(r, n, AN) + "=="))
         sig = rd(r, 86, AN) + "=="
@@ -327,6 +396,10 @@ class TokenFormatTests(unittest.TestCase):
             with self.subTest(gitlab=pre):
                 self.assertNotIn(f"gitlab-iam-{'refresh-token' if pre == 'rt-' else 'authorization-code'}",
                                  kinds(J(["gliam", pre]) + rd(r, 43, B64U) + "." + rd(r, 30, B64U)))
+            for n in (42, 44):     # #135: the second part is exactly 43 characters
+                with self.subTest(gitlab=pre, second=n):
+                    self.assertNotIn(f"gitlab-iam-{'refresh-token' if pre == 'rt-' else 'authorization-code'}",
+                                     kinds(J(["gliam", pre]) + rd(r, 43, B64U) + "." + rd(r, n, B64U)))
         for n in (40, 41, 42, 44):
             with self.subTest(convex=n):
                 self.assertNotIn("convex-management-access-token", kinds(J(["eyJ2", "MiI6I"]) + rd(r, n, AN) + "In0="))
