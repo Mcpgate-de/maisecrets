@@ -415,7 +415,7 @@ class EntryCliTests(unittest.TestCase):
         # Cowork answers sref only in its text form (prompt_commands._cowork_sref): a slash form there does nothing
         with mock.patch.dict(os.environ, {"CLAUDE_CODE_ENTRYPOINT": "remote_cowork"}):
             for args, form in ((["sref", "login", "gw"], prompt_commands.COWORK_SREF_LOGIN),
-                               (["sref", "LOGOUT"], "maisecrets: sref logout as your own prompt"),
+                               (["sref", "LOGOUT"], "as your own prompt: maisecrets: sref logout URL"),
                                (["report", "bug", "x"], "maisecrets: report incident as your own prompt")):
                 with self.subTest(args):
                     out = io.StringIO()

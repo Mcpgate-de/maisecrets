@@ -288,9 +288,24 @@ a to-do.
   encodes its body (a Gmail send), a dispatcher. For such a call the gateway answers `binding_mismatch` before it
   uses the deposit, so the value is not sent upstream; the deposit expires unused. The AI gets one line that says so.
 - **The deposit does not work in Cowork.** maisecrets finds the binding of a connector by the tool-name prefix
-  `mcp__claude_ai_<connector>__`. Cowork drops `claude_ai_` from the tool names (measured 2026-11-22), and the
-  sref login has no way into the VM yet. So in Cowork (and in the desktop app's local agent session) a connector
-  call with a stored value stays refused.
+  `mcp__claude_ai_<connector>__`. Cowork drops `claude_ai_` from the tool names (measured 2026-11-22). So in Cowork
+  (and in the desktop app's local agent session) a connector call with a stored value stays refused.
+- **A gateway login in Cowork needs a device login of the gateway (#134).** The browser login of the terminal waits
+  for a redirect to a port on this computer, and in Cowork maisecrets runs in a Linux VM that the browser cannot
+  reach. In Cowork `maisecrets: sref login URL` uses the device login (RFC 8628): it shows a code and the gateway's
+  page, you give the consent in any browser, and the same command again ends the login. It works only where the
+  gateway's metadata names a `device_authorization_endpoint`; else the command says so and names the terminal. The
+  VM reaches a gateway on the internet directly (measured 2026-12-01). The VM knows no MCP server of the gateway (a
+  gateway there is a claude.ai connector), so you name it by its address. Each Cowork task starts a new VM with an
+  empty store, so the login lasts for one task. Each step of the login has the few seconds of a typed command in
+  Cowork: when the store is busy at the moment the gateway hands over the tokens, the login is lost and the next
+  `maisecrets: sref login URL` asks for a new code. The user code and the page reach the model, because Cowork shows
+  you only what the model writes. So a model can also show a code of its own: it can register a device client at the
+  same gateway from the VM and show that code in place of the one maisecrets got. The page then names the right gateway.
+  Approve a code only right after your own `maisecrets: sref login URL`. The consent page cannot tell the two programs
+  apart (each names itself, and each Cowork task registers a new one). The gateway sends a notice after each approval,
+  with the link to sign the program out. The mcpgate AI Gateway offers the device login from v2.0.4401. Not yet
+  measured in the Cowork app: a whole device login against it.
 - **A gateway's refusal of a deposit reaches the AI as raw text, next to its line.** When the gateway refuses a
   call that carried a deposit handle, its tool result is `deposit_refused: <code>` with `isError: true`. Claude
   Code 2.1.330 reports such a call as failed (PostToolUseFailure, seen in the live probe of 2026-11-22), and that
