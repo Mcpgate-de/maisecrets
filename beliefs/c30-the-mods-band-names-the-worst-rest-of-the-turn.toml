@@ -2,13 +2,13 @@
 belief = "c30-the-mods-band-names-the-worst-rest-of-the-turn"
 control = "C30"
 serves = ["M1.2"]
-statement = "With the mod, a tool result of this turn whose name check left a rest shows one line above the prompt with the checked share and where the rest went, for the worst such result and with their count; a result without a rest never takes it away, only the person's next prompt does (#105, B11). Codex has no mod: its hook line names the share."
+statement = "With the mod, a tool result of this turn whose name check left a rest shows one line above the prompt with the checked share and where the rest went, for the worst such result and with no count of results (#132); a result without a rest never takes it away, only the person's next prompt does (#105, B11). Codex has no mod: its hook line names the share."
 runner = ["tests/mod.test.ts::a rest shows the share above the prompt; a later result without a rest keeps the line; only the person's next prompt takes it away",
-          "tests/mod.test.ts::parallel results by receipt: the band names the count and the worst rest of the turn"]
+          "tests/mod.test.ts::parallel results by receipt: the band names the worst rest of the turn, no count (#132)"]
 
 [proof]
 file = "claude-mod/maisecrets-mod.mjs"
-find = '''  if (m) addRest($, { share: Number(m[1]), mode: m[2] })
+find = '''  if (m) addRest($, { share: Number(m[1]), mode: m[2], ...(m[3] ? { cause: m[3] } : {}) }, session)
 '''
-replace = '''
+replace = '''  if (false) addRest($, { share: Number(m[1]), mode: m[2], ...(m[3] ? { cause: m[3] } : {}) }, session)
 '''

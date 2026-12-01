@@ -8,7 +8,7 @@ runner = ["tests/mod.test.ts::a result the maisecrets hook masked passes by its 
 
 [proof]
 file = "claude-mod/maisecrets-mod.mjs"
-find = '''    if (r) { usePassed($, r, r.checkedAt); passed += 1; continue }
+find = '''    if (r) { usePassed($, r, r.checkedAt, session); passed += 1; continue }
 '''
-replace = '''    if (false) { usePassed($, r, r.checkedAt); passed += 1; continue }
+replace = '''    if (false) { usePassed($, r, r.checkedAt, session); passed += 1; continue }
 '''

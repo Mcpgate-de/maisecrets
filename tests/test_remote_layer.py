@@ -631,7 +631,14 @@ class RestWithheldTests(unittest.TestCase):
         _guarded("Bash", {"stdout": LONG, "stderr": ""})
         self.assertEqual(R.NER_DOWN["state"], "ok")
         self.assertIsNone(R.NER_DOWN["band"])
-        self.assertNotIn("rest", second_net.mask_result({"session_id": "S1", "tool_name": "Bash", "texts": [LONG]}))
+        got = second_net.mask_result({"session_id": "S1", "tool_name": "Bash", "texts": [LONG]})
+        self.assertNotIn("rest", got)
+        # #132: the service checked it all: the mod learns that names are checked again
+        self.assertIs(got.get("checked"), True)
+        payload = {"tool_name": "Bash", "session_id": "S1", "tool_use_id": "toolu_01Band",
+                   "tool_response": {"stdout": LONG, "stderr": ""}}
+        _guarded("Bash", {"stdout": LONG, "stderr": ""})
+        self.assertEqual(second_net.make_receipt(bytes(32), payload, {}, 1)["rest"], "ok")
 
     def test_codex_without_a_band_gets_the_share_in_its_hook_line(self):
         # #105, B11: Codex has no mod; the hook's line for the person (systemMessage) and the AI's note name the share
@@ -649,14 +656,56 @@ class RestWithheldTests(unittest.TestCase):
         # no answer at all: withheld with `withhold` (share 0, whole); by default the rules alone (share 0, rules)
         from maisecrets import remote_layer as R
         from test_remote_detector import Scripted
-        for withhold, band in ((True, (0, "whole")), (False, (0, "rules"))):
+        # #132: and the cause of the state (ner_health), so the mod says the state once instead of a band per turn
+        from maisecrets import second_net
+        for withhold, band in ((True, (0, "whole", "no_answer")), (False, (0, "rules", "no_answer"))):
             with self.subTest(withhold=withhold):
-                self.svc = Scripted([(503, {"error": "ner_unavailable"}, {}, 0.0)] * 4)
+                self.svc = Scripted([(503, {"error": "ner_unavailable"}, {}, 0.0)] * 8)
                 self.addCleanup(self.svc.close)
                 self.on(withhold=withhold)
                 _guarded("Bash", {"stdout": "a short text\n", "stderr": ""})
                 self.assertEqual(R.NER_DOWN["state"], "unavailable")
                 self.assertEqual(R.NER_DOWN["band"], band)
+                got = second_net.mask_result({"session_id": "S1", "tool_name": "Bash", "texts": ["a short text\n"]})
+                self.assertEqual(got["rest"], {"share": 0, "mode": band[1], "cause": "no_answer"})
+                self.assertNotIn("checked", got)
+
+    def test_a_service_under_load_keeps_the_band_of_the_result_and_gives_no_cause(self):
+        # #132, Gate B: too slow, busy or its limit per minute is no state of the session; the band names the result
+        from maisecrets import remote_layer as R
+        from test_remote_detector import Scripted
+        for answer in ((503, {"error": "busy", "retry_after": 30}, {}, 0.0), (429, {"error": "rate_limited"}, {}, 0.0)):
+            with self.subTest(answer=answer[1]["error"]):
+                self.svc = Scripted([answer] * 8)
+                self.addCleanup(self.svc.close)
+                self.on(withhold=False)
+                _guarded("Bash", {"stdout": "a short text\n", "stderr": ""})
+                self.assertEqual(R.NER_DOWN["state"], "unavailable")
+                self.assertEqual(R.NER_DOWN["band"], (0, "rules"))
+                # Gate B: the same cause with no checked result for LASTING_S is a state: a timeout that lasts
+                with mock.patch("maisecrets.ner_health.LASTING_S", 0.0):
+                    _guarded("Bash", {"stdout": "a short text\n", "stderr": ""})
+                cause = "busy" if answer[1]["error"] == "busy" else "rate_limited"
+                self.assertEqual(R.NER_DOWN["band"], (0, "rules", cause))
+
+    def test_a_partial_check_gives_no_cause_whatever_its_reason(self):
+        # #132: a share proves the service answers; only a result it could not be asked for is a state
+        from maisecrets import remote_layer as R
+        self.on(withhold=False)
+        with mock.patch("maisecrets.ner_health.cause_of", return_value="no_answer"):
+            _guarded("Bash", {"stdout": LONG, "stderr": ""})
+        self.assertEqual(R.NER_DOWN["state"], "partial")
+        self.assertEqual(len(R.NER_DOWN["band"]), 2, R.NER_DOWN["band"])
+
+    def test_a_cause_that_is_no_known_one_is_other(self):
+        from maisecrets import remote_layer as R
+        from test_remote_detector import Scripted
+        self.svc = Scripted([(503, {"error": "ner_unavailable"}, {}, 0.0)] * 8)
+        self.addCleanup(self.svc.close)
+        self.on(withhold=False)
+        with mock.patch("maisecrets.ner_health.cause_of", return_value="Not A Cause"):
+            _guarded("Bash", {"stdout": "a short text\n", "stderr": ""})
+        self.assertEqual(R.NER_DOWN["band"], (0, "rules", "other"))
 
     def test_a_long_text_whose_first_piece_fails_under_withhold_is_withheld_whole_with_its_band(self):
         # the gateway review of #105 asked whether band_of gives None here: it gives (0, "whole")
@@ -667,12 +716,14 @@ class RestWithheldTests(unittest.TestCase):
         self.on()
         answer = _guarded("Bash", {"stdout": LONG, "stderr": ""})
         self.assertNotIn(NAME, json.dumps(answer), "premise: withheld")
-        self.assertEqual(R.NER_DOWN["band"], (0, "whole"))
+        self.assertEqual(R.NER_DOWN["band"], (0, "whole", "no_answer"), "#132: the source is down: a state")
 
     def test_a_watchdog_or_crash_answer_that_withholds_the_result_has_the_band_of_a_whole_withhold(self):
         # #105 review L4: no name check ran to its end, and the result does not reach the AI
         from maisecrets import remote_layer as R, second_net
         R.NER_DOWN["band"] = None
+        R.NER_DOWN["checked"] = True      # #132: a check that ran before the watchdog says nothing of this result
+        self.addCleanup(R.NER_DOWN.pop, "checked", None)
         payload = {"hook_event_name": "PostToolUse", "tool_name": "Bash", "session_id": "S1", **CLAUDE,
                    "tool_input": {}, "tool_response": {"stdout": "x", "stderr": ""}}
         answer = hooks._fail_closed("post-tool", payload, "it took longer than 16s (the computer may be busy).")

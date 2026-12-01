@@ -443,5 +443,128 @@ class StatusTests(Base):
             self.assertIn("names are not checked", got["line"])
 
 
+class StateLineTests(Base):
+    """#132: the mod's line above the prompt while the name source cannot be asked: since when, the reason (the fact of
+    /maisecrets ner) and the one step, for the cause the result hook gave. No count of results."""
+
+    def test_the_state_line_names_since_when_the_reason_and_the_step(self):
+        conf = {"url": "https://ner.example.test/", "allow_network": True}
+        H.record("no_answer", conf)
+        since = time.strftime("%H:%M", time.localtime(H._state()["at"]))
+        self.assertEqual(H.state_line(self.cfg(conf), "no_answer"),
+                         f"maisecrets: names are not checked since {since} (secrets still are): the name service does "
+                         "not answer → /maisecrets ner")
+
+    def test_a_state_of_an_older_day_names_its_date(self):
+        conf = {"url": "https://ner.example.test/", "allow_network": True}
+        H.record("no_answer", conf)
+        at = time.time() - 2 * 86400
+        from maisecrets import home
+        home.atomic_write(H.STATE, '{"cause": "no_answer", "source": "%s", "at": %f}' % (H.source_key(conf), at))
+        since = time.strftime("%d %b %H:%M", time.localtime(at))
+        self.assertIn(f"names are not checked since {since} (secrets", H.state_line(self.cfg(conf), "no_answer"))
+
+    def test_a_cause_lasts_only_while_it_is_the_record_of_this_source_and_old_enough(self):
+        conf = {"url": "https://ner.example.test/", "allow_network": True}
+        other = {"url": "https://ner-b.example.test/", "allow_network": True}
+        self.assertFalse(H.lasting(conf, "slow"), "no record")
+        H.record("slow", conf)
+        self.assertFalse(H.lasting(conf, "slow"), "too young")
+        with mock.patch.object(H, "LASTING_S", 0.0):
+            self.assertTrue(H.lasting(conf, "slow"))
+            self.assertTrue(H.lasting(conf, "busy"), "the causes under load share one time")
+            self.assertFalse(H.lasting(conf, "no_answer"), "another cause")
+            self.assertFalse(H.lasting(other, "slow"), "another source")
+            H.clear(conf)
+            self.assertFalse(H.lasting(conf, "slow"), "a checked result ends it")
+            H.record("busy", conf)
+            H.answered(conf)
+            self.assertFalse(H.lasting(conf, "busy"), "a part checked ends it too")
+            H.record("no_answer", conf)
+            H.answered(conf)
+            self.assertEqual(H.recorded(conf), "no_answer", "a part says nothing of another cause")
+
+    def test_a_partial_result_ends_the_time_under_load(self):
+        from maisecrets import ner_setup, remote_layer
+        from maisecrets.detection import remote
+        conf = {"url": "https://ner.example.test/", "allow_network": True}
+        H.record("busy", conf)
+        with mock.patch.dict(remote_layer.LAST_CONF, {"v": conf}), \
+                mock.patch.dict(ner_setup.LAST, {"source": "primary"}):
+            remote_layer.note_result(remote_layer.Layer({}, remote.RemoteStatus(state="partial", reason="timeout")))
+        self.assertIsNone(H.recorded(conf))
+
+    def test_the_time_under_load_is_the_first_one_and_grows(self):
+        # review round 3: record() keeps the first time while the source stays under load, whichever cause
+        conf = {"url": "https://ner.example.test/", "allow_network": True}
+        t0 = 1_000_000.0
+        with mock.patch.object(H.time, "time", return_value=t0):
+            H.record("busy", conf)
+        with mock.patch.object(H.time, "time", return_value=t0 + 300):
+            H.record("busy", conf)
+            H.record("rate_limited", conf)
+            H.record("slow", conf)
+        with mock.patch.object(H.time, "time", return_value=t0 + H.LASTING_S):
+            self.assertTrue(H.lasting(conf, "slow"))
+        with mock.patch.object(H.time, "time", return_value=t0 + H.LASTING_S - 1):
+            self.assertFalse(H.lasting(conf, "slow"))
+        with mock.patch.object(H.time, "time", return_value=t0 + 900):
+            H.record("no_answer", conf)
+        self.assertEqual(H._state()["at"], t0 + 900, "a cause that is no load starts its own time")
+
+    def test_without_a_record_of_that_cause_there_is_no_since(self):
+        conf = {"url": "https://ner.example.test/", "allow_network": True}
+        H.record("busy", conf)
+        self.assertEqual(H.state_line(self.cfg(conf), "slow"),
+                         "maisecrets: names are not checked (secrets still are): the name service answers too slowly "
+                         "→ /maisecrets ner")
+
+    def test_a_login_step_names_the_server_and_a_passing_state_has_no_step_and_one_since(self):
+        self.assertTrue(H.state_line(self.cfg(GATEWAY), "login_ended").endswith(
+            ": the gateway ended the login → /maisecrets sref login team-gateway"))
+        H.record("unreachable", GATEWAY)
+        at = time.mktime((2026, 12, 1, 7, 42, 0, 0, 0, -1))
+        with mock.patch.object(S, "unreachable_since", return_value=at):
+            line = H.state_line(self.cfg(GATEWAY), "unreachable")
+        self.assertEqual(line, "maisecrets: names are not checked (secrets still are): the gateway cannot be reached "
+                               "since 07:42; maisecrets retries")
+
+    def test_an_unknown_cause_is_other_and_no_source_has_no_line(self):
+        conf = {"url": "https://ner.example.test/", "allow_network": True}
+        self.assertTrue(H.state_line(self.cfg(conf), "bogus").endswith(
+            ": the name service cannot be used → /maisecrets ner"))
+        self.assertIsNone(H.state_line({"backend": "jsonfile"}, "no_answer"))
+
+    def test_checked_again_only_when_the_set_source_was_asked(self):
+        # review of #132: a result with no text to send asks no service, and the fallback is not the set source
+        from maisecrets import ner_setup, remote_layer
+        from maisecrets.detection import remote
+        conf = {"url": "https://ner.example.test/", "allow_network": True}
+        with mock.patch.dict(remote_layer.LAST_CONF, {"v": conf}):
+            for asked, source, checked in ((False, "primary", False), (True, "fallback", False),
+                                           (True, "primary", True)):
+                with self.subTest(asked=asked, source=source), \
+                        mock.patch.dict(ner_setup.LAST, {"source": source}):
+                    layer = remote_layer.Layer({}, remote.RemoteStatus(state="ok"))
+                    layer.asked = asked
+                    remote_layer.note_result(layer)
+                    self.assertIs(remote_layer.NER_DOWN["checked"], checked)
+            remote_layer.note_result(None)
+            self.assertIs(remote_layer.NER_DOWN["checked"], False)
+
+    def test_a_result_with_no_text_asks_no_service(self):
+        from maisecrets import remote_layer
+        cfg = self.cfg({"url": "http://127.0.0.1:9/", "format": "hf", "timeout_ms": 500})
+        layer = remote_layer.prepare(cfg, ["", "  \n"], lambda s: [], kind="tool")
+        self.assertIsNotNone(layer)
+        self.assertFalse(layer.asked)
+
+    def test_the_mod_asks_for_it_through_the_panel_entry(self):
+        conf = {"url": "https://ner.example.test/", "allow_network": True}
+        with mock.patch.object(hub, "load_config", return_value=self.cfg(conf)):
+            got = hub.mod_answer({"action": "names_state", "cause": "no_answer"})
+        self.assertEqual(got, {"line": H.state_line(self.cfg(conf), "no_answer")})
+
+
 if __name__ == "__main__":
     unittest.main()

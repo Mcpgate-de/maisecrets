@@ -97,10 +97,10 @@ nonce of the mod (to prove that the connector reaches your gateway with your acc
 | `session.append` (tool results) | Masks a tool result the result hook did not check (no receipt fits it), before Claude Code keeps or sends it; if that fails, withholds the output. |
 | `tool.run` | Notes that a call runs (it passes the call on unchanged with `next(e)`), so the error of a call that ran is never taken for a refusal. |
 | `turn.step` | Only in the demo: answers each model step with one line instead of a request. |
-| `turn.complete` | Refreshes the status line; offers a gateway login when one is due. |
+| `turn.complete` | Refreshes the status line; offers a gateway login when one is due; notes that the line about the name service stood through a turn, so your next prompt takes it away. |
 | `command.run`, `$.command.register` | The `/maisecrets` menu and the commands typed as `/maisecrets:NAME`. |
 | `$.command.run` (a call, not a hook) | Runs the plugin's own entry command `/maisecrets` with the words you chose in the menu, after the hook that asked has returned. It runs no other command. |
-| `ui.render`, `session.start` | Draws your values (with a lock) and the menu panel on your screen, and one line above the prompt when the name service checked a tool result of this turn only in part or not at all (the worst share, and where the rest went), until your next prompt; nothing of it goes to the model. At `session.start` it also asks the plugin's Python for a new key of the result hooks' proof line. |
+| `ui.render`, `session.start` | Draws your values (with a lock) and the menu panel on your screen, and one line above the prompt when the name service checked a tool result of this turn only in part or not at all (the worst share, and where the rest went), and one line when the name service can no longer be asked or works again (the reason and the step), until your next prompt; nothing of it goes to the model. At `session.start` it also asks the plugin's Python for a new key of the result hooks' proof line. |
 | `ui.close` | Notes that you closed the `/maisecrets` panel, so the mod stops drawing it. It passes the event on unchanged and changes no other panel and no call. |
 
 ### When it fails
