@@ -296,16 +296,41 @@ class TokenFormatTests(unittest.TestCase):
                     self.assertIn(("dockerhub-personal-access-token", "SECRET", tok), found(text, "tool"))
             self.assertNotIn("dockerhub-personal-access-token", [k for k, _t, _v in found(f"see {miss} there")])
 
-    def test_an_ory_signature_is_masked_to_its_end_and_an_azure_key_needs_a_full_signature(self):
-        """Gate A of #131: a short Ory signature is no leftover after the hit; an Azure signature has 86 characters."""
+    def test_an_ory_signature_is_masked_to_its_end_and_an_identifier_is_no_token(self):
+        """Gate B of #131: a key without a dot needs a digit; an identifier or a path with ory_at_ stays text."""
         r = random.Random(1311)
         ory = J(["ory_", "at_"]) + rd(r, 43, B64U) + "." + rd(r, 30, B64U)
         self.assertIn(("ory-oauth2-token", "SECRET", ory), found(ory, "tool"))
+        key = J(["ory_", "rt_"]) + rd(r, 40, L) + "7" + rd(r, 2, L)
+        self.assertIn(("ory-oauth2-token", "SECRET", key), found(f"token: {key}", "tool"))
+        for ident in ("ory_at_token_lifespan_default_seconds", "ory_rt_refresh_token_rotation_grace_period",
+                      "def ory_ac_exchange_code_for_session(self):", "/etc/ory_at_token_lifespan_default/config"):
+            with self.subTest(ident=ident):
+                self.assertNotIn("ory-oauth2-token", [k for k, _t, _v in found(ident, "tool")])
+
+    def test_the_lengths_and_the_end_of_the_new_rules_are_exact(self):
+        """Gate B of #131: a look-alike that changes only the length or the end under test is no hit."""
+        r = random.Random(1312)
+
+        def kinds(text):
+            return [k for k, _t, _v in found(text, "tool")]
+
         head = J(["Gateway", "Key ", "demo-gw&", "202701011200", "&"])
-        sig = base64.b64encode(bytes(r.randrange(256) for _ in range(64))).decode()
-        self.assertIn(("azure-apim-gateway-key", "SECRET", head + sig), found(head + sig, "tool"))
-        short = base64.b64encode(bytes(r.randrange(256) for _ in range(45))).decode()
-        self.assertNotIn("azure-apim-gateway-key", [k for k, _t, _v in found(head + short, "tool")])
+        for n in (80, 87, 60):
+            with self.subTest(azure=n):
+                self.assertNotIn("azure-apim-gateway-key", kinds(head + rd(r, n, AN) + "=="))
+        sig = rd(r, 86, AN) + "=="
+        self.assertIn("azure-apim-gateway-key", kinds(head + sig))
+        self.assertNotIn("azure-apim-gateway-key", kinds(head + sig + "A"))
+        self.assertNotIn("azure-apim-gateway-key", kinds(head + sig + "="))
+        for pre in ("rt-", "ac-"):
+            with self.subTest(gitlab=pre):
+                self.assertNotIn(f"gitlab-iam-{'refresh-token' if pre == 'rt-' else 'authorization-code'}",
+                                 kinds(J(["gliam", pre]) + rd(r, 43, B64U) + "." + rd(r, 30, B64U)))
+        for n in (40, 41, 42, 44):
+            with self.subTest(convex=n):
+                self.assertNotIn("convex-management-access-token", kinds(J(["eyJ2", "MiI6I"]) + rd(r, n, AN) + "In0="))
+        self.assertIn("convex-management-access-token", kinds(J(["eyJ2", "MiI6I"]) + rd(r, 43, AN) + "In0="))
 
     def test_stripe_and_other_sk_keys_stay_with_their_own_rules(self):
         r = random.Random(21)

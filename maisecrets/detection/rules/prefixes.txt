@@ -448,7 +448,7 @@ daytona-api-key                             dtn_  [0-9a-f]{64}
 # the gateway token of Azure API Management from GitLab's rules, in the long form for its space.
 gitlab-iam-refresh-token                    gliamrt-  [0-9A-Za-z_-]{43}\.[0-9A-Za-z_-]{43}
 gitlab-iam-authorization-code               gliamac-  [0-9A-Za-z_-]{43}\.[0-9A-Za-z_-]{43}
-ory-oauth2-token                            ory_  (?:at|rt|ac)_[A-Za-z0-9_-]{24,128}(?:\.[A-Za-z0-9_-]{16,128})?
+ory-oauth2-token                            ory_  (?:at|rt|ac)_(?:[A-Za-z0-9_-]{24,128}\.[A-Za-z0-9_-]{16,128}|(?=[A-Za-z_-]{0,127}[0-9])[A-Za-z0-9_-]{24,128})
 miro-access-token-bare                      eyJtaXJv  [A-Za-z0-9-]{10,64}_[A-Za-z0-9_-]{20,64}
 convex-management-access-token              eyJ2MiI6I  [A-Za-z0-9+/]{43}In0=
 azure-apim-gateway-key                      GatewayKey(?:(?<![A-Za-z0-9_-]GatewayKey)|(?<=\\[nrt]GatewayKey))\x20[A-Za-z0-9_-]{3,64}&[0-9]{12}&[A-Za-z0-9+/]{86}==(?![A-Za-z0-9+/=])
