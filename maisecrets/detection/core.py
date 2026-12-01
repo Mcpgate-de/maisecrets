@@ -35,6 +35,7 @@ slightly different rules is how a redaction leaks.
 
 from __future__ import annotations
 
+import base64
 import bisect
 import contextvars
 import functools
@@ -2394,17 +2395,53 @@ def _line_of(text: str, start: int, end: int) -> str:
     return text[a: b if b >= 0 else len(text)]
 
 
+_PROSE_RE = _LazyRx(r"[a-z]{2,} [a-z]{2,} [a-z]{2,}")
+_PEM_HEADER_LINE_RE = _LazyRx(r"\s*[A-Za-z][A-Za-z-]*: ")
+
+
+def _pem_banner(run: str) -> bool:
+    """base64 of a PEM header over prose, without key material (a banner in a document): the PEM rules own such a run,
+    and its header gives a stop word (`crud`) as on the base. A key body is no prose, also in a form the PEM rules do
+    not read (one line, joined with spaces, \\n escapes), so it keeps generic-api-key's hit (#115, Gate B)."""
+    if not run.startswith(_B64_PEM_STARTS):
+        return False
+    head = run[:400]
+    try:
+        text = base64.b64decode(head[:len(head) // 4 * 4]).decode("utf-8", "replace")
+    except ValueError:
+        return False
+    parts = text.replace("\\r", "\n").replace("\\n", "\n").split("-----")
+    body = parts[2] if len(parts) > 2 else ""   # between the BEGIN line and the next line of dashes
+    # headers of a key (Proc-Type, a PGP Comment) are no prose: a key with words there is no banner (Gate B)
+    return bool(_PROSE_RE.search("\n".join(x for x in body.splitlines() if not _PEM_HEADER_LINE_RE.match(x))))
+
+
+# generic-api-key's first value branch ends at 150 characters; a longer value is a run of its base64 branch, where one
+# of its 1,053 stop words of [a-z0-9+/] occurs by chance (16 of 33 random runs of 3,164 characters, #115). Words joined
+# by + or / or in camel case are such a run too, and so is base64 of a PEM banner: there the stop words still apply
+# (random runs: at most 0.08 words)
+_STOPWORDS_UP_TO = {"generic-api-key": 150}
+
+
 def _allowed(rule: Rule, text: str, m: re.Match, secret: str) -> bool:
     """True when an allowlist says this hit is fine (i.e. skip it)."""
-    if rule.stopwords and any(s in secret.lower() for s in rule.stopwords):
+    long_run = len(secret) > _STOPWORDS_UP_TO.get(rule.id, len(secret))
+    if (rule.stopwords and any(s in secret.lower() for s in rule.stopwords)
+            and (not long_run or _wordlike(secret) >= 0.5 or _pem_banner(secret))):
         return True
+    whole = m.group(0)
+    if long_run:
+        # the label part only: `keyup` or `keyid` in a random run is chance too, and `[a-z0-9-]*?api…:jar:` is quadratic
+        # on a long run of [a-z0-9-] (24,000 characters: 3.6 s, Gate B of #115)
+        cut = whole.find(secret)
+        whole = whole[:cut] if cut >= 0 else whole
     for rx, target in rule.allow_regexes:
         # "match" is the whole match: `keyboard = …`, `public_key: …`, `api_version = …` are allowed
         # by their label, which the secret alone never shows (false-positive corpus, 2026-09-27)
         if target == "line":
             probe = _line_of(text, m.start(), m.end())
         else:
-            probe = m.group(0) if target == "match" else secret
+            probe = whole if target == "match" else secret
         if rx.search(probe):
             return True
     return False
