@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+## [0.9.37] - 2026-12-01
+
+### Features
+
+- a loop of reads over fixed hosts, and socket and firewall reads, run without a question (7653ee6)
+
+### Fixes
+
+- a long tool result is checked for personal data faster: the label regexes run only where a label word stands (57142ae)
+- a browser version in a User-Agent, such as Chrome/ and four numbers, is no longer masked as an IP address (d343863)
+- a long line with password or key words is scanned faster: the six keyword rules of detect-secrets share the places of their keywords (d11de6b)
+- a long tool result is checked for US addresses about 10 times faster: the two address regexes run only on the lines of an anchor (e164069)
+- each hook call starts about 11 ms sooner: the network modules load only when a name service is set and may be asked (c3be833)
+- a tool result with escape codes, entities or hidden characters is cleaned once, not twice (4f2b17e)
+- in a loop over hosts, timeout must start ssh itself, and no body may define a function (a89dff5)
+- a loop over hosts runs without a question only when its body runs echo and ssh (7fcafc9)
+- a loop whose body changes the next pass, and nft, iptables or su forms that can do more than read, ask again (f88bab5)
+- a loop over hosts runs without a question only with a plain variable name (c625be2)
+- a scheduled placeholder stays in its session also when its task fires after months (3370a9d)
+- a scheduled text cannot share a record with the person's typed command or name marker (db4dfd5)
+- a scheduled term command or name marker is refused, and a rewrapped command form keeps its record (6ab845e)
+- the record of a scheduled prompt matches the command form the hook reads, and a failed rewrite still leaves the #120 ticket (60b064e)
+- a scheduled maisecrets command is refused, and the record of a scheduled text survives a trimmed fire (4a5626e)
+- a scheduled prompt counts as not typed when it fires, so it brings in no key and changes no setting (671bc0a)
+- a scheduled prompt cannot bring in a placeholder of another session (387c2d9)
+- an agent's report and a scheduled prompt with a value reach the model with placeholders, not a block (012627d)
+- a command that runs again after its value was served stops with 97 and does not hang (9447f4e)
+
 ## [0.9.36] - 2026-11-30
 
 ### API
