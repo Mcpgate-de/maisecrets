@@ -475,7 +475,9 @@ class OutputTests(unittest.TestCase):
                 cli.cmd_sref([])
             self.assertEqual(len(left), 1)
             if quick:
-                self.assertLessEqual(left[0], cli.SREF_COWORK_DISCOVERY_S)
+                # start + 3.0 - now is 3.0 plus a rounding error when the clock did not move (Windows, 2026-12-01:
+                # 3.000000000000057): a microsecond more is no longer time
+                self.assertLessEqual(left[0], cli.SREF_COWORK_DISCOVERY_S + 1e-6)
             else:
                 self.assertGreater(left[0], cli.SREF_DISCOVERY_S - 5)
         self.assertLessEqual(cli.SREF_COWORK_DISCOVERY_S + 1,
