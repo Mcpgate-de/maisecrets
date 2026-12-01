@@ -644,6 +644,21 @@ class SrefClientTests(unittest.TestCase):
         self._refresh_in_process(8)
         self.assertEqual(self.srv.refreshes, [old])
 
+    def test_a_connect_timeout_inside_the_callers_deadline_is_no_outage(self):
+        # Gate A round 2: socket.timeout is no TimeoutError before Python 3.10; a connect that the caller's short
+        # deadline bounded ran out of time, which says nothing about the network
+        import http.client
+        import socket
+        self._with_window(None)
+
+        def connect(conn):
+            raise socket.timeout("timed out")
+        with mock.patch.object(http.client.HTTPSConnection, "connect", connect), self.assertRaises(S.Refused) as cm:
+            S._refresh_locked(self.cfg, self.backend, self.found, None, time.monotonic() + 1.0)
+        self.assertNotIsInstance(cm.exception, S.Unreachable)
+        self.assertIsNone(S.unreachable_since(self.found["origin"]))
+        self.assertTrue(S.logged_in(self.backend, self.found["origin"]))
+
     def test_a_deadline_while_the_record_says_sent_counts_as_sent(self):
         # Gate B: the deadline comes while the worker writes "sent"; the caller waits for that write, sees the send
         # start, and keeps the record of a possibly lost answer

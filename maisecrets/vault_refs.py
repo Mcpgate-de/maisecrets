@@ -1199,9 +1199,12 @@ def _send(cfg: dict, method: str, url: str, headers: dict, body: bytes | None, d
             conn.close()
         try:
             exc.not_sent = True
-            import socket
-            # socket.timeout is no TimeoutError before Python 3.10
-            if bounded and isinstance(exc, (TimeoutError, socket.timeout)):
+            # socket.timeout is no TimeoutError before Python 3.10; http.client loaded socket already, so it is read
+            # from sys.modules, not imported here (C33: only the modules of a service import a network library)
+            import sys
+            sock = sys.modules.get("socket")
+            timeouts = (TimeoutError,) + ((sock.timeout,) if sock is not None else ())
+            if bounded and isinstance(exc, timeouts):
                 exc.deadline = True
         except AttributeError:
             pass
