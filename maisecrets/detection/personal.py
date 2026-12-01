@@ -26,6 +26,7 @@ from pathlib import Path as _Path
 
 from . import deadline as _deadline
 from . import anchor_lines as _anchor_lines   # a US address regex tried on its anchor's lines (#129)
+from . import label_starts as _label_starts   # a label regex tried only where it can start (#129)
 from .lazy_regex import LazyRx as _LazyRx
 from .street_forms import street_number_last
 from .id_labels import _ID_DATE_RE, _ID_RE, _ID_WORDS
@@ -2092,7 +2093,7 @@ def _phone_word_hits(text: str, low: str, regions: tuple, want, prompt: bool = F
     if "phone-after-phone-word" not in want:
         return out
     if not prompt and "unter" in low and _DE_CALL_REGIONS.intersection(regions):
-        for m in _PHONE_DE_CUE_RE.finditer(text):
+        for m in _label_starts.finditer(_PHONE_DE_CUE_RE, text):
             while m:
                 v = m.group(1).rstrip(" .-/")
                 if _national_phone_ok(v):
@@ -2102,7 +2103,7 @@ def _phone_word_hits(text: str, low: str, regions: tuple, want, prompt: bool = F
     if not any(w in low for w in _PHONE_WORDS):   # each cue of _PHONE_CUE_INTL_RE holds one of these words
         return out
     for rx in (_PHONE_TIGHT_RE,) if prompt else (_PHONE_TIGHT_RE, _PHONE_LOOSE_RE):
-        for m in rx.finditer(text):
+        for m in _label_starts.finditer(rx, text):
             v = m.group(1).rstrip(" .-/")
             if _US_PHONE_RE.fullmatch(v):
                 # (312) 846-2291 is phone-us-national's when its phone word is there; after a cue of this rule
@@ -2135,7 +2136,7 @@ def _phone_word_hits(text: str, low: str, regions: tuple, want, prompt: bool = F
 def _form_hits(text: str, channel: str, regions: tuple, want, company=None) -> list:
     out = []
     if "secret-password-with-sign" in want and any(w in text.lower() for w in ("pass", "pwd", "kennwort")):
-        for m in _PW_REFERENCE_RE.finditer(text):
+        for m in _label_starts.finditer(_PW_REFERENCE_RE, text):
             v = m.group(1).rstrip(".,;:)")   # a stop of the sentence; `!` and `?` end many passwords and stay
             if len(v) >= 6 and _PW_WITH_SIGN_RE.fullmatch(v) and not _EMAIL_SHAPE_RE.fullmatch(v) \
                     and not _PW_REFERENCE_VALUE_RE.fullmatch(v) \
@@ -2160,7 +2161,7 @@ def _form_hits(text: str, channel: str, regions: tuple, want, company=None) -> l
                 out.append((m.start(2), m.end(2), "secret-postman-variable", "SECRET"))
     low = text.lower()
     if "secret-hex48-after-token-word" in want and any(w in low for w in ("token", "code", "secret", "key")):
-        for m in _HEX48_RE.finditer(text):
+        for m in _label_starts.finditer(_HEX48_RE, text):
             v = m.group(2)
             if _DIGEST_WORD_RE.search(text, max(field_start(text, m.start()), m.start() - 16), m.start(2)):
                 continue   # a hash: cache key, key fingerprint, the digest of a build
@@ -2194,7 +2195,7 @@ def _form_hits(text: str, channel: str, regions: tuple, want, company=None) -> l
                 out.append((m.start(2), m.end(2), "id-number-fhir-identifier", ID_NUMBER))
     if any(w in low for w in ("member", "record", "patient", "account", "insurance", "nid", "dl")):
         if "id-number-after-record-label" in want:
-            for m in _RECORD_LABEL_RE.finditer(text):
+            for m in _label_starts.finditer(_RECORD_LABEL_RE, text):
                 v = _cut_at_a_word(m.group(1))
                 digits = sum(c.isdigit() for c in v)
                 if _a_date(v):
@@ -2208,7 +2209,7 @@ def _form_hits(text: str, channel: str, regions: tuple, want, company=None) -> l
                 if digits >= 5 and not (v.isdigit() and len(v) >= 17) and not _placeholder_digits(v):
                     out.append((m.start(1), m.start(1) + len(v), "id-number-after-record-label", ID_NUMBER))
         if "id-letters-after-label" in want:
-            for m in _ID_LETTERS_RE.finditer(text):
+            for m in _label_starts.finditer(_ID_LETTERS_RE, text):
                 v = m.group(1)
                 nd = sum(c.isdigit() for c in v)
                 # letters after a digit (MBR-4XK7Q2): TEAM-ALPHA-2024 and PLAN-2024 are names and years
@@ -2239,7 +2240,7 @@ def _form_hits(text: str, channel: str, regions: tuple, want, company=None) -> l
     if "address-after-label" in want and any(w in low for w in _ADDRESS_WORDS):
         done: set = set()
         for rx in (_ADDRESS_LABEL_RE, _ADDRESS_LABEL_SHORT_RE):
-            for m in rx.finditer(text):
+            for m in _label_starts.finditer(rx, text):
                 if m.start() in done:
                     continue
                 if re.match(r"(?i)adr(?![a-z])", m.group(1)) and not m.group(2):
@@ -2288,7 +2289,7 @@ def _form_hits(text: str, channel: str, regions: tuple, want, company=None) -> l
     if "name-single-after-label" in want and ("name" in low or "nom" in low or "apellido" in low or "cognome" in low
                                               or "voornaam" in low or "achternaam" in low or "namn" in low):
         found, wordy = [], []
-        for m in _SINGLE_NAME_RE.finditer(text):
+        for m in _label_starts.finditer(_SINGLE_NAME_RE, text):
             v = m.group(1)
             low_v = v.lower().strip("'’-")
             if low_v in _NAME_LABEL_TRANSLATIONS:
@@ -2322,7 +2323,7 @@ def _form_hits(text: str, channel: str, regions: tuple, want, company=None) -> l
             if any(abs(f[0] - h[0]) <= _WORD_NAME_NEAR for f in found) or text.find("@", lo, hi + 1) >= 0:
                 out.append(h)
     if "username-after-label" in want and ("name" in low or _USER_ID_WORD_RE.search(low)):
-        for m in _USERNAME_LABEL_RE.finditer(text):
+        for m in _label_starts.finditer(_USERNAME_LABEL_RE, text):
             g = next(i for i in (2, 3, 4) if m.group(i) is not None)
             # inside an `example:` value (OpenAPI, Swagger): the value of the documentation, not of a person
             if _under_example_key(text, m.start()):
@@ -2346,7 +2347,7 @@ def _form_hits(text: str, channel: str, regions: tuple, want, company=None) -> l
                     and _username_value_ok(v, False, " ")):
                 out.append((m.start("v"), m.end("v"), "username-after-label", USERNAME))
     if "address-street-after-label" in want and any(w in low for w in _STREET_LABEL_WORDS):
-        for m in _STREET_LABEL_RE.finditer(text):
+        for m in _label_starts.finditer(_STREET_LABEL_RE, text):
             g = 1 if m.group(1) is not None else 2
             v = m.group(g)
             fs = field_start(text, m.start())
@@ -2459,10 +2460,17 @@ def _host():
 def hits(text: str, channel: str, regions: tuple, company: list | None = None) -> list:
     """(start, end, rule id, type) of each hit. The caller drops a span another rule took and a placeholder. A list
     `company` gets each address that a legal form left as text (_company_window)."""
+    try:
+        return _hits(text, channel, regions, company)
+    finally:
+        _label_starts.release()     # the text and its copies are not kept past the pass (#129)
+
+
+def _hits(text: str, channel: str, regions: tuple, company: list | None = None) -> list:
     want = RULE_IDS if channel == "tool" else PROMPT_RULES.intersection(RULE_IDS)
     out = []
     if "phone-one-digit-groups" in want and "+" in text:
-        for m in _PHONE_GROUPS_RE.finditer(text):
+        for m in _label_starts.finditer(_PHONE_GROUPS_RE, text):
             d = re.sub(r"\D", "", m.group())
             groups = re.findall(r"\d+", m.group())[1:]
             # a group of two digits or more after the country code: "+1 0 0 1 2 3 4 5" is a row of a matrix
@@ -2481,7 +2489,7 @@ def hits(text: str, channel: str, regions: tuple, company: list | None = None) -
         return out          # past a scan's deadline: what the forms found; the scan stops before its next rule
     low = text.lower()
     if "birth-date-after-label" in want and any(k in low for k in _BIRTH_WORDS):
-        for m in _BIRTH_RE.finditer(text):
+        for m in _label_starts.finditer(_BIRTH_RE, text):
             if _placeholder_digits(m.group(1), dates=True) or not _past_year(m.group(1)):
                 continue
             # YYYYMMDD: a real past day; after a vCard BDAY it stays with birth-date-vcard-compact (its rule id)
@@ -2489,7 +2497,7 @@ def hits(text: str, channel: str, regions: tuple, company: list | None = None) -
                 continue
             out.append((m.start(1), m.end(1), "birth-date-after-label", BIRTH_DATE))
     if "id-number-after-label" in want and any(k in low for k in _ID_WORDS):
-        for m in _ID_RE.finditer(text):
+        for m in _label_starts.finditer(_ID_RE, text):
             v = m.group(1)
             # 17 digits and more: a snowflake id of a chat platform or a database key, no document number
             # four digits with a letter prefix are an id too (A-4817, a medical record number); four alone a year
@@ -2572,7 +2580,7 @@ def hits(text: str, channel: str, regions: tuple, company: list | None = None) -
                     continue   # the line above the company's name may be a person's
                 _company_window(text, lo, m.start(), m.end(1), "street-address", company)
     if "name-after-label" in want and (":" in text or "=" in text):
-        for m in _NAME_LABEL_RE.finditer(text):
+        for m in _label_starts.finditer(_NAME_LABEL_RE, text):
             v = m.group(3).rstrip("'’")   # tenant: 'Jonas Wendler': the closing quote is no part of the name
             # after a person label (patient, full_name) a surname may be a word (Sarah Park): only a value of words
             # alone (Product Owner) is no name. After a weak label (name, owner) one word is enough
@@ -2596,7 +2604,7 @@ def hits(text: str, channel: str, regions: tuple, company: list | None = None) -
             if _name_ok(v) and not words_only:
                 out.append((m.start(3), m.start(3) + len(v), "name-after-label", NAME))
     if "name-after-label" in want and (":" in text or "=" in text):
-        for m in _ROLE_KEY_NAME_RE.finditer(text):
+        for m in _label_starts.finditer(_ROLE_KEY_NAME_RE, text):
             v = m.group(1).rstrip("'’")
             plain = re.sub(r"-[^\s]*", "", v)
             if _name_ok(v) and not (_reads_as_words(v, every=True) and _reads_as_words(plain, every=True)):
@@ -2637,7 +2645,7 @@ def hits(text: str, channel: str, regions: tuple, company: list | None = None) -
                                                                          "na imię", "meu nome", "chamo", "jmenuji",
                                                                          "nimeni", "numele", "numesc")):
         for rx in _PERSON_CUE_RES:
-            for m in rx.finditer(text):
+            for m in _label_starts.finditer(rx, text):
                 words, start = m.group(1).split(" "), m.start(1)
                 # a word before the name that is no part of it (Patient Dana Okafor, born on): drop it
                 while len(words) > 1 and _reads_as_words(words[0]) and words[0].lower() not in _GIVEN_NAME_WORDS:

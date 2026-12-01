@@ -1,0 +1,11 @@
+# c1-a-label-regex-tried-at-its-literal-starts-finds-every-match: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c1-a-label-regex-tried-at-its-literal-starts-finds-every-match"
+control = "C1"
+serves = ["M1.3"]
+statement = "A label regex of the personal-data pass that runs only where one of its leading literals stands (label_starts.finditer) finds every match that rx.finditer finds: every match starts with one of the literals, an optional part included (#129)."
+runner = ["tests/test_label_starts.py::LabelStartTests::test_the_leading_literals_start_every_match"]
+
+[proof]
+file = "maisecrets/detection/label_starts.py"
+find = '''            if sub is not None and lo == 0:'''
+replace = '''            if sub is not None and lo == -1:'''
