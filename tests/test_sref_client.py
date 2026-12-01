@@ -1830,7 +1830,13 @@ class DeviceLoginTests(unittest.TestCase):
         return time.monotonic() + 10
 
     def due(self) -> None:
-        """The gateway's interval has passed: the next ask goes out."""
+        """The gateway's interval has passed, on both sides: the next ask goes out and is not early."""
+        rec = S.device_pending(self.backend, self.origin)
+        S._device_keep(self.backend, self.origin, {**rec, "next": 0})
+        self.srv.due()
+
+    def client_due(self) -> None:
+        """Only maisecrets' own record says the interval is over; the gateway still counts it (an early ask)."""
         rec = S.device_pending(self.backend, self.origin)
         S._device_keep(self.backend, self.origin, {**rec, "next": 0})
 
@@ -1866,7 +1872,7 @@ class DeviceLoginTests(unittest.TestCase):
         self.assertFalse(S.logged_in(self.backend, self.origin))
         self.due()
         state, wait = S.device_poll(self.cfg, self.backend, self.found, self.deadline())
-        self.assertEqual((state, wait), (S.DEVICE_WAIT, 1), "no consent yet: wait the gateway's interval")
+        self.assertEqual((state, wait), (S.DEVICE_WAIT, 5), "no consent yet: wait the gateway's interval")
         self.srv.approve()
         self.due()
         self.assertEqual(S.device_poll(self.cfg, self.backend, self.found, self.deadline()), (S.DEVICE_DONE, 0))
@@ -1886,8 +1892,8 @@ class DeviceLoginTests(unittest.TestCase):
         S.device_start(self.cfg, self.backend, self.found, self.deadline())
         self.srv.device_token_error = "slow_down"
         self.due()
-        self.assertEqual(S.device_poll(self.cfg, self.backend, self.found, self.deadline()), (S.DEVICE_WAIT, 6))
-        self.assertEqual(S.device_pending(self.backend, self.origin)["interval"], 6)
+        self.assertEqual(S.device_poll(self.cfg, self.backend, self.found, self.deadline()), (S.DEVICE_WAIT, 10))
+        self.assertEqual(S.device_pending(self.backend, self.origin)["interval"], 10)
 
     def test_a_declined_or_expired_code_ends_the_login_and_drops_the_code(self):
         for error, words in (("access_denied", "declined"), ("expired_token", "expired"),
@@ -1972,13 +1978,13 @@ class DeviceLoginTests(unittest.TestCase):
         self.assertEqual(S.device_poll(self.cfg, self.backend, found, self.deadline()), (S.DEVICE_DONE, 0))
         self.assertNotIn(found["ner"]["scope"], S._load(self.backend, self.origin)["scope"].split())
 
-    def test_a_long_interval_of_the_gateway_is_kept_and_each_slow_down_adds_five(self):
+    def test_a_long_interval_of_the_gateway_is_kept_and_a_slow_down_does_not_pass_the_cap(self):
         self.srv.device_answer = (200, {"device_code": "d" * 20, "user_code": "ABCD-EFGH", "expires_in": 1800,
                                         "verification_uri": self.srv.url + "/device", "interval": 120})
         S.device_start(self.cfg, self.backend, self.found, self.deadline())
         self.assertEqual(S.device_pending(self.backend, self.origin)["interval"], 120, "never polled faster")
         self.srv.device_token_error = "slow_down"
-        for want in (125, 130):
+        for want in (120, 120):
             self.due()
             self.assertEqual(S.device_poll(self.cfg, self.backend, self.found, self.deadline()), (S.DEVICE_WAIT, want))
 
@@ -2093,6 +2099,106 @@ class DeviceLoginTests(unittest.TestCase):
             self.assertEqual(S.device_poll(self.cfg, self.backend, self.found, end), (S.DEVICE_WAIT, 0))
         self.assertEqual(self.srv.device_polls, 0)
         self.assertEqual(S.device_pending(self.backend, self.origin)["next"], 0, "the next step may ask at once")
+
+    # ------------------------------------------ the gateway's contract (ai-gateway section 4a), on the fake --
+    def test_the_registration_and_the_code_have_the_shape_of_the_contract(self):
+        self.srv.ner = True
+        found = S.discover(self.cfg, self.srv.url + "/mcp")
+        got = S.device_start(self.cfg, self.backend, found, self.deadline())
+        self.assertRegex(got["user_code"], r"\A[BCDFGHJKLMNPQRSTVWXZ]{4}-[BCDFGHJKLMNPQRSTVWXZ]{4}\Z")
+        self.assertEqual(got["expires"], 600)
+        (cid,) = self.srv.device_clients
+        self.assertEqual(self.srv.device_scopes[cid], found["scope"], "registered with the scope of the login")
+        self.assertIn("sensitive-references.ner", found["scope"].split())
+        (code,) = self.srv.device_codes
+        self.assertTrue(code.startswith("srefd_"))
+        rec = S.device_pending(self.backend, self.origin)
+        self.assertEqual(rec["interval"], 5, "the gateway's interval")
+        self.assertEqual(rec["scope"], found["scope"])
+
+    def test_slow_down_grows_by_five_at_the_gateway_and_stops_at_sixty(self):
+        S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        self.due()
+        self.assertEqual(S.device_poll(self.cfg, self.backend, self.found, self.deadline()), (S.DEVICE_WAIT, 5))
+        seen = []
+        for _ in range(13):
+            self.client_due()                       # maisecrets asks before the gateway's interval is over
+            seen.append(S.device_poll(self.cfg, self.backend, self.found, self.deadline()))
+        self.assertEqual([w for _s, w in seen], [10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 60, 60])
+        self.assertTrue(all(s == S.DEVICE_WAIT for s, _w in seen))
+        (rec,) = self.srv.device_codes.values()
+        self.assertEqual(rec["interval"], 60)
+        self.assertEqual(S.device_pending(self.backend, self.origin)["interval"], 60, "the same as the gateway")
+        # the consent after the waits still ends the login, once the interval is over
+        self.srv.approve()
+        self.due()
+        self.assertEqual(S.device_poll(self.cfg, self.backend, self.found, self.deadline()), (S.DEVICE_DONE, 0))
+
+    def test_a_code_the_gateway_counts_as_expired_ends_and_the_next_code_needs_no_new_client(self):
+        S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        self.srv.advance(601)                   # the gateway's clock only: maisecrets still thinks the code waits
+        self.due()
+        with self.assertRaises(S.Refused) as cm:
+            S.device_poll(self.cfg, self.backend, self.found, self.deadline())
+        self.assertIn("expired", str(cm.exception))
+        rec = S.device_pending(self.backend, self.origin)
+        self.assertFalse(S.waiting(rec))
+        self.assertTrue(rec.get("client_id"), "the registration stays")
+        S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        self.assertEqual(len(self.srv.device_clients), 1)
+
+    def test_a_denial_ends_the_code_and_the_gateway_forgets_it(self):
+        S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        self.due()
+        self.assertEqual(S.device_poll(self.cfg, self.backend, self.found, self.deadline())[0], S.DEVICE_WAIT)
+        self.srv.deny()
+        self.due()
+        with self.assertRaises(S.Refused) as cm:
+            S.device_poll(self.cfg, self.backend, self.found, self.deadline())
+        self.assertIn("declined", str(cm.exception))
+        self.assertEqual(self.srv.device_codes, {}, "the gateway drops a denied grant")
+        self.assertEqual(S.device_poll(self.cfg, self.backend, self.found, self.deadline()), (S.DEVICE_NONE, 0))
+        self.assertFalse(S.logged_in(self.backend, self.origin))
+
+    def test_a_spent_code_gives_invalid_grant_and_the_next_code_keeps_the_client(self):
+        S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        rec = S.device_pending(self.backend, self.origin)
+        self.srv.approve()
+        self.due()
+        self.assertEqual(S.device_poll(self.cfg, self.backend, self.found, self.deadline())[0], S.DEVICE_DONE)
+        # the same code once more (a lost answer, a second run): the gateway gave its one pair already
+        S._device_keep(self.backend, self.origin, {**rec, "next": 0})
+        self.srv.due()
+        with self.assertRaises(S.Refused) as cm:
+            S.device_poll(self.cfg, self.backend, self.found, self.deadline())
+        self.assertIn("invalid_grant", str(cm.exception))
+        self.assertEqual(S.device_pending(self.backend, self.origin).get("client_id"), rec["client_id"])
+        self.assertTrue(S.logged_in(self.backend, self.origin), "the login of the first answer stays")
+
+    def test_too_many_codes_name_the_wait_of_the_gateway(self):
+        self.srv.device_limit = 0
+        with self.assertRaises(S.Refused) as cm:
+            S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        self.assertTrue(cm.exception.busy)
+        self.assertEqual(cm.exception.retry_after, 120)
+        self.assertFalse(cm.exception.scope_refused)
+        self.assertTrue(S.device_pending(self.backend, self.origin).get("client_id"), "the client stays")
+        self.srv.device_answer = (503, {"error": "temporarily_unavailable"})
+        with self.assertRaises(S.Refused) as cm:
+            S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        self.assertTrue(cm.exception.busy)
+        self.assertIsNone(cm.exception.retry_after)
+
+    def test_a_wider_scope_than_the_registered_one_is_refused_by_the_gateway(self):
+        S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        (cid,) = self.srv.device_clients
+        self.srv.device_scopes[cid] = "sensitive-references.resolve"
+        self.found = {**self.found, "scope": "sensitive-references.resolve sensitive-references.resolve.process"}
+        rec = S.device_pending(self.backend, self.origin)
+        S._device_keep(self.backend, self.origin, {**rec, "reg_scope": self.found["scope"]})
+        with self.assertRaises(S.Refused) as cm:
+            S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        self.assertTrue(cm.exception.scope_refused)
 
     def test_a_proxy_error_at_the_device_endpoint_is_no_oauth_answer(self):
         S.device_start(self.cfg, self.backend, self.found, self.deadline())

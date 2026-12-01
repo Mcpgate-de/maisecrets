@@ -1385,6 +1385,12 @@ def _device_step(cfg: dict, backend, server: str, f: dict, end: float, host: str
             print(f"maisecrets: {host} refused a scope of this login for your account (invalid_scope), also without "
                   "the name service. Ask the gateway's administrator; a new code does not change it.")
             return 1
+        if getattr(exc, "busy", False):
+            # ai-gateway: too many codes in 10 minutes (429, Retry-After) or its store is not available (503)
+            later = exc.retry_after
+            print(f"maisecrets: {host} gives no new code at the moment ({exc}). Send {again} again "
+                  + (f"in {later} s or later." if later else "in a minute.") + " Nothing waits for your consent.")
+            return 1
         still = sref_client.waiting(sref_client.device_pending(backend, f["origin"]))
         print(f"maisecrets: the login to {host} did not complete: {exc}. "
               + (f"The code still waits; send {again} again." if still else f"Send {again} for a new code."))

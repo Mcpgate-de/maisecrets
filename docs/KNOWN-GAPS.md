@@ -300,8 +300,8 @@ a to-do.
   empty store, so the login lasts for one task. Each step of the login has the few seconds of a typed command in
   Cowork: when the store is busy at the moment the gateway hands over the tokens, the login is lost and the next
   `maisecrets: sref login URL` asks for a new code. The user code and the page reach the model, because Cowork shows
-  you only what the model writes. Not yet measured in the Cowork app: a whole device login against a gateway that
-  offers it.
+  you only what the model writes. The mcpgate AI Gateway offers the device login from v2.0.4401. Not yet measured
+  in the Cowork app: a whole device login against it.
 - **A gateway's refusal of a deposit reaches the AI as raw text, next to its line.** When the gateway refuses a
   call that carried a deposit handle, its tool result is `deposit_refused: <code>` with `isError: true`. Claude
   Code 2.1.330 reports such a call as failed (PostToolUseFailure, seen in the live probe of 2026-11-22), and that

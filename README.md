@@ -113,13 +113,6 @@ Only the clients that are built and measured (in the harness of this repository,
 | Claude Code (CLI, desktop app, Cowork) | ✓ replaced (from Claude Code 2.1.287; before that blocked; in Cowork too, measured 2026-11-21) | ✓ | ✓ |
 | Codex (CLI, ChatGPT desktop app) | ✓ blocked; you send the cleaned prompt again | ✓ | ✓ |
 
-What Cowork does not have yet: a name service on your computer (the VM cannot reach it), the lock, the panel and a
-value on a click, and the answer to a command typed with a slash (type `maisecrets: status` as text instead). A
-gateway login (Sensitive References and the gateway's name service) works there only with a device login: send
-`maisecrets: sref login URL` with the address of the gateway's MCP server; it lasts for one task. Your gateway must
-offer it (`device_authorization_endpoint` in its metadata); until then, use the gateway in Claude Code in the
-terminal. [Known gaps](docs/KNOWN-GAPS.md).
-
 Not yet: Gemini CLI, Cursor, Copilot CLI, OpenCode. Why: [docs/CLIENTS.md](docs/CLIENTS.md#client-support).
 
 ## How well it detects

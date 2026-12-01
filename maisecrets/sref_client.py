@@ -1489,6 +1489,8 @@ _USER_CODE_RE = re.compile(r"[A-Za-z0-9-]{4,24}")
 _PAGE_PATH_RE = re.compile(r"/[A-Za-z0-9._~/-]{0,128}")
 DEVICE_EXPIRES_MAX = 1800          # a code that claims more is held for this long only
 DEVICE_INTERVAL = 5                # RFC 8628 3.2: the default poll interval
+DEVICE_INTERVAL_MAX = 60           # ai-gateway: each slow_down adds 5 s, up to 60 s
+DEVICE_RETRY_AFTER_MAX = 3600      # a Retry-After of the device endpoint is named up to this many seconds
 # the longest wait for a lock in a step of the device login (the step has a few seconds only)
 STEP_LOCK_WAIT = 0.5
 # the time a step keeps after the answer of a one-time request (a device code, the tokens): two lock waits and the
@@ -1581,8 +1583,8 @@ def _whole(value: object, default: int) -> int:
 
 
 def _post_form(cfg: dict, url: str, form: dict, deadline: float) -> tuple:
-    """(status, the JSON object of the answer or {}) of one form POST; Refused when the gateway cannot be reached,
-    with `unsent` True when the request surely never left this computer."""
+    """(status, the JSON object of the answer or {}, the Retry-After seconds or None) of one form POST; Refused when
+    the gateway cannot be reached, with `unsent` True when the request surely never left this computer."""
     try:
         status, headers, raw = _request(cfg, "POST", url, {"Content-Type": "application/x-www-form-urlencoded",
                                                            "Accept": "application/json"},
@@ -1595,7 +1597,19 @@ def _post_form(cfg: dict, url: str, form: dict, deadline: float) -> tuple:
         data = json.loads(raw.decode("utf-8")) if _is_json(headers) else None
     except (ValueError, RecursionError, UnicodeDecodeError):
         data = None
-    return status, data if isinstance(data, dict) else {}
+    return status, data if isinstance(data, dict) else {}, _retry_after(headers)
+
+
+def _retry_after(headers: object) -> int | None:
+    """The whole seconds of a Retry-After header (RFC 9110 10.2.3, the number form only), 1 to
+    DEVICE_RETRY_AFTER_MAX, or None."""
+    try:
+        raw = headers.get("retry-after") if hasattr(headers, "get") else None     # _request lowers the names
+    except Exception:                                   # noqa: BLE001 - a header map of odd shape names no wait
+        return None
+    if not isinstance(raw, str) or not raw.strip().isdigit():
+        return None
+    return min(max(int(raw.strip()), 1), DEVICE_RETRY_AFTER_MAX)
 
 
 def _no_time() -> Refused:
@@ -1624,8 +1638,8 @@ def device_start(cfg: dict, backend, found: dict, deadline: float) -> dict:
         _device_keep(backend, origin, old, STEP_LOCK_WAIT)
     if deadline - time.monotonic() < AFTER_ANSWER + 0.5:
         raise _no_time()
-    status, data = _post_form(cfg, found["device"], {"client_id": client_id, "scope": found["scope"],
-                                                     "resource": origin}, deadline - AFTER_ANSWER)
+    status, data, retry = _post_form(cfg, found["device"], {"client_id": client_id, "scope": found["scope"],
+                                                            "resource": origin}, deadline - AFTER_ANSWER)
     code, user = data.get("device_code"), data.get("user_code")
     ok = status == 200 and isinstance(code, str) and 16 <= len(code) <= 512 and isinstance(user, str) \
         and _USER_CODE_RE.fullmatch(user) is not None
@@ -1639,6 +1653,9 @@ def device_start(cfg: dict, backend, found: dict, deadline: float) -> dict:
         known = error in _TOKEN_ERRORS or error == "invalid_scope"
         err = Refused(f"the gateway gave no usable device code (HTTP {status}{', ' + error if known else ''})")
         err.scope_refused = error == "invalid_scope"
+        # ai-gateway: 429 (too many codes) with Retry-After, 503 (its store is not available)
+        err.busy = status in (429, 503)
+        err.retry_after = retry if err.busy else None
         raise err
     expires = min(_whole(data.get("expires_in"), 600), DEVICE_EXPIRES_MAX)
     interval = _whole(data.get("interval"), DEVICE_INTERVAL)
@@ -1689,8 +1706,8 @@ def device_poll(cfg: dict, backend, found: dict, deadline: float) -> tuple:
             pass
         return DEVICE_WAIT, 0
     try:
-        status, data = _post_form(cfg, found["token"], {"grant_type": DEVICE_GRANT, "device_code": code,
-                                                        "client_id": client_id}, deadline - AFTER_ANSWER)
+        status, data, _retry = _post_form(cfg, found["token"], {"grant_type": DEVICE_GRANT, "device_code": code,
+                                                                "client_id": client_id}, deadline - AFTER_ANSWER)
     except Refused as exc:
         if getattr(exc, "unsent", False):
             try:
@@ -1718,7 +1735,8 @@ def device_poll(cfg: dict, backend, found: dict, deadline: float) -> tuple:
     error = data.get("error") if status == 400 or (status == 401 and data.get("error") == "invalid_client") else None
     if error in ("authorization_pending", "slow_down"):
         if error == "slow_down":
-            interval += 5                                   # RFC 8628 3.5: each slow_down adds 5 seconds
+            # RFC 8628 3.5: each slow_down adds 5 seconds; the gateway stops at 60 s, a longer interval it gave stays
+            interval = max(interval, min(interval + 5, DEVICE_INTERVAL_MAX))
         _device_keep(backend, origin, {**rec, "interval": interval, "next": time.time() + interval}, STEP_LOCK_WAIT)
         return DEVICE_WAIT, interval
     if error == "access_denied":
@@ -1734,6 +1752,9 @@ def device_poll(cfg: dict, backend, found: dict, deadline: float) -> tuple:
         err.scope_refused = True
         raise err
     if error in _TOKEN_ERRORS:
-        device_forget(backend, origin, wait=STEP_LOCK_WAIT)
+        # only a refused client needs a new registration; after any other error (a spent or unknown code,
+        # invalid_grant) the next code is asked with the same client
+        device_forget(backend, origin, keep_client=error not in ("invalid_client", "unauthorized_client"),
+                      wait=STEP_LOCK_WAIT)
         raise Refused(f"the gateway gave no token (HTTP {status}, {error})")
     return DEVICE_RETRY, status

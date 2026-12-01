@@ -541,6 +541,7 @@ class CoworkDeviceLoginTests(unittest.TestCase):
         backend, origin = vault.make_backend(self.cfg), vault_refs.origin_of(self.url)
         rec = sref_client.device_pending(backend, origin)
         sref_client._device_keep(backend, origin, {**rec, "next": 0})
+        self.srv.due()
 
     def test_a_login_by_address_shows_a_code_and_ends_after_the_consent(self):
         import re
@@ -666,6 +667,14 @@ class CoworkDeviceLoginTests(unittest.TestCase):
         code, text = self.sref("login", self.url)
         self.assertIn("logged in to", text)
         self.assertNotIn("ner gateway", text, "the login has no name scope")
+
+    def test_too_many_codes_name_the_wait_and_start_nothing(self):
+        self.srv.device_limit = 0
+        code, text = self.sref("login", self.url)
+        self.assertEqual(code, 1)
+        self.assertIn("gives no new code at the moment", text)
+        self.assertIn(f"Send maisecrets: sref login {self.url} again in 120 s or later.", text)
+        self.assertNotIn("enter the code", text)
 
     def test_a_proxy_error_keeps_the_code(self):
         self.sref("login", self.url)

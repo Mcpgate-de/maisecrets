@@ -267,6 +267,31 @@ The output holds no value, and it never goes to the AI.
 - `/maisecrets status test` keeps its old way: its test value comes only from
   the hook of a tool call, and the test proves the path of the tool output.
 
+**A gateway login in Cowork (#134).** The browser login above waits for a
+redirect to a port on your computer, and in Cowork maisecrets runs in a Linux
+VM that the browser cannot reach. So in Cowork the login is a device login
+(RFC 8628), and you name the gateway by the address of its MCP server (the VM
+knows no MCP server of the gateway; a gateway there is a claude.ai connector):
+
+1. Send `maisecrets: sref login URL` as text. The answer shows a code such as
+   `BCDF-GHJK` and the gateway's page, for example `https://GATEWAY/device`.
+2. Open the page in any browser, on any device. Sign in, enter the code, check
+   that the page names your gateway, and give the consent. The code works for
+   10 minutes.
+3. Send `maisecrets: sref login URL` again. It asks the gateway once whether
+   the consent came, and ends the login (`logged in to HOST`). Before the
+   consent it says that the code still waits; send it again a little later.
+4. For the gateway's name service, send `maisecrets: ner gateway URL`.
+
+Only you start a code: a login that the AI sends starts nothing. Each Cowork
+task starts with an empty store, so the login lasts for one task. It works
+where the gateway's metadata names a `device_authorization_endpoint` (the
+mcpgate AI Gateway from v2.0.4401); else the command says so, and you use the
+gateway in Claude Code in the terminal. What else Cowork does not have yet: a
+name service on your computer (the VM cannot reach it), the lock, the panel and
+a value on a click, and the answer to a command typed with a slash (type
+`maisecrets: status` as text instead). See [KNOWN-GAPS.md](KNOWN-GAPS.md).
+
 The form with a space, such as `/maisecrets sref login NAME`, runs the same
 (see below). In Codex, in `claude -p` and without the mod, each command runs
 through its command file, as before.

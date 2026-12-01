@@ -6,9 +6,13 @@
 - `GET /.well-known/oauth-authorization-server`: the authorize, token and registration endpoints.
 - `POST /register` (RFC 7591): a client id for a loopback redirect only, or (while `device` is True) for the device
   grant with no redirect.
-- `POST /auth/device` (#134, RFC 8628, while `device` is True; the metadata then names it and its grant type): a
-  device code, a user code and the page `/device`. `approve()` gives the person's consent to the last code, `deny()`
-  declines it; until then the token endpoint answers `authorization_pending` (or `device_token_error`, when set).
+- `POST /auth/device` (#134, RFC 8628, while `device` is True; the metadata then names it and its grant type), as
+  ai-gateway's contract (16-resolver-client-contract.md, section 4a): an `srefd_` device code, a user code
+  `XXXX-XXXX`, the page `/device` with no query, `expires_in` 600 and `interval` 5. The token endpoint paces each
+  code (a poll before the interval gets `slow_down`, and the interval grows by 5 s up to 60 s), answers
+  `authorization_pending` until `approve()` or `deny()`, `access_denied` once after `deny()`, `expired_token` after
+  the lifetime (`advance()` moves the gateway's clock), and `invalid_grant` for a spent code. `due()` ends the
+  interval of every code. `device_limit`: the device endpoint answers 429 with `Retry-After` after that many codes.
   `refuse_ner = "device_token"`: after the consent the token endpoint refuses a code that asks for the name scope.
 - `GET /auth/authorize`: PKCE S256 required, scope `sensitive-references.resolve`; the person's consent is given at
   once (`consent = True`) and the answer redirects to the loopback with `code` and `state`.
@@ -125,7 +129,15 @@ class SrefServer:
         # #134: the device login (RFC 8628)
         self.device = False
         self.device_clients: set = set()  # client ids registered for the device grant
-        self.device_codes: dict = {}      # device code -> {"cid", "scope", "user", "state"}: pending, approved, denied
+        self.device_scopes: dict = {}     # client id -> the scope it registered (a code never asks wider)
+        # device code -> {"cid", "scope", "user", "state", "expires", "interval", "next"}: state pending, approved,
+        # denied (the grant goes at the poll that reports it), used (the pair went out once); "next" is the pace
+        self.device_codes: dict = {}
+        self.device_interval = 5          # the interval of a new code (ai-gateway: 5 s)
+        self.device_expires_in = 600      # the lifetime of a new code (ai-gateway: 10 minutes)
+        self.device_clock = 0.0           # seconds added to the gateway's clock (advance())
+        self.device_limit = None          # a number: the device endpoint answers 429 with Retry-After after that many
+        self.device_starts = 0
         self.device_answer = None         # (status, body): the device endpoint answers this instead
         self.device_token_error = None    # an error code the token endpoint answers to a device code instead
         self.device_token_answer = None   # (status, body): the token endpoint answers this to a device code instead
@@ -237,13 +249,19 @@ class SrefServer:
                     if server.register_delays:
                         time.sleep(server.register_delays.pop(0))
                     body = json.loads(raw or b"{}")
-                    if server.device and body.get("grant_types") == [DEVICE_GRANT, "refresh_token"]:
-                        if (body.get("redirect_uris") or body.get("token_endpoint_auth_method") != "none"
-                                or body.get("scope") not in server._login_scopes()):
+                    grants = body.get("grant_types")
+                    if server.device and isinstance(grants, list) and DEVICE_GRANT in grants \
+                            and all(g in (DEVICE_GRANT, "refresh_token") for g in grants):
+                        # ai-gateway section 4a: resolver scopes only, a public client; redirect URIs are not kept
+                        if body.get("token_endpoint_auth_method", "none") != "none" \
+                                or body.get("scope") not in server._login_scopes():
                             return self._send(400, {"error": "invalid_client_metadata"})
                         cid = "d_" + secrets.token_hex(8)
                         server.device_clients.add(cid)
-                        return self._send(201, {"client_id": cid, "grant_types": body["grant_types"]})
+                        server.device_scopes[cid] = body["scope"]
+                        return self._send(201, {"client_id": cid, "grant_types": [DEVICE_GRANT, "refresh_token"],
+                                                "response_types": [], "token_endpoint_auth_method": "none",
+                                                "scope": body["scope"]})
                     uris = body.get("redirect_uris") or []
                     target = urlsplit(uris[0]) if len(uris) == 1 else None
                     if (target is None or target.scheme != "http" or target.hostname not in ("127.0.0.1", "::1")
@@ -329,41 +347,69 @@ class SrefServer:
                 self._send(404, {"error": "not_found"})
 
             def _device(self, raw: bytes) -> None:
+                # ai-gateway section 4a, "Device authorization"
                 if server.device_answer is not None:
                     return self._send(*server.device_answer)
                 form = {k: v[0] for k, v in parse_qs(raw.decode()).items()}
-                if form.get("client_id") not in server.device_clients:
+                cid = form.get("client_id")
+                if cid not in server.device_clients:
                     return self._send(401, {"error": "invalid_client"})
-                if form.get("scope") not in server._login_scopes() or form.get("resource") != server.url:
+                server.device_starts += 1
+                if server.device_limit is not None and server.device_starts > server.device_limit:
+                    return self._send(429, {"error": "temporarily_unavailable"}, {"Retry-After": "120"})
+                registered = server.device_scopes[cid]
+                scope = form.get("scope") or registered
+                if not set(scope.split()) <= set(registered.split()):
                     return self._send(400, {"error": "invalid_scope"})
-                code = secrets.token_urlsafe(24)
+                if form.get("resource") not in (None, server.url):
+                    return self._send(400, {"error": "invalid_target"})
+                code = "srefd_" + secrets.token_urlsafe(32)
                 user = "".join(secrets.choice("BCDFGHJKLMNPQRSTVWXZ") for _ in range(8))
                 user = user[:4] + "-" + user[4:]
-                server.device_codes[code] = {"cid": form["client_id"], "scope": form["scope"], "user": user,
-                                             "state": "pending"}
+                server.device_codes[code] = {"cid": cid, "scope": scope, "user": user, "state": "pending",
+                                             "expires": server.now() + server.device_expires_in,
+                                             "interval": server.device_interval, "next": 0.0}
                 return self._send(200, {"device_code": code, "user_code": user,
                                         "verification_uri": server.url + "/device",
-                                        "verification_uri_complete": server.url + "/device?user_code=" + user,
-                                        "expires_in": 600, "interval": 1})
+                                        "expires_in": server.device_expires_in, "interval": server.device_interval})
 
             def _device_token(self, form: dict) -> None:
+                # ai-gateway section 4a, "Token", in the order of sref_device.poll
                 server.device_polls += 1
                 if server.device_token_answer is not None:
                     return self._send(*server.device_token_answer)
                 if server.device_token_error:
                     return self._send(400, {"error": server.device_token_error})
-                rec = server.device_codes.get(form.get("device_code", ""))
-                if not rec or rec["cid"] != form.get("client_id"):
+                code, cid = form.get("device_code"), form.get("client_id")
+                if not code or not cid:
+                    return self._send(400, {"error": "invalid_request"})
+                rec = server.device_codes.get(code)
+                now = server.now()
+                if not rec or rec["cid"] != cid or now > rec["expires"] + 600:
                     return self._send(400, {"error": "invalid_grant"})
+                # the pace: a poll before the interval is over gets slow_down, and 5 s more for every later poll
+                early = now < rec["next"]
+                if early:
+                    rec["interval"] = min(rec["interval"] + 5, 60)
+                rec["next"] = now + rec["interval"]
+                if early:
+                    return self._send(400, {"error": "slow_down",
+                                            "error_description": f"Poll at most every {rec['interval']} seconds."})
+                if form.get("resource") not in (None, server.url):
+                    return self._send(400, {"error": "invalid_target"})
+                if now > rec["expires"]:
+                    return self._send(400, {"error": "expired_token"})
                 if rec["state"] == "pending":
                     return self._send(400, {"error": "authorization_pending"})
-                if server.refuse_ner == "device_token" and NER_SCOPE in rec["scope"].split():
-                    server.device_codes.pop(form["device_code"], None)
-                    return self._send(400, {"error": "invalid_scope"})
-                server.device_codes.pop(form["device_code"], None)       # used once
                 if rec["state"] == "denied":
+                    server.device_codes.pop(code, None)
                     return self._send(400, {"error": "access_denied"})
-                return self._send(200, server._pair(rec["cid"], rec["scope"]))
+                if rec["state"] == "used":
+                    return self._send(400, {"error": "invalid_grant"})
+                rec["state"] = "used"                                           # one pair per code
+                if server.refuse_ner == "device_token" and NER_SCOPE in rec["scope"].split():
+                    return self._send(400, {"error": "invalid_scope"})
+                return self._send(200, server._pair(cid, rec["scope"]))
 
             def _pairing(self, raw: bytes) -> None:
                 auth = self.headers.get("Authorization", "")
@@ -612,6 +658,19 @@ class SrefServer:
 
     def revoke(self, ref: str) -> None:
         self.revoked.add(ref)
+
+    def now(self) -> float:
+        """The gateway's clock: the real time plus what advance() added (#134)."""
+        return time.time() + self.device_clock
+
+    def advance(self, seconds: float) -> None:
+        """Move the gateway's clock on, for the interval and the lifetime of a device code (#134)."""
+        self.device_clock += seconds
+
+    def due(self) -> None:
+        """The interval of every device code is over at the gateway: the next poll is not early (#134)."""
+        for rec in self.device_codes.values():
+            rec["next"] = 0.0
 
     def approve(self) -> None:
         """The person gives the consent on the gateway's page to every code that waits (#134)."""
