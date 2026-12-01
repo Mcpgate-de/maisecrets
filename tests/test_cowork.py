@@ -776,7 +776,9 @@ class CoworkEntryRefusalTests(unittest.TestCase):
         mod = (ROOT / "claude-mod" / "maisecrets-mod.mjs").read_text(encoding="utf-8")
         budget = int(re.search(r"const BUDGET_MS = (\d+)", mod).group(1)) / 1000
         # the run, the mask of its answer and the mod's own start of Python stay inside the mod's budget
-        self.assertLessEqual(seen["timeout"] + prompt_commands.COWORK_SREF_MASK_S + 1.0, budget)
+        # with the two waits for the typed mark (its note before the run, its take after it)
+        self.assertLessEqual(seen["timeout"] + prompt_commands.COWORK_SREF_MASK_S + 1.0
+                             + 0.5 + prompt_commands.COWORK_SREF_MARK_WAIT, budget)
         # the child's steps end by the run's end, counted from the start of the run
         end = float(seen["env"][prompt_commands.COWORK_SREF_END_ENV])
         self.assertAlmostEqual(end, seen["at"] + seen["timeout"], delta=0.5)

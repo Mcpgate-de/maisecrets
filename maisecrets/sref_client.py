@@ -1484,10 +1484,10 @@ def _login_once(cfg: dict, backend, found: dict, open_browser, wait: float = 300
 # and path are shown, each of a narrow shape.
 _DEVICE_PREFIX = "_maisecrets_sref_device_"
 # what the person types on the gateway's page: letters, digits and dashes only (RFC 8628 6.1 suggests 8 characters)
-_USER_CODE_RE = re.compile(r"[A-Za-z0-9-]{4,16}")
+_USER_CODE_RE = re.compile(r"[A-Za-z0-9-]{4,12}")
 # the path of the gateway's page: printable ASCII of a path only (no query, no fragment, no percent sign), short, and
 # no empty, `.` or `..` segment (the answer goes to the model: room for a code word, not for a sentence)
-_PAGE_PATH_RE = re.compile(r"/[A-Za-z0-9._~/-]{0,48}")
+_PAGE_PATH_RE = re.compile(r"/[A-Za-z0-9._~/-]{0,23}")
 DEVICE_EXPIRES_MAX = 1800          # a code that claims more is held for this long only
 DEVICE_INTERVAL = 5                # RFC 8628 3.2: the default poll interval
 DEVICE_INTERVAL_MAX = 60           # ai-gateway: each slow_down adds 5 s, up to 60 s
@@ -1676,8 +1676,8 @@ def device_start(cfg: dict, backend, found: dict, deadline: float) -> dict:
         err.retry_after = retry if err.busy else None
         raise err
     expires = min(_whole(data.get("expires_in"), 600), DEVICE_EXPIRES_MAX)
-    # a longer interval than the slow_down cap is kept, but never one that outlasts a code
-    interval = min(_whole(data.get("interval"), DEVICE_INTERVAL), DEVICE_INTERVAL_CAP)
+    # a longer interval than the slow_down cap is kept, but never one that outlasts the code
+    interval = min(_whole(data.get("interval"), DEVICE_INTERVAL), DEVICE_INTERVAL_CAP, max(1, expires // 2))
     now = time.time()
     _device_keep(backend, origin, {**{k: v for k, v in old.items() if k not in _CODE_FIELDS},
                                    "scope": found["scope"], "device_code": code, "user_code": user, "verify": verify,
@@ -1690,7 +1690,7 @@ def device_poll(cfg: dict, backend, found: dict, deadline: float) -> tuple:
     """Ask the token endpoint once whether the person gave the consent for the code that waits:
     (DEVICE_DONE, 0) with the tokens in the store; (DEVICE_WAIT, seconds) while the consent is not there or before the
     gateway's interval (that ask sends nothing), seconds 0 when no time was left in this step; (DEVICE_RETRY, the
-    HTTP status) for an answer that is no OAuth answer (a proxy's 502, a 429): the code still waits;
+    HTTP status) for an answer that is no OAuth answer (a proxy's 502, a 429): the code may still wait;
     (DEVICE_NONE, 0) without a code that waits for these scopes. Refused when the person declined, the code expired
     or the gateway refused it (the code is gone then), or when the gateway could not be reached (it still waits)."""
     from .vault import LockTimeout
@@ -1714,13 +1714,14 @@ def device_poll(cfg: dict, backend, found: dict, deadline: float) -> tuple:
     try:
         # the next ask waits the interval from now, also when this answer is lost (RFC 8628 3.5); and the store must be
         # writable before the one-time code is spent
-        _device_keep(backend, origin, {**rec, "next": now + interval}, STEP_LOCK_WAIT)
+        if not _device_update(backend, origin, code, {"next": now + interval}, STEP_LOCK_WAIT):
+            return DEVICE_WAIT, 0                       # a parallel step ended this code meanwhile: ask nothing
     except LockTimeout:
         return DEVICE_WAIT, 0
     if deadline - time.monotonic() < AFTER_ANSWER + 0.5:
         # the lock wait took the time of the request: nothing was asked, so the next step may ask at once
         try:
-            _device_keep(backend, origin, rec, STEP_LOCK_WAIT)
+            _device_update(backend, origin, code, {"next": nxt}, STEP_LOCK_WAIT)
         except LockTimeout:
             pass
         return DEVICE_WAIT, 0
@@ -1730,7 +1731,7 @@ def device_poll(cfg: dict, backend, found: dict, deadline: float) -> tuple:
     except Refused as exc:
         if getattr(exc, "unsent", False):
             try:
-                _device_keep(backend, origin, rec, STEP_LOCK_WAIT)      # nothing was asked: no interval to keep
+                _device_update(backend, origin, code, {"next": nxt}, STEP_LOCK_WAIT)    # nothing asked: no interval
             except LockTimeout:
                 pass
         raise
@@ -1752,9 +1753,10 @@ def device_poll(cfg: dict, backend, found: dict, deadline: float) -> tuple:
             except LockTimeout:
                 raise Refused("the store of this computer was busy, so the login could not be kept") from None
         try:
-            device_forget(backend, origin, wait=STEP_LOCK_WAIT)
+            # only the time left in the step: the parent ends the run soon after the deadline
+            device_forget(backend, origin, wait=min(STEP_LOCK_WAIT, max(0.05, deadline - time.monotonic())))
         except LockTimeout:
-            pass                                    # the login is kept; the next step finds no code that waits
+            pass                                    # the login is kept; the next step finds it (cli._device_step)
         return DEVICE_DONE, 0
     # an OAuth answer is a 400 (RFC 8628 3.5, RFC 6749 5.2; invalid_client may be a 401); any other status is no
     # answer about the code (a proxy's 502 with an error field of its own), and the code still waits
