@@ -225,8 +225,11 @@ class LabelPlaceTests(unittest.TestCase):
         self.assertIsNone(label_starts.leads_near(r"[a-z]+-pass", 0, 24), "no bound")
         self.assertIsNone(label_starts.leads_near(r"(?:[a-z]{2,5}-)?pass", 0, 0), "no room: leads() as before")
         self.assertEqual(label_starts.leads_near(r"(?:(?!)x|ab)c", 0, 1), {"abc": 0}, "(?!) holds no string")
-        # leads() as before #129: (?!) is FAILURE from Python 3.11 (no literal), before it a look-ahead that is passed
-        before = None if sys.version_info >= (3, 11) else ("abc", "xc")
+        # leads() as before #129: a parser that makes (?!) a FAILURE op ends the literal there (None); one that makes
+        # it an empty look-ahead passes it, so the way gives "xc" (which Python does which is the parser's matter)
+        parser, constants = label_starts._parser()
+        failure = any(op is getattr(constants, "FAILURE", object()) for op, _av in parser.parse(r"(?!)x", 0))
+        before = None if failure else ("abc", "xc")
         self.assertEqual(label_starts.leads(r"(?:(?!)x|ab)c", 0), before)
         self.assertEqual(label_starts.leads(r"(?:[a-z]{2,5}-)?pass", 0), None)
 
