@@ -605,10 +605,42 @@ class CoworkDeviceLoginTests(unittest.TestCase):
     def test_a_step_without_time_for_its_request_sends_nothing_and_the_next_goes_on(self):
         code, text = self.sref("login", self.url, left=0.9)
         self.assertEqual(code, 1)
-        self.assertIn("no time was left in this step", text)
+        self.assertIn("send this command again", text)
         self.assertEqual(self.srv.device_clients, set())
+        self.assertEqual(self.srv.discovery_gets, 0, "no discovery without time for the step after it")
         code, text = self.sref("login", self.url)
         self.assertIn("enter the code", text)
+
+    def test_a_step_after_a_discovery_that_used_the_time_goes_on_from_it(self):
+        from maisecrets import sref_client
+        # a discovery in time, then no time for the registration: the next step skips the discovery
+        with mock.patch.object(sref_client, "device_start", side_effect=sref_client._no_time()):
+            code, text = self.sref("login", self.url)
+        self.assertIn("no time was left in this step", text)
+        gets = self.srv.discovery_gets
+        self.assertGreater(gets, 0)
+        code, text = self.sref("login", self.url)
+        self.assertIn("enter the code", text)
+        self.assertEqual(self.srv.discovery_gets, gets)
+
+    def test_a_refused_scope_that_is_no_name_scope_says_that_a_new_code_does_not_help(self):
+        self.srv.ner = False
+        self.sref("login", self.url)
+        self.srv.device_token_error = "invalid_scope"
+        self.due()
+        code, text = self.sref("login", self.url)
+        self.assertEqual(code, 1)
+        self.assertIn("a new code does not change it", text)
+        self.assertNotIn("asks without it", text)
+
+    def test_a_token_answer_without_a_refresh_token_ends_the_code(self):
+        self.sref("login", self.url)
+        self.srv.device_token_answer = (200, {"access_token": "srefr_x", "token_type": "Bearer"})
+        self.due()
+        code, text = self.sref("login", self.url)
+        self.assertEqual(code, 1)
+        self.assertIn("no refresh token", text)
+        self.assertIn("for a new code", text)
 
     def test_a_later_step_goes_on_from_the_discovery_of_the_first(self):
         self.sref("login", self.url)
@@ -727,13 +759,29 @@ class CoworkEntryRefusalTests(unittest.TestCase):
         self.assertIn("maisecrets: open the page", out["text"])
         self.assertEqual(seen["argv"][-2:], ["sref", "--args-stdin"])
         self.assertEqual(seen["stdin"], "login https://gw.example/mcp")
-        self.assertEqual(seen["timeout"], prompt_commands.COWORK_SREF_S - prompt_commands.COWORK_SREF_MASK_S)
+        self.assertEqual(seen["timeout"], prompt_commands.COWORK_SREF_LOGIN_RUN_S)
+        import re
+        mod = (ROOT / "claude-mod" / "maisecrets-mod.mjs").read_text(encoding="utf-8")
+        budget = int(re.search(r"const BUDGET_MS = (\d+)", mod).group(1)) / 1000
+        # the run, the mask of its answer and the mod's own start of Python stay inside the mod's budget
+        self.assertLessEqual(seen["timeout"] + prompt_commands.COWORK_SREF_MASK_S + 1.0, budget)
         # the child's steps end by the run's end, counted from the start of the run
         end = float(seen["env"][prompt_commands.COWORK_SREF_END_ENV])
         self.assertAlmostEqual(end, seen["at"] + seen["timeout"], delta=0.5)
         from maisecrets import events
-        self.assertTrue(events.take_typed_forget(events.device_login_key("https://gw.example/mcp"), [SESSION]),
+        self.assertTrue(events.take_typed_device_login("https://gw.example/mcp", [SESSION]),
                         "the person's own prompt leaves the mark the step needs")
+        self.assertFalse(events.take_typed_device_login("https://gw.example/mcp", [SESSION]), "once")
+
+    def test_a_quoted_address_leaves_the_mark_the_child_reads(self):
+        def run(argv, **kw):
+            return subprocess.CompletedProcess(argv, 0, stdout="maisecrets: ok\n", stderr="")
+        with mock.patch.dict(os.environ, COWORK), mock.patch("subprocess.run", run):
+            hooks._live_cache.clear()
+            prompt_commands.mod_command({"prompt": 'maisecrets: sref login "https://gw.example/mcp"',
+                                         "session_id": SESSION, "cwd": "", "origin": "composer"})
+        from maisecrets import events
+        self.assertTrue(events.take_typed_device_login("https://gw.example/mcp", [SESSION]))
 
 
 if __name__ == "__main__":

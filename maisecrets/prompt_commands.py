@@ -242,6 +242,9 @@ COWORK_SREF_LOGIN = ("maisecrets: the AI does not start a login. Type it as text
 # child's discovery ends earlier still (cli.SREF_COWORK_DISCOVERY_S)
 COWORK_SREF_S = 5.0
 COWORK_SREF_MASK_S = 1.0
+# a step of the device login (#134) gets one second more: a discovery, a registration and a device code, each with
+# its store write. With the mask and the mod's own start it stays inside BUDGET_MS
+COWORK_SREF_LOGIN_RUN_S = 5.0
 # the child's environment: the run is this one, so cmd_sref ends its discovery early (an AI's own run keeps its time)
 COWORK_SREF_ENV = "MAISECRETS_COWORK_SREF"
 # the wall-clock time at which the run is ended (#134): the child's steps end before it, counted from the start of the
@@ -284,8 +287,12 @@ def _cowork_sref(payload: dict, prompt: str) -> dict | None:
     # a login in Cowork is one step of the device login (#134, cli._sref_device_login), as short as the status; the
     # browser login of the terminal ("long") never runs here
     plan = {"argv": plan["argv"], "stdin": plan.get("stdin", "")}
+    import shlex
     import time
-    words = args.split()
+    try:
+        words = shlex.split(args)               # as the child reads them (cli._stdin_words)
+    except ValueError:
+        words = args.split()
     login = words[:1] == ["login"]
     if login and len(words) == 2:
         # the person's own prompt (mod_command takes only the composer's): the step may start a device login to this
@@ -293,7 +300,7 @@ def _cowork_sref(payload: dict, prompt: str) -> dict | None:
         from .events import note_typed_device_login
         note_typed_device_login(words[1], session)
     entry = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks", "dispatch.py")
-    timeout = COWORK_SREF_S - COWORK_SREF_MASK_S
+    timeout = COWORK_SREF_LOGIN_RUN_S if login else COWORK_SREF_S - COWORK_SREF_MASK_S
     env = {**os.environ, "PYTHONUTF8": "1", COWORK_SREF_ENV: "1", COWORK_SREF_END_ENV: f"{time.time() + timeout:.3f}"}
     if isinstance(session, str):
         env["CLAUDE_CODE_SESSION_ID"] = session

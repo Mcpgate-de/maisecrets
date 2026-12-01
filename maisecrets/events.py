@@ -187,10 +187,10 @@ def _keep_notes(notes: dict) -> None:
             pass
 
 
-def _notes_lock():
+def _notes_lock(wait: float = 2.0):
     """The lock around each read-modify-write of the notes, with a short wait: a busy lock keeps the start notice."""
     from .home import _lock_for
-    return _lock_for(HOME / ".typed-forget.lock").held(2.0)
+    return _lock_for(HOME / ".typed-forget.lock").held(wait)
 
 
 def note_typed_forget(prompt: str, payload: dict, typed: bool) -> None:
@@ -237,20 +237,40 @@ def device_login_key(url: str) -> str:
     return "devlogin:" + hashlib.sha256(url.encode("utf-8", "replace")).hexdigest()[:16]
 
 
-def note_typed_device_login(url: str, session: object) -> None:
+def note_typed_device_login(url: str, session: object, wait: float = 0.5) -> None:
     """The person typed `maisecrets: sref login URL` in Cowork, which the mod answers itself (prompt_commands.
     _cowork_sref, for the person's own prompt only): the command it runs may start a device login to this address
     (cli._sref_device_login). Never raises."""
     if not isinstance(session, str) or not session:
         return
     try:
-        with _notes_lock():
+        with _notes_lock(wait):
             notes = _typed_notes()
             note = notes.get(session) if isinstance(notes.get(session), dict) else {"keys": []}
             keys = [k for k in note.get("keys", []) if isinstance(k, str)] + [device_login_key(url)]
             _keep_notes({**notes, session: {"keys": keys, "t": time.time()}})
     except (OSError, RuntimeError):     # RuntimeError: LockTimeout
         pass
+
+
+def take_typed_device_login(url: str, sessions: list, wait: float = 0.5):
+    """True once for a device login to this address that the person typed in one of `sessions`
+    (note_typed_device_login), False without such a mark, None when the notes could not be read in `wait` seconds."""
+    key = device_login_key(url)
+    try:
+        with _notes_lock(wait):
+            notes = _typed_notes()
+            for s in sessions:
+                note = notes.get(s)
+                if note and key in note["keys"]:
+                    note["keys"] = [k for k in note["keys"] if k != key]
+                    _keep_notes(notes)
+                    return True
+    except RuntimeError:                # LockTimeout
+        return None
+    except OSError:
+        return False
+    return False
 
 
 def take_typed_login(name: str, sessions: list) -> bool:

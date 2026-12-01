@@ -2048,3 +2048,34 @@ class DeviceLoginTests(unittest.TestCase):
             S.device_start(self.cfg, self.backend, self.found, time.monotonic() + 0.3)
         self.assertTrue(cm.exception.again)
         self.assertEqual(len(self.srv.device_clients), before, "no registration without time for it")
+
+    def test_a_proxy_error_with_an_oauth_word_keeps_the_code(self):
+        S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        for status in (502, 429, 500):
+            with self.subTest(status=status):
+                self.srv.device_token_answer = (status, {"error": "access_denied"})
+                self.due()
+                self.assertEqual(S.device_poll(self.cfg, self.backend, self.found, self.deadline()),
+                                 (S.DEVICE_RETRY, status))
+                self.assertTrue(S.waiting(S.device_pending(self.backend, self.origin)))
+
+    def test_a_short_client_id_as_a_path_segment_is_not_shown(self):
+        origin = self.origin
+        self.assertIsNone(S.shown_page(origin + "/pin", origin, ("d" * 20, "pin")))
+        self.assertIsNone(S.shown_page(origin + "/a/pin/b", origin, ("d" * 20, "pin")))
+        self.assertEqual(S.shown_page(origin + "/spinner", origin, ("d" * 20, "pin")), origin + "/spinner")
+
+    def test_a_one_time_request_ends_early_enough_to_store_its_answer(self):
+        seen = []
+        real = S._post_form
+
+        def post(cfg, url, form, deadline):
+            seen.append(deadline)
+            return real(cfg, url, form, deadline)
+        end = self.deadline()
+        with mock.patch.object(S, "_post_form", post):
+            S.device_start(self.cfg, self.backend, self.found, end)
+            self.due()
+            S.device_poll(self.cfg, self.backend, self.found, end)
+        self.assertEqual(len(seen), 2)
+        self.assertTrue(all(d <= end - S.AFTER_ANSWER for d in seen), "the store write keeps its time")

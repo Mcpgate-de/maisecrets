@@ -401,9 +401,10 @@ def _refresh_lock_held(wait: float):
     return held()
 
 
-def forget(backend, origin: str) -> None:
-    """Log out of one gateway: the tokens and the client id go, after a refresh that runs."""
-    with _refresh_lock_held(LOCK_WAIT), _store_lock():
+def forget(backend, origin: str, wait: float | None = None, store_wait: float = STORE_WAIT) -> None:
+    """Log out of one gateway: the tokens and the client id go, after a refresh that runs. `wait` and `store_wait`:
+    the longest lock waits (a step in Cowork has a few seconds; the store lock raises LockTimeout after it)."""
+    with _refresh_lock_held(LOCK_WAIT if wait is None else wait), _store_lock(store_wait):
         for entry in (_entry(origin), _DEVICE_PREFIX + hashlib.sha256(origin.encode()).hexdigest()[:16]):
             try:
                 backend.delete(entry)       # the login, and a device login that waits for the consent (#134)
@@ -1488,11 +1489,13 @@ _USER_CODE_RE = re.compile(r"[A-Za-z0-9-]{4,24}")
 _PAGE_PATH_RE = re.compile(r"/[A-Za-z0-9._~/-]{0,128}")
 DEVICE_EXPIRES_MAX = 1800          # a code that claims more is held for this long only
 DEVICE_INTERVAL = 5                # RFC 8628 3.2: the default poll interval
-# the one-time ask for the token goes out only with this much time left in the step: its answer and the store write
-# must fit before the run ends, or the gateway spends the code and the tokens are lost
-POLL_RESERVE = 1.5
 # the longest wait for a lock in a step of the device login (the step has a few seconds only)
 STEP_LOCK_WAIT = 0.5
+# the time a step keeps after the answer of a one-time request (a device code, the tokens): two lock waits and the
+# writes, so the answer is stored before the run ends; the request itself must end this long before the step
+AFTER_ANSWER = 2 * STEP_LOCK_WAIT + 0.3
+# the one-time ask for the token goes out only with this much time left in the step: the request and AFTER_ANSWER
+POLL_RESERVE = AFTER_ANSWER + 0.5
 # answers of device_poll
 DEVICE_DONE, DEVICE_WAIT, DEVICE_NONE, DEVICE_RETRY = "done", "wait", "none", "retry"
 
@@ -1564,7 +1567,8 @@ def shown_page(url: object, origin: str, hidden: tuple = ()) -> str | None:
     if parts.query or parts.fragment or "?" in url or "#" in url or parts.username or parts.password \
             or not _PAGE_PATH_RE.fullmatch(path):
         return None
-    if any(isinstance(h, str) and len(h) >= 4 and h in path for h in hidden):
+    # a short one (a client id of a few characters) as a whole path segment, a longer one anywhere in the path
+    if any(isinstance(h, str) and h and (h in path if len(h) >= 4 else h in path.split("/")) for h in hidden):
         return None
     return origin + path
 
@@ -1613,15 +1617,15 @@ def device_start(cfg: dict, backend, found: dict, deadline: float) -> dict:
     client_id = old.get("client_id") if isinstance(reg, str) and set(found["scope"].split()) <= set(reg.split()) \
         else None
     if not isinstance(client_id, str) or not client_id:
-        if deadline - time.monotonic() < 1.0:
+        if deadline - time.monotonic() < AFTER_ANSWER + 1.0:
             raise _no_time()
-        client_id = register(cfg, found, None, deadline, patient=True)
+        client_id = register(cfg, found, None, deadline - AFTER_ANSWER, patient=True)
         old = {"client_id": client_id, "reg_scope": found["scope"]}
         _device_keep(backend, origin, old, STEP_LOCK_WAIT)
-    if deadline - time.monotonic() < 0.5:
+    if deadline - time.monotonic() < AFTER_ANSWER + 0.5:
         raise _no_time()
     status, data = _post_form(cfg, found["device"], {"client_id": client_id, "scope": found["scope"],
-                                                     "resource": origin}, deadline)
+                                                     "resource": origin}, deadline - AFTER_ANSWER)
     code, user = data.get("device_code"), data.get("user_code")
     ok = status == 200 and isinstance(code, str) and 16 <= len(code) <= 512 and isinstance(user, str) \
         and _USER_CODE_RE.fullmatch(user) is not None
@@ -1677,7 +1681,7 @@ def device_poll(cfg: dict, backend, found: dict, deadline: float) -> tuple:
         return DEVICE_WAIT, 0
     try:
         status, data = _post_form(cfg, found["token"], {"grant_type": DEVICE_GRANT, "device_code": code,
-                                                        "client_id": client_id}, deadline)
+                                                        "client_id": client_id}, deadline - AFTER_ANSWER)
     except Refused as exc:
         if getattr(exc, "unsent", False):
             try:
@@ -1685,16 +1689,25 @@ def device_poll(cfg: dict, backend, found: dict, deadline: float) -> tuple:
             except LockTimeout:
                 pass
         raise
-    if status == 200 and isinstance(data.get("access_token"), str) and isinstance(data.get("refresh_token"), str):
+    if status == 200:
+        # the gateway spent the code: whatever comes next, it is gone
+        if not (isinstance(data.get("access_token"), str) and isinstance(data.get("refresh_token"), str)):
+            device_forget(backend, origin, keep_client=True, wait=STEP_LOCK_WAIT)
+            raise Refused("the gateway gave no refresh token, which this login needs")
         try:
             _store_login(backend, {**found, "scope": scope}, client_id, data, STEP_LOCK_WAIT, STEP_LOCK_WAIT)
         except LockTimeout:
-            device_forget(backend, origin, keep_client=True, wait=STEP_LOCK_WAIT)
+            # no second wait for the same busy lock: the spent code stays, and the next step ends it (invalid_grant)
             raise Refused("the store of this computer was busy, so the login could not be kept") from None
-        device_forget(backend, origin, wait=STEP_LOCK_WAIT)
+        try:
+            device_forget(backend, origin, wait=STEP_LOCK_WAIT)
+        except LockTimeout:
+            pass                                    # the login is kept; the next step finds no code that waits
         return DEVICE_DONE, 0
-    error = data.get("error")
-    if status == 400 and error in ("authorization_pending", "slow_down"):
+    # an OAuth answer is a 400 (RFC 8628 3.5, RFC 6749 5.2; invalid_client may be a 401); any other status is no
+    # answer about the code (a proxy's 502 with an error field of its own), and the code still waits
+    error = data.get("error") if status == 400 or (status == 401 and data.get("error") == "invalid_client") else None
+    if error in ("authorization_pending", "slow_down"):
         if error == "slow_down":
             interval += 5                                   # RFC 8628 3.5: each slow_down adds 5 seconds
         _device_keep(backend, origin, {**rec, "interval": interval, "next": time.time() + interval}, STEP_LOCK_WAIT)
@@ -1711,7 +1724,7 @@ def device_poll(cfg: dict, backend, found: dict, deadline: float) -> tuple:
         err = Refused("the gateway refused a scope of this login (invalid_scope)")
         err.scope_refused = True
         raise err
-    if status in (400, 401) and error in _TOKEN_ERRORS:
+    if error in _TOKEN_ERRORS:
         device_forget(backend, origin, wait=STEP_LOCK_WAIT)
         raise Refused(f"the gateway gave no token (HTTP {status}, {error})")
     return DEVICE_RETRY, status

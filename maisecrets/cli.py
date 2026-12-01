@@ -1305,20 +1305,34 @@ def _sref_device_login(cfg: dict, backend, server: str, f: dict, end: float) -> 
     consent; with one, a single ask whether the consent came. Each answer names the next command. A new code starts
     only for the person's own typed prompt (prompt_commands._cowork_sref leaves a mark): the AI starts no login.
     Of the gateway's strings only the user code and the page (both checked by sref_client) are printed."""
-    import shlex
     from urllib.parse import urlsplit
 
-    from . import events, sref_client
-    from .selftest import sessions_of_this_command
+    from .vault import LockTimeout
     host = urlsplit(f["origin"]).hostname
-    again = f"maisecrets: sref login {shlex.quote(server)}"
-    typed = events.take_typed_forget(events.device_login_key(server), sessions_of_this_command())
     if not f.get("device"):
         print(f"maisecrets: {host} offers no login that works in Cowork yet: its metadata names no device login "
               "(RFC 8628). Log in to it in Claude Code in the terminal or in the desktop app's Code tab; that login "
               "does not reach this Cowork task.")
         return 1
+    try:
+        return _device_step(cfg, backend, server, f, end, host)
+    except LockTimeout:
+        import shlex
+        print("maisecrets: the store of this Cowork task was busy for a moment. Send the same maisecrets: sref login "
+              f"{shlex.quote(server)} again.")
+        return 1
+
+
+def _device_step(cfg: dict, backend, server: str, f: dict, end: float, host: str) -> int:
+    """_sref_device_login without the busy store (LockTimeout goes to the caller)."""
+    import shlex
+
+    from . import events, sref_client
+    from .selftest import sessions_of_this_command
+    again = f"maisecrets: sref login {shlex.quote(server)}"
     rec = sref_client.device_pending(backend, f["origin"])
+    ner = f.get("ner")
+    ner_scope = ner.get("scope") if isinstance(ner, dict) else None
     try:
         state, n = sref_client.device_poll(cfg, backend, f, end)
         if state == sref_client.DEVICE_WAIT and n == 0:
@@ -1336,34 +1350,40 @@ def _sref_device_login(cfg: dict, backend, server: str, f: dict, end: float) -> 
         if state == sref_client.DEVICE_DONE:
             who = sref_client.account(backend, f["origin"])
             granted = str(sref_client._load(backend, f["origin"]).get("scope") or "").split()
-            ner = f.get("ner")
-            names = ("" if not (isinstance(ner, dict) and ner.get("scope") in granted) else
+            names = ("" if not (ner_scope and ner_scope in granted) else
                      " To check names through the gateway, send maisecrets: ner gateway " + shlex.quote(server) + ".")
             print(f"maisecrets: logged in to {host}" + (" (the account is shown to you only)" if who else "")
                   + ". This login lasts for this Cowork task only." + names)
             return 0
+        # a new code: only for the person's own typed prompt, and the mark is taken only here
+        typed = events.take_typed_device_login(server, sessions_of_this_command(), sref_client.STEP_LOCK_WAIT)
+        if typed is None:
+            print(f"maisecrets: the store of this Cowork task was busy for a moment. Send {again} again.")
+            return 1
         if not typed:
             print("maisecrets: the AI does not start a login. Type it as text, as your own prompt: "
                   f"{again}. Nothing was sent to {host}.")
             return 2
         found = f
-        ner = f.get("ner")
-        if rec.get("drop_ner") and isinstance(ner, dict):
+        if rec.get("drop_ner") and ner_scope:
             # the gateway refused the name scope to this person: the code asks without it, as login() does
-            found = {**f, "scope": " ".join(w for w in f["scope"].split() if w != ner["scope"])}
+            found = {**f, "scope": " ".join(w for w in f["scope"].split() if w != ner_scope)}
         got = sref_client.device_start(cfg, backend, found, end)
     except sref_client.Refused as exc:
         if getattr(exc, "again", False):
             print(f"maisecrets: no time was left in this step for {host}. Send {again} again; it goes on from here.")
             return 1
         if getattr(exc, "scope_refused", False):
-            ner = f.get("ner")
-            if isinstance(ner, dict) and ner.get("scope") in f["scope"].split():
-                # a refusal at the device endpoint (device_poll marks one at the token endpoint itself)
+            # the name scope is the one a person may lack: the next code asks without it, once. Any other refused
+            # scope (or a second refusal) is the gateway's decision for this account, and a new code does not help
+            if ner_scope and ner_scope in f["scope"].split() and not rec.get("drop_ner"):
                 sref_client.device_forget(backend, f["origin"], keep_client=True,
                                           wait=sref_client.STEP_LOCK_WAIT, drop_ner=True)
-            print(f"maisecrets: {host} did not grant one of the scopes of this login (most likely its name service). "
-                  f"Send {again} again: the next code asks without it.")
+                print(f"maisecrets: {host} did not grant one of the scopes of this login (most likely its name "
+                      f"service). Send {again} again: the next code asks without it.")
+                return 1
+            print(f"maisecrets: {host} refused a scope of this login for your account (invalid_scope), also without "
+                  "the name service. Ask the gateway's administrator; a new code does not change it.")
             return 1
         still = sref_client.waiting(sref_client.device_pending(backend, f["origin"]))
         print(f"maisecrets: the login to {host} did not complete: {exc}. "
@@ -1435,16 +1455,20 @@ def cmd_sref(args: list[str]) -> int:
     # in Cowork a login is a step of the device login (#134): it ends inside the same short time as the status
     phase_end = start + (SREF_COWORK_DISCOVERY_S if quick else
                          SREF_LOGIN_DISCOVERY_S if action == "login" else SREF_DISCOVERY_S)
+    step_end = _cowork_step_end() if quick else None
+    if step_end is not None and action == "login" and cowork.active():
+        # the discovery of a login step leaves the time of a registration and its store write (#134)
+        phase_end = min(phase_end, step_end - sref_client.AFTER_ANSWER - 1.0)
     found, failed, live = {}, [], set()
     if quick and action == "login" and len(servers) == 1:
-        # #134: a later step of a device login in Cowork goes on from the discovery of its first step (younger than
-        # the longest code), so the steps make progress on a slow network; the record is checked again (same origin)
+        # #134: a step of a device login in Cowork goes on from the discovery of an earlier step of this task (younger
+        # than the longest code; a Cowork task starts with an empty home), so the steps make progress on a slow
+        # network; the record is checked again (every endpoint on the typed address's origin)
         from . import ner_gateway
         (server, url), = servers.items()
         origin = vault_refs.origin_of(url)
         old = ner_gateway.last_good(origin, url, sref_client.DEVICE_EXPIRES_MAX) if origin else None
-        if old and sref_client._same_origin(old[0], origin) and old[0].get("device") \
-                and sref_client.device_pending(backend, origin).get("client_id"):
+        if old and sref_client._same_origin(old[0], origin) and old[0].get("device"):
             found[server] = old[0]
             servers = {}
     for i, (server, url) in enumerate(servers.items()):
@@ -1513,12 +1537,21 @@ def cmd_sref(args: list[str]) -> int:
     server, f = next(iter(found.items()))
     host = urlsplit(f["origin"]).hostname
     if action == "logout":
-        sref_client.forget(backend, f["origin"])
+        if quick:
+            # a step in Cowork has a few seconds: short lock waits, and a busy store says so (#134)
+            from .vault import LockTimeout
+            try:
+                sref_client.forget(backend, f["origin"], sref_client.STEP_LOCK_WAIT, sref_client.STEP_LOCK_WAIT)
+            except LockTimeout:
+                print("maisecrets: the store of this Cowork task was busy for a moment. Send the same maisecrets: "
+                      f"sref logout {shlex.quote(server)} again.")
+                return 1
+        else:
+            sref_client.forget(backend, f["origin"])
         print(f"maisecrets: logged out of {host}.")
         return 0
     if cowork.active():
         # #134: no browser and no loopback in the VM: the device login, one step per command
-        step_end = _cowork_step_end() if quick else None
         return _sref_device_login(cfg, backend, server, f,
                                   step_end if step_end is not None else time.monotonic() + SREF_LOGIN_REQUEST_S)
 
