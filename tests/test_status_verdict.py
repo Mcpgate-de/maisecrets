@@ -590,7 +590,7 @@ class CoworkNotesTests(unittest.TestCase):
                                + "  \u2192  maisecrets: term add NAME"])
         why = " ".join(ln.strip() for ln in out[out.index(row[0]) + 1:out.index(row[0]) + 4])
         self.assertIn("not reachable from Cowork", why)
-        self.assertIn("gateway name service is not available in Cowork yet", why)
+        self.assertIn("gateway name service needs a gateway login in this task first", why)
         notes = 2 + sum(ln.startswith(" ! ") for ln in out if not ln.startswith((" ! settings", " ! names")))
         self.assertIn(f"{notes} notes", out[0])
         for line in out:

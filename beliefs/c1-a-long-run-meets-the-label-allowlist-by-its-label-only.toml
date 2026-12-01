@@ -1,0 +1,13 @@
+# c1-a-long-run-meets-the-label-allowlist-by-its-label-only: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c1-a-long-run-meets-the-label-allowlist-by-its-label-only"
+control = "C1"
+serves = ["M1.3"]
+statement = "For a generic-api-key value over 150 characters, the allow regexes of the whole match read only its label, so a label word inside a random run does not drop it and the scan stays linear."
+runner = ["tests/test_detect_rules.py::OwnRuleAllowlistTests::test_a_label_word_by_chance_in_a_long_random_value_does_not_drop_it", "tests/test_scan_bounds.py::LongRunAfterKeyTests::test_a_long_base36_run_after_key_equals_scans_in_linear_time"]
+
+[proof]
+file = "maisecrets/detection/core.py"
+find = '''    if long_run:
+        # the label part only'''
+replace = '''    if False:
+        # the label part only'''

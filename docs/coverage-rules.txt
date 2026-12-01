@@ -702,7 +702,7 @@ kingfisher	kingfisher.adobe.3	0	1
 kingfisher	kingfisher.adobe.4	0	1
 kingfisher	kingfisher.age.1	0	1
 kingfisher	kingfisher.age.2	1	1
-kingfisher	kingfisher.age.3	0	0
+kingfisher	kingfisher.age.3	0	1
 kingfisher	kingfisher.age.4	1	1
 kingfisher	kingfisher.agora.1	0	1
 kingfisher	kingfisher.agora.2	0	1

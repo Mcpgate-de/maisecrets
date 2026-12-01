@@ -63,6 +63,14 @@ def linear(case: unittest.TestCase, make, ids, n: int) -> None:
     assert_linear(case, lambda text: detect.scan(text, enabled=set(ids)), make, n)
 
 
+class LongRunAfterKeyTests(unittest.TestCase):
+    def test_a_long_base36_run_after_key_equals_scans_in_linear_time(self):
+        """#115, Gate B: with a stop word only for a value of up to 150 characters, a long run of [a-z0-9-] reached the
+        allow regex `[a-z0-9-]*?api[a-z0-9-]*?:jar:` on the whole match: 24,000 characters took 3.6 s."""
+        linear(self, lambda n: "KEY=acrud" + rnd(n, string.ascii_lowercase + string.digits) + "\n",
+               ["generic-api-key"], 24000)
+
+
 class AwsSecretAfterKeyIdTests(unittest.TestCase):
     def values(self, text: str) -> list[str]:
         return [m.value for m in detect.scan(text) if m.kind == AWS]
