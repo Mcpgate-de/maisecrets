@@ -93,8 +93,7 @@ nonce of the mod (to prove that the connector reaches your gateway with your acc
 | Event | What the hook does |
 |---|---|
 | `prompt.submit` | Replaces values in your prompt with placeholders before it is sent; shows one line when the prompt hook did not run. |
-| `tool.call` | Refuses a call that carries the mod's own pairing nonce; notes which references a call's result used; changes nothing else. |
-| `tool.check` | Notes a call that the permission check beneath it denied, so the refusal reaches the AI unchanged; changes nothing. |
+| `tool.call` | Refuses a call that carries the mod's own pairing nonce; notes which references a call's result used, and a call that a PreToolUse hook refused (its error text), so the refusal reaches the AI unchanged; changes nothing else. |
 | `session.append` (tool results) | Masks a tool result the result hook did not check (no receipt fits it), before Claude Code keeps or sends it; if that fails, withholds the output. |
 | `turn.step` | Only in the demo: answers each model step with one line instead of a request. |
 | `turn.complete` | Refreshes the status line; offers a gateway login when one is due. |

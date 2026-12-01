@@ -3,10 +3,14 @@ belief = "c2-a-refusal-passes-only-for-a-call-that-never-ran"
 kind = "invariant"
 control = "C2"
 serves = ["M1.2"]
-statement = "An error result passes the second net unmasked only when the permission check beneath the mod (tool.check) or the mod's pairing guard denied its call, so the call never ran, and only once and in the session of that call; the error of a call that ran goes to Python, also when its result hook crashed, is missing or cannot start, and also in an organization, where no classic hook of the mod could tell that the call ran (#112)."
+statement = "An error result passes the second net unmasked only when a PreToolUse hook refused its call (core's error text of a built-in tool starts with `Error: PreToolUse:<tool> hook error:`, read at tool.call) or the mod's pairing guard denied it, so the call never ran, and only once and in the session of that call; the error of a call that ran goes to Python, also when its result hook crashed, is missing or cannot start, and also in an organization, where no classic hook of the mod could tell that the call ran (#112)."
 runner = ["tests/mod.test.ts::a row with an image does not pass by a receipt, and a refusal passes only as an error row",
           "tests/mod.test.ts::a refusal passes once and only in the session of its call",
-          "tests/mod.test.ts::a call the check allowed that ran and failed is masked, also when the hook beneath crashed",
+          "tests/mod.test.ts::a call that ran and failed is masked, also when the hook beneath crashed",
+          "tests/mod.test.ts::no refusal: an MCP tool, whose server writes its own error text; its error row goes to Python",
+          "tests/mod.test.ts::no refusal: a result that is no error; its error row goes to Python",
+          "tests/mod.test.ts::no refusal: the name of another tool; its error row goes to Python",
+          "tests/mod.test.ts::no refusal: the form inside the text, not at its start; its error row goes to Python",
           "tests/mod.test.ts::an error row is always checked by Python, also with a receipt; a media block in it is withheld"]
 
 [[proof]]
@@ -39,4 +43,36 @@ file = "claude-mod/maisecrets-mod.mjs"
 find = '''  if (b.is_error !== true || typeof session !== 'string') return false
 '''
 replace = '''  if (typeof session !== 'string') return false
+'''
+
+[[proof]]
+path = "any error of a call counts as a refusal"
+file = "claude-mod/maisecrets-mod.mjs"
+find = '''  return r.result.startsWith(`Error: PreToolUse:${tool} hook error:`)
+'''
+replace = '''  return true
+'''
+
+[[proof]]
+path = "an MCP tool's error text counts"
+file = "claude-mod/maisecrets-mod.mjs"
+find = '''  if (typeof tool !== 'string' || !tool || tool.startsWith('mcp__')) return false
+'''
+replace = '''  if (typeof tool !== 'string' || !tool) return false
+'''
+
+[[proof]]
+path = "a result that is no error counts"
+file = "claude-mod/maisecrets-mod.mjs"
+find = '''  if (!r || r.isError !== true || typeof r.result !== 'string') return false
+'''
+replace = '''  if (!r || typeof r.result !== 'string') return false
+'''
+
+[[proof]]
+path = "the form anywhere in the text, of any tool"
+file = "claude-mod/maisecrets-mod.mjs"
+find = '''  return r.result.startsWith(`Error: PreToolUse:${tool} hook error:`)
+'''
+replace = '''  return r.result.includes(`hook error:`)
 '''

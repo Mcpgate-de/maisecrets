@@ -1,13 +1,24 @@
-# c13-a-refusal-reaches-the-model-without-python: the test owns the rule; this file names it and the mutation that must turn it red.
+# c13-a-refusal-reaches-the-model-without-python: an invariant belief. Each mutation must turn at least one owning test red, and each owning test must be red under at least one mutation.
 belief = "c13-a-refusal-reaches-the-model-without-python"
+kind = "invariant"
 control = "C13"
 serves = ["M5.2"]
-statement = "The error of a call that never ran (the permission check beneath the mod, tool.check, answered deny: a PreToolUse refusal, the engine's onFailure block of a moved plugin folder, the guard's reason) passes the second net as it is, without Python, so the model reads why the call was refused also when no Python of maisecrets can run."
-runner = ["tests/mod.test.ts::a call refused beneath the mod (tool.check deny) goes on as it is, and Python is not asked"]
+statement = "The error of a call that never ran (a PreToolUse hook refused it: its deny, the engine's onFailure block of a moved plugin folder, the guard's reason; the mod reads core's error text at tool.call) passes the second net as it is, without Python, so the model reads why the call was refused also when no Python of maisecrets can run."
+runner = ["tests/mod.test.ts::a call a PreToolUse hook refused goes on as it is, and Python is not asked",
+          "tests/mod.test.ts::a refusal passes once and only in the session of its call"]
 
-[proof]
+[[proof]]
+path = "no refusal passes"
 file = "claude-mod/maisecrets-mod.mjs"
 find = '''  return denied.delete(`${session}\0${b.tool_use_id}`)
 '''
 replace = '''  return false && denied.delete(`${session}\0${b.tool_use_id}`)
+'''
+
+[[proof]]
+path = "the refusal form is not read"
+file = "claude-mod/maisecrets-mod.mjs"
+find = '''  return r.result.startsWith(`Error: PreToolUse:${tool} hook error:`)
+'''
+replace = '''  return false
 '''
