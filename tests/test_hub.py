@@ -326,6 +326,12 @@ class StatusTests(unittest.TestCase):
                 stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(time.time() - back))
                 f.write(f"{stamp}\t{event}\tclaude\t{session}\t{tool}\t{decision}\t1ms\tanswer\n")
 
+    def _start(self, session, back, kind):
+        # a session-start row as the session-start hook writes it: the start kind in the last column
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(time.time() - back))
+        with open(HOME / "hooks.log", "a", encoding="utf-8") as f:
+            f.write(f"{stamp}\tsession-start\tclaude\t{session}\t-\tpass\t0ms\t{kind}\n")
+
     # three Bash or MCP calls let through from two prompts, each followed by two later calls, and no result row
     BROKEN = ((900, "user-prompt", "-", "pass"), (800, "pre-tool", "mcp__demo__t", "pass"),
               (700, "pre-tool", "Bash", "pass"), (500, "user-prompt", "-", "pass"),
@@ -341,12 +347,21 @@ class StatusTests(unittest.TestCase):
 
         # a session whose start row is kept and whose tool call has no prompt row: the status command's FAIL (a tool
         # call comes from a prompt), also with the rows of other sessions mixed in and a mod row first
-        self._rows("S-noprompt", (40, "mod", "-", "pass"), (40, "session-start", "-", "pass"))
+        self._rows("S-noprompt", (40, "mod", "-", "pass"))
+        self._start("S-noprompt", 40, "startup")
         self._rows("S-other", *[(30, "pre-tool", "Read", "pass")] * 5)
         self._rows("S-noprompt", (20, "pre-tool", "Bash", "pass"))
         out = ask(action="status", session_id="S-noprompt")
         self.assertIn("NOT protecting", out["line"])
         self.assertIn("(hooks)", out["line"])
+        # the start row of a compact (or a resume, or an older version) keeps the session id and needs no prompt after
+        # it: when the cut kept it as the session's first row, the prompt row before it can be gone
+        for kind in ("compact", "resume", "answer"):
+            with self.subTest(kind=kind):
+                self._start("S-" + kind, 30, kind)
+                self._rows("S-" + kind, (20, "pre-tool", "Bash", "pass"))
+                out = ask(action="status", session_id="S-" + kind)
+                self.assertRegex(out["line"], r"^maisecrets \S+: no prompt checked in this session yet$")
         # a session whose start row the cut removed, with its rows mixed with others' and another session's row first:
         # its prompt row can be gone too, so no claim and no FAIL
         self._rows("S-other", (30, "pre-tool", "Read", "pass"))

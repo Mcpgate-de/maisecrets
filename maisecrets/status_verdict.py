@@ -196,16 +196,18 @@ def _no_prompt_hook(seen: str, client: str | None) -> Check:
 
 
 def _start_kept(log: Path, session: str) -> bool:
-    """The first hook row of this session in hooks.log is its session-start row. The cut of the log (hooks._run_log)
-    keeps a tail of whole rows, so every later row of the session is still there, the prompt-hook row of its first
-    tool call too. A session whose start row is gone (cut, or a resume that started later) cannot tell (#151)."""
+    """The first hook row of this session in hooks.log is the session-start row of a new session (`startup`, which
+    the session-start hook writes in the last column). The cut of the log (hooks._run_log) keeps a tail of whole
+    rows, so every later row of the session is still there, the prompt-hook row of its first tool call too. A start
+    row of a resume or a compact (the same session id, maybe no prompt after it), a row of an older version
+    (`answer`), or no start row (cut) cannot tell (#151)."""
     tag = session[:40]
     try:
         with open(log, encoding="utf-8", errors="replace") as f:
             for row in f:
                 cols = row.split("\t")
                 if len(cols) >= 4 and cols[3] == tag and cols[1] != MOD_EVENT:
-                    return cols[1] == "session-start"
+                    return cols[1] == "session-start" and len(cols) >= 8 and cols[7].strip() == "startup"
     except OSError:
         pass
     return False
