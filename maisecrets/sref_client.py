@@ -412,6 +412,9 @@ def forget(backend, origin: str, wait: float | None = None, store_wait: float = 
             except (KeyError, AttributeError):
                 pass
             except RuntimeError as exc:     # a store that refused: the other entry goes all the same (#153)
+                from .vault import is_store_timeout
+                if is_store_timeout(exc):
+                    raise                   # a store that does not answer is no refusal: no second wait
                 refused = refused or exc
     if refused is not None:
         raise refused

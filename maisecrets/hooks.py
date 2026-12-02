@@ -1162,7 +1162,9 @@ def user_prompt(payload: dict) -> dict:
         _wr().note(session, mcp_tasks(prompt, str(payload.get("transcript_path") or "")))
     copied = False if peer or report else _clipboard(rewritten)
     if not peer:
-        _save_pending(rewritten, session, result=report == "an MCP tool's background result")
+        # a notification the person did not type (an MCP result, a subagent's report, a command's notice) joins the
+        # others that wait; only a typed prompt replaces them (#148, Gate B)
+        _save_pending(rewritten, session, result=report is not None)
     if cfg.get("scrub_transcript", True):
         refs = [e.ref for e in entries] + [r for v, r in _resolved_values(vault, session) if v in values]
         # the inline scrub can hit an OLDER record of the same value; the record of this prompt

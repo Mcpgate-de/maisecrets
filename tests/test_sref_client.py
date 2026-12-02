@@ -1981,6 +1981,13 @@ class DeviceLoginTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, r"\(rc 4\)"):
                 S.forget(self.backend, self.origin)
         self.assertEqual(S.device_pending(self.backend, self.origin), {})
+        # a store that does not answer is no refusal: no second wait of up to 15 s (Gate B)
+        from maisecrets.vault import CodedError
+        late = mock.Mock(side_effect=CodedError("Credential Locker timed out", "store.timeout-locker", "timeout"))
+        with mock.patch.object(self.backend, "delete", late):
+            with self.assertRaisesRegex(RuntimeError, "timed out"):
+                S.forget(self.backend, self.origin)
+        self.assertEqual(late.call_count, 1)
 
     def test_a_code_asked_without_the_name_scope_still_logs_in(self):
         self.srv.ner = True

@@ -954,6 +954,8 @@ class WindowsVaultBackend:
                 self.delete(k)
                 n += 1
             except RuntimeError as exc:
+                if is_store_timeout(exc):
+                    raise                    # a Locker that does not answer: never 15 s more per item
                 refused = exc
         if refused is not None:
             raise refused

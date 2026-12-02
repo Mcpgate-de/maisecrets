@@ -294,6 +294,18 @@ class HookTests(Base):
         self.prompt(notification(self.result))
         self.assertNotIn("SECOND-RESULT", hooks.take_pending(SESSION), "a send empties the list")
 
+    def test_a_blocked_notice_of_another_kind_joins_the_waiting_results(self):
+        # Gate B: a background command's notice took the branch of a typed prompt and dropped the MCP result
+        self.assertEqual(self.prompt(notification(self.result)).get("decision"), "block")
+        notice = ("<task-notification>\n<task-id>b7cmd2x9q</task-id>\n<status>completed</status>\n"
+                  "<summary>Background command \"make deploy\" completed (exit code 0)</summary>\n"
+                  f"<result>\nDEPLOY-LOG: token {VALUE[::-1]}\n</result>\n</task-notification>")
+        self.assertEqual(self.prompt(notice).get("decision"), "block")
+        sent = hooks.take_pending(SESSION)
+        self.assertIn("SLOW-RESULT: the record token is ⟦SECRET_c", sent)
+        self.assertIn("DEPLOY-LOG: token ⟦SECRET_c", sent)
+        self.assertNotIn(VALUE, sent)
+
     def test_the_lists_keep_the_newest_results_and_drop_old_ones(self):
         for i in range(wr.MAX_NOTES + 2):
             wr.note(SESSION, [[f"task{i:02d}x", NAME]])

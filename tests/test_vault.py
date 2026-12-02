@@ -554,8 +554,11 @@ class FakePowerShell:
             if body.startswith("try {") and "catch {}" in body:
                 return 0
             if error == "not found":
-                m = re.search(r"\.HResult -eq " + not_found + r"\) \{ exit (\d+) \}", body)
-                if m:
+                # Windows PowerShell 5.1 wraps the WinRT error in a MethodInvocationException: the HRESULT is only
+                # in its InnerException, so only a script that walks the chain finds it (Gate B)
+                walks = "while ($e) {" in body and "$e = $e.InnerException" in body
+                m = re.search(r"\$e\.HResult -eq " + not_found + r"\) \{ exit (\d+) \}", body)
+                if m and walks:
                     return int(m.group(1))
             if error == "remove":
                 return int(re.search(r"\$v\.Remove\(\$c\) \} catch \{ exit (\d+) \}", body).group(1))
@@ -839,6 +842,13 @@ class WindowsVaultBackendTests(BackendContract, unittest.TestCase):
         self.assertIn((vault.SERVICE, "SECRET_c1"), self.fake.items)
         with self.assertRaises(RuntimeError):
             self.backend.wipe()
+        # a Locker that does not answer stops the wipe at the first item: no 15 s more per item (Gate B)
+        self.backend.put("SECRET_c2", "win-fake-6")
+        late = mock.Mock(side_effect=vault.CodedError("Credential Locker timed out", "store.timeout-locker", "timeout"))
+        with mock.patch.object(self.backend, "delete", late):
+            with self.assertRaisesRegex(RuntimeError, "timed out"):
+                self.backend.wipe()
+        self.assertEqual(late.call_count, 1)
 
     def test_a_listing_the_locker_refuses_raises_and_an_empty_store_lists_nothing(self):
         # #153: a refused FindAllByResource looked like an empty store
