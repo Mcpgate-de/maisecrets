@@ -33,3 +33,11 @@ slack
 tomcat
 windmill
 windsurf
+# programming languages and build tools: "Kotlin" in a Kotlin repository was masked (field report, 0.9.35). None is in
+# a gold person span of Nemotron test or Gretel; Python, Java, Swift and Rust are, so they stay out.
+android
+golang
+gradle
+javascript
+kotlin
+typescript
