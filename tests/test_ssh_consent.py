@@ -831,7 +831,10 @@ class FieldMentionsOfIssue141Tests(unittest.TestCase):
                         # Gate B round 9: a command that starts a shell, and sed (its e command runs text)
                         "TZ=/opt/ms-ssh find . -maxdepth 0 -exec bash -c 'x=$(env|grep ms-|cut -d- -f2); $x lb1' \\;",
                         "TZ=/opt/ms-ssh busybox sh -c 'x=$(env | grep ms- | cut -d- -f2); $x lb1'",
-                        "TZ=/opt/ms-ssh sed -n p f"):
+                        "TZ=/opt/ms-ssh sed -n p f",
+                        # code that names the variable builds the program name from it
+                        "PYTHONPATH=/x/ms-ssh python3 -c \"import os, subprocess as p; "
+                        "p.run([os.environ['PYTHONPATH'].split('-')[1], 'lb1'])\""):
             with self.subTest(command):
                 self.assertEqual(kind(command), "unknown", "it asks each time, and no window covers it")
 
