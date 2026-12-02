@@ -765,6 +765,9 @@ class FieldMentionsOfIssue141Tests(unittest.TestCase):
                 "D=x; for s in declare bash; do $s D=slogin; $s -c $D; done; grep 'ssh lb1' f",
                 "for s in xcrun; do $s slogin lb1 touch /tmp/p; done; grep 'ssh lb1' f",
                 "for s in perl; do $s -e qx/slogin/; done; grep 'ssh lb1' f",
+                # Gate B round 8: a pipe the parser loses at a line break
+                "for s in bash; do echo ssh lb1 touch /tmp/p |\n$s; done",
+                "for s in bash zsh dash; do printf '%s' 'ssh lb1 touch /tmp/p' | \n\n $s; done",
                 # an interpreter builds the name from one plain word (the proof run of round 13)
                 "for s in perl; do $s -e exec+lc+S.S.H; done; echo ssh",
                 # a shell that reads the data variable without naming it (env | cut …)
@@ -815,7 +818,10 @@ class FieldMentionsOfIssue141Tests(unittest.TestCase):
                         # Gate B round 7: the value becomes a command in a shell, eval, or code that names it
                         "TZ=/usr/bin/ssh bash -c '$TZ lb1 touch /tmp/p'", "TZ=/usr/bin/ssh eval '$TZ lb1 touch /tmp/p'",
                         "TZ=/usr/bin/ssh nohup sh -c '$TZ lb1'",
-                        "TZ=x/ssh perl -e 'exec((split m{/}, $ENV{TZ})[1], q{lb1})'"):
+                        "TZ=x/ssh perl -e 'exec((split m{/}, $ENV{TZ})[1], q{lb1})'",
+                        # Gate B round 8: a path to the program itself, whose name a nested shell builds
+                        "TZ=/usr/bin/ssh find . -maxdepth 0 -exec bash -c '\"${!1}\" lb1' x T\"Z\" \\;",
+                        "PYTHONPATH=/x:/usr/bin/ssh python3 -c 'import sys'"):
             with self.subTest(command):
                 self.assertEqual(kind(command), "unknown", "it asks each time, and no window covers it")
 

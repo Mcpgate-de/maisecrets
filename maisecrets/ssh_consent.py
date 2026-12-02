@@ -1105,8 +1105,11 @@ def _data_path(command: str, head: "re.Match", pos: int, cmd: str) -> bool:
             value = a.group(2)
             if value[:1] in "\"'":
                 value = value[1:-1]
+            # not a path to a program of the family (TZ=/usr/bin/ssh find … -exec bash -c '"${!1}" …' x T"Z" builds the
+            # name; Gate B round 8): a path whose last part only holds the word (ms-ssh) is data
             return a.group(1) in _DATA_VARS and bool(_PLAIN_PATH.fullmatch(value)) and \
-                len(re.findall(r"(?<!\w)" + a.group(1) + r"(?!\w)", command)) == 1
+                len(re.findall(r"(?<!\w)" + a.group(1) + r"(?!\w)", command)) == 1 and \
+                not any(_base(p) in _PROGRAM_WORDS | {"slogin"} for p in value.split(":"))
     return False
 
 
@@ -1446,8 +1449,10 @@ def _loop_passes(command: str, var: str, parse: Parser) -> "str | None":
         while toks and toks[0] in ("do", "then", "else", "{", "!"):
             toks = toks[1:]
         if re.match(r"\"?\$\{?" + re.escape(var) + r"(?!\w)", cmd):
-            if sg.get("piped"):
-                return None                  # the text piped into a pass is not shown to this reading
+            if sg.get("piped") or re.search(r"\|&?\s*\Z", plain[:sg["start"]]):
+                # the text piped into a pass is not shown to this reading; the parser drops the pipe of `… |⏎$s`
+                # (Gate B round 8)
+                return None
             args = _HARMLESS_REDIRECT.sub(" ", raw).split()
             while args and args[0] in ("do", "then", "else", "{", "!"):
                 args = args[1:]
