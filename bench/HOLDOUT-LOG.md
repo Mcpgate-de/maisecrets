@@ -233,3 +233,4 @@ are not published: the numbers of record come from the release baseline (`script
 | 2026-12-01 | kingfisher 1.113.0  | ghissues | 25401 | 0.2965 | 0.7833 | 359 |
 | 2026-12-01 | noseyparker 0.24.0  | ghissues | 25401 | 0.3111 | 0.5905 | 867 |
 | 2026-12-02 | maisecrets 0.9.39+bd0d5fdc bd0d5fdca95907add02236c0134a7d43db84e151 | holdout-v2 | 872 | 0.6594 | 0.9972 | 2 |
+| 2026-12-02 | maisecrets 0.9.40+feea6871 feea687142a6bdf1bb3b5c56ce2cd63ae8888207 | holdout-v2 | 872 | 0.6594 | 0.9972 | 2 |
