@@ -1358,24 +1358,25 @@ def _loop_word(command: str, sg: dict, parse: Parser) -> "str | None":
     (_LOOP_VARS), set by this one head and nowhere else in the line, and no word may be a program that starts another
     (a launcher, eval, a container client) or one of the family. One loop per line: inside a pass, a second loop's
     word stays built at run time, so a line is read at most 8 more times (the 8 KB timing test)."""
-    if _LOOP_DEPTH[0]:
+    word = re.match(r"\"?\$\{?([A-Za-z_]\w*)", sg.get("cmd", ""))
+    at = command.find(sg.get("cmd", "").lstrip('"'), sg["start"], sg["end"])    # after ` do`, `command -v`, `{`
+    if _LOOP_DEPTH[0] or not word or at < 0:
         return None
     _LOOP_DEPTH[0] += 1
     try:
-        return _loop_word_at(command, sg["start"], sg["end"], sg.get("cmd", ""), parse)
+        found = _loop_passes(command, word.group(1), parse)
     finally:
         _LOOP_DEPTH[0] -= 1
+    if found is None or at not in found[0]:
+        return None                          # outside the body, or no plain $VAR: $s"x", ${s}x
+    return found[1]
 
 
 @functools.lru_cache(maxsize=64)
-def _loop_word_at(command: str, start: int, end: int, cmd: str, parse: Parser) -> "str | None":
-    """_loop_word for one part, once per line: each mention of the word asks it again."""
-    sg = {"start": start, "end": end, "cmd": cmd}
-    word = re.match(r"\"?\$\{?([A-Za-z_]\w*)", sg.get("cmd", ""))
-    at = command.find(sg.get("cmd", "").lstrip('"'), sg["start"], sg["end"])    # after ` do`, `command -v`, `{`
-    if not word or at < 0:
-        return None
-    var = word.group(1)
+def _loop_passes(command: str, var: str, parse: Parser) -> "tuple[frozenset, str] | None":
+    """The loop of var, read once per line however many parts and mentions it has: the places where the shell puts
+    the word in for $var, and why a pass starts an ssh-family program ("" when none does). None when the line has no
+    such loop."""
     if var not in _LOOP_VARS or "IFS" in command:
         return None                          # IFS=x splits a word into others (xsshx is s, sh)
     head = next((h for h in _LOOP_HEAD.finditer(command) if h.group(1) == var), None)
@@ -1390,25 +1391,24 @@ def _loop_word_at(command: str, start: int, end: int, cmd: str, parse: Parser) -
                          command)
     if len(re.findall(r"(?<![\w$])" + re.escape(var) + r"(?!\w)", rest)) != 1:
         return None
+    # each $VAR of the body that the shell expands to the word: outside quotes, or "$VAR" whole
+    refs = [r for r in _LOOP_REF.finditer(command, head.end(), done.start()) if (r.group(2) or r.group(3)) == var
+            and ctxs[r.start() + len(r.group(1))] == ("dq" if r.group(1) else "")]
+    starts = frozenset(p for r in refs for p in (r.start(), r.start() + len(r.group(1))))
     words = head.group(2).split()
     starter = next((w for w in words if w.lower() in _PROGRAM_WORDS | _LAUNCHERS | _RUN_TEXT | _CONTAINER_EXEC |
                     {"xargs", "parallel", "find", "git", "gh", "glab", "osascript", "trap", "at", "batch", "crontab"}),
                    None)
     if starter:
-        return f"the loop word {starter} starts a program"
-    # each $VAR of the body that the shell expands to the word: outside quotes, or "$VAR" whole
-    refs = [r for r in _LOOP_REF.finditer(command, head.end(), done.start()) if (r.group(2) or r.group(3)) == var
-            and ctxs[r.start() + len(r.group(1))] == ("dq" if r.group(1) else "")]
-    if not any(r.start() <= at <= r.start() + len(r.group(1)) for r in refs):
-        return None                          # outside the body, or no plain $VAR: $s"x", ${s}x
+        return starts, f"the loop word {starter} starts a program"
     for w in words:
         text = command
         for r in reversed(refs):
             text = text[:r.start()] + w + text[r.end():]
         v = classify(text, parse)
         if v.kind != "none":
-            return f"with {w} for ${var}: {v.why}"
-    return ""
+            return starts, f"with {w} for ${var}: {v.why}"
+    return starts, ""
 
 
 def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match", parse: Parser, fed: bool,

@@ -637,7 +637,13 @@ class FieldMentionsOfIssue141Tests(unittest.TestCase):
         loops = "for s in bash zsh sh dash ksh fish ash mksh; do $s /tmp/a.sh; done; "
         shapes = (lambda m: loops + "grep 'ssh x' f; " * (m // 16),
                   lambda m: loops + loops.replace(" s ", " x ").replace("$s", "$x") + "grep 'ssh x' f; " * (m // 16),
-                  lambda m: (loops + "echo 'ssh x'; ") * (m // len(loops + "echo 'ssh x'; ")))
+                  lambda m: (loops + "echo 'ssh x'; ") * (m // len(loops + "echo 'ssh x'; ")),
+                  # many parts that run $s: the loop is read once for all of them (Gate A: 1.7 KB took 8.5 s)
+                  lambda m: "for s in bash zsh sh dash ksh fish ash mksh; do " + "$s /tmp/a; " * (m // 11) +
+                  "done; grep 'ssh x' f",
+                  # loops over six names: a pass reads no second loop, else 8 ** 6 readings
+                  lambda m: "".join(loops.replace(" s ", f" {v} ").replace("$s", "$" + v)
+                                    for v in ("s", "x", "h", "i", "m", "ip")) + "grep 'ssh x' f; " * (m // 16))
         for shape in shapes:
             with self.subTest(shape(8)[:90]):
                 line = shape(n)
@@ -670,10 +676,17 @@ class FieldMentionsOfIssue141Tests(unittest.TestCase):
                 "for s in bash; do $s /tmp/a.sh; done; $t; grep 'ssh web1' f",
                 "for s in bash; do :; done; $s /tmp/a.sh; grep 'ssh web1' f",
                 "for s in bash; do $s\"x\" /tmp/a.sh; done; grep 'ssh web1' f",
-                "echo \"for s in bash; do\"; $s web1 reboot; echo done; grep 'ssh lb1' f",
+                "echo \"x; for s in bash; do\"; $s web1 reboot; echo done; grep 'ssh lb1' f",
+                # in single quotes the shell does not put the word in: there $s stays built at run time
+                "for s in true; do $s; bash -c '$s; grep ssh f'; done",
                 "for RANDOM in bash; do $RANDOM /tmp/a.sh; done; grep 'ssh web1' f"):
             with self.subTest(command):
-                self.assertNotEqual(kind(command), "none")
+                self.assertEqual(kind(command), "unknown", "it asks each time, and no window covers it")
+        # a $s outside the loop's body, or glued to text, is no loop word: the reason says so
+        for command in ("for s in bash; do :; done; $s /tmp/a.sh; grep 'ssh web1' f",
+                        "for s in bash; do $s\"x\" /tmp/a.sh; done; grep 'ssh web1' f"):
+            with self.subTest(command):
+                self.assertIn("builds at run time", ssh_consent.classify(command, parse).why)
 
     def test_a_path_in_a_data_variable_before_the_command_does_not_ask(self):
         for command in ("PYTHONPATH=/Users/u/ms-ssh python3 -I -c 'import re; print(re.findall(r\"ssh \\w+\", s))'",
@@ -696,7 +709,7 @@ class FieldMentionsOfIssue141Tests(unittest.TestCase):
                         "PYTHONPATH=/x/ms-ssh:$HOME python3 a.py", "PYTHONPATH='/x/ms-ssh y' python3 a.py",
                         "PYTHONPATH=/x/ms-ssh/$(id -u) python3 a.py"):
             with self.subTest(command):
-                self.assertNotEqual(kind(command), "none")
+                self.assertEqual(kind(command), "unknown", "it asks each time, and no window covers it")
 
 
 def shlex_quote(text: str) -> str:
