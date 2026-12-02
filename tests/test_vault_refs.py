@@ -1022,5 +1022,61 @@ class Online(OnlineBase):
         self.assertEqual([e for e in self.srv.log if e["client_vault"]], [])
 
 
+class ExpireCommand(Base):
+    """`maisecrets expire` sweeps the values a server gave as well as the stored values (#150)."""
+
+    def give(self, session: str = "s1") -> None:
+        vault_refs.remember_released(Vault().backend, session,
+                                     {"NAME_9": ("synthetic-server-" + "value9", "https://vault.example.test")})
+
+    def expire(self) -> tuple[int, str, str]:
+        import contextlib
+        import io
+        from maisecrets import cli
+        out, err = io.StringIO(), io.StringIO()
+        later = time.time() + vault_refs.RELEASE_WINDOW + 10
+        with mock.patch.object(vault_refs.time, "time", return_value=later), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = cli.cmd_expire([])
+        return rc, out.getvalue(), err.getvalue()
+
+    def server_names(self) -> list:
+        return [k for k in Vault().backend.keys() if k.startswith("_maisecrets_vrel_")]
+
+    def test_the_expire_command_removes_an_expired_value_a_server_gave_and_counts_it(self):
+        self.give()
+        self.assertEqual(len(self.server_names()), 1, "premise: stored")
+        rc, out, err = self.expire()
+        self.assertEqual((rc, err), (0, ""))
+        self.assertIn("purged 1 expired set(s) of values a server gave", out)
+        self.assertEqual(self.server_names(), [])
+        self.assertFalse((HOME / "vault-refs" / "released.json").exists())
+
+    def test_a_delete_the_store_refuses_is_reported_and_ends_with_1(self):
+        self.give()
+        self.give("s2")
+        names = self.server_names()
+        self.assertEqual(len(names), 2, "premise: two entries")
+        backend_class = type(Vault().backend)
+        real = backend_class.delete
+
+        def refuse_one(this, name):
+            if name == names[0]:
+                raise RuntimeError("store refused the delete")
+            return real(this, name)
+        with mock.patch.object(backend_class, "delete", refuse_one):
+            rc, out, err = self.expire()
+        self.assertEqual(rc, 1)
+        self.assertIn("purged 1 expired set(s) of values a server gave", out)
+        self.assertIn("1 expired set(s) of values a server gave are still in the store", err)
+        self.assertEqual(self.server_names(), [names[0]], "the refused one stays, indexed for the next sweep")
+        left = json.loads((HOME / "vault-refs" / "released.json").read_text())
+        self.assertEqual([i["name"] for items in left.values() for i in items], [names[0]])
+
+    def test_nothing_a_server_gave_prints_only_the_stored_values_line(self):
+        rc, out, err = self.expire()
+        self.assertEqual((rc, out, err), (0, "purged 0 expired value(s)\n", ""))
+
+
 if __name__ == "__main__":
     unittest.main()
