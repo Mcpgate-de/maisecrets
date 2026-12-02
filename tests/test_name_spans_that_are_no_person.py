@@ -148,7 +148,11 @@ class RemotePathTests(unittest.TestCase):
         # greeting does not ("Hi Claude" is how people talk to the assistant)
         for text, word in (("Mr Rust called about the invoice.", "Rust"), ("Mr. Java called.", "Java"),
                            ("Herr Rust hat angerufen.", "Rust"), ("Frau Python ruft morgen an.", "Python"),
-                           ("Ask Dr. Kotlin first.", "Kotlin"), ("Mrs Jenkins will sign it.", "Jenkins")):
+                           ("Ask Dr. Kotlin first.", "Kotlin"), ("Mrs Jenkins will sign it.", "Jenkins"),
+                           ("Bitte an Herrn Rust senden.", "Rust"), ("Hr. Rust kommt.", "Rust"),
+                           ("Fr. Rust kommt.", "Rust"), ("Prof. Rust liest.", "Rust"),
+                           ("Herr Prof. Rust liest.", "Rust"), ("Herr Dr. med. Rust operiert.", "Rust"),
+                           ("Frau Dipl.-Ing. Rust plant.", "Rust")):
             with self.subTest(text=text):
                 self.assertEqual(self._kept(text, (word,)), [word])
         for text, word in (("Hi Claude, the build is green.", "Claude"), ("Hallo Rust ist schnell.", "Rust"),
