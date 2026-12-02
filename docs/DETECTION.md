@@ -391,7 +391,8 @@ step), and the remote request.
 Past the deadline the scan stops between rules, between the hits of a rule (since 0.8.25), between its steps (the
 personal data, the cleaned copy, the terms) and between record segments. `findings_by_leaf()` also checks it before
 and while it prepares the scan (since 0.9.42, #152): before the JSON text, after each record, and before the rules of
-the response. A deadline that has passed at the call stops there, with no findings, before any text is built. It raises `maisecrets.detection.ScanIncomplete`:
+the response. A deadline that has passed at the call stops there, with no findings, before any text is built; in layout
+`lines` this holds also for an object with no string, which returned `[]` before. It raises `maisecrets.detection.ScanIncomplete`:
 
 - `findings`: what it found so far, in the call's return shape and offsets (`Match` for `findings()`,
   `(leaf, Match)` for `findings_by_leaf()`);

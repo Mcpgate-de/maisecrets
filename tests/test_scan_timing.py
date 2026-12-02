@@ -186,7 +186,6 @@ class RulesTests(unittest.TestCase):
             leaves.findings_by_leaf(D, obj)
         self.assertGreater(whole.chars_total, len(self.t))     # each string after its label
         self.assertEqual(whole.chars_scanned, whole.chars_total)
-        self.assertGreater(whole.prepare_ms, 0.0)
         # the deadline passes after the preparation (#152 checks it there): the rule pass stops
         with mock.patch.object(timing.Preparation, "check", lambda self: None):
             with self.assertRaises(ScanIncomplete) as cm:
@@ -247,6 +246,35 @@ class RulesTests(unittest.TestCase):
         self.stopped_in_preparation(one, "lines", "_segments", "_response_order")
         # layout json: after the JSON text, before the rule pass
         self.stopped_in_preparation(many, "json", "json_text", "findings")
+
+    def test_a_deadline_that_passes_after_the_first_record_stops_before_the_second(self):
+        many = {"items": [{"note": line} for line in self.t.splitlines()]}
+        real, real_sentences, seen = time.monotonic, leaves._inline_sentences, []
+
+        def clock():
+            return real() + (3600 if seen else 0)
+
+        def sentences(rec):
+            seen.append(1)
+            return real_sentences(rec)
+
+        with mock.patch.object(timing, "time", mock.Mock(monotonic=clock)), \
+                mock.patch.object(leaves, "_inline_sentences", side_effect=sentences):
+            with self.assertRaises(ScanIncomplete) as cm:
+                leaves.findings_by_leaf(D, many, deadline=real() + 60)
+        self.assertEqual(len(seen), 1, "the second record is not built")
+        self.assertEqual(cm.exception.timing.stopped_in, "prepare")
+
+    def test_the_preparation_has_its_own_time_apart_from_the_rules(self):
+        # a clock that moves 1 s at each read of the timing module: no coarse tick can give 0 ms (Windows)
+        ticks = iter(range(10 ** 6))
+        obj = {"items": [{"note": line} for line in self.t.splitlines()]}
+        for layout in ("lines", "json"):
+            with mock.patch.object(timing, "time", mock.Mock(monotonic=lambda: float(next(ticks)))):
+                with scan_timing() as rec:
+                    leaves.findings_by_leaf(D, obj, layout=layout)
+            self.assertGreater(rec.prepare_ms, 0.0, layout)
+            self.assertGreater(rec.rules_ms, 0.0, layout)
 
     def test_a_deadline_that_does_not_pass_changes_no_finding_of_a_record_scan(self):
         obj = {"items": [{"note": line, "id": i} for i, line in enumerate(self.t.splitlines())], "n": 10 ** 15}
