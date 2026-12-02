@@ -756,7 +756,9 @@ class KeychainBackend:
             if r.returncode == 44:
                 break
             if r.returncode != 0:
-                raise RuntimeError(f"keychain delete failed (rc {r.returncode})")
+                err = RuntimeError(f"keychain delete failed (rc {r.returncode})")
+                err.deleted = n              # the items that went before it count (#155)
+                raise err
             n += 1
         return n
 
@@ -891,9 +893,14 @@ class WindowsVaultBackend:
         import base64
         r = self._ps(f"try {{ $c = $v.Retrieve('{SERVICE}', '{key}'); $c.RetrievePassword(); "
                      "[Console]::Out.Write([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($c.Password))) } "
-                     "catch { exit 3 }")
-        if r.returncode != 0:
+                     f"catch {{ {self._NOT_FOUND}exit 3 }}")
+        if r.returncode == 44:
             return None
+        if r.returncode != 0:
+            # a failed read is never "absent", as on the keychain: a caller made a new fingerprint key over the old
+            # one, and the output hook did not hunt a value this session resolved (#155)
+            raise CodedError(f"Credential Locker read failed (rc {r.returncode})", "store.locker-read", "rc",
+                             r.returncode)
         try:
             return base64.b64decode(r.stdout.strip()).decode("utf-8")
         except (ValueError, UnicodeDecodeError):
@@ -907,7 +914,7 @@ class WindowsVaultBackend:
     def delete(self, key: str) -> None:
         # #153: an empty `catch {}` made a refused Remove look done, and forget dropped the index entry
         r = self._ps(f"try {{ $c = $v.Retrieve('{SERVICE}', '{key}') }} catch {{ {self._NOT_FOUND}exit 3 }}; "
-                     "try { $v.Remove($c) } catch { exit 4 }")
+                     f"try {{ $v.Remove($c) }} catch {{ {self._NOT_FOUND}exit 4 }}")
         if r.returncode not in (0, 44):
             raise CodedError(f"Credential Locker delete failed (rc {r.returncode})", "store.expire", "rc",
                              r.returncode)
@@ -929,14 +936,17 @@ class WindowsVaultBackend:
         if not keys:
             return {}
         wanted = ",".join("'" + k + "'" for k in keys if re.fullmatch(r"[A-Z][A-Z_]*_c\d{1,9}", k))
+        # an item that is not there is skipped; any other error stops the read (#155), as get does
         r = self._ps("foreach ($k in @(" + wanted + ")) { try { "
                      f"$c = $v.Retrieve('{SERVICE}', $k); $c.RetrievePassword(); "
                      "[Console]::Out.WriteLine($k + ' ' + "
                      "[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($c.Password))) "
-                     "} catch {} }")
+                     "} catch { $nf = $false; $e = $_.Exception; while ($e) { if ($e.HResult -eq -2147023728) "
+                     "{ $nf = $true }; $e = $e.InnerException }; if (-not $nf) { exit 3 } } }")
         out: dict[str, str] = {}
         if r.returncode != 0:
-            return out
+            raise CodedError(f"Credential Locker read failed (rc {r.returncode})", "store.locker-read", "rc",
+                             r.returncode)
         for ln in r.stdout.splitlines():
             k, _sp, b = ln.strip().partition(" ")
             try:
@@ -955,9 +965,11 @@ class WindowsVaultBackend:
                 n += 1
             except RuntimeError as exc:
                 if is_store_timeout(exc):
+                    exc.deleted = n          # the items that went before it count (#155)
                     raise                    # a Locker that does not answer: never 15 s more per item
                 refused = exc
         if refused is not None:
+            refused.deleted = n
             raise refused
         return n
 
@@ -1760,6 +1772,9 @@ def wipe_everything(cfg: dict, run_dir: str | None = None) -> tuple[int, list[st
         try:
             n = backend.wipe() if hasattr(backend, "wipe") else 0
         except (RuntimeError, OSError) as exc:
+            # a wipe that stopped halfway names the items it deleted before (#155); the pass below counts the rest
+            done = getattr(exc, "deleted", 0)
+            n = done if isinstance(done, int) and not isinstance(done, bool) and done > 0 else 0
             problems.append(f"store: {type(exc).__name__}")
             timed_out = is_store_timeout(exc)
         try:

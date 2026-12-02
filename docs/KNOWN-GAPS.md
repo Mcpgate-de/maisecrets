@@ -352,3 +352,12 @@ a to-do.
   proven in the GitHub Actions Windows job in the exact form Codex uses
   (`cmd.exe /C`, block and pass with a UTF-8 payload), not yet in a live
   Codex session.
+- **The Credential Locker's "not found" is not measured on Windows (#155).** maisecrets reads a missing item by
+  the error code 0x80070490 ("Element not found"), also inside the error that Windows PowerShell 5.1 wraps around
+  it. The tests prove this contract against a fake PowerShell; no run against a real Credential Locker proves the
+  code yet. If Windows gives another code, a read of a missing item fails closed (the hook withholds or refuses)
+  and a delete of a missing item is reported as refused: nothing leaks, but the step fails.
+- **A downgrade leaves the list of waiting background results on disk (#155).** From 0.9.41 a blocked MCP result
+  waits in `pending/<session>.results.json` beside the blocked prompt. A version before it does not read the list
+  and its session start does not delete it, so after a downgrade the file stays until the next upgrade's session
+  start (after 15 minutes) or `maisecrets wipe`. It holds the notification text with placeholders, never a value.

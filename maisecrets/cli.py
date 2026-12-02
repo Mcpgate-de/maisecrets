@@ -1398,8 +1398,18 @@ def _device_step(cfg: dict, backend, server: str, f: dict, end: float, host: str
             # the name scope is the one a person may lack: the next code asks without it, once. Any other refused
             # scope (or a second refusal) is the gateway's decision for this account, and a new code does not help
             if ner_scope and ner_scope in f["scope"].split() and not rec.get("drop_ner"):
-                sref_client.device_forget(backend, f["origin"], keep_client=True,
-                                          wait=sref_client.STEP_LOCK_WAIT, drop_ner=True)
+                from .vault import LockTimeout, is_store_timeout
+                try:
+                    sref_client.device_forget(backend, f["origin"], keep_client=True,
+                                              wait=sref_client.STEP_LOCK_WAIT, drop_ner=True)
+                except RuntimeError as err:
+                    if isinstance(err, LockTimeout) or is_store_timeout(err):
+                        raise
+                    # #155: the mark is not kept, so the next code would ask for the same scope again
+                    print(f"maisecrets: {host} did not grant one of the scopes of this login, and the store of this "
+                          "computer refused to note that, so the next code asks for it again. Send "
+                          f"{again} again later.")
+                    return 1
                 print(f"maisecrets: {host} did not grant one of the scopes of this login (most likely its name "
                       f"service). Send {again} again: the next code asks without it.")
                 return 1

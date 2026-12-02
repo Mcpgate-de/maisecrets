@@ -410,10 +410,11 @@ def _save_pending(rewritten: str, session: str | None, result: bool = False) -> 
     from .home import atomic_write
     try:
         p = _pending_path(session)
-        texts = _wr().join(p, rewritten) if result else [rewritten]
-        if not result:
-            _wr().results_path(p).unlink(missing_ok=True)
-        atomic_write(p, "\n\n".join(texts))
+        with _wr().held(p.parent):          # one list, never two writers or a send between read and write (#155)
+            texts = _wr().join(p, rewritten) if result else [rewritten]
+            if not result:
+                _wr().results_path(p).unlink(missing_ok=True)
+            atomic_write(p, "\n\n".join(texts))
     except OSError as exc:
         incidents.note("prompt.pending", exc)
 
@@ -459,15 +460,19 @@ def take_pending(session: str | None = None) -> str | None:
     cands = [c for c in cands if time.time() - c.stat().st_mtime < 15 * 60]   # a stale prompt is not sent
     if not cands:
         return None
-    text = cands[0].read_text(encoding="utf-8")
-    texts = _wr().fresh(_wr().results_path(cands[0]))
-    if texts is not None:               # an older result in the joined text is sent only within its 15 minutes
-        text = "\n\n".join(texts) if texts else None
-    for f in (cands[0], _wr().results_path(cands[0])):    # the results it joined go with it (#148)
+    with _wr().held(d):                 # a result that joins now waits for the next send, never for none (#155)
         try:
-            f.unlink()
+            text = cands[0].read_text(encoding="utf-8")
         except OSError:
-            pass
+            return None                     # another send took it meanwhile
+        texts = _wr().fresh(_wr().results_path(cands[0]))
+        if texts is not None:               # an older result in the joined text is sent only within its 15 minutes
+            text = "\n\n".join(texts) if texts else None
+        for f in (cands[0], _wr().results_path(cands[0])):    # the results it joined go with it (#148)
+            try:
+                f.unlink()
+            except OSError:
+                pass
     return text
 
 
