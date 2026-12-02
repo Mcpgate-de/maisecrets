@@ -1806,7 +1806,9 @@ def wipe_everything(cfg: dict, run_dir: str | None = None) -> tuple[int, list[st
                 pass
             except OSError:
                 problems.append(f"{f.name} not deleted")
-        dirs = [HOME / "pending", HOME / "run", HOME / "vault-refs"] + ([Path(run_dir)] if run_dir else [])
+        # withheld: the notes on blocked MCP background results (withheld_results.py, #149)
+        dirs = [HOME / "pending", HOME / "withheld", HOME / "run", HOME / "vault-refs"] + (
+            [Path(run_dir)] if run_dir else [])
         for d in dirs:
             if d.is_dir():
                 for f in d.iterdir():
