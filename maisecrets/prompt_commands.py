@@ -297,8 +297,8 @@ def _cowork_sref(payload: dict, prompt: str) -> dict | None:
         words = args.split()
     login = words[:1] == ["login"]
     if login and len(words) == 2:
-        # the person's own prompt (mod_command takes only the composer's): the step may start a device login to this
-        # address (#134); the AI's run of the same command has no such mark
+        # the person's own prompt (mod_command takes only the person's, cowork.typed_sdk): the step may start a device
+        # login to this address (#134); the AI's run of the same command has no such mark
         from .events import note_typed_device_login
         if not note_typed_device_login(words[1], session):
             # without the mark the step would read as the AI's run: say what it is
@@ -388,12 +388,12 @@ def mod_command(payload: dict) -> dict | None:
     from . import hooks as h
     if payload.get("origin") == COMMAND_ROUTE:
         return _command_route(payload)
-    if payload.get("origin") not in ("composer", "bridge"):
+    from . import cowork
+    if payload.get("origin") not in ("composer", "bridge") and not cowork.typed_sdk(payload):
         return None
     # Cowork draws no panel and no dropped-prompt line, so an answer the mod drops is not seen there
     # (maisecrets/cowork.py): a command the hook answers goes to the model as a request to show the answer, and every
-    # other command runs through its command file
-    from . import cowork
+    # other command runs through its command file. In Cowork the person's prompt has the origin sdk (#139)
     in_cowork = cowork.active()
     prompt = payload.get("prompt")
     if not isinstance(prompt, str) or "maisecrets" not in prompt.lower():
