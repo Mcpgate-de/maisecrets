@@ -1,0 +1,11 @@
+# c22-an-sdk-prompt-is-the-persons-only-in-a-cowork-task: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c22-an-sdk-prompt-is-the-persons-only-in-a-cowork-task"
+control = "C22"
+serves = ["M4.2"]
+statement = "A prompt of the mod's origin sdk runs a typed maisecrets command only in a Cowork task (entry point remote_cowork). From claude -p, an SDK host or a Cowork trigger it starts no login and adds no term (#139)."
+runner = ["tests/test_cowork.py::RealCoworkOriginTests::test_sdk_outside_cowork_keeps_its_path"]
+
+[proof]
+file = "maisecrets/cowork.py"
+find = '''os.environ.get("CLAUDE_CODE_ENTRYPOINT") == ENTRYPOINT'''
+replace = '''os.environ.get("CLAUDE_CODE_ENTRYPOINT") in ENTRYPOINTS'''
