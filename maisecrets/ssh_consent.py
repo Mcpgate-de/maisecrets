@@ -1093,16 +1093,23 @@ _DATA_VARS = {"PYTHONPATH", "PYTHONHASHSEED", "LC_ALL", "LANG", "TZ", "NO_COLOR"
 _PLAIN_PATH = re.compile(r"[A-Za-z0-9._/:@+,=-]*/[A-Za-z0-9._/:@+,=-]*")
 
 
-def _data_path(command: str, head: "re.Match", pos: int) -> bool:
+def _data_path(command: str, head: "re.Match", pos: int, cmd: str) -> bool:
     """The word at pos sits in a path, the value of one of _DATA_VARS before the command: a plain path with no $,
-    no backtick and no space (PYTHONPATH=/Users/u/ms-ssh python3 …, field ask of 2026-12-02)."""
+    no backtick and no space (PYTHONPATH=/Users/u/ms-ssh python3 …, field ask of 2026-12-02). Not before a shell, eval
+    or a launcher, and not when the line names the variable again: there the value can become a command
+    (TZ=/usr/bin/ssh bash -c '$TZ …', perl's $ENV{TZ}; Gate B round 7)."""
+    if cmd in _SHELLS | _RUN_TEXT | _LAUNCHERS | {"xargs", "parallel"}:
+        return False
     for a in _ONE_ASSIGN.finditer(command, head.start(), head.end()):
         if a.start(2) <= pos < a.end(2):
             value = a.group(2)
             if value[:1] in "\"'":
                 value = value[1:-1]
-            return a.group(1) in _DATA_VARS and bool(_PLAIN_PATH.fullmatch(value))
+            return a.group(1) in _DATA_VARS and bool(_PLAIN_PATH.fullmatch(value)) and \
+                len(re.findall(r"(?<!\w)" + a.group(1) + r"(?!\w)", command)) == 1
     return False
+
+
 # a part that runs text it did not write itself: a word the shell builds at run time, the last argument, history,
 # eval; a shell or source that runs a file or its input
 _RUN_TEXT = {"eval", "fc", "source", "."}
@@ -1345,6 +1352,10 @@ def _dynamic_word(command: str, sg: dict) -> bool:
 # 2026-12-02). One loop head for the name, after a separator; the list holds plain words only (no $, glob or quote).
 # The loop words it reads: a shell or an interpreter
 _LOOP_WORDS = _SHELLS | {"python", "python3", "node", "ruby", "perl"}
+# names the shell sets itself, so $NAME is no longer the plain value of the line: $_ is the last argument of the part
+# before (_=x; … echo "ssh …"; $s -c "$_"; Gate B round 7), the others change with cd, read, getopts or the clock
+_SHELL_SETS = re.compile(r"_|PWD|OLDPWD|REPLY|OPTARG|OPTIND|LINENO|RANDOM|SRANDOM|SECONDS|EPOCH\w*|HISTCMD|PPID|"
+                         r"BASH\w*|ZSH\w*|match|MATCH|argv|status|pipestatus")
 # a line with more mentions of the family is not read for a loop: the base classifier answers it at the first one
 _LOOP_MENTIONS = 8
 # The other parts such a line may hold: commands that print, search or count and start nothing
@@ -1414,14 +1425,15 @@ def _loop_passes(command: str, var: str, parse: Parser) -> "str | None":
         return None
     literal = set()
     for a in re.finditer(r"([A-Za-z_]\w*)=([A-Za-z0-9._/:@+,=-]*)", before):
-        if _risky_name(a.group(1)) or _TOKEN_RE.search(a.group(2)):
+        if _risky_name(a.group(1)) or _TOKEN_RE.search(a.group(2)) or _SHELL_SETS.fullmatch(a.group(1)):
             return None                      # IFS=x, PATH=/x, a value that names the family
         literal.add(a.group(1))
     # every $ the shell expands (not in single quotes) reads the loop's variable or such a plain one. Anything else ($1,
     # $@, $(…), ${!q}, a variable set at run time: printf -v C …, one from the environment) keeps the ask
-    for r in re.finditer(r"\$\{?([A-Za-z_]\w*)?", command):
-        if ctxs[r.start()] != "sq" and r.group(1) != var and r.group(1) not in literal:
-            return None
+    for r in re.finditer(r"\$(\{?)([A-Za-z_]\w*)?(\}?)", command):
+        if ctxs[r.start()] != "sq" and (r.group(2) != var and r.group(2) not in literal or
+                                        bool(r.group(1)) != bool(r.group(3))):
+            return None                      # ${s::=ssh}, ${D:=…} assign in zsh and bash (Gate B round 7)
     # the parts that run $VAR take only plain words, the variables above alone or before a path ($D/a.sh, the field
     # line), and a redirect to /dev/null or 2>&1: no code (-c "…"), no quotes, no glued text, no here-string. Text
     # joined there builds the program (bash -c "s$A …" with A=sh, $s"h" with s=ss; Gate B rounds 2 and 4). Every other
@@ -1578,7 +1590,7 @@ def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match",
         return f"'{raw}' started as a program this hook cannot read"
     # 5. a variable before the command or an option names the program: BROWSER="ssh web1" gh …, rg --pre ssh
     head = _HEAD_ASSIGN.match(command, seg["start"])
-    if head and pos < head.end() and not _data_path(command, head, pos):
+    if head and pos < head.end() and not _data_path(command, head, pos, cmd):
         return f"'{raw}' in a variable the command reads as a program"
     if _PROGRAM_OPTION.search(command[seg["start"]:pos]):
         return f"'{raw}' as the program of an option"

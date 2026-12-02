@@ -768,6 +768,10 @@ class FieldMentionsOfIssue141Tests(unittest.TestCase):
                 # a plain value or a variable from the environment as the code of a shell (sh -c ssh starts it)
                 "C=ssh; for s in sh; do $s -c $C; done; grep 'ssh lb1' f",
                 "for s in sh; do $s -c $X; done; grep 'ssh lb1' f",
+                # Gate B round 7: an expansion that assigns, and a name the shell sets itself
+                "for s in bash; do echo ${s::=ssh}; $s lb1 touch /tmp/p; done",
+                "D=; for s in bash; do echo ${D:=ssh lb1 touch /tmp/p}; $s -c $D; done",
+                "_=x; for s in bash; do echo 'ssh lb1 touch /tmp/p'; $s -c $_; done",
                 # a variable the line never sets: its value comes from the environment
                 "for s in sh; do $s -c \"$D lb1 touch /tmp/p\"; done; grep 'ssh lb1' f",
                 # the family word in another part, so the loop reading is the only reason to ask (Gate B round 3)
@@ -803,7 +807,11 @@ class FieldMentionsOfIssue141Tests(unittest.TestCase):
                         "PYTHONSTARTUP=/x/ms-ssh/s.py python3", "NODE_OPTIONS=/x/ms-ssh node a.js",
                         "FOO=/x/ms-ssh tool run", "LANG=ssh grep a f", "LANG='ssh web1' grep a f",
                         "PYTHONPATH=/x/ms-ssh:$HOME python3 a.py", "PYTHONPATH='/x/ms-ssh y' python3 a.py",
-                        "PYTHONPATH=/x/ms-ssh/$(id -u) python3 a.py"):
+                        "PYTHONPATH=/x/ms-ssh/$(id -u) python3 a.py",
+                        # Gate B round 7: the value becomes a command in a shell, eval, or code that names it
+                        "TZ=/usr/bin/ssh bash -c '$TZ lb1 touch /tmp/p'", "TZ=/usr/bin/ssh eval '$TZ lb1 touch /tmp/p'",
+                        "TZ=/usr/bin/ssh nohup sh -c '$TZ lb1'",
+                        "TZ=x/ssh perl -e 'exec((split m{/}, $ENV{TZ})[1], q{lb1})'"):
             with self.subTest(command):
                 self.assertEqual(kind(command), "unknown", "it asks each time, and no window covers it")
 
