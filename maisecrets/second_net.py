@@ -45,20 +45,35 @@ WINDOW_S = 16.0
 
 
 def band() -> dict | None:
-    """The rest of the name check of this process's result for the mod's band (#105, B11): {"share", "mode"}, or None.
-    The share and the mode only, never a text of the result."""
+    """The rest of the name check of this process's result for the mod's band (#105, B11): {"share", "mode"}, and
+    "cause" when the source could not be asked (ner_health.CAUSES, #132), or None. Never a text of the result."""
     from . import remote_layer
     b = remote_layer.NER_DOWN.get("band")
-    return {"share": int(b[0]), "mode": str(b[1])} if b else None
+    if not b:
+        return None
+    out = {"share": int(b[0]), "mode": str(b[1])}
+    if len(b) > 2 and b[2]:
+        out["cause"] = str(b[2])
+    return out
+
+
+def checked() -> bool:
+    """The name service checked this process's result (#132: the mod's down state ends). Read only when no band is
+    set: a rest goes first."""
+    from . import remote_layer
+    return remote_layer.NER_DOWN.get("checked") is True
 
 
 def _rest() -> str:
-    """` rest SHARE MODE` for the marker when the name check left a rest, else ""."""
+    """` rest SHARE MODE[ CAUSE]` for the marker when the name check left a rest, ` rest ok` when the service checked
+    the result, else ""."""
     try:
         b = band()
+        if not b:
+            return " rest ok" if checked() else ""
     except Exception:  # noqa: BLE001 - no band; the marker stands
         return ""
-    return f" rest {b['share']} {b['mode']}" if b else ""
+    return f" rest {b['share']} {b['mode']}" + (f" {b['cause']}" if "cause" in b else "")
 
 
 def _make_key(path, replace: bool) -> None:
@@ -393,6 +408,7 @@ def mask_result(payload: dict) -> dict:
     hook_deadline(WINDOW_S)
     from .remote_layer import NER_DOWN
     NER_DOWN["band"] = None               # the band of this result only
+    NER_DOWN["checked"] = False
     try:                                  # the window holds until the answer: the store calls of the scrub too
         out = hooks.post_tool(hook_payload)
         out = with_unchecked_names(hook_payload, out if isinstance(out, dict) else {}, False, load_config)
@@ -400,7 +416,7 @@ def mask_result(payload: dict) -> dict:
         new = hso.get("updatedToolOutput")
         note = hso.get("additionalContext") if isinstance(hso.get("additionalContext"), str) else ""
         rest = band()                     # the mod's band: the share and the mode, no text (#105, B11)
-        extra = {"rest": rest} if rest else {}
+        extra = {"rest": rest} if rest else ({"checked": True} if checked() else {})
         if new is None:
             return {"texts": texts, "changed": False, "note": note, **extra}
         if isinstance(new, str):

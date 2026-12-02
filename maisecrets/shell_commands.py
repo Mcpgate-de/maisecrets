@@ -217,6 +217,7 @@ def _shell_contexts(command: str) -> list[str]:
     stack: list[str] = [""]          # quoting scope per $( ) level
     depth: list[int] = [0]           # open '(' inside the current $( ) scope
     pending: list[tuple[str, bool]] = []   # heredocs announced on the current line: (tag, quoted)
+    escaped: set[int] = set()        # the characters a plain backslash escaped
     i = 0
     while i < n:
         c = command[i]
@@ -287,6 +288,7 @@ def _shell_contexts(command: str) -> list[str]:
             out[i] = ""
             if i + 1 < n:
                 out[i + 1] = ""
+            escaped.add(i + 1)
             i += 2
             continue
         if c == "\n":
@@ -318,7 +320,18 @@ def _shell_contexts(command: str) -> list[str]:
                                     out[k] = "hdx"
                 pending = []
             continue
-        if c == "#" and (i == 0 or command[i - 1] in " \t\n;&|("):
+        # an escaped blank ends no word, and bash drops a backslash-newline: `x\ #` and `x\⏎#` keep the # in the
+        # word, `x \⏎#` starts a comment (#141, measured in bash, zsh, sh and dash)
+        before = i - 1
+        while before in escaped and command[before] == "\n":
+            before -= 2                  # the character before the dropped backslash-newline
+        # across a dropped backslash-newline a ) ends a word too: a subshell's and a case pattern's in every shell
+        # (Gate B round 4: `(cd x && git pull)\⏎# don't`), and zsh's { at the start of a command. The ) of $( ) and
+        # $(( )) does not, but the parser cannot always tell it from a case pattern's (Gate B round 5): a comment there
+        # is the safe reading, since an ssh word in a comment after a backslash asks (comment_is_sure). The plain )# is
+        # outside #141
+        ends = " \t\n;&|(" + (")" + "{" if before != i - 1 else "")
+        if c == "#" and (before < 0 or command[before] in ends) and before not in escaped:
             eol = command.find("\n", i)
             eol = n if eol < 0 else eol
             for k in range(i, eol):
