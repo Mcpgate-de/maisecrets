@@ -1345,7 +1345,6 @@ def _dynamic_word(command: str, sg: dict) -> bool:
 # 2026-12-02). One loop head for the name, after a separator; the list holds plain words only (no $, glob or quote)
 _LOOP_HEAD = re.compile(r"(?:^|[;&|\n(){]|\b(?:do|then|else))\s*for[ \t]+([A-Za-z_]\w*)[ \t]+in"
                         r"((?:[ \t]+[A-Za-z0-9][A-Za-z0-9._+-]*){1,8})[ \t]*[;\n]\s*do(?=\s)")
-_LOOP_REF = re.compile(r"(\"?)\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*)(?![\w\[{]))\1(?=[\s;&|)]|$)")
 
 
 _LOOP_DEPTH = [0]
@@ -1386,19 +1385,36 @@ def _loop_passes(command: str, var: str, parse: Parser) -> "tuple[frozenset, str
     done = re.compile(r"(?<![\w-])done(?![\w-])").search(command, head.end())
     if not done:
         return None
-    # the name anywhere but in the head and in $VAR or ${VAR}: read s, s=x, ${s:=x}, printf -v s, a second loop
-    rest = _LOOP_REF.sub(lambda r: " " * len(r.group(0)) if (r.group(2) or r.group(3)) == var else r.group(0),
-                         command)
+    plain = "".join(ch if cx == "" else " " for ch, cx in zip(command, ctxs))
+    if "<" in plain or "|" in plain[:head.start(1)] or re.search(r"\$\{?[0-9@*#!]", command) or \
+            _FUNCTION_DEF.search(command):
+        # a pass reads no text from outside the line: stdin of the loop (<<< …, a pipe into it, exec < f), the
+        # arguments of the line or of a function (Gate B: for s in bash; do $s; done <<< 'ssh …' starts it)
+        return None
+    # every $VAR and ${VAR} of the line: in the body, outside quotes or in double quotes, the shell puts the word in;
+    # in single quotes it is text. Anything else (${s:-x}, zsh $s[1,3] and $s:u, \$s, a heredoc, outside the body) is no
+    # word this can put in, so the line is read as before (Gate B: `bash -c $s"h"' lb1 …'` with s=ss)
+    refs = []
+    for r in re.finditer(r"\$(\{?)" + re.escape(var) + r"(?!\w)(\}?)", command):
+        cx, after = ctxs[r.start()], command[r.end():r.end() + 1]
+        if cx == "sq":
+            continue
+        slashes = len(command[:r.start()]) - len(command[:r.start()].rstrip("\\"))
+        if cx not in ("", "dq") or bool(r.group(1)) != bool(r.group(2)) or not r.group(1) and after in "[:" and \
+                after or slashes % 2 or not head.end() <= r.start() < done.start():
+            return None
+        refs.append(r)
+    # the name anywhere else: read s, s=x, printf -v s, export s, a second loop
+    rest = command
+    for r in reversed(refs):
+        rest = rest[:r.start()] + " " * (r.end() - r.start()) + rest[r.end():]
     if len(re.findall(r"(?<![\w$])" + re.escape(var) + r"(?!\w)", rest)) != 1:
         return None
-    # each $VAR of the body that the shell expands to the word: outside quotes, or "$VAR" whole
-    refs = [r for r in _LOOP_REF.finditer(command, head.end(), done.start()) if (r.group(2) or r.group(3)) == var
-            and ctxs[r.start() + len(r.group(1))] == ("dq" if r.group(1) else "")]
-    starts = frozenset(p for r in refs for p in (r.start(), r.start() + len(r.group(1))))
+    starts = frozenset(r.start() for r in refs)
     words = head.group(2).split()
     starter = next((w for w in words if w.lower() in _PROGRAM_WORDS | _LAUNCHERS | _RUN_TEXT | _CONTAINER_EXEC |
-                    {"xargs", "parallel", "find", "git", "gh", "glab", "osascript", "trap", "at", "batch", "crontab"}),
-                   None)
+                    {"xargs", "parallel", "find", "git", "gh", "glab", "osascript", "trap", "at", "batch", "crontab",
+                     "slogin"} or re.search(r"ssh|scp|sftp|rsync|mosh", w, re.I)), None)
     if starter:
         return starts, f"the loop word {starter} starts a program"
     for w in words:

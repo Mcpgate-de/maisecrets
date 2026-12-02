@@ -380,8 +380,9 @@ host, `sshfs`, `ssh-copy-id`, `mosh`, `autossh`), also behind `cd …&&`,
   be sure of still asks. Two run-time forms are read (#141): the command word
   `$s` of one `for s in bash zsh; do …; done` over plain words (each word is
   put in and the line read again; a word of the ssh family, a launcher or
-  `eval`, a list with `$` or a pattern, or `s` set elsewhere in the line still
-  asks), and a plain path in `PYTHONPATH`, `PYTHONHASHSEED`, `LC_ALL`, `LANG`,
+  `eval`, a list with `$` or a pattern, `s` set elsewhere in the line, `$s`
+  glued to other text, and a line that feeds a pass from stdin, `$1` or a
+  function still ask), and a plain path in `PYTHONPATH`, `PYTHONHASHSEED`, `LC_ALL`, `LANG`,
   `TZ`, `NO_COLOR` or `MAISECRETS_HOME` before a command
   (`PYTHONPATH=/srv/ms-ssh python3 …`). Any other variable keeps the ask.
 - **A short deny list is always refused:** `mkfs` or `wipefs` on a device,
