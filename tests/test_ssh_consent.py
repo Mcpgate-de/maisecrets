@@ -743,6 +743,8 @@ class FieldMentionsOfIssue141Tests(unittest.TestCase):
                 "(D=x); for s in sh; do $s -c \"$D lb1 touch /tmp/p\"; done; grep 'ssh lb1' f",
                 "D=x & for s in sh; do $s -c \"$D lb1 touch /tmp/p\"; done; grep 'ssh lb1' f",
                 "grep -q x f && D=x; for s in sh; do $s -c \"$D lb1 touch /tmp/p\"; done; grep 'ssh lb1' f",
+                # a variable the line never sets: its value comes from the environment
+                "for s in sh; do $s -c \"$D lb1 touch /tmp/p\"; done; grep 'ssh lb1' f",
                 # the family word in another part, so the loop reading is the only reason to ask (Gate B round 3)
                 "for s in true; do $s; done <<< 'x'; grep 'ssh lb1' f; for x in sh; do :; done",
                 # Gate A round 2: another part changes the program a loop word names

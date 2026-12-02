@@ -1397,17 +1397,13 @@ def _loop_passes(command: str, var: str, parse: Parser) -> "str | None":
         return None
     head = next((h for h in _LOOP_HEAD.finditer(command) if h.group(1) == var), None)
     segs, ctxs = parse(command)
-    if head is None or ctxs[head.start(1)] != "":
-        return None                          # no loop, or a head inside quotes: echo "x; for s in bash; do "
-    done = re.compile(r"(?<![\w-])done(?![\w-])").search(command, head.end())
+    done = re.compile(r"(?<![\w-])done(?![\w-])").search(command, head.end()) if head else None
     if not done:
         return None
-    plain = "".join(ch if cx == "" else " " for ch, cx in zip(command, ctxs))
-    # no text that a pass can run and its reading cannot see (stdin of a pass is read in the pass: $s <<< '…'): a
-    # command substitution, a backslash or $'…' that builds text, and no $ in single quotes, which a child shell
-    # expands (bash -c '$s"h" …' after set -a; Gates A and B)
-    if "`" in command or "$(" in command or \
-            any(ch == "\\" and cx != "sq" or ch == "$" and cx == "sq" for ch, cx in zip(command, ctxs)):
+    # no text that a pass runs and its reading cannot see: a backtick, or a backslash outside single quotes, which
+    # build text (bash -c "s\sh …" with s=bash). Stdin of a pass is read in the pass ($s <<< '…'); a $( is no plain
+    # variable below
+    if "`" in command or any(ch == "\\" and cx != "sq" for ch, cx in zip(command, ctxs)):
         return None
     # before the loop only NAME=value; statements with a plain value, run in this shell and always (not in a subshell,
     # in the background or after && or ||: Gate A round 4). They are the only other variables the line may read
@@ -1420,10 +1416,13 @@ def _loop_passes(command: str, var: str, parse: Parser) -> "str | None":
         if _risky_name(a.group(1)) or _TOKEN_RE.search(a.group(2)):
             return None                      # IFS=x, PATH=/x, a value that names the family
         literal.add(a.group(1))
-    # every $ of the line: $VAR or ${VAR} of the loop in its body, or such a variable. Anything else ($1, $@, ${s:-x},
-    # ${!q}, zsh $s[1,3] and $s:u, a variable set at run time: printf -v C …) keeps the ask
+    # every $ the shell expands (not in single quotes): $VAR or ${VAR} of the loop in its body, or such a variable.
+    # Anything else ($1, $@, $(…), ${s:-x}, ${!q}, zsh $s[1,3] and $s:u, a variable set at run time: printf -v C …)
+    # keeps the ask. A $ in single quotes is text; a child shell that would expand it is no data command below
     refs = []
     for r in re.finditer(r"\$(\{?)([A-Za-z_]\w*)?(\}?)", command):
+        if ctxs[r.start()] == "sq":
+            continue
         name, braced, after = r.group(2), r.group(1), command[r.end():r.end() + 1]
         if bool(braced) != bool(r.group(3)) or not braced and after and after in "[:":
             return None
@@ -1443,18 +1442,17 @@ def _loop_passes(command: str, var: str, parse: Parser) -> "str | None":
         if re.match(r"\"?\$\{?" + re.escape(var) + r"(?!\w)", cmd):
             word = toks[2] if toks[:1] == ["command"] and toks[1:2] in (["-v"], ["-V"]) else toks[0] if toks else ""
             ok = re.fullmatch(r"(\"?)\$(?:\{" + re.escape(var) + r"\}|" + re.escape(var) + r")\1", word)
-            if sg.get("piped") or not ok or len(mine) != 1:
-                # piped into, wrapped (nohup $s), glued to text, or $s again in its arguments (sh -c "s$s lb1 …")
-                return None
+            if sg.get("piped") or not ok or not mine:
+                return None                  # piped into, wrapped (nohup $s), or glued to text ($s"h" with s=ss)
         elif sg["start"] <= head.start(1) < sg["end"] or not sg.get("words") and (
                 raw.strip() in ("}", "done", "{") or sg["end"] <= len(before)):
             pass
         elif cmd not in _LOOP_DATA or toks[:1] != [cmd] or \
                 cmd == "printf" and any(w.startswith("-v") for w in sg["words"][1:]) or \
-                cmd == "sed" and not _sed_prints(sg["words"][1:]) or \
-                ">" in _HARMLESS_REDIRECT.sub(" ", plain[sg["start"]:sg["end"]]):
+                cmd == "sed" and not _sed_prints(sg["words"][1:]):
             # another program; a prefix (s=ssh : keeps s in a POSIX shell; Gate B round 3) or a wrapper; printf -v
-            # and -vNAME, which set a variable; a sed that runs or writes; a write
+            # and -vNAME, which set a variable; a sed that runs or writes. A file the line writes and a pass runs is
+            # read in the pass (written to a file that a later part runs)
             return None
     # a word of the family (slogin is ssh on macOS), or one that starts the program named in its arguments or runs
     # text: a launcher, eval, a container client (the maintainer's go for #141 keeps their ask)
