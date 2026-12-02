@@ -763,6 +763,7 @@ class FieldMentionsOfIssue141Tests(unittest.TestCase):
                 "for s in hash zsh; do $s zsh=/usr/bin/slogin; $s lb1 touch /tmp/p; done; grep 'ssh lb1' f",
                 "D=x; for s in declare bash; do $s D=slogin; $s -c $D; done; grep 'ssh lb1' f",
                 "for s in xcrun; do $s slogin lb1 touch /tmp/p; done; grep 'ssh lb1' f",
+                "for s in perl; do $s -e qx/slogin/; done; grep 'ssh lb1' f",
                 # a plain value or a variable from the environment as the code of a shell (sh -c ssh starts it)
                 "C=ssh; for s in sh; do $s -c $C; done; grep 'ssh lb1' f",
                 "for s in sh; do $s -c $X; done; grep 'ssh lb1' f",

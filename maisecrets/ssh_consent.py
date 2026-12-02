@@ -1404,6 +1404,8 @@ def _loop_passes(command: str, var: str, parse: Parser) -> "str | None":
     # glob qualifiers (*(e:'…':)), a subshell (Gate B round 4: $s =(printf '\163…') in zsh)
     if "`" in command or "(" in plain or ")" in plain:
         return None
+    if "slogin" in command.lower():
+        return None                          # ssh on macOS, which the family words do not name: perl -e qx/slogin/
     # before the loop only NAME=value; statements with a plain value, run in this shell and always (not in a subshell,
     # in the background or after && or ||: Gate A round 4). They are the only other variables the line may read
     # ($D/a.sh in the field line)
