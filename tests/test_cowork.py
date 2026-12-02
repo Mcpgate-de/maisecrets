@@ -498,6 +498,154 @@ MACHINE_ORIGINS = ("task-notification", "scheduled-trigger", "plugin", "peer", "
                    "channel", "coordinator", None)
 
 
+class CommandRouteTests(unittest.TestCase):
+    """#139, the E2E of 0.9.40: `/maisecrets status` in Cowork answered only "this command did not run". The mod's own
+    `/maisecrets` (and a hidden `/maisecrets:NAME`) reaches only its command.run hook, which asks Python with the origin
+    `command` (_command_route); in Cowork mod_command gave None for every slash form, because it took the line to go
+    on to a command file. On that route no command file follows."""
+
+    def setUp(self):
+        import tempfile
+        import test_mod_commands as tm
+        self.tm = tm
+        tm._reset()
+        self.addCleanup(tm._reset)
+        cfg = tempfile.mkdtemp(prefix="ms-cowork-cfg-")
+        env = mock.patch.dict(os.environ, {**COWORK, "CLAUDE_CONFIG_DIR": cfg, "CODEX_HOME": cfg})
+        env.start()
+        self.addCleanup(env.stop)
+        _hygiene.patch(self, hooks, "_clipboard", lambda text: True)
+        _hygiene.patch(self, hooks, "_scrub_transcript_later", lambda *a, **k: None)
+
+    def route(self, prompt: str) -> dict | None:
+        hooks._live_cache.clear()
+        return prompt_commands.mod_command({"prompt": prompt, "session_id": self.tm.SESSION, "cwd": "",
+                                            "origin": prompt_commands.COMMAND_ROUTE})
+
+    def test_a_routed_command_runs_its_cli_entry_and_shows_every_line_of_its_output(self):
+        seen = []
+
+        def child(argv, **kw):
+            seen.append(argv[2:])
+            return subprocess.CompletedProcess(argv, 0, stdout="first line of the output\nsecond line\n", stderr="")
+        for prompt, argv in (("/maisecrets:status", ["status"]), ("/maisecrets:rules", ["rules"]),
+                             ("/maisecrets:term", ["terms"]), ("/maisecrets:list", ["list", "--args-stdin"]),
+                             ("/maisecrets:audit 3", ["audit", "--args-stdin"])):
+            with self.subTest(prompt), mock.patch("subprocess.run", child):
+                seen.clear()
+                out = self.route(prompt)
+                self.assertEqual(seen, [argv], out)
+                self.assertTrue(out.get("whole"), out)
+                self.assertEqual(out["drop"], "first line of the output\nsecond line")
+
+    def test_a_value_in_a_routed_output_is_masked(self):
+        # Cowork may keep the command's text in the transcript: its output is masked as a show_answer is
+        token = "ghp_" + "R7kQ2mZx9VbT4nLp8WcY3sHd6FjA1uEo5GiN"
+
+        def child(argv, **kw):
+            return subprocess.CompletedProcess(argv, 0, stdout=f"status line\nset with {token}\n", stderr="")
+        with mock.patch("subprocess.run", child):
+            out = self.route("/maisecrets:status")
+        self.assertNotIn(token, out["drop"])
+        self.assertIn("status line", out["drop"])
+
+    def test_a_routed_status_runs_for_real_in_cowork(self):
+        out = self.route("/maisecrets:status")
+        self.assertTrue(out.get("whole"), out)
+        self.assertNotIn("did not run", out["drop"])
+        self.assertNotEqual(out["drop"], prompt_commands.COWORK_RUN_SLOW, "the status ran out of time")
+        self.assertIn("rules: ", out["drop"], "a line of the status output")
+
+    def test_the_child_output_is_read_as_utf8_and_a_lost_stream_is_empty(self):
+        # Windows CI: without encoding= the parent decoded with the code page, and stdout came back None
+        seen = {}
+
+        def child(argv, **kw):
+            seen.update(kw)
+            return subprocess.CompletedProcess(argv, 0, stdout=None, stderr="rules: 0")
+        with mock.patch("subprocess.run", child):
+            self.assertEqual(self.route("/maisecrets:status"), {"drop": "rules: 0", "whole": True})
+        self.assertEqual(seen.get("encoding"), "utf-8")
+
+    def test_a_routed_command_that_runs_too_long_says_so(self):
+        import re
+        seen = {}
+
+        def slow(argv, **kw):
+            seen["timeout"] = kw.get("timeout")
+            raise subprocess.TimeoutExpired(argv, kw.get("timeout"))
+        with mock.patch("subprocess.run", slow):
+            out = self.route("/maisecrets:status")
+        self.assertEqual(out, {"drop": prompt_commands.COWORK_RUN_SLOW, "whole": True})
+        # the run and the mask of its output end inside the mod's budget, with time left for the start of Python
+        mod = (ROOT / "claude-mod" / "maisecrets-mod.mjs").read_text(encoding="utf-8")
+        budget = int(re.search(r"const BUDGET_MS = (\d+)", mod).group(1)) / 1000
+        self.assertLessEqual(seen["timeout"] + prompt_commands.COWORK_SREF_MASK_S + 2, budget)
+
+    def test_a_routed_change_is_still_only_named_and_sref_login_names_the_cowork_form(self):
+        with mock.patch("subprocess.run", side_effect=AssertionError("ran")):
+            login = self.route("/maisecrets:sref login https://gw.example.com/mcp")
+            term = self.route(f"/maisecrets:term add {self.tm.NAME}")
+        self.assertIn("Send it as a prompt: maisecrets: sref login https://gw.example.com/mcp", login["drop"])
+        self.assertNotIn("/maisecrets:sref", login["drop"])
+        self.assertNotIn("box", login)
+        self.assertIn("Nothing was changed", term["drop"])
+
+    def test_a_quoted_login_word_is_still_a_login(self):
+        # the child reads its words with shlex (cli._stdin_words): `'login'` is a login there (Gate A of #139)
+        with mock.patch("subprocess.run", side_effect=AssertionError("ran")):
+            for args in ("'login' https://gw.example.com/mcp", '"login" gw', "lo'gin' gw", "LOGIN gw", "'logout'"):
+                with self.subTest(args):
+                    out = self.route(f"/maisecrets:sref {args}")
+                    self.assertIn("counts only as your own prompt", out["drop"])
+
+    def test_a_routed_command_that_changes_something_does_not_run_in_cowork(self):
+        # the route is no proof that the person typed it (C22), and Cowork shows no panel the person watches
+        with mock.patch("subprocess.run", side_effect=AssertionError("ran")):
+            for prompt in ("/maisecrets:guard remove", "/maisecrets:guard install", "/maisecrets:shortcut",
+                           "/maisecrets:shortcut remove", "/maisecrets:put", "/maisecrets:report bug words",
+                           "/maisecrets:settings all", "/maisecrets:send",
+                           "/maisecrets:sref status https://gw.example.com/mcp"):
+                with self.subTest(prompt):
+                    self.assertEqual(self.route(prompt), {"drop": prompt_commands.COWORK_RUN_CHANGES, "whole": True})
+
+    def test_the_reading_commands_run_in_cowork(self):
+        seen = []
+
+        def child(argv, **kw):
+            seen.append(argv[2])
+            return subprocess.CompletedProcess(argv, 0, stdout="output", stderr="")
+        with mock.patch("subprocess.run", child):
+            for prompt in ("/maisecrets:guard", "/maisecrets:guard status", "/maisecrets:settings", "/maisecrets:sref",
+                           "/maisecrets:sref status", "/maisecrets:ner", "/maisecrets:list uses"):
+                with self.subTest(prompt):
+                    self.assertEqual(self.route(prompt), {"drop": "output", "whole": True})
+        self.assertEqual(seen, ["guard", "guard", "settings", "sref", "sref", "ner", "list"])
+
+    def test_a_sref_login_or_logout_is_no_reading_run_on_its_own(self):
+        # a second line behind person_only: the gate of the Cowork run reads the words as the child does
+        for stdin in ("login gw", "'login' gw", "LOGOUT", "logout gw", "status https://gw.example.com/mcp"):
+            with self.subTest(stdin):
+                self.assertFalse(prompt_commands._cowork_reads_only({"argv": ["sref", "--args-stdin"],
+                                                                     "stdin": stdin}))
+        self.assertTrue(prompt_commands._cowork_reads_only({"argv": ["sref", "--args-stdin"], "stdin": "status"}))
+
+    def test_a_routed_command_that_needs_the_ai_names_no_form_cowork_lacks(self):
+        with mock.patch("subprocess.run", side_effect=AssertionError("ran")):
+            out = self.route("/maisecrets:status test")
+        self.assertTrue(out.get("whole"), out)
+        self.assertNotIn("/maisecrets:maisecrets", out["drop"])
+        self.assertIn("needs the AI", out["drop"])
+
+    def test_outside_cowork_a_routed_command_is_run_by_the_mod(self):
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_ENTRYPOINT": "cli"}), \
+                mock.patch("subprocess.run", side_effect=AssertionError("ran")):
+            out = self.route("/maisecrets:status")
+            login = self.route("/maisecrets:sref login gw")
+        self.assertEqual(out["run"]["argv"], ["status"])
+        self.assertIn("Send it as a prompt: /maisecrets:sref login gw", login["drop"])
+
+
 class RealCoworkOriginTests(unittest.TestCase):
     """#139: the E2E of 0.9.39 found that no typed `maisecrets: …` command was handled in Cowork, because the tests
     above simulate Cowork with origin composer. These use the origin Cowork really sends."""

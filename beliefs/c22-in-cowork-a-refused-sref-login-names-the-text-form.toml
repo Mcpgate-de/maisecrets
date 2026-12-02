@@ -1,0 +1,11 @@
+# c22-in-cowork-a-refused-sref-login-names-the-text-form: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c22-in-cowork-a-refused-sref-login-names-the-text-form"
+control = "C22"
+serves = ["M4.2"]
+statement = "In Cowork the command.run route refuses `/maisecrets sref login URL` and names the text form `maisecrets: sref login URL`, the one that starts the device login there; Cowork offers no `/maisecrets:sref` (#139, E2E of 0.9.40). Outside Cowork the slash form stays."
+runner = ["tests/test_cowork.py::CommandRouteTests::test_a_routed_change_is_still_only_named_and_sref_login_names_the_cowork_form"]
+
+[proof]
+file = "maisecrets/prompt_commands.py"
+find = '''        sref_text = name == ["sref"] and cowork.active()'''
+replace = '''        sref_text = False'''
