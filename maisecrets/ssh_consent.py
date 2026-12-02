@@ -1343,6 +1343,10 @@ def _dynamic_word(command: str, sg: dict) -> bool:
 
 # #141: `for s in bash zsh; do $s FILE; done` builds its command word from a list of literal words (field ask of
 # 2026-12-02). One loop head for the name, after a separator; the list holds plain words only (no $, glob or quote).
+# The loop words it reads: a shell or an interpreter
+_LOOP_WORDS = _SHELLS | {"python", "python3", "node", "ruby", "perl"}
+# a line with more mentions of the family is not read for a loop: the base classifier answers it at the first one
+_LOOP_MENTIONS = 8
 # The other parts such a line may hold: commands that print, search or count and start nothing
 _LOOP_DATA = {"echo", "printf", "grep", "egrep", "fgrep", "sed", "head", "tail", "cat", "wc", "ls", "cut", "true", ":"}
 # a sed script that only prints: an address (a /regex/, a line number, $) or a range, then p (no e, w, r, s///e)
@@ -1389,8 +1393,8 @@ def _loop_passes(command: str, var: str, parse: Parser) -> "str | None":
     plain words. Then each pass runs a loop word with plain arguments, and the line shows every word the passes run;
     only the loop words themselves can start a program the line does not show. Their reason, or "" when none does.
     None when the line is not this form."""
-    if var not in _LOOP_VARS:
-        return None
+    if var not in _LOOP_VARS or len(_TOKEN_RE.findall(command)) > _LOOP_MENTIONS:
+        return None                          # each mention costs the rest of _starts_here (Gate B round 5: 36 s)
     head = next((h for h in _LOOP_HEAD.finditer(command) if h.group(1) == var), None)
     if head is None:
         return None
@@ -1449,13 +1453,11 @@ def _loop_passes(command: str, var: str, parse: Parser) -> "str | None":
             # and -vNAME, which set a variable; a sed that runs or writes; a write to a file, which a pass can run
             # (echo s$A lb1 > x.sh; $s x.sh with A=sh)
             return None
-    # a word of the family (slogin is ssh on macOS), or one that starts the program named in its arguments or runs
-    # text: a launcher, eval, a container client (the maintainer's go for #141 keeps their ask). A plain word of the
-    # family in the arguments of $VAR asks on its own: it stands in the part that builds its command word
-    starter = next((w for w in head.group(2).split() if w.lower() in _PROGRAM_WORDS | _LAUNCHERS | _RUN_TEXT |
-                    _CONTAINER_EXEC | {"xargs", "parallel", "find", "git", "gh", "glab", "osascript", "trap", "at",
-                                       "batch", "crontab", "slogin"}), None)
-    return f"the loop word {starter} starts a program" if starter else ""
+    # each loop word a shell or an interpreter, which runs only what its plain arguments name (the field line: bash zsh
+    # sh dash). Not a launcher, eval or a word of the family, and no builtin that changes the next pass: hash -p
+    # /usr/bin/slogin bash, read s, declare (Gate A round 7, Gate B round 5). A plain word of the family in the
+    # arguments of $VAR asks on its own: it stands in the part that builds its command word
+    return "" if set(head.group(2).split()) <= _LOOP_WORDS else None
 
 
 def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match", parse: Parser, fed: bool,

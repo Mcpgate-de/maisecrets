@@ -640,17 +640,19 @@ class FieldMentionsOfIssue141Tests(unittest.TestCase):
             ssh_consent._loop_passes.cache_clear()
             return kind(line)
 
-        loop = "for s in sh ls wc df du id pr tr; do $s /tmp/a; done; "
+        loop = "for s in sh bash zsh dash ksh fish ash mksh; do $s /tmp/a; done; "
         fill = "grep 'ssh x' f; "
 
         def up_to(prefix: str, part: str = fill, suffix: str = "") -> str:
             n = ssh_consent.MAX_READ - 100
             return prefix + part * ((n - len(prefix) - len(suffix)) // len(part)) + suffix
 
-        shapes = ((up_to(loop), "none"),
+        shapes = ((up_to(loop + fill * 8, "echo x; "), "none"),
                   # many parts that run $s (Gate A: 1.7 KB took 8.5 s when each part read the line again)
-                  (up_to("for s in sh ls wc df du id pr tr; do ", "$s /tmp/a; ", "done; grep 'ssh x' f"), "none"),
-                  (up_to(loop + loop.replace(" s ", " x ").replace("$s", "$x")), "unknown"),
+                  (up_to("for s in sh bash zsh dash ksh fish ash mksh; do ", "$s /tmp/a; ", "done; " + fill), "none"),
+                  # many mentions: the loop is not read, the line asks at the first one (Gate B round 5: 36 s)
+                  (up_to(loop), "unknown"), (loop + "grep '" + "ssh " * 500 + "' f", "unknown"),
+                  (up_to(loop + loop.replace(" s ", " x ").replace("$s", "$x") + fill, "echo x; "), "unknown"),
                   (up_to("", loop + "echo 'ssh x'; "), "unknown"))
         for line, want in shapes:
             with self.subTest(line[:90]):
@@ -756,6 +758,14 @@ class FieldMentionsOfIssue141Tests(unittest.TestCase):
                 "for s in zsh; do $s =(printf '\\163\\163\\150 lb1 touch /tmp/p'); done; grep 'ssh lb1' f",
                 "C=ssh; for s in uv; do $s run $C lb1 touch /tmp/p; done; grep 'ssh lb1' f",
                 "for s in uv; do $s run $X lb1 touch /tmp/p; done; grep 'ssh lb1' f",
+                # Gate A round 7, Gate B round 5: a loop word that changes the next pass, or that is no shell
+                "for s in hash bash; do $s -p /usr/bin/slogin bash; done; grep 'ssh lb1' f",
+                "for s in hash zsh; do $s zsh=/usr/bin/slogin; $s lb1 touch /tmp/p; done; grep 'ssh lb1' f",
+                "D=x; for s in declare bash; do $s D=slogin; $s -c $D; done; grep 'ssh lb1' f",
+                "for s in xcrun; do $s slogin lb1 touch /tmp/p; done; grep 'ssh lb1' f",
+                # a plain value or a variable from the environment as the code of a shell (sh -c ssh starts it)
+                "C=ssh; for s in sh; do $s -c $C; done; grep 'ssh lb1' f",
+                "for s in sh; do $s -c $X; done; grep 'ssh lb1' f",
                 # a variable the line never sets: its value comes from the environment
                 "for s in sh; do $s -c \"$D lb1 touch /tmp/p\"; done; grep 'ssh lb1' f",
                 # the family word in another part, so the loop reading is the only reason to ask (Gate B round 3)

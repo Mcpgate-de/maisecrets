@@ -378,13 +378,15 @@ host, `sshfs`, `ssh-copy-id`, `mosh`, `autossh`), also behind `cd …&&`,
   `~/work/ms-ssh`, a comment, a commit message, a `git clone ssh://…` URL,
   or the word in Python code. A comment or heredoc whose end the parser cannot
   be sure of still asks. Two run-time forms are read (#141): the command word
-  `$s` of one `for s in bash zsh; do …; done` over plain words, when every
+  `$s` of one `for s in bash zsh; do …; done` over shells and interpreters
+  (`python3`, `node`, `ruby`, `perl`), in a line that names the ssh family at
+  most 8 times, when every
   other part of the line only prints, searches or counts (`echo`, `printf`,
   `grep`, `sed -n '/…/p'`, `head`, `tail`, `cat`, `wc`, `ls`, `cut`) without
   a write, only `NAME=value;` with a plain value comes before the loop, and
   the parts that run `$s` take only plain words, such a variable alone or
-  before a path (`$D/a.sh`) and a redirect to `/dev/null`. A word of the ssh
-  family, a launcher or `eval`, `$s` glued to text, quotes, code (`-c "…"`)
+  before a path (`$D/a.sh`) and a redirect to `/dev/null`. Any other loop word
+  (the ssh family, a launcher, `eval`, `hash`), `$s` glued to text, quotes, code (`-c "…"`)
   or a pipe into the part that runs it, a backtick or parenthesis, a variable
   the line does not set, or any other program in the line still asks. The
   second form is a plain path in `PYTHONPATH`,
