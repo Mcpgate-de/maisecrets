@@ -185,8 +185,17 @@ def hooks_verdict(log: Path, session, now: float | None = None, client: str | No
         return Check("warn", "hooks", "no tool-call hook", "a new session",
                      f"the tool-call hook did not run in the last {RECENT // 60} minutes, although this command is a "
                      f"tool call; in this session: {seen}")
+    return results_verdict(log, session, runs, runs["pre-tool"] - EARLIER, now, client)
+
+
+def results_verdict(log: Path, session: str, runs: dict, before: float, now: float, client: str | None) -> Check:
+    """The hooks check of a session whose hooks ran (`runs`, last_runs), by its tool-result hook; the status command
+    and the panel (hub.pane_status) both take it. `ok` when a result row exists; a `warn` with INCOMPLETE_NOTE when
+    the calls at or before `before` show a missing result hook (earlier_calls); else `ok` with RESULT_PENDING."""
+    seen = ", ".join(f"{name} {ago(now - runs[ev])}" if ev in runs else f"{name} not yet"
+                     for ev, name in HOOK_NAMES)
     if not any(ev in runs for ev in RESULT_EVENTS):
-        earlier = earlier_calls(log, session, runs["pre-tool"] - EARLIER)
+        earlier = earlier_calls(log, session, before)
         if earlier:
             return Check("warn", "hooks", "no result hook", reload_next(client),
                          f"{earlier} earlier tool calls of this session, from more than one prompt, were let through, "

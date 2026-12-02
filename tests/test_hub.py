@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _isolate  # noqa: E402,F401  first: a temp vault home, never the real one
 
 from maisecrets import events, hooks, hub, not_a_secret, prompt_commands, selftest, settings  # noqa: E402
+from maisecrets import status_verdict as sv  # noqa: E402
 from maisecrets.home import HOME  # noqa: E402
 from maisecrets.vault import CONFIG, Vault, load_config  # noqa: E402
 from _hygiene import CLAUDE  # noqa: E402
@@ -296,6 +297,45 @@ class StatusTests(unittest.TestCase):
     def test_a_session_whose_hook_ran_has_no_note_on_the_hooks(self):
         hooks._run_log("session-start", {"session_id": "ran-once"}, "answer", "pass", 0)
         out = ask(action="status", session_id="ran-once")
+        self.assertIn("protects prompts and tool calls; tool results not checked yet", out["line"])
+        self.assertEqual(self._hooks_note(out), [])
+
+    def _rows(self, session, *rows):
+        # (seconds ago, event, tool, decision), as hooks._run_log writes them
+        with open(HOME / "hooks.log", "a", encoding="utf-8") as f:
+            for back, event, tool, decision in rows:
+                stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(time.time() - back))
+                f.write(f"{stamp}\t{event}\tclaude\t{session}\t{tool}\t{decision}\t1ms\tanswer\n")
+
+    # three Bash or MCP calls let through from two prompts, each followed by two later calls, and no result row
+    BROKEN = ((900, "user-prompt", "-", "pass"), (800, "pre-tool", "mcp__demo__t", "pass"),
+              (700, "pre-tool", "Bash", "pass"), (500, "user-prompt", "-", "pass"),
+              (400, "pre-tool", "Bash", "context"), (300, "pre-tool", "Read", "pass"), (60, "pre-tool", "Read", "pass"))
+
+    def test_the_pane_says_what_the_status_command_says_of_the_result_hook(self):
+        # #151: the pane takes the verdict of /maisecrets status, not a check of its own
+        self._rows("S-first", (30, "user-prompt", "-", "pass"), (20, "pre-tool", "Bash", "pass"))
+        out = ask(action="status", session_id="S-first")
+        self.assertIn("protects prompts and tool calls; tool results not checked yet", out["line"])
+        self.assertNotIn("protects this session", out["line"])
+        self.assertEqual(self._hooks_note(out), [])
+
+        self._rows("S-broken", *self.BROKEN)
+        out = ask(action="status", session_id="S-broken")
+        self.assertIn("protection incomplete, the tool-result hook did not run", out["line"])
+        self.assertNotIn("protects", out["line"])
+        self.assertEqual(self._hooks_note(out), [{"name": "hooks", "fact": "no result hook",
+                                                  "next": sv.reload_next("claude")}])
+
+        # a call of the last 2 minutes may still run: two older calls and one new one are not enough
+        self._rows("S-recent", (900, "user-prompt", "-", "pass"), (800, "pre-tool", "Bash", "pass"),
+                   (500, "user-prompt", "-", "pass"), (400, "pre-tool", "Bash", "pass"),
+                   (90, "pre-tool", "Bash", "pass"), (80, "pre-tool", "Read", "pass"), (70, "pre-tool", "Read", "pass"))
+        out = ask(action="status", session_id="S-recent")
+        self.assertIn("tool results not checked yet", out["line"])
+
+        self._rows("S-result", *self.BROKEN, (650, "post-tool", "Bash", "pass"))
+        out = ask(action="status", session_id="S-result")
         self.assertIn("protects this session", out["line"])
         self.assertEqual(self._hooks_note(out), [])
 

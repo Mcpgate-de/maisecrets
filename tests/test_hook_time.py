@@ -92,6 +92,32 @@ class SlowRegexWatchdogTests(unittest.TestCase):
         self.assertNotIn("some output", withheld)
         self.assertLess(took, 1.5 + 2.5, "the alarm answered inside the regex, before the client's timeout")
 
+    def test_a_result_hook_the_watchdog_ended_leaves_its_row_and_counts_as_run(self):
+        # #151: with no row, three such results made /maisecrets status say the result hook did not run
+        from maisecrets import status_verdict as sv
+        now = time.time()
+
+        def row(back, event, tool):
+            stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(now - back))
+            return f"{stamp}\t{event}\tclaude\ts1\t{tool}\tpass\t1ms\tanswer\n"
+        log = self.home / "hooks.log"
+        log.write_text(row(900, "user-prompt", "-") + row(800, "pre-tool", "Bash") + row(700, "pre-tool", "Bash")
+                       + row(500, "user-prompt", "-") + row(400, "pre-tool", "Bash") + row(300, "pre-tool", "Read")
+                       + row(1, "pre-tool", "Bash"))
+        self.assertEqual(sv.hooks_verdict(log, "s1", now, client="claude").fact, "no result hook")   # the premise
+        r, _ = self.run_hook("post-tool", BASH_OUTPUT)
+        self.assertIn("its output is withheld", json.loads(r.stdout)["hookSpecificOutput"]["updatedToolOutput"])
+        rows = [ln.split("\t") for ln in log.read_text(encoding="utf-8").splitlines()]
+        ran = [c for c in rows if c[1] == "post-tool"]
+        self.assertEqual(len(ran), 1, rows)
+        self.assertEqual((ran[0][3], ran[0][4], ran[0][5], ran[0][7]), ("s1", "Bash", "redact", "watchdog"))
+        text = log.read_text(encoding="utf-8")
+        self.assertNotIn("some output", text)
+        self.assertNotIn("notes.txt", text)
+        check = sv.hooks_verdict(log, "s1", now, client="claude")
+        self.assertEqual((check.state, check.note), ("ok", None))
+        self.assertIn("protects this session", sv.head_line("9.9.9", [check], "claude"))
+
     def test_a_slow_regex_in_a_prompt_blocks_it_in_time(self):
         r, took = self.run_hook("user-prompt", {"session_id": "s1", "hook_event_name": "UserPromptSubmit",
                                                 "prompt": "aaaa"})

@@ -3399,7 +3399,7 @@ def main(argv: list[str]) -> int:
         ms = int((time.time() - started) * 1000)
         decision = _decision_of(event, obj)
         _debug(f"{event}: {how} {client_of(payload)} {ms}ms {decision}")
-        if how != "watchdog":                        # the watchdog does no file work before its exit
+        if how != "watchdog":                        # the watchdog writes its row in its bounded thread (last)
             _run_log(event, payload, how, decision, ms)
         return True
 
@@ -3410,12 +3410,19 @@ def main(argv: list[str]) -> int:
             return                                   # the other watchdog runs it already, to its end
         stage = _hs.slowest()                        # before any other work: the time up to this moment
         # a notification the mod vouched for, clean under the rules, passes with a note (#120, notification_pass)
-        if answer(_np.timeout_answer(event) or _fail_closed(event, payload, _hs.timeout_why(seconds, *stage)),
-                  "watchdog"):
+        obj = _np.timeout_answer(event) or _fail_closed(event, payload, _hs.timeout_why(seconds, *stage))
+        if answer(obj, "watchdog"):
+            ms = int((time.time() - started) * 1000)
+
             def last() -> None:
                 # the marker first: under load the scrub child's start used the 1.5 s, and no marker came (#120)
                 incidents.write_marker(f"hook.{event}.watchdog", stage, _hs.version())
                 _heartbeat(event, payload, done=True)
+                # the row of this run: the hook ran and answered, so the status does not say it did not run (#151)
+                try:
+                    _run_log(event, payload, "watchdog", _decision_of(event, obj), ms)
+                except Exception:  # noqa: BLE001 - the steps below must still run
+                    pass
                 _quarantine_running_rule(time.perf_counter() - clock)
                 _scrub_failed_prompt(event, payload)
             t = threading.Thread(target=last, daemon=True)
