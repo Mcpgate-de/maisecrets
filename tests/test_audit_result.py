@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import shutil
 import string
@@ -26,25 +27,45 @@ SCRIPTS = ROOT / "skills" / "secret-hygiene" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import audit_transcripts as at  # noqa: E402
 from maisecrets import detect  # noqa: E402
+from maisecrets.detection.value_checks import looks_like_placeholder  # noqa: E402
 from maisecrets.vault import Vault  # noqa: E402
 
 ALNUM = string.ascii_letters + string.digits
 
 
 def _rnd(n: int) -> str:
-    # no test word by chance: the class "names itself" would take it
+    # no test word and no placeholder word by chance: the class "names itself" would take the one, and the detector
+    # drops a token that starts or ends with the other. #88: the check read "-" + v + "-", so a word at the end of v
+    # was never at the end of the text; a body that ended in "fake" passed, and the audit lost its token
     while True:
         v = "".join(secrets.choice(ALNUM) for _ in range(n))
-        if not at._TEST_WORD_RE.search("-" + v + "-"):
+        if not at._TEST_WORD_RE.search("-" + v) and not looks_like_placeholder("-" + v):
             return v
 
 
+def _shape_found(token: str) -> bool:
+    """Whether the detector finds the bare token whole with a provider rule, as the audit's inner scan must (a label
+    rule around it finds it anyway, but then the audit counts a keyword guess, not a real token)."""
+    return any(m.value == token and at.classify(m.kind, None)[1] == "shape" for m in detect.scan(token))
+
+
+def _provider_token(prefix: str, n: int) -> str:
+    # #88: a random body can make a token that the detector drops by its body (a placeholder word at an end, or the
+    # global filter of the vendored rules: "false" inside, "null" at the end; a separate issue). Such a token is no
+    # random real token, and the audit counted 11 of 12
+    for _ in range(100):      # a few bodies in a million are dropped: a hundred misses mean the detector lost the rule
+        token = prefix + _rnd(n)
+        if _shape_found(token):
+            return token
+    raise AssertionError(f"the detector finds no {prefix} token as a bare token")
+
+
 def _gl() -> str:
-    return "glp" + "at-" + _rnd(20)
+    return _provider_token("glp" + "at-", 20)
 
 
 def _gh() -> str:
-    return "gh" + "p_" + _rnd(36)
+    return _provider_token("gh" + "p_", 36)
 
 
 def _env(base: Path, home: Path) -> dict:
@@ -85,6 +106,29 @@ def _session(base: Path, rows: list, name: str = "abcdef12-0000") -> Path:
     return f
 
 
+class GeneratorTests(unittest.TestCase):
+    """#88: a random body can make a token that the detector drops or that names itself a test value."""
+
+    def test_a_random_token_that_the_audit_would_not_count_as_real_is_drawn_again(self):
+        prefix, good = "glp" + "at-", "Q7rT2vX9kM4nP8sW3yZ6"
+        self.assertTrue(_shape_found(prefix + good), "premise: the detector keeps the clean body")
+        dropped = ("Q7rT2vX9kM4nP8sWfake", "Q7rT2vX9kM4nP8sDummy", "Q7rT2vX9kM4nP8sample", "bogusT2vX9kM4nP8sW3y",
+                   "Q7rT2vX9kM4nchangeme", "Q7rT2vfAlSeX9kM4nP8s", "Q7rT2vX9kM4nP8sWNuLl")
+        for bad in dropped + ("Q7rT2vX9kM4nP8sWmock",):
+            self.assertEqual(len(bad), 20)
+            if bad in dropped:
+                self.assertFalse(_shape_found(prefix + bad), f"premise: the detector drops {bad} as a bare token")
+            else:
+                self.assertTrue(at._TEST_WORD_RE.search(bad), f"premise: {bad} ends in a test word")
+            with mock.patch.object(secrets, "choice", side_effect=list(bad + good)):
+                self.assertEqual(_gl(), prefix + good, bad)
+        # _rnd alone also makes the other values of this file (a password, a stored value), which the detector drops
+        # with the same placeholder check
+        for bad in ("Q7rT2vX9kM4nP8sWfake", "bogusT2vX9kM4nP8sW3y"):
+            with mock.patch.object(secrets, "choice", side_effect=list(bad + good)):
+                self.assertEqual(_rnd(20), good, bad)
+
+
 class ClassificationRunTests(unittest.TestCase):
     """A synthetic history with one value of each class, and a temp store that holds one of them."""
 
@@ -93,7 +137,7 @@ class ClassificationRunTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.base, True)
         self.env = _env(self.base, _home(self.base))
         self.gl, self.gh, self.model = _gl(), _gh(), _gh()
-        self.test_body = "gh" + "p_test" + _rnd(32)   # a real format whose random body starts with "test"
+        self.test_body = _provider_token("gh" + "p_test", 32)   # a real format whose random body starts with "test"
         self.stored, self.guess, self.in_test = "Qz" + _rnd(14), "Wx" + _rnd(14), "Kv" + _rnd(14)
         _store(self.env, self.stored)
         _session(self.base, [
@@ -166,6 +210,8 @@ class SummaryShapeTests(unittest.TestCase):
         report = self.base / "report.txt"
         r = subprocess.run([sys.executable, str(SCRIPTS / "audit_transcripts.py"), "--out", str(report)],
                            capture_output=True, text=True, encoding="utf-8", env=_env(self.base, home), timeout=120)
+        self.assertTrue(report.exists(), f"no report: exit {r.returncode}; stdout {r.stdout!r}; "
+                                         f"stderr {r.stderr[-2000:]!r}")
         return r, report.read_text(encoding="utf-8")
 
     def test_at_most_ten_real_rows_and_the_rest_counted(self):
@@ -174,8 +220,20 @@ class SummaryShapeTests(unittest.TestCase):
                              for i, t in enumerate(tokens)])
         r, full = self.run_audit(_home(self.base))
         lines = r.stdout.splitlines()
-        self.assertEqual(lines[0], "AI history, last 30 days: 12 real token(s) reached Anthropic. Rotate them:")
-        self.assertEqual(len(lines), 12, r.stdout)
+        # #88: once in CI only 11 of the 12 counted. A failure names what was lost: the tokens that no provider rule
+        # finds whole as bare tokens, with the rules that hit them (synthetic, so a run can replay them), the report
+        # rows that are not REAL (an id, a class, a rule and a reason, never a value), the report's counts of files and
+        # of records it could not read, the exit code, the summary and stderr
+        missed = [(t, [m.kind for m in detect.scan(t)]) for t in tokens if not _shape_found(t)]
+        rows = [ln for ln in full.splitlines() if re.match(r"  S\d+ ", ln)]
+        not_real = [ln for ln in rows if not re.match(r"  S\d+ +REAL ", ln)]
+        counts = [ln for ln in full.splitlines() if ln.startswith(("Scanned ", "Not scanned", "Reached "))]
+        lost = (f"tokens no provider rule finds whole: {missed}; {len(rows)} report rows; not REAL: {not_real}; "
+                f"{counts}; exit {r.returncode}; the summary: {r.stdout!r}; stderr: {r.stderr[-2000:]!r}; "
+                f"all tokens in row order: {tokens}")
+        self.assertTrue(lines, lost)
+        self.assertEqual(lines[0], "AI history, last 30 days: 12 real token(s) reached Anthropic. Rotate them:", lost)
+        self.assertEqual(len(lines), 12, lost)
         self.assertTrue(lines[10].startswith("  10. "), lines[10])
         self.assertTrue(lines[11].startswith("Not shown: 2 more real token(s). Full report: "), lines[11])
         self.assertIn("last 2026-11-12", lines[1], "the latest first when the session counts are equal")
@@ -313,8 +371,9 @@ class VerdictSignalTests(unittest.TestCase):
 
     def test_a_documented_test_value_is_test(self):
         self.assertIs(at.public_test_value("not-a-documented-" + _rnd(10), "SECRET"), False)
+        tok = _gh()      # before the patch: under it the detector drops every token, and _gh draws for good
         with mock.patch("maisecrets.detection.core.is_public_test_value", return_value=True):
-            self.assertEqual(at.verdict_of(self.e(), _gh(), False), (at.TEST, "a documented test value"))
+            self.assertEqual(at.verdict_of(self.e(), tok, False), (at.TEST, "a documented test value"))
 
 
 class StrongestFindingTests(unittest.TestCase):
