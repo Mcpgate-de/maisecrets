@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+## [0.9.40] - 2026-12-02
+
+### Fixes
+
+- every ) before a joined line starts the comment, the safe reading (1f792a9)
+- a ) or { before a joined line ends a word, so the # after it is a comment (1efc801)
+- a # after an escaped blank or a joined line is no comment, as in bash (cfbb9f7)
+- an ssh call joined over lines whose quotes stay unreadable asks each time (ec23a56)
+- a newline inside a quoted word or a misread quote never makes a read (e4a4c52)
+- a newline between remote reads runs without a question, as ';' does (5cda62b)
+- typed maisecrets commands work in Cowork again: term add, sref and the device login (52c2eb9)
+- a bare token with "false" inside or "null" at its end is masked (0082280)
+- a long base64 blob or token without line breaks scans up to twice as fast (62c5f0a)
+- a scheduled task no longer stalls on an @file mention, and a fire that a later value blocks says why (bdbcf22)
+- a random key after KEY= is masked also when it starts with / or + or holds /fake by chance (70c5076)
+- Ory token rules no longer mask code names made of words, such as snake_case names with a version (2c92d80)
+- a name service that cannot be asked shows one line with the reason and the step, not a line each turn (20b66f9)
+
+### Security
+
+- more spellings of a startup file and of kill ask each time (4d95de6)
+- a quoted redirect into a startup file and trap -- also ask each time, and a variable set for one other command no longer asks (415b080)
+- an ssh command asks each time when the line changes bash's command table or copies into a startup file, and ordinary variable names no longer ask (210e7e9)
+- more ways to run code on your computer through an ssh command now ask each time, and fewer ordinary commands ask (ee5f611)
+- an ssh command that can run code on your computer always asks, also inside a window (c1fa1bc)
+
 ## [0.9.39] - 2026-12-01
 
 ### Features
