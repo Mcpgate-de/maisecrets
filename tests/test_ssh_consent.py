@@ -819,7 +819,9 @@ class FieldMentionsOfIssue141Tests(unittest.TestCase):
                         # Gate B round 7: the value becomes a command in a shell, eval, or code that names it
                         "TZ=/usr/bin/ssh bash -c '$TZ lb1 touch /tmp/p'", "TZ=/usr/bin/ssh eval '$TZ lb1 touch /tmp/p'",
                         "TZ=/usr/bin/ssh nohup sh -c '$TZ lb1'",
-                        "TZ=x/ssh perl -e 'exec((split m{/}, $ENV{TZ})[1], q{lb1})'",
+                        "TZ=x/ms-ssh perl -e 'exec((split m{-}, $ENV{TZ})[1], q{lb1})'",
+                        "PYTHONPATH=/opt/ms-ssh bash -c 'x=$(env | grep ms- | cut -d- -f2); $x lb1'",
+                        "LANG=ms-ssh grep a f",
                         # Gate B round 8: a path to the program itself, whose name a nested shell builds
                         "TZ=/usr/bin/ssh find . -maxdepth 0 -exec bash -c '\"${!1}\" lb1' x T\"Z\" \\;",
                         "PYTHONPATH=/x:/usr/bin/ssh python3 -c 'import sys'"):

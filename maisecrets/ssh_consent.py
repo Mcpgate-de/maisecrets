@@ -1449,9 +1449,9 @@ def _loop_passes(command: str, var: str, parse: Parser) -> "str | None":
         while toks and toks[0] in ("do", "then", "else", "{", "!"):
             toks = toks[1:]
         if re.match(r"\"?\$\{?" + re.escape(var) + r"(?!\w)", cmd):
-            if sg.get("piped") or re.search(r"\|&?\s*\Z", plain[:sg["start"]]):
-                # the text piped into a pass is not shown to this reading; the parser drops the pipe of `… |⏎$s`
-                # (Gate B round 8)
+            if re.search(r"\|&?\s*\Z", plain[:sg["start"]]):
+                # the text piped into a pass is not shown to this reading. Read from the text: the parser drops the
+                # pipe flag of `… |⏎$s` (Gate B round 8)
                 return None
             args = _HARMLESS_REDIRECT.sub(" ", raw).split()
             while args and args[0] in ("do", "then", "else", "{", "!"):
