@@ -626,28 +626,34 @@ class FieldMentionsOfIssue141Tests(unittest.TestCase):
                         "for s in bash zsh; do $s /tmp/a.sh; done; grep -n 'ssh web1' notes.md",
                         "for x in bash dash; do \"$x\" ./probe.sh; done; echo 'ssh web1 reboot'",
                         "for s in bash zsh; do command -v $s && $s -n /tmp/a.sh; done; grep 'ssh lb1' f",
-                        "for x in python3 node; do ${x} --version; done; rg -n 'ssh lb1' docs/"):
+                        "for x in python3 node; do ${x} --version; done; grep -rn 'ssh lb1' docs/",
+                        "for s in bash zsh; do $s --version | head -1; done; sed -n '/ssh lb1/p' notes.md"):
             with self.subTest(command):
                 self.assertEqual(kind(command), "none")
 
     def test_a_long_line_with_such_loops_is_answered_in_time(self):
         # each pass is read again, once per line and for one loop only: at most 9 readings of the same line with the
-        # word put in (`bash` for $s), whatever the number of mentions and loops
-        n = ssh_consent.MAX_READ - 200
-        loops = "for s in bash zsh sh dash ksh fish ash mksh; do $s /tmp/a.sh; done; "
-        shapes = (lambda m: loops + "grep 'ssh x' f; " * (m // 16),
-                  lambda m: loops + loops.replace(" s ", " x ").replace("$s", "$x") + "grep 'ssh x' f; " * (m // 16),
-                  lambda m: (loops + "echo 'ssh x'; ") * (m // len(loops + "echo 'ssh x'; ")),
+        # word put in, whatever the number of mentions and parts. The words have two letters, as long as `$s`, so a pass
+        # stays under the cap and is read (Gate B: a longer pass ended at the cap and the test measured nothing)
+        n = ssh_consent.MAX_READ - 100
+        loop = "for s in sh ls wc df du id pr tr; do $s /tmp/a; done; "
+        fill = "grep 'ssh x' f; "
+
+        def up_to(prefix: str, part: str = fill, suffix: str = "") -> str:
+            return prefix + part * ((n - len(prefix) - len(suffix)) // len(part)) + suffix
+
+        shapes = ((up_to(loop), "none"),
                   # many parts that run $s: the loop is read once for all of them (Gate A: 1.7 KB took 8.5 s)
-                  lambda m: "for s in bash zsh sh dash ksh fish ash mksh; do " + "$s /tmp/a; " * (m // 11) +
-                  "done; grep 'ssh x' f",
-                  # loops over six names: a pass reads no second loop, else 8 ** 6 readings
-                  lambda m: "".join(loops.replace(" s ", f" {v} ").replace("$s", "$" + v)
-                                    for v in ("s", "x", "h", "i", "m", "ip")) + "grep 'ssh x' f; " * (m // 16))
-        for shape in shapes:
-            with self.subTest(shape(8)[:90]):
-                line = shape(n)
-                plain = cpu_best(kind, line.replace("$s", "bash").replace("$x", "bash"))
+                  (up_to("for s in sh ls wc df du id pr tr; do ", "$s /tmp/a; ", "done; grep 'ssh x' f"), "none"),
+                  (up_to(loop + loop.replace(" s ", " x ").replace("$s", "$x")), "unknown"),
+                  (up_to("", loop + "echo 'ssh x'; "), "unknown"),
+                  (up_to("".join(loop.replace(" s ", f" {v} ").replace("$s", "$" + v)
+                                 for v in ("s", "x", "h", "i", "m", "ip"))), "unknown"))
+        for line, want in shapes:
+            with self.subTest(line[:90]):
+                self.assertLessEqual(len(line), ssh_consent.MAX_READ)
+                self.assertEqual(kind(line), want)
+                plain = cpu_best(kind, re.sub(r"\$(?:s|x|h|i|m|ip)\b", "sh", line))
                 whole = cpu_best(kind, line)
                 self.assertLess(whole, 10 * plain + SLACK, f"{plain * 1000:.1f} ms, then {whole * 1000:.1f} ms")
                 self.assertLess(whole, 3.0)
@@ -696,6 +702,40 @@ class FieldMentionsOfIssue141Tests(unittest.TestCase):
                 "for s in xy; do ${s:0:1} lb1; done; grep 'ssh lb1' f",
                 "for s in xy; do $s:u lb1; done; grep 'ssh lb1' f",
                 "for s in slogin; do $s lb1 touch /tmp/p; done; grep 'ssh lb1' f",
+                # Gate A round 3: text the line builds or writes, which a pass runs
+                "printf -v C '\\163\\163\\150'; for s in bash; do $s -c \"$C web1 uptime\"; done; grep ssh notes",
+                "printf '\\163\\163\\150 web1 uptime\\n' > /tmp/a.sh; for s in bash; do $s /tmp/a.sh; done; grep ssh n",
+                # Gate B round 2: the word leaves the command position and is read again later
+                "set -a; for s in ss; do $s -V; bash -c '$s\"h\" lb1 touch /tmp/p'; done; grep 'ssh lb1' f",
+                "for s in ss; do $s -V; trap '$s\"h\" lb1 touch /tmp/p' EXIT; done; grep 'ssh lb1' f",
+                "for s in ss; do $s -V; q=$s bash -c '$q\"h\" lb1 touch /tmp/p'; done; grep 'ssh lb1' f",
+                "for s in ss; do $s -V; export q=$s; bash -c '${q}h lb1 touch /tmp/p'; done; grep 'ssh lb1' f",
+                "for s in ss; do $s -V; q=$s; done; bash -c \"${q}h lb1 touch /tmp/p\"; grep 'ssh lb1' f",
+                "for s in ss; do $s -V; bash -c \"$s\"'h lb1 touch /tmp/p'; done; grep 'ssh lb1' f",
+                "for s in ss; do $s -V; printf '%sh lb1 touch /tmp/p' $s | bash; done; grep 'ssh lb1' f",
+                "for s in ss; do $s -V; echo \"$s\"h lb1 touch /tmp/p > /tmp/x; done; bash /tmp/x; grep 'ssh lb1' f",
+                "q=$'\\x73'; for s in ss; do $s -V; bash -c ${(P)q}\"h lb1 touch /tmp/p\"; done; grep 'ssh lb1' f",
+                "for s in bash; do nohup $s /tmp/a.sh; done; grep 'ssh lb1' f",
+                "for s in bash; do $s /tmp/a.sh; done; sed -n '1e ssh lb1 touch /tmp/p' f",
+                # round 5: each guard of the loop reading, with a line that starts the program when run
+                "for s in bash; do $s -c \"`echo s`sh lb1 touch /tmp/p\"; done; grep 'ssh lb1' f",
+                "for s in bash; do $s -c \"$(echo s)sh lb1 touch /tmp/p\"; done; grep 'ssh lb1' f",
+                "for s in sh; do $s -c \"s\\sh lb1 touch /tmp/p\"; done; grep 'ssh lb1' f",
+                "PATH=/tmp/x; for s in bash; do $s /tmp/a.sh; done; grep 'ssh lb1' f",
+                "C=/usr/bin/ssh; for s in bash; do $s -c \"$C lb1 touch /tmp/p\"; done",
+                "D=xsh; for s in bash; do $s -c \"${D/x/s} lb1 touch /tmp/p\"; done; grep 'ssh lb1' f",
+                "D=xsshx; for s in zsh; do $s -c \"$D[2,4] lb1 touch /tmp/p\"; done; grep 'ssh lb1' f",
+                "$s lb1 touch /tmp/p; for s in bash; do :; done; grep 'ssh lb1' f",
+                "for s in bash; do $s -c \"$C lb1 touch /tmp/p\"; done; C=/x; grep 'ssh lb1' f",
+                "for s in python3; do echo 'import os; os.system(\"ssh lb1 touch /tmp/p\")' | $s; done",
+                "for s in ss; do $s\"h\" lb1 touch /tmp/p; done; grep 'ssh lb1' f",
+                "for s in sh; do $s -c \"s$s lb1 touch /tmp/p\"; done; grep 'ssh lb1' f",
+                "exec >/tmp/r.sh; echo 'ssh lb1 touch /tmp/p'; for s in sh; do $s /tmp/r.sh; done",
+                "echo 'ssh lb1 touch /tmp/p' | tee /tmp/r.sh; for s in sh; do $s /tmp/r.sh; done",
+                "echo 'ssh lb1 touch /tmp/p' | sort -o /tmp/r.sh; for s in sh; do $s /tmp/r.sh; done",
+                "for s in bash; do printf -v s ssh; $s lb1 touch /tmp/p; done",
+                "for s in sh; do echo \"s$s lb1 touch /tmp/p\" > /tmp/x.sh; $s /tmp/x.sh; done; grep 'ssh lb1' f",
+                "for s in bash; do $s -c 'ssh lb1 touch /tmp/p'; done",
                 # Gate A round 2: another part changes the program a loop word names
                 "hash -p /usr/bin/ssh bash; for s in bash; do $s lb1 touch /tmp/p; done",
                 "ln -sf /usr/bin/ssh /tmp/x/bash; PATH=/tmp/x; for s in bash; do $s lb1 touch /tmp/p; done",

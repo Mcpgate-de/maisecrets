@@ -1343,6 +1343,33 @@ def _dynamic_word(command: str, sg: dict) -> bool:
 
 # #141: `for s in bash zsh; do $s FILE; done` builds its command word from a list of literal words (field ask of
 # 2026-12-02). One loop head for the name, after a separator; the list holds plain words only (no $, glob or quote)
+# the other parts such a line may hold: commands that print, search or count and start nothing
+_LOOP_DATA = {"echo", "printf", "grep", "egrep", "fgrep", "sed", "head", "tail", "cat", "wc", "ls", "cut", "true", ":"}
+# a sed script that only prints: an address (a /regex/, a line number, $) or a range, then p (no e, w, r, s///e)
+_SED_PRINT = re.compile(r"(?:(?:/(?:[^/\\\n]|\\.)*/|\d+|\$)(?:,(?:/(?:[^/\\\n]|\\.)*/|[+~]?\d+|\$))?)?p")
+
+
+def _sed_prints(args: list[str]) -> bool:
+    """sed's arguments name only scripts of _SED_PRINT, the options -n -E -r -s, and files; no -i, no -f."""
+    scripts, files, k = [], [], 0
+    while k < len(args):
+        a = args[k]
+        if a == "-e" and k + 1 < len(args):
+            scripts.append(args[k + 1])
+            k += 2
+            continue
+        if a in ("-n", "-E", "-r", "-s", "--quiet", "--silent"):
+            pass
+        elif a.startswith("-"):
+            return False
+        else:
+            files.append(a)
+        k += 1
+    if not scripts:
+        scripts, files = files[:1], files[1:]
+    return bool(scripts) and all(_SED_PRINT.fullmatch(s) for s in scripts)
+
+
 _LOOP_HEAD = re.compile(r"(?:^|[;&|\n(){]|\b(?:do|then|else))\s*for[ \t]+([A-Za-z_]\w*)[ \t]+in"
                         r"((?:[ \t]+[A-Za-z0-9][A-Za-z0-9._+-]*){1,8})[ \t]*[;\n]\s*do(?=\s)")
 
@@ -1356,75 +1383,87 @@ def _loop_word(command: str, sg: dict, parse: Parser) -> "str | None":
     program, also another word built at run time, keeps the ask, so a pass holds no loop to read again and a line is
     read at most 8 more times (the 8 KB timing test)."""
     word = re.match(r"\"?\$\{?([A-Za-z_]\w*)", sg.get("cmd", ""))
-    at = command.find(sg.get("cmd", "").lstrip('"'), sg["start"], sg["end"])    # after ` do`, `command -v`, `{`
-    if not word or at < 0:
-        return None
-    found = _loop_passes(command, word.group(1), parse)
-    if found is None or at not in found[0]:
-        return None                          # outside the body, or no plain $VAR: $s"x", ${s}x
-    return found[1]
+    return _loop_passes(command, word.group(1), parse) if word else None
 
 
 @functools.lru_cache(maxsize=64)
-def _loop_passes(command: str, var: str, parse: Parser) -> "tuple[frozenset, str] | None":
-    """The loop of var, read once per line however many parts and mentions it has: the places where the shell puts
-    the word in for $var, and why a pass starts an ssh-family program ("" when none does). None when the line has no
-    such loop."""
-    if var not in _LOOP_VARS or "IFS" in command:
-        return None                          # IFS=x splits a word into others (xsshx is s, sh)
+def _loop_passes(command: str, var: str, parse: Parser) -> "str | None":
+    """The loop of var, read once per line however many parts and mentions it has: why a pass starts an ssh-family
+    program ("" when none does). None when the line is not a loop over literal words whose other parts only print,
+    search or count."""
+    if var not in _LOOP_VARS:
+        return None
     head = next((h for h in _LOOP_HEAD.finditer(command) if h.group(1) == var), None)
-    ctxs = parse(command)[1]
+    segs, ctxs = parse(command)
     if head is None or ctxs[head.start(1)] != "":
-        return None                          # no loop, or a head inside quotes: echo "for s in bash; do"
+        return None                          # no loop, or a head inside quotes: echo "x; for s in bash; do "
     done = re.compile(r"(?<![\w-])done(?![\w-])").search(command, head.end())
     if not done:
         return None
     plain = "".join(ch if cx == "" else " " for ch, cx in zip(command, ctxs))
-    if "<" in plain or "|" in plain[:head.start(1)] or re.search(r"\$\{?[0-9@*#!]", command) or \
-            _FUNCTION_DEF.search(command):
-        # a pass reads no text from outside the line: stdin of the loop (<<< …, a pipe into it, exec < f), the
-        # arguments of the line or of a function (Gate B: for s in bash; do $s; done <<< 'ssh …' starts it)
+    # no text that a pass can run and this reading cannot see: stdin (<<< …, < f, exec <, a pipe into the loop), a
+    # command substitution, a backslash or $'…' that builds text, and no $ in single quotes, which a child shell
+    # expands (bash -c '$s"h" …' after set -a; Gates A and B)
+    if "<" in plain or "|" in plain[:head.start(1)] or "`" in command or "$(" in command or \
+            any(ch == "\\" and cx != "sq" or ch == "$" and cx == "sq" for ch, cx in zip(command, ctxs)):
         return None
-    for sg in parse(command)[0]:
-        if not re.match(r"\"?\$\{?" + re.escape(var) + r"(?!\w)", sg.get("cmd", "")) and \
-                _part_change(command, sg, ctxs):
-            # a part that changes which program a word names: hash -p /usr/bin/ssh bash, PATH=, alias, source, a
-            # copy into a program directory, another word built at run time (Gate A round 2)
-            return None
-    # every $VAR and ${VAR} of the line: in the body, outside quotes or in double quotes, the shell puts the word in;
-    # in single quotes it is text. Anything else (${s:-x}, zsh $s[1,3] and $s:u, \$s, a heredoc, outside the body) is no
-    # word this can put in, so the line is read as before (Gate B: `bash -c $s"h"' lb1 …'` with s=ss)
+    # NAME=value parts with a plain value: the only other variables the line may read ($D/a.sh in the field line)
+    literal: dict[str, int] = {}
+    for sg in segs:
+        a = re.fullmatch(r"([A-Za-z_]\w*)=([A-Za-z0-9._/:@+,=-]*)", command[sg["start"]:sg["end"]].strip())
+        if a and not sg.get("words"):
+            if _risky_name(a.group(1)) or _TOKEN_RE.search(a.group(2)):
+                return None                  # IFS=x, PATH=/x, a value that names the family
+            literal[a.group(1)] = sg["start"]
+    # every $ of the line: $VAR or ${VAR} of the loop in its body, or a literal variable set before the loop. Anything
+    # else ($1, $@, ${s:-x}, ${!q}, zsh $s[1,3] and $s:u, a variable set at run time: printf -v C …) keeps the ask
     refs = []
-    for r in re.finditer(r"\$(\{?)" + re.escape(var) + r"(?!\w)(\}?)", command):
-        cx, after = ctxs[r.start()], command[r.end():r.end() + 1]
-        if cx == "sq":
-            continue
-        slashes = len(command[:r.start()]) - len(command[:r.start()].rstrip("\\"))
-        if cx not in ("", "dq") or bool(r.group(1)) != bool(r.group(2)) or not r.group(1) and after in "[:" and \
-                after or slashes % 2 or not head.end() <= r.start() < done.start():
+    for r in re.finditer(r"\$(\{?)([A-Za-z_]\w*)?(\}?)", command):
+        name, braced, after = r.group(2), r.group(1), command[r.end():r.end() + 1]
+        if bool(braced) != bool(r.group(3)) or not braced and after and after in "[:":
             return None
-        refs.append(r)
-    # the name anywhere else: read s, s=x, printf -v s, export s, a second loop
-    rest = command
-    for r in reversed(refs):
-        rest = rest[:r.start()] + " " * (r.end() - r.start()) + rest[r.end():]
-    if len(re.findall(r"(?<![\w$])" + re.escape(var) + r"(?!\w)", rest)) != 1:
-        return None
-    starts = frozenset(r.start() for r in refs)
-    words = head.group(2).split()
-    starter = next((w for w in words if w.lower() in _PROGRAM_WORDS | _LAUNCHERS | _RUN_TEXT | _CONTAINER_EXEC |
-                    {"xargs", "parallel", "find", "git", "gh", "glab", "osascript", "trap", "at", "batch", "crontab",
-                     "slogin"}), None)
+        if name == var and head.end() <= r.start() < done.start():
+            refs.append(r)
+        elif literal.get(name, len(command)) > head.start():
+            return None
+    # each $VAR is the command word of a part (alone, not glued to text: $s"h" with s=ss builds the program), or an
+    # argument of a data command; every other part is a data command, a literal assignment, or a keyword
+    for sg in segs:
+        raw = command[sg["start"]:sg["end"]]
+        mine = [r for r in refs if sg["start"] <= r.start() < sg["end"]]
+        cmd = sg.get("cmd", "")
+        toks = raw.split()
+        while toks and toks[0] in ("do", "then", "else", "{", "!"):
+            toks = toks[1:]
+        if re.match(r"\"?\$\{?" + re.escape(var) + r"(?!\w)", cmd):
+            word = toks[2] if toks[:1] == ["command"] and toks[1:2] in (["-v"], ["-V"]) else toks[0] if toks else ""
+            ok = re.fullmatch(r"(\"?)\$(?:\{" + re.escape(var) + r"\}|" + re.escape(var) + r")\1", word)
+            if sg.get("piped") or not ok or len(mine) != 1:
+                # piped into, wrapped (nohup $s), glued to text, or $s again in its arguments (sh -c "s$s lb1 …")
+                return None
+        elif sg["start"] <= head.start(1) < sg["end"] or not sg.get("words") and (
+                raw.strip() in ("}", "done", "{") or command[sg["start"]:sg["end"]].strip().split("=")[0] in literal):
+            pass
+        elif cmd not in _LOOP_DATA or cmd == "printf" and "-v" in sg["words"] or \
+                cmd == "sed" and not _sed_prints(sg["words"][1:]) or \
+                ">" in _HARMLESS_REDIRECT.sub(" ", plain[sg["start"]:sg["end"]]):
+            # another program, printf -v (it sets a variable: printf -v s ssh), a sed that runs or writes, a write
+            return None
+    # a word of the family (slogin is ssh on macOS), or one that starts the program named in its arguments or runs
+    # text: a launcher, eval, a container client (the maintainer's go for #141 keeps their ask)
+    starter = next((w for w in head.group(2).split() if w.lower() in _PROGRAM_WORDS | _LAUNCHERS | _RUN_TEXT |
+                    _CONTAINER_EXEC | {"xargs", "parallel", "find", "git", "gh", "glab", "osascript", "trap", "at",
+                                       "batch", "crontab", "slogin"}), None)
     if starter:
-        return starts, f"the loop word {starter} starts a program"
-    for w in words:
+        return f"the loop word {starter} starts a program"
+    for w in head.group(2).split():
         text = command
         for r in reversed(refs):
             text = text[:r.start()] + w + text[r.end():]
         v = classify(text, parse)
         if v.kind != "none":
-            return starts, f"with {w} for ${var}: {v.why}"
-    return starts, ""
+            return f"with {w} for ${var}: {v.why}"
+    return ""
 
 
 def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match", parse: Parser, fed: bool,

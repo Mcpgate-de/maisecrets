@@ -378,12 +378,15 @@ host, `sshfs`, `ssh-copy-id`, `mosh`, `autossh`), also behind `cd …&&`,
   `~/work/ms-ssh`, a comment, a commit message, a `git clone ssh://…` URL,
   or the word in Python code. A comment or heredoc whose end the parser cannot
   be sure of still asks. Two run-time forms are read (#141): the command word
-  `$s` of one `for s in bash zsh; do …; done` over plain words (each word is
-  put in and the line read again; a word of the ssh family, a launcher or
-  `eval`, a list with `$` or a pattern, `s` set elsewhere in the line, `$s`
-  glued to other text, and a line that feeds a pass from stdin, `$1` or a
-  function still ask), and a plain path in `PYTHONPATH`, `PYTHONHASHSEED`, `LC_ALL`, `LANG`,
-  `TZ`, `NO_COLOR` or `MAISECRETS_HOME` before a command
+  `$s` of one `for s in bash zsh; do …; done` over plain words, when every
+  other part of the line only prints, searches or counts (`echo`, `printf`,
+  `grep`, `sed -n '/…/p'`, `head`, `tail`, `cat`, `wc`, `ls`, `cut`) or sets
+  a variable to a plain value. Each word is put in and the line is read again.
+  A word of the ssh family, a launcher or `eval`, `$s` glued to text or as an
+  argument of the program it names, stdin into the loop, `$(…)`, a backtick,
+  a backslash, a `$` in single quotes, a write to a file, or any other program
+  in the line still asks. The second form is a plain path in `PYTHONPATH`,
+  `PYTHONHASHSEED`, `LC_ALL`, `LANG`, `TZ`, `NO_COLOR` or `MAISECRETS_HOME` before a command
   (`PYTHONPATH=/srv/ms-ssh python3 …`). Any other variable keeps the ask.
 - **A short deny list is always refused:** `mkfs` or `wipefs` on a device,
   `dd` to a device, `rm -rf /`, a fork bomb, anywhere in a command that names
