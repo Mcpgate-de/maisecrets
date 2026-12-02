@@ -1343,6 +1343,8 @@ def _dynamic_word(command: str, sg: dict) -> bool:
 
 # #141: `for s in bash zsh; do $s FILE; done` builds its command word from a list of literal words (field ask of
 # 2026-12-02). One loop head for the name, after a separator; the list holds plain words only (no $, glob or quote)
+# a longer line is not read for a loop: each of up to 8 passes reads it whole again (Gate A: 3.4 s for 8 KB, cold)
+_LOOP_MAX = 2048
 # the other parts such a line may hold: commands that print, search or count and start nothing
 _LOOP_DATA = {"echo", "printf", "grep", "egrep", "fgrep", "sed", "head", "tail", "cat", "wc", "ls", "cut", "true", ":"}
 # a sed script that only prints: an address (a /regex/, a line number, $) or a range, then p (no e, w, r, s///e)
@@ -1391,7 +1393,7 @@ def _loop_passes(command: str, var: str, parse: Parser) -> "str | None":
     """The loop of var, read once per line however many parts and mentions it has: why a pass starts an ssh-family
     program ("" when none does). None when the line is not a loop over literal words whose other parts only print,
     search or count."""
-    if var not in _LOOP_VARS:
+    if var not in _LOOP_VARS or len(command) > _LOOP_MAX:
         return None
     head = next((h for h in _LOOP_HEAD.finditer(command) if h.group(1) == var), None)
     segs, ctxs = parse(command)
@@ -1401,22 +1403,25 @@ def _loop_passes(command: str, var: str, parse: Parser) -> "str | None":
     if not done:
         return None
     plain = "".join(ch if cx == "" else " " for ch, cx in zip(command, ctxs))
-    # no text that a pass can run and this reading cannot see: stdin (<<< …, < f, exec <, a pipe into the loop), a
+    # no text that a pass can run and its reading cannot see (stdin of a pass is read in the pass: $s <<< '…'): a
     # command substitution, a backslash or $'…' that builds text, and no $ in single quotes, which a child shell
     # expands (bash -c '$s"h" …' after set -a; Gates A and B)
-    if "<" in plain or "|" in plain[:head.start(1)] or "`" in command or "$(" in command or \
+    if "`" in command or "$(" in command or \
             any(ch == "\\" and cx != "sq" or ch == "$" and cx == "sq" for ch, cx in zip(command, ctxs)):
         return None
-    # NAME=value parts with a plain value: the only other variables the line may read ($D/a.sh in the field line)
-    literal: dict[str, int] = {}
-    for sg in segs:
-        a = re.fullmatch(r"([A-Za-z_]\w*)=([A-Za-z0-9._/:@+,=-]*)", command[sg["start"]:sg["end"]].strip())
-        if a and not sg.get("words"):
-            if _risky_name(a.group(1)) or _TOKEN_RE.search(a.group(2)):
-                return None                  # IFS=x, PATH=/x, a value that names the family
-            literal[a.group(1)] = sg["start"]
-    # every $ of the line: $VAR or ${VAR} of the loop in its body, or a literal variable set before the loop. Anything
-    # else ($1, $@, ${s:-x}, ${!q}, zsh $s[1,3] and $s:u, a variable set at run time: printf -v C …) keeps the ask
+    # before the loop only NAME=value; statements with a plain value, run in this shell and always (not in a subshell,
+    # in the background or after && or ||: Gate A round 4). They are the only other variables the line may read
+    # ($D/a.sh in the field line)
+    before = command[:command.rfind("for", 0, head.start(1))]
+    if not re.fullmatch(r"(?:\s*[A-Za-z_]\w*=[A-Za-z0-9._/:@+,=-]*\s*;)*\s*", before):
+        return None
+    literal = set()
+    for a in re.finditer(r"([A-Za-z_]\w*)=([A-Za-z0-9._/:@+,=-]*)", before):
+        if _risky_name(a.group(1)) or _TOKEN_RE.search(a.group(2)):
+            return None                      # IFS=x, PATH=/x, a value that names the family
+        literal.add(a.group(1))
+    # every $ of the line: $VAR or ${VAR} of the loop in its body, or such a variable. Anything else ($1, $@, ${s:-x},
+    # ${!q}, zsh $s[1,3] and $s:u, a variable set at run time: printf -v C …) keeps the ask
     refs = []
     for r in re.finditer(r"\$(\{?)([A-Za-z_]\w*)?(\}?)", command):
         name, braced, after = r.group(2), r.group(1), command[r.end():r.end() + 1]
@@ -1424,7 +1429,7 @@ def _loop_passes(command: str, var: str, parse: Parser) -> "str | None":
             return None
         if name == var and head.end() <= r.start() < done.start():
             refs.append(r)
-        elif literal.get(name, len(command)) > head.start():
+        elif name not in literal:
             return None
     # each $VAR is the command word of a part (alone, not glued to text: $s"h" with s=ss builds the program), or an
     # argument of a data command; every other part is a data command, a literal assignment, or a keyword
@@ -1442,12 +1447,14 @@ def _loop_passes(command: str, var: str, parse: Parser) -> "str | None":
                 # piped into, wrapped (nohup $s), glued to text, or $s again in its arguments (sh -c "s$s lb1 …")
                 return None
         elif sg["start"] <= head.start(1) < sg["end"] or not sg.get("words") and (
-                raw.strip() in ("}", "done", "{") or command[sg["start"]:sg["end"]].strip().split("=")[0] in literal):
+                raw.strip() in ("}", "done", "{") or sg["end"] <= len(before)):
             pass
-        elif cmd not in _LOOP_DATA or cmd == "printf" and "-v" in sg["words"] or \
+        elif cmd not in _LOOP_DATA or toks[:1] != [cmd] or \
+                cmd == "printf" and any(w.startswith("-v") for w in sg["words"][1:]) or \
                 cmd == "sed" and not _sed_prints(sg["words"][1:]) or \
                 ">" in _HARMLESS_REDIRECT.sub(" ", plain[sg["start"]:sg["end"]]):
-            # another program, printf -v (it sets a variable: printf -v s ssh), a sed that runs or writes, a write
+            # another program; a prefix (s=ssh : keeps s in a POSIX shell; Gate B round 3) or a wrapper; printf -v
+            # and -vNAME, which set a variable; a sed that runs or writes; a write
             return None
     # a word of the family (slogin is ssh on macOS), or one that starts the program named in its arguments or runs
     # text: a launcher, eval, a container client (the maintainer's go for #141 keeps their ask)

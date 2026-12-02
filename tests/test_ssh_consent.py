@@ -632,31 +632,31 @@ class FieldMentionsOfIssue141Tests(unittest.TestCase):
                 self.assertEqual(kind(command), "none")
 
     def test_a_long_line_with_such_loops_is_answered_in_time(self):
-        # each pass is read again, once per line and for one loop only: at most 9 readings of the same line with the
-        # word put in, whatever the number of mentions and parts. The words have two letters, as long as `$s`, so a pass
-        # stays under the cap and is read (Gate B: a longer pass ended at the cap and the test measured nothing)
-        n = ssh_consent.MAX_READ - 100
+        # each pass reads the line again, so a loop is read only in a line up to _LOOP_MAX, and once for all its parts
+        # and mentions. Every call starts with an empty cache, as a new command does (Gate A round 4: the warm cache
+        # hid 3.4 s for 8 KB). The words have two letters, as long as `$s`, so a pass has the length of the line
+        def cold(line: str) -> str:
+            ssh_consent._loop_passes.cache_clear()
+            return kind(line)
+
         loop = "for s in sh ls wc df du id pr tr; do $s /tmp/a; done; "
         fill = "grep 'ssh x' f; "
 
-        def up_to(prefix: str, part: str = fill, suffix: str = "") -> str:
+        def up_to(n: int, prefix: str, part: str = fill, suffix: str = "") -> str:
             return prefix + part * ((n - len(prefix) - len(suffix)) // len(part)) + suffix
 
-        shapes = ((up_to(loop), "none"),
+        cap, top = ssh_consent._LOOP_MAX, ssh_consent.MAX_READ - 100
+        shapes = ((up_to(cap, loop), "none"),
                   # many parts that run $s: the loop is read once for all of them (Gate A: 1.7 KB took 8.5 s)
-                  (up_to("for s in sh ls wc df du id pr tr; do ", "$s /tmp/a; ", "done; grep 'ssh x' f"), "none"),
-                  (up_to(loop + loop.replace(" s ", " x ").replace("$s", "$x")), "unknown"),
-                  (up_to("", loop + "echo 'ssh x'; "), "unknown"),
-                  (up_to("".join(loop.replace(" s ", f" {v} ").replace("$s", "$" + v)
-                                 for v in ("s", "x", "h", "i", "m", "ip"))), "unknown"))
+                  (up_to(cap, "for s in sh ls wc df du id pr tr; do ", "$s /tmp/a; ", "done; grep 'ssh x' f"), "none"),
+                  (up_to(cap + 2 * len(fill), loop), "unknown"),          # over the loop cap: not read
+                  (up_to(top, loop), "unknown"),
+                  (up_to(top, "", loop + "echo 'ssh x'; "), "unknown"))
         for line, want in shapes:
             with self.subTest(line[:90]):
                 self.assertLessEqual(len(line), ssh_consent.MAX_READ)
-                self.assertEqual(kind(line), want)
-                plain = cpu_best(kind, re.sub(r"\$(?:s|x|h|i|m|ip)\b", "sh", line))
-                whole = cpu_best(kind, line)
-                self.assertLess(whole, 10 * plain + SLACK, f"{plain * 1000:.1f} ms, then {whole * 1000:.1f} ms")
-                self.assertLess(whole, 3.0)
+                self.assertEqual(cold(line), want)
+                self.assertLess(cpu_best(cold, line), 3.0)
 
     def test_a_loop_whose_pass_can_start_it_still_asks(self):
         for command in (
@@ -736,6 +736,15 @@ class FieldMentionsOfIssue141Tests(unittest.TestCase):
                 "for s in bash; do printf -v s ssh; $s lb1 touch /tmp/p; done",
                 "for s in sh; do echo \"s$s lb1 touch /tmp/p\" > /tmp/x.sh; $s /tmp/x.sh; done; grep 'ssh lb1' f",
                 "for s in bash; do $s -c 'ssh lb1 touch /tmp/p'; done",
+                # Gate B round 3: printf -vNAME, and a prefix that a POSIX shell keeps after a special builtin
+                "for s in true; do printf -vs ssh; $s lb1 touch /tmp/p; done; grep 'ssh lb1' f",
+                "for s in true; do s=ssh :; $s lb1 touch /tmp/p; done; grep 'ssh lb1' f",
+                # Gate A round 4: an assignment that may not run, so an inherited value stays
+                "(D=x); for s in sh; do $s -c \"$D lb1 touch /tmp/p\"; done; grep 'ssh lb1' f",
+                "D=x & for s in sh; do $s -c \"$D lb1 touch /tmp/p\"; done; grep 'ssh lb1' f",
+                "grep -q x f && D=x; for s in sh; do $s -c \"$D lb1 touch /tmp/p\"; done; grep 'ssh lb1' f",
+                # the family word in another part, so the loop reading is the only reason to ask (Gate B round 3)
+                "for s in true; do $s; done <<< 'x'; grep 'ssh lb1' f; for x in sh; do :; done",
                 # Gate A round 2: another part changes the program a loop word names
                 "hash -p /usr/bin/ssh bash; for s in bash; do $s lb1 touch /tmp/p; done",
                 "ln -sf /usr/bin/ssh /tmp/x/bash; PATH=/tmp/x; for s in bash; do $s lb1 touch /tmp/p; done",
