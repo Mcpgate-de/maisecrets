@@ -98,6 +98,9 @@ def pane_status(session: str, tool_call_at: float = 0.0) -> dict:
         if not runs:
             return sv.Check("warn", "hooks", "not seen in this session yet", "/maisecrets status",
                             "hooks.log holds no row of this session (none before its first tool call)")
+        if "user-prompt" not in runs:
+            return sv.Check("warn", "hooks", "not seen in this session yet", "/maisecrets status",
+                            "hooks.log holds no prompt-hook row of this session")
         # the tool-result hook as /maisecrets status judges it (#151); the pane is no call, so a call counts at
         # EARLIER seconds before now
         now = time.time()

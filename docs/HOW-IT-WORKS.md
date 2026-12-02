@@ -145,9 +145,11 @@ through unchanged by the tool-call hook, at least 2 minutes before this command,
 and with one more tool call after it besides this command. A call you refused
 at an ask has no result either, so fewer calls do not count. Calls of other
 tools never count, so the check can miss a hook that did not run for them.
-A tool-result hook that took too long and held the output back writes its row
-too, so it counts as a hook that ran. The panel of `/maisecrets` shows the same
-two head lines; it is no tool call, so there a call counts with two later
+A hook that took too long and that the watchdog ended writes its row too,
+after its incident marker and within the watchdog's last 1.5 s, so a
+tool-result hook that held the output back counts as a hook that ran. The
+panel of `/maisecrets` shows the same two head lines after the prompt hook ran
+in the session; it is no tool call, so there a call counts with two later
 calls.
 
 **version.** maisecrets compares its version with the marketplace copy that the

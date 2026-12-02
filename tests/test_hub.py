@@ -296,9 +296,17 @@ class StatusTests(unittest.TestCase):
 
     def test_a_session_whose_hook_ran_has_no_note_on_the_hooks(self):
         hooks._run_log("session-start", {"session_id": "ran-once"}, "answer", "pass", 0)
+        hooks._run_log("user-prompt", {"session_id": "ran-once"}, "answer", "pass", 0)
         out = ask(action="status", session_id="ran-once")
         self.assertIn("protects prompts and tool calls; tool results not checked yet", out["line"])
         self.assertEqual(self._hooks_note(out), [])
+
+    def test_a_session_start_row_alone_claims_no_prompt_protection(self):
+        hooks._run_log("session-start", {"session_id": "start-only"}, "answer", "pass", 0)
+        out = ask(action="status", session_id="start-only")
+        self.assertNotIn("protects prompts and tool calls", out["line"])
+        self.assertEqual(self._hooks_note(out), [{"name": "hooks", "fact": "not seen in this session yet",
+                                                  "next": "/maisecrets status"}])
 
     def _rows(self, session, *rows):
         # (seconds ago, event, tool, decision), as hooks._run_log writes them
