@@ -31,12 +31,16 @@ class SpanRuleTests(unittest.TestCase):
                 self.assertTrue(rm.is_no_person_in(f"see {span} here", 4, 4 + len(span)))
 
     def test_a_programming_language_or_build_tool_alone_is_no_person(self):
-        # "Kotlin" in a Kotlin repository was masked as a name (field report, 0.9.35). None of these words is in a
-        # gold person span of Nemotron test or Gretel; Python, Java, Swift and Rust are, so they stay out
-        for span in ("Kotlin", "kotlin", "KOTLIN", "JavaScript", "TypeScript", "Golang", "Gradle", "Android"):
+        # "Kotlin" in a Kotlin repository was masked as a name (field report, 0.9.35). None of these words is a gold
+        # person span of its own in Nemotron test or Gretel (the list acts on a span of the word alone)
+        for span in ("Kotlin", "kotlin", "KOTLIN", "JavaScript", "TypeScript", "Golang", "Gradle", "Android",
+                     "Python", "PYTHON", "Java", "Rust", "rust"):
             with self.subTest(span=span):
                 self.assertTrue(rm.is_no_person(span))
-        for span in ("Rust", "Swift", "Python", "Java", "Kotlin Brakel"):
+        # Swift alone is a gold person span 3 times; Rust stands in gold names only inside a longer name, such as a
+        # double surname: those stay names
+        for span in ("Swift", "Kotlin Brakel", "Lena Brakel-Rust", "Rust-Brakel", "Jonte Rust", "Rust Brakel",
+                     "Python Brakel", "Java Brakel"):
             with self.subTest(span=span):
                 self.assertFalse(rm.is_no_person(span), "a name, or a full name with the word, stays a name")
 
