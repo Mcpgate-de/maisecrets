@@ -239,7 +239,7 @@ def _response_order(detector, texts: list, kwargs: dict):
     return rules_for(order, joined, core._lower(joined))
 
 
-def _lines(detector, obj, channel: str, **kwargs) -> list:
+def _lines(detector, obj, channel: str, prep, **kwargs) -> list:
     out = []
     segments = []
     # a string a record already holds after the same label (Slack writes each message twice, in text and in blocks)
@@ -249,6 +249,7 @@ def _lines(detector, obj, channel: str, **kwargs) -> list:
     sentences: list = []
     every = json_text(obj)[1]
     for rec in records(every):
+        prep.check()   # a deadline that passes while the records are built stops before the rules of the response
         joined = _inline_sentences(rec)
         sentences += joined
         rec = rec + [leaf for leaf, _nodes in joined]
@@ -268,8 +269,12 @@ def _lines(detector, obj, channel: str, **kwargs) -> list:
                 n += len(lead) + len(leaf.value) + 1
             if parts:
                 segments.append(("\n".join(parts), placed, starts))
+    prep.check()
+    order = _response_order(detector, [t for t, _p, _s in segments], {k: v for k, v in kwargs.items()
+                                                                       if k != "deadline"})
+    prep.done()
     try:
-        out += _scan_segments(detector, segments, channel, kwargs)
+        out += _scan_segments(detector, segments, order, channel, kwargs)
     except ScanIncomplete as e:
         # the steps below only add findings: run them on the part, so a read string keeps every mask they give it. A
         # copy and a joined sentence are not read: their findings come from those steps, which saw only a part
@@ -430,10 +435,8 @@ def _sentence_findings(out: list, sentences: list) -> list:
     return kept
 
 
-def _scan_segments(detector, segments: list, channel: str, kwargs: dict) -> list:
+def _scan_segments(detector, segments: list, order, channel: str, kwargs: dict) -> list:
     out = []
-    order = _response_order(detector, [t for t, _p, _s in segments], {k: v for k, v in kwargs.items()
-                                                                       if k != "deadline"})
     read: list = []
     rec = _timing.current()
     counts = _timing.outer(rec)     # findings_by_leaf is the outer entry: it counts the characters
@@ -495,17 +498,22 @@ def findings_by_leaf(detector, obj, channel: str = "tool", layout: str = "lines"
     its last key, as written (no JSON escape). layout "json": one scan of the JSON text; a string with a line break or
     a quote is read with its escapes there, so a value can run over a line end or lose its label (gateway check of
     0.8.10, 2026-11-02)."""
-    if numbers:
-        obj = _numbers_as_text(obj)
     if layout not in ("lines", "json"):
         raise ValueError("layout must be lines or json")
     # one record of where the time went for all segments (#114); a ScanIncomplete raised in it carries it
     with _timing.entry(kwargs.get("deadline") is not None) as (rec, outer):
+        # the work before the first scan checks the deadline too (#152), and its time is prepare_ms
+        prep = _timing.Preparation(rec, kwargs.get("deadline"))
+        prep.check()
+        if numbers:
+            obj = _numbers_as_text(obj)
         if layout == "lines":
             # each record decodes on its own Budget; the gzip output of the object shares one (#116)
             with one_gzip_pool():
-                return _lines(detector, obj, channel, **kwargs)
+                return _lines(detector, obj, channel, prep, **kwargs)
         text, leaves = json_text(obj)
+        prep.check()
+        prep.done()
         if outer:
             rec.add(chars_total=len(text))
         try:

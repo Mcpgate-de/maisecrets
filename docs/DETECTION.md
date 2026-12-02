@@ -389,7 +389,9 @@ for leaf, m in findings_by_leaf(detector, response):     # layout "lines", the d
 step), and the remote request.
 
 Past the deadline the scan stops between rules, between the hits of a rule (since 0.8.25), between its steps (the
-personal data, the cleaned copy, the terms) and between record segments. It raises `maisecrets.detection.ScanIncomplete`:
+personal data, the cleaned copy, the terms) and between record segments. `findings_by_leaf()` also checks it before
+and while it prepares the scan (since 0.9.42, #152): before the JSON text, after each record, and before the rules of
+the response. A deadline that has passed at the call stops there, with no findings, before any text is built. It raises `maisecrets.detection.ScanIncomplete`:
 
 - `findings`: what it found so far, in the call's return shape and offsets (`Match` for `findings()`,
   `(leaf, Match)` for `findings_by_leaf()`);
@@ -425,13 +427,14 @@ The record holds numbers and the name of one step only, never a text, a value or
 | Field | Meaning |
 |---|---|
 | `rules_ms` | The rule pass of `Detector.findings()`, with the check of the fixtures after it |
+| `prepare_ms` | The work of `findings_by_leaf()` before its first scan: the JSON text, the records and their segments, and the rules of the response (since 0.9.42) |
 | `ner_ms` | The name service: each `RemoteDetector.ask()` from its start to its return |
 | `ner_calls` | The requests to the service: a proof and a retry each count |
 | `ner_chunks` | The pieces of the text that a request started for |
 | `ner_wait_ms` | The time a piece slept on the `Retry-After` of a busy service. The wait in the service's queue is part of the request, so it is in `ner_ms` |
 | `chars_total` | The characters of the texts the scan was given (for `findings_by_leaf()`, the texts of its segments, each string after its label) |
 | `chars_scanned` | Those that every step checked to its end: all of a complete scan, none of a text whose rules stopped, the `checked_to` of the name service |
-| `stopped_in` | Where the deadline stopped the scan: `rules` (also when the rules used the budget before the name service was asked), `ner_request` (the service did not answer in time), `ner_wait` (a piece slept on a busy service), `ner_merge` (the spans of the answers were sorted out). `None` when nothing stopped it: also when a request's own `timeout`, not the deadline, ended the name service (then `chars_scanned` is below `chars_total` and the `RemoteStatus` says `timeout`). A stopped name service raises no exception: `findings_with()` returns its `Result`, and the record in the block names the stage |
+| `stopped_in` | Where the deadline stopped the scan: `prepare` (`findings_by_leaf()` before its first scan; then `chars_total` is 0), `rules` (also when the rules used the budget before the name service was asked), `ner_request` (the service did not answer in time), `ner_wait` (a piece slept on a busy service), `ner_merge` (the spans of the answers were sorted out). `None` when nothing stopped it: also when a request's own `timeout`, not the deadline, ended the name service (then `chars_scanned` is below `chars_total` and the `RemoteStatus` says `timeout`). A stopped name service raises no exception: `findings_with()` returns its `Result`, and the record in the block names the stage |
 | `slowest_rule` | The step of the rule pass with the longest time on one text: a rule id, or `export`, `personal` (the personal data and the cleaned copy of a tool result), `terms` or `imports`. Its time holds its regex, its checks and its hits, so a slow `References` callback counts for the rule whose hit asked it. A scan inside a step, in the same thread and under the same record (the cleaned copy of a tool result in `personal`), counts for its own steps, not for the step around it. A step that the deadline or an error ends counts until that moment. `None` when no rule pass ran. On a coarse clock (Windows before Python 3.13, about 15.6 ms) a fast step can count 0 ms, so the field means something only for a step far above the tick |
 | `slowest_rule_ms` | The time of that step |
 

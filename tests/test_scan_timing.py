@@ -61,7 +61,7 @@ class RulesTests(unittest.TestCase):
     def assert_numbers_only(self, rec: ScanTiming):
         d = rec.as_dict()
         self.assertEqual(set(d), {"rules_ms", "ner_ms", "ner_calls", "ner_chunks", "ner_wait_ms", "chars_scanned",
-                                  "chars_total", "stopped_in", "slowest_rule", "slowest_rule_ms"})
+                                  "chars_total", "stopped_in", "slowest_rule", "slowest_rule_ms", "prepare_ms"})
         dumped = json.dumps(d) + repr(rec)
         for v in values_of(self.t):
             self.assertNotIn(v, dumped)
@@ -186,14 +186,62 @@ class RulesTests(unittest.TestCase):
             leaves.findings_by_leaf(D, obj)
         self.assertGreater(whole.chars_total, len(self.t))     # each string after its label
         self.assertEqual(whole.chars_scanned, whole.chars_total)
-        with self.assertRaises(ScanIncomplete) as cm:
-            leaves.findings_by_leaf(D, obj, deadline=time.monotonic() - 1)
-        rec = cm.exception.timing
-        self.assertEqual((rec.stopped_in, rec.chars_total, rec.chars_scanned), ("rules", whole.chars_total, 0))
-        with self.assertRaises(ScanIncomplete) as cm:
-            leaves.findings_by_leaf(D, obj, layout="json", deadline=time.monotonic() - 1)
-        self.assertEqual(cm.exception.timing.stopped_in, "rules")
-        self.assertGreater(cm.exception.timing.chars_total, 0)
+        self.assertGreater(whole.prepare_ms, 0.0)
+        # the deadline passes after the preparation (#152 checks it there): the rule pass stops
+        with mock.patch.object(timing.Preparation, "check", lambda self: None):
+            with self.assertRaises(ScanIncomplete) as cm:
+                leaves.findings_by_leaf(D, obj, deadline=time.monotonic() - 1)
+            rec = cm.exception.timing
+            self.assertEqual((rec.stopped_in, rec.chars_total, rec.chars_scanned), ("rules", whole.chars_total, 0))
+            with self.assertRaises(ScanIncomplete) as cm:
+                leaves.findings_by_leaf(D, obj, layout="json", deadline=time.monotonic() - 1)
+            self.assertEqual(cm.exception.timing.stopped_in, "rules")
+            self.assertGreater(cm.exception.timing.chars_total, 0)
+
+    def test_an_expired_deadline_stops_a_record_scan_before_its_preparation(self):
+        # #152: the JSON text, the records and the rules of the response were built for a scan that could not start
+        obj = {"items": [{"note": line} for line in self.t.splitlines()]}
+        for layout in ("lines", "json"):
+            with mock.patch.object(leaves, "json_text", side_effect=AssertionError("built")) as built, \
+                    mock.patch.object(leaves, "_response_order", side_effect=AssertionError("ordered")) as ordered, \
+                    mock.patch.object(D, "findings", side_effect=AssertionError("scanned")) as scanned:
+                with self.assertRaises(ScanIncomplete) as cm:
+                    leaves.findings_by_leaf(D, obj, layout=layout, numbers=True, deadline=time.monotonic() - 1)
+            self.assertEqual((built.call_count, ordered.call_count, scanned.call_count), (0, 0, 0), layout)
+            e = cm.exception
+            self.assertEqual((e.findings, e.read, e.reason), ([], [], "deadline"), layout)
+            self.assertEqual((e.timing.stopped_in, e.timing.chars_total, e.timing.chars_scanned), ("prepare", 0, 0))
+            self.assertIsNone(timing.current())
+            self.assert_numbers_only(e.timing)
+
+    def test_a_deadline_that_passes_while_the_records_are_built_stops_before_the_rules_of_the_response(self):
+        obj = {"items": [{"note": line} for line in self.t.splitlines()]}
+        real, real_json, late = time.monotonic, leaves.json_text, []
+
+        def clock():   # the clock of the preparation: past the deadline once the JSON text is written
+            return real() + (3600 if late else 0)
+
+        def built(o):
+            late.append(1)
+            return real_json(o)
+
+        with mock.patch.object(timing, "time", mock.Mock(monotonic=clock)), \
+                mock.patch.object(leaves, "json_text", side_effect=built), \
+                mock.patch.object(leaves, "_response_order", side_effect=AssertionError("ordered")) as ordered:
+            with self.assertRaises(ScanIncomplete) as cm:
+                leaves.findings_by_leaf(D, obj, deadline=real() + 60)
+        self.assertEqual(ordered.call_count, 0)
+        self.assertEqual((cm.exception.findings, cm.exception.read), ([], []))
+        self.assertEqual(cm.exception.timing.stopped_in, "prepare")
+        self.assertGreater(cm.exception.timing.prepare_ms, 0.0)
+
+    def test_a_deadline_that_does_not_pass_changes_no_finding_of_a_record_scan(self):
+        obj = {"items": [{"note": line, "id": i} for i, line in enumerate(self.t.splitlines())], "n": 10 ** 15}
+        for layout in ("lines", "json"):
+            plain = leaves.findings_by_leaf(D, obj, layout=layout, numbers=True)
+            timed = leaves.findings_by_leaf(D, obj, layout=layout, numbers=True, deadline=time.monotonic() + 3600)
+            self.assertGreater(len(plain), 30, layout)
+            self.assertEqual(repr(timed), repr(plain), layout)
 
 
 class Service:

@@ -1,5 +1,6 @@
-"""A deadline for a scan: findings(..., deadline=) and leaves.findings_by_leaf(..., deadline=) stop between rules and
-between record segments when time.monotonic() has passed it, and raise ScanIncomplete with what they found so far.
+"""A deadline for a scan: findings(..., deadline=) and leaves.findings_by_leaf(..., deadline=) stop between rules,
+between record segments and while a record scan is prepared when time.monotonic() has passed it, and raise
+ScanIncomplete with what they found so far.
 
 A caller with a time budget (a gateway that scans each response inline) cannot cut off a running scan; it can only
 not start the next one. Without a deadline nothing changes. One rule's regex on one text is not interruptible, so a
