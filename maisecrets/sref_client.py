@@ -404,12 +404,17 @@ def _refresh_lock_held(wait: float):
 def forget(backend, origin: str, wait: float | None = None, store_wait: float = STORE_WAIT) -> None:
     """Log out of one gateway: the tokens and the client id go, after a refresh that runs. `wait` and `store_wait`:
     the longest lock waits (a step in Cowork has a few seconds; the store lock raises LockTimeout after it)."""
+    refused = None
     with _refresh_lock_held(LOCK_WAIT if wait is None else wait), _store_lock(store_wait):
         for entry in (_entry(origin), _DEVICE_PREFIX + hashlib.sha256(origin.encode()).hexdigest()[:16]):
             try:
                 backend.delete(entry)       # the login, and a device login that waits for the consent (#134)
             except (KeyError, AttributeError):
                 pass
+            except RuntimeError as exc:     # a store that refused: the other entry goes all the same (#153)
+                refused = refused or exc
+    if refused is not None:
+        raise refused
 
 
 def logged_in(backend, origin: str) -> bool:

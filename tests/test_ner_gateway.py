@@ -96,6 +96,24 @@ class CommandTests(unittest.TestCase):
             forget.assert_called_once()
             self.assertEqual(forget.call_args[0][1], "https://gw.example.com")
 
+    def test_a_logout_the_store_refuses_is_never_reported_as_done(self):
+        # #153: the Credential Locker raises a refused delete now, as the keychain does
+        import io
+        from contextlib import redirect_stdout
+        from unittest import mock
+        from maisecrets import cli, vault_refs
+        servers = {"team-gw": "https://gw.example.com/mcp"}
+        out = io.StringIO()
+        with mock.patch.object(vault_refs, "user_servers", return_value=servers), \
+                mock.patch.object(S, "discover", return_value={"origin": "https://gw.example.com"}), \
+                mock.patch.object(S, "forget", side_effect=RuntimeError("Credential Locker delete failed (rc 4)")), \
+                mock.patch.object(cli, "load_config", return_value={"backend": "jsonfile",
+                                                                    "allow_plaintext_store": True}), \
+                redirect_stdout(out):
+            self.assertEqual(cli.cmd_sref(["logout", "team-gw"]), 1)
+        self.assertIn("refused to delete the login of gw.example.com; it is still stored", out.getvalue())
+        self.assertNotIn("logged out", out.getvalue())
+
     def test_a_login_without_a_name_and_several_servers_lists_one_command_per_server(self):
         import io
         from contextlib import redirect_stdout

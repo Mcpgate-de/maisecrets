@@ -441,8 +441,6 @@ class FakeSecurity:
     def __init__(self) -> None:
         self.items: dict = {}
         self.calls: list = []
-        self.fail_remove = False   # the Locker refuses PasswordVault.Remove (#153)
-        self.fail_list = False     # the Locker refuses FindAllByResource with an error other than "not found"
         self.rc: dict = {}          # command name -> forced return code
 
     def _done(self, args, rc, out, text):
@@ -522,6 +520,7 @@ class FakePowerShell:
         self.items: dict = {}
         self.calls: list = []
         self.fail_remove = False   # the Locker refuses PasswordVault.Remove (#153)
+        self.fail_retrieve = False  # the Locker refuses Retrieve with an error other than "not found"
         self.fail_list = False     # the Locker refuses FindAllByResource with an error other than "not found"
 
     def run(self, args, input=None, capture_output=False, text=False, timeout=None, **kw):
@@ -573,6 +572,8 @@ class FakePowerShell:
             svc, key = re.search(r"Retrieve\('([^']*)', '([^']*)'\)", body).groups()
             if (svc, key) not in self.items:
                 return done(caught("not found"))
+            if self.fail_retrieve:
+                return done(caught("other"))
             if self.fail_remove:
                 return done(caught("remove"))
             self.items.pop((svc, key), None)
@@ -828,6 +829,10 @@ class WindowsVaultBackendTests(BackendContract, unittest.TestCase):
         # #153: `catch {}` made a refused Remove look done, and the caller dropped the index entry
         self.backend.put("SECRET_c1", "win-fake-4")
         self.backend.delete("SECRET_c7")                 # no such item: the wanted end state
+        self.fake.fail_retrieve = True                   # the Locker refuses the lookup with another error
+        with self.assertRaisesRegex(RuntimeError, r"\(rc 3\)"):
+            self.backend.delete("SECRET_c1")
+        self.fake.fail_retrieve = False
         self.fake.fail_remove = True
         with self.assertRaisesRegex(RuntimeError, r"\(rc 4\)"):
             self.backend.delete("SECRET_c1")

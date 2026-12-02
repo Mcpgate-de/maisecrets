@@ -1968,6 +1968,20 @@ class DeviceLoginTests(unittest.TestCase):
         S.forget(self.backend, self.origin)
         self.assertEqual(S.device_pending(self.backend, self.origin), {})
 
+    def test_a_logout_the_store_refuses_still_drops_the_code_and_then_says_so(self):
+        # #153: the Credential Locker now raises a refused delete, as the keychain does; the other entry still goes
+        S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        real = self.backend.delete
+
+        def delete(entry):
+            if entry == S._entry(self.origin):
+                raise RuntimeError("Credential Locker delete failed (rc 4)")
+            real(entry)
+        with mock.patch.object(self.backend, "delete", side_effect=delete):
+            with self.assertRaisesRegex(RuntimeError, r"\(rc 4\)"):
+                S.forget(self.backend, self.origin)
+        self.assertEqual(S.device_pending(self.backend, self.origin), {})
+
     def test_a_code_asked_without_the_name_scope_still_logs_in(self):
         self.srv.ner = True
         found = S.discover(self.cfg, self.srv.url + "/mcp")
