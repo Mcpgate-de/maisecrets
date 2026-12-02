@@ -2,10 +2,11 @@
 belief = "detector-the-keyword-window-matches-the-whole-regex"
 control = "C1"
 serves = ["M1.3"]
-statement = "On long text, generic-api-key runs only in windows around its keywords, and finds exactly the matches the regex finds on the whole text."
-runner = ["tests/test_core.py::DetectTests::test_the_keyword_window_finds_exactly_what_the_whole_regex_finds"]
+statement = "On long text, generic-api-key is tried only at the places up to 50 characters before its keywords, and finds exactly the matches the regex finds on the whole text."
+runner = ["tests/test_core.py::DetectTests::test_the_keyword_window_finds_exactly_what_the_whole_regex_finds",
+          "tests/test_scan_bounds.py::LongRunWindowTests::test_fuzz_long_runs_find_what_the_whole_text_regex_finds"]
 
 [proof]
 file = "maisecrets/detection/core.py"
-find = "        a = max(_line_start(text, k.start()), k.start() - 50)\n"
-replace = "        a = max(_line_start(text, k.start()), k.start() - 10)\n"
+find = "        for p in range(max(s - 50, line, last_end, tried), s + 1):\n"
+replace = "        for p in range(max(s - 10, line, last_end, tried), s + 1):\n"
