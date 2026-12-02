@@ -149,9 +149,12 @@ A hook that took too long and that the watchdog ended writes its row too, in
 the 1.5 s that follow its answer (after the guard's heartbeat, before the scrub
 of a blocked prompt), so a tool-result hook that the watchdog ended counts as a
 hook that ran when that row comes in time. The
-panel of `/maisecrets` shows the same two head lines after the prompt hook ran
-in the session; it is no tool call, so there a call counts with two later
-calls.
+panel of `/maisecrets` judges the hooks by the same rules. It can open before
+the first prompt of a session, so with no prompt-hook row it says
+`no prompt checked in this session yet` and claims no protection. It is no tool
+call, so there a call counts only with two later calls; for a short time the
+status command can say `protection incomplete` while the panel still says
+`tool results not checked yet`.
 
 **version.** maisecrets compares its version with the marketplace copy that the
 client fetched itself. It makes no network request. So "the newest" is only as

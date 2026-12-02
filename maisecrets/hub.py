@@ -68,9 +68,10 @@ def pane_status(session: str, tool_call_at: float = 0.0) -> dict:
     """The verdict /maisecrets status prints first, for the session of the pane: its head line and the names of the
     checks that failed. The hooks check differs: the pane is no tool call, and no row of this session in hooks.log is
     no proof that a hook failed (before the first tool call a session can have none, and the capped log can drop a
-    session's rows), so it is a note. With rows, the tool-result hook is judged as the status command judges it
-    (status_verdict.results_verdict): the same head line for a session with no result row yet and for one that
-    lost it. A positive signal of a failure gives FAIL: the self-test, or the last tool call
+    session's rows), so it is a note, and the head line claims nothing before the first prompt row
+    (status_verdict.pane_hooks_verdict). After it, the hooks are judged as the status command judges them: a tool-call
+    row with no prompt row fails, and the tool-result hook gives the same head line. A positive signal of a failure
+    gives FAIL: the self-test, or the last tool call
     of this session that the mod saw (`tool_call_at`, its start in epoch seconds) with no pre-tool row at or after it.
     The PreToolUse hook writes that row within the call, so the newest pre-tool row of the session is compared, not a
     count of rows (hooks.log keeps 2000 lines). Its time is cut to whole seconds, so a row of the call's own second
@@ -95,16 +96,7 @@ def pane_status(session: str, tool_call_at: float = 0.0) -> dict:
             return sv.Check("FAIL", "hooks", "did not run for a tool call", sv.reload_next("claude"),
                             f"the last tool call of this session started {sv.ago(time.time() - tool_call_at)}; "
                             "hooks.log holds no tool-call row of it")
-        if not runs:
-            return sv.Check("warn", "hooks", "not seen in this session yet", "/maisecrets status",
-                            "hooks.log holds no row of this session (none before its first tool call)")
-        if "user-prompt" not in runs:
-            return sv.Check("warn", "hooks", "not seen in this session yet", "/maisecrets status",
-                            "hooks.log holds no prompt-hook row of this session")
-        # the tool-result hook as /maisecrets status judges it (#151); the pane is no call, so a call counts at
-        # EARLIER seconds before now
-        now = time.time()
-        return sv.results_verdict(log, session, runs, now - sv.EARLIER, now, "claude")
+        return sv.pane_hooks_verdict(log, session, runs, time.time())     # the rule of /maisecrets status (#151)
 
     t0 = time.time()
     version = sv.installed_version(root)

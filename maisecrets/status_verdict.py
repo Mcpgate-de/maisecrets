@@ -120,6 +120,7 @@ MIN_TURNS = 2        # the prompts they came in: a turn the person ended at an a
 LET_THROUGH = ("pass", "context")   # a call let through unchanged; a maisecrets ask is logged "rewrite"
 RESULT_PENDING = "The tool-result hook runs first after this command; the next status shows it."
 INCOMPLETE_NOTE = "A tool result can reach the AI unmasked."
+NOT_YET_NOTE = "No prompt of this session reached maisecrets yet; the next prompt shows whether the hooks run."
 
 
 def earlier_calls(log: Path, session: str, before: float) -> int:
@@ -179,8 +180,7 @@ def hooks_verdict(log: Path, session, now: float | None = None, client: str | No
         return Check("FAIL", "hooks", "no hook ran", reload_next(client),
                      "no maisecrets hook ran in this session")
     if "user-prompt" not in runs:
-        return Check("FAIL", "hooks", "no prompt hook", reload_next(client),
-                     f"the prompt hook did not run; in this session: {seen}")
+        return _no_prompt_hook(seen, client)
     if now - runs.get("pre-tool", 0) > RECENT:
         return Check("warn", "hooks", "no tool-call hook", "a new session",
                      f"the tool-call hook did not run in the last {RECENT // 60} minutes, although this command is a "
@@ -188,12 +188,34 @@ def hooks_verdict(log: Path, session, now: float | None = None, client: str | No
     return results_verdict(log, session, runs, runs["pre-tool"] - EARLIER, now, client)
 
 
+def _no_prompt_hook(seen: str, client: str | None) -> Check:
+    return Check("FAIL", "hooks", "no prompt hook", reload_next(client),
+                 f"the prompt hook did not run; in this session: {seen}")
+
+
+def _seen(runs: dict, now: float) -> str:
+    return ", ".join(f"{name} {ago(now - runs[ev])}" if ev in runs else f"{name} not yet" for ev, name in HOOK_NAMES)
+
+
+def pane_hooks_verdict(log: Path, session: str, runs: dict, now: float) -> Check:
+    """The hooks check of the panel (hub.pane_status), which is no tool call and no prompt. A tool-call row with no
+    prompt row is the FAIL of hooks_verdict: a tool call comes from a prompt. With neither, no prompt of the session
+    reached maisecrets yet (the panel can open first): a `warn` with NOT_YET_NOTE, and the head line claims nothing.
+    Else results_verdict, a call counted at EARLIER seconds before now."""
+    if "user-prompt" not in runs:
+        if "pre-tool" in runs:
+            return _no_prompt_hook(_seen(runs, now), "claude")
+        return Check("warn", "hooks", "not seen in this session yet", "/maisecrets status",
+                     f"hooks.log holds no prompt-hook row of this session; in this session: {_seen(runs, now)}",
+                     NOT_YET_NOTE)
+    return results_verdict(log, session, runs, now - EARLIER, now, "claude")
+
+
 def results_verdict(log: Path, session: str, runs: dict, before: float, now: float, client: str | None) -> Check:
     """The hooks check of a session whose hooks ran (`runs`, last_runs), by its tool-result hook; the status command
     and the panel (hub.pane_status) both take it. `ok` when a result row exists; a `warn` with INCOMPLETE_NOTE when
     the calls at or before `before` show a missing result hook (earlier_calls); else `ok` with RESULT_PENDING."""
-    seen = ", ".join(f"{name} {ago(now - runs[ev])}" if ev in runs else f"{name} not yet"
-                     for ev, name in HOOK_NAMES)
+    seen = _seen(runs, now)
     if not any(ev in runs for ev in RESULT_EVENTS):
         earlier = earlier_calls(log, session, before)
         if earlier:
@@ -208,6 +230,11 @@ def results_verdict(log: Path, session: str, runs: dict, before: float, now: flo
 def results_unchecked(checks: list) -> bool:
     """The hooks check saw no tool-result hook yet (hooks_verdict, RESULT_PENDING)."""
     return any(c.name == "hooks" and c.state == "ok" and c.note == RESULT_PENDING for c in checks)
+
+
+def prompts_unchecked(checks: list) -> bool:
+    """The panel saw no prompt of this session yet (pane_hooks_verdict, NOT_YET_NOTE)."""
+    return any(c.name == "hooks" and c.state == "warn" and c.note == NOT_YET_NOTE for c in checks)
 
 
 def results_incomplete(checks: list) -> bool:
@@ -652,6 +679,9 @@ def head_line(version: str, checks: list, client: str | None) -> str:
         return f"maisecrets {version} · status outside a client session{tail}"
     if fails:
         return f"\u26a0\ufe0f maisecrets {version} is NOT protecting this session{tail}"
+    if prompts_unchecked(checks):
+        # the panel opened before the first prompt of the session reached maisecrets: no claim yet
+        return f"maisecrets {version}: no prompt checked in this session yet{tail}"
     if results_incomplete(checks):
         # prompts and tool calls are checked; an earlier tool result passed no maisecrets hook (#151)
         return f"\u26a0\ufe0f maisecrets {version}: protection incomplete, the tool-result hook did not run{tail}"

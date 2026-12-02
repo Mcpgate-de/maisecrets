@@ -287,10 +287,10 @@ class StatusTests(unittest.TestCase):
     def _hooks_note(self, out):
         return [n for n in out["notes"] if n["name"] == "hooks"]
 
-    def test_a_session_with_no_row_yet_is_protected_with_a_note_on_the_hooks(self):
+    def test_a_session_with_no_row_yet_claims_nothing_and_has_a_note_on_the_hooks(self):
         out = ask(action="status", session_id="no-row-yet")
-        self.assertIn("protects this session", out["line"])
-        self.assertNotIn("NOT protecting", out["line"])
+        self.assertRegex(out["line"], r"^maisecrets \S+: no prompt checked in this session yet$")
+        self.assertNotIn("protects", out["line"])
         self.assertEqual(self._hooks_note(out),
                          [{"name": "hooks", "fact": "not seen in this session yet", "next": "/maisecrets status"}])
 
@@ -304,8 +304,8 @@ class StatusTests(unittest.TestCase):
     def test_a_session_start_row_alone_claims_no_prompt_protection(self):
         hooks._run_log("session-start", {"session_id": "start-only"}, "answer", "pass", 0)
         out = ask(action="status", session_id="start-only")
-        self.assertNotIn("protects prompts and tool calls", out["line"])
-        self.assertNotIn("all checks ok", out["line"])      # origin/next said "ran in this session", all ok
+        # origin/next said "protects this session · all checks ok"
+        self.assertRegex(out["line"], r"^maisecrets \S+: no prompt checked in this session yet$")
         self.assertEqual(self._hooks_note(out), [{"name": "hooks", "fact": "not seen in this session yet",
                                                   "next": "/maisecrets status"}])
 
@@ -328,6 +328,12 @@ class StatusTests(unittest.TestCase):
         self.assertIn("protects prompts and tool calls; tool results not checked yet", out["line"])
         self.assertNotIn("protects this session", out["line"])
         self.assertEqual(self._hooks_note(out), [])
+
+        # a tool-call row with no prompt row: the status command's FAIL, a tool call comes from a prompt
+        self._rows("S-noprompt", (20, "pre-tool", "Bash", "pass"))
+        out = ask(action="status", session_id="S-noprompt")
+        self.assertIn("NOT protecting", out["line"])
+        self.assertIn("(hooks)", out["line"])
 
         self._rows("S-broken", *self.BROKEN)
         out = ask(action="status", session_id="S-broken")
@@ -372,6 +378,7 @@ class StatusTests(unittest.TestCase):
 
     def test_a_tool_call_row_at_the_call_says_protects(self):
         call = time.time() - 10
+        self._row("user-prompt", "S-fresh", call - 5)
         self._row("pre-tool", "S-fresh", call)
         self.assertFalse(self._fails("S-fresh", call))
         # the row has whole seconds: a call that started late in the second of its row still counts
@@ -383,6 +390,7 @@ class StatusTests(unittest.TestCase):
         self.assertTrue(self._fails("S-before", call))
 
     def test_a_tool_call_inside_the_grace_time_is_no_failure_yet(self):
+        self._row("user-prompt", "S-grace", time.time() - 70)
         self._row("pre-tool", "S-grace", time.time() - 60)
         self.assertFalse(self._fails("S-grace", time.time() - hub.TOOL_CALL_GRACE / 4))
 
