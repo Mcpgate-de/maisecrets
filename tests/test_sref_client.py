@@ -2076,6 +2076,45 @@ class DeviceLoginTests(unittest.TestCase):
         with self._refuse(), self.assertRaises(RuntimeError):
             S.device_forget(self.backend, self.origin)    # the helper itself reports the refusal to its caller
 
+    def test_a_spent_code_the_store_kept_after_a_login_that_worked_reads_as_logged_in(self):
+        # #155: the store refused to drop the spent code; the next step asked the gateway with it (invalid_grant), or
+        # read it as expired, and said the login did not complete, although the login is stored
+        S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        self.srv.approve()
+        self.due()
+        with self._refuse():
+            self.assertEqual(S.device_poll(self.cfg, self.backend, self.found, self.deadline()), (S.DEVICE_DONE, 0))
+        self.assertTrue(S.device_pending(self.backend, self.origin).get("device_code"), "the store kept the code")
+        asks = self.srv.device_polls
+        for expired in (False, True):
+            with self.subTest(expired=expired):
+                rec = S.device_pending(self.backend, self.origin)
+                S._device_keep(self.backend, self.origin, {**rec, "next": 0,
+                                                           **({"expires": time.time() - 1} if expired else {})})
+                self.srv.due()
+                with self._refuse():
+                    self.assertEqual(S.device_poll(self.cfg, self.backend, self.found, self.deadline()),
+                                     (S.DEVICE_DONE, 0))
+                self.assertEqual(self.srv.device_polls, asks, "the spent code is never sent again")
+                self.assertTrue(S.logged_in(self.backend, self.origin))
+        # the store works again: the spent code goes, and the login stays
+        self.assertEqual(S.device_poll(self.cfg, self.backend, self.found, self.deadline()), (S.DEVICE_DONE, 0))
+        self.assertEqual(S.device_pending(self.backend, self.origin), {}, "the spent code is gone")
+        self.assertTrue(S.logged_in(self.backend, self.origin))
+        self.assertEqual(self.srv.device_polls, asks)
+
+    def test_a_code_that_waits_while_an_older_login_is_stored_is_still_asked(self):
+        # a second login (another account, a wider scope) has its own code: an older login does not end it
+        S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        self.srv.approve()
+        self.due()
+        self.assertEqual(S.device_poll(self.cfg, self.backend, self.found, self.deadline()), (S.DEVICE_DONE, 0))
+        S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        self.due()
+        asks = self.srv.device_polls
+        self.assertEqual(S.device_poll(self.cfg, self.backend, self.found, self.deadline())[0], S.DEVICE_WAIT)
+        self.assertEqual(self.srv.device_polls, asks + 1, "the new code is asked")
+
     def test_a_file_store_that_cannot_write_after_the_consent_still_ends_in_the_login(self):
         # Gate A of #155: the file stores raise OSError (a full disk), not RuntimeError
         S.device_start(self.cfg, self.backend, self.found, self.deadline())
@@ -2351,14 +2390,15 @@ class DeviceLoginTests(unittest.TestCase):
         self.srv.approve()
         self.due()
         self.assertEqual(S.device_poll(self.cfg, self.backend, self.found, self.deadline())[0], S.DEVICE_DONE)
-        # the same code once more (a lost answer, a second run): the gateway gave its one pair already
+        # the same code once more (a lost answer, a second run) after its login is gone: the gateway gave its one pair
+        # already. (While that login is stored, the code reads as done: the test of the kept spent code.)
+        self.backend.delete(S._entry(self.origin))
         S._device_keep(self.backend, self.origin, {**rec, "next": 0})
         self.srv.due()
         with self.assertRaises(S.Refused) as cm:
             S.device_poll(self.cfg, self.backend, self.found, self.deadline())
         self.assertIn("invalid_grant", str(cm.exception))
         self.assertEqual(S.device_pending(self.backend, self.origin).get("client_id"), rec["client_id"])
-        self.assertTrue(S.logged_in(self.backend, self.origin), "the login of the first answer stays")
 
     def test_too_many_codes_name_the_wait_of_the_gateway(self):
         self.srv.device_limit = 0
