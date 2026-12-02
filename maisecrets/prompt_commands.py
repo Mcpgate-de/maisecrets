@@ -354,6 +354,29 @@ def _cowork_child(plan: dict, session, timeout: float, sref: bool = False) -> st
 
 COWORK_RUN_SLOW = "maisecrets: this command did not finish in time. Send it again."
 COWORK_RUN_FAILED = "maisecrets: this command could not run. Send it again."
+COWORK_RUN_CHANGES = ("maisecrets: in Cowork, /maisecrets runs only the commands that change nothing (status, list, "
+                      "rules, term, audit, sref status, settings, ner, guard status). Run this one in Claude Code in "
+                      "the terminal.")
+# the CLI entries a command of the command.run route may run in Cowork: each one only reads (#139, Gate A). That route
+# is no proof that the person typed the command (C22), and in Cowork the run gets no panel the person watches
+_COWORK_READS = frozenset({"status", "rules", "terms", "list", "audit", "entry", "ner"})
+
+
+def _cowork_reads_only(plan: dict) -> bool:
+    """Whether the run of `plan` only reads: a CLI entry of _COWORK_READS, the status of the saved gateway (no URL the
+    AI picks), the settings view without arguments, and the guard status. Words are read as the child reads them.
+    pending (send) is no read: it deletes the waiting prompt."""
+    argv, words = plan.get("argv") or [], _child_words(plan.get("stdin") or "")
+    head = argv[:1]
+    if head and head[0] in _COWORK_READS:
+        return True
+    if head == ["sref"]:
+        return words in ([], ["status"])
+    if head == ["settings"]:
+        return not words
+    if head == ["guard"]:
+        return words in ([], ["status"])
+    return False
 
 
 def _cowork_command(payload: dict, plan: dict) -> dict:
@@ -364,6 +387,8 @@ def _cowork_command(payload: dict, plan: dict) -> dict:
     person only; Cowork draws no line above the prompt (showOwn)."""
     import subprocess
     from . import cowork, remote_layer
+    if not _cowork_reads_only(plan):
+        return {"drop": COWORK_RUN_CHANGES, "whole": True}
     session = payload.get("session_id")
     sref = plan["argv"][:1] == ["sref"]
     try:
@@ -509,6 +534,10 @@ def mod_command(payload: dict) -> dict | None:
     if out.get("decision") == "block":
         reason = out.get("reason")
         return {"drop": reason if isinstance(reason, str) and reason else "maisecrets: this command did not run."}
+    if entry is not None and in_cowork:
+        # Cowork knows no /maisecrets:maisecrets, the line the mod would name (Gate A of #139)
+        line = f"maisecrets: /maisecrets {entry} needs the AI. In Cowork, ask the AI in your own words to run it."
+        return {"drop": cowork.masked_output(payload, line), "whole": True}
     if entry is not None:
         return {"entry": entry}
     if in_cowork:
@@ -545,8 +574,18 @@ def person_only(prompt: str) -> bool:
             or h._GRANT_RE.match(prompt)):
         return True
     m = _SLASH_FORM_RE.match(prompt)
-    name, words = (m.group("name").lower(), (m.group("args") or "").split()) if m else ("", [])
+    name, words = (m.group("name").lower(), _child_words(m.group("args") or "")) if m else ("", [])
     return name == "forget" or (name == "sref" and words[:1] in (["login"], ["logout"]))
+
+
+def _child_words(args: str) -> list:
+    """The words of `args` as the child reads them from stdin (cli._stdin_words): `'login'` is the word login (Gate A
+    of #139). Lower case, so `LOGIN` counts as the child would not run it, and no spelling slips past."""
+    import shlex
+    try:
+        return [w.lower() for w in shlex.split(args)]
+    except ValueError:
+        return [w.lower() for w in args.split()]
 
 
 def _command_route(payload: dict) -> dict:
