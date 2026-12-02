@@ -23,6 +23,7 @@ or a variable that holds "ssh" and is set elsewhere is not seen (docs/THREAT-MOD
 """
 from __future__ import annotations
 
+import functools
 import re
 import shlex
 from dataclasses import dataclass, field
@@ -1083,6 +1084,36 @@ _PROGRAM_OPTION = re.compile(r"(?:^|\s)(?:--(?:pre|hostname-bin|compress-prog\w*
                              r"(?:[\w.~-]*/)*$")
 _ALIAS_RE = re.compile(r"(?:^|[\s;&|(])alias\s+([\w.-]+)=(\"[^\"]*\"|'[^']*'|[^\s;&|)]*)")
 _HEAD_ASSIGN = re.compile(r"\s*(?:[A-Za-z_]\w*=(?:\"[^\"]*\"|'[^']*'|[^\s;&|)]*)\s+)+")
+_ONE_ASSIGN = re.compile(r"([A-Za-z_]\w*)=(\"[^\"]*\"|'[^']*'|[^\s;&|)]*)")
+# #141: variables that no program runs as a command and whose value is data: Python's module path (code Python
+# imports is outside C21, as python -c is), the hash seed, the locale, the time zone, the colour switch, the store of
+# maisecrets. A program, a library, a shell's startup file or an option set (PATH, PAGER, LD_PRELOAD, BASH_ENV,
+# NODE_OPTIONS, PYTHONSTARTUP …) and any name not here keep the ask
+_DATA_VARS = {"PYTHONPATH", "PYTHONHASHSEED", "LC_ALL", "LANG", "TZ", "NO_COLOR", "MAISECRETS_HOME"}
+_PLAIN_PATH = re.compile(r"[A-Za-z0-9._/:@+,=-]*/[A-Za-z0-9._/:@+,=-]*")
+
+
+def _data_path(command: str, head: "re.Match", pos: int, cmd: str) -> bool:
+    """The word at pos sits in a path, the value of one of _DATA_VARS before the command: a plain path with no $,
+    no backtick and no space (PYTHONPATH=/Users/u/ms-ssh python3 …, field ask of 2026-12-02). Only before Python or a
+    command that prints or searches, in a line of this one command (the caller), and not when the line names the
+    variable again: there the value can become a command (TZ=/usr/bin/ssh bash -c '$TZ …', find -exec bash, busybox
+    sh, perl's $ENV{TZ}, cat /proc/self/environ | … | xargs; Gate B rounds 7, 9 and 10)."""
+    if not (re.fullmatch(r"python3?(?:\.\d+)?", cmd) or cmd in _LOOP_DATA - {"sed"}):
+        return False
+    for a in _ONE_ASSIGN.finditer(command, head.start(), head.end()):
+        if a.start(2) <= pos < a.end(2):
+            value = a.group(2)
+            if value[:1] in "\"'":
+                value = value[1:-1]
+            # not a path to a program of the family (TZ=/usr/bin/ssh find … -exec bash -c '"${!1}" …' x T"Z" builds the
+            # name; Gate B round 8): a path whose last part only holds the word (ms-ssh) is data
+            return a.group(1) in _DATA_VARS and bool(_PLAIN_PATH.fullmatch(value)) and \
+                len(re.findall(r"(?<!\w)" + a.group(1) + r"(?!\w)", command)) == 1 and \
+                not any(_base(p) in _PROGRAM_WORDS | {"slogin"} for p in value.split(":"))
+    return False
+
+
 # a part that runs text it did not write itself: a word the shell builds at run time, the last argument, history,
 # eval; a shell or source that runs a file or its input
 _RUN_TEXT = {"eval", "fc", "source", "."}
@@ -1321,6 +1352,137 @@ def _dynamic_word(command: str, sg: dict) -> bool:
     return sg.get("cmd", "").lstrip('"').startswith(("$", "`"))
 
 
+# #141: `for s in bash zsh; do $s FILE; done` builds its command word from a list of literal words (field ask of
+# 2026-12-02). One loop head for the name, after a separator; the list holds plain words only (no $, glob or quote).
+# The loop words it reads: a shell. Its code from one plain word cannot build a name; an interpreter's can
+# (perl -e exec+lc+S.S.H, the proof run of round 13)
+_LOOP_WORDS = set(_SHELLS)
+# names the shell sets itself, so $NAME is no longer the plain value of the line: $_ is the last argument of the part
+# before (_=x; … echo "ssh …"; $s -c "$_"; Gate B round 7), the others change with cd, read, getopts or the clock
+_SHELL_SETS = re.compile(r"_|PWD|OLDPWD|REPLY|OPTARG|OPTIND|LINENO|RANDOM|SRANDOM|SECONDS|EPOCH\w*|HISTCMD|PPID|"
+                         r"BASH\w*|ZSH\w*|match|MATCH|argv|status|pipestatus")
+# a line with more mentions of the family is not read for a loop: the base classifier answers it at the first one
+_LOOP_MENTIONS = 8
+# The other parts such a line may hold: commands that print, search or count and start nothing
+_LOOP_DATA = {"echo", "printf", "grep", "egrep", "fgrep", "sed", "head", "tail", "cat", "wc", "ls", "cut", "true", ":"}
+# a sed script that only prints: an address (a /regex/, a line number, $) or a range, then p (no e, w, r, s///e)
+_SED_PRINT = re.compile(r"(?:(?:/(?:[^/\\\n]|\\.)*/|\d+|\$)(?:,(?:/(?:[^/\\\n]|\\.)*/|[+~]?\d+|\$))?)?p")
+
+
+def _sed_prints(args: list[str]) -> bool:
+    """sed's arguments name only scripts of _SED_PRINT, the options -n -E -r -s, and files; no -i, no -f."""
+    scripts, files, k = [], [], 0
+    while k < len(args):
+        a = args[k]
+        if a == "-e" and k + 1 < len(args):
+            scripts.append(args[k + 1])
+            k += 2
+            continue
+        if a in ("-n", "-E", "-r", "-s", "--quiet", "--silent"):
+            pass
+        elif a.startswith("-"):
+            return False
+        else:
+            files.append(a)
+        k += 1
+    if not scripts:
+        scripts, files = files[:1], files[1:]
+    return bool(scripts) and all(_SED_PRINT.fullmatch(s) for s in scripts)
+
+
+_LOOP_HEAD = re.compile(r"(?:^|[;&|\n(){]|\b(?:do|then|else))\s*for[ \t]+([A-Za-z_]\w*)[ \t]+in"
+                        r"((?:[ \t]+[A-Za-z0-9][A-Za-z0-9._+-]*){1,8})[ \t]*[;\n]\s*do(?=\s)")
+
+
+def _loop_word(command: str, sg: dict, parse: Parser) -> "str | None":
+    """For a part whose command word is $VAR of a loop over literal words: why the loop starts an ssh-family program
+    ("" when it starts none). None when the line is not this closed form: then the word stays a command word built at
+    run time and asks (_loop_passes)."""
+    word = re.match(r"\"?\$\{?([A-Za-z_]\w*)", sg.get("cmd", ""))
+    return _loop_passes(command, word.group(1), parse) if word else None
+
+
+@functools.lru_cache(maxsize=64)
+def _loop_passes(command: str, var: str, parse: Parser) -> "str | None":
+    """The loop of var, read once per line however many parts and mentions it has. The closed form: before the loop
+    only NAME=value; with plain values; each other part prints, searches or counts; the parts that run $VAR take only
+    plain words. Then each pass runs a loop word with plain arguments, and the line shows every word the passes run;
+    only the loop words themselves can start a program the line does not show. Their reason, or "" when none does.
+    None when the line is not this form."""
+    if var not in _LOOP_VARS or len(_TOKEN_RE.findall(command)) > _LOOP_MENTIONS:
+        return None                          # each mention costs the rest of _starts_here (Gate B round 5: 36 s)
+    head = next((h for h in _LOOP_HEAD.finditer(command) if h.group(1) == var), None)
+    if head is None:
+        return None
+    segs, ctxs = parse(command)
+    plain = "".join(ch if cx == "" else " " for ch, cx in zip(command, ctxs))
+    # a backtick or a parenthesis outside quotes runs text the parts below do not show: `…`, $(…), <(…), zsh =(…) and
+    # glob qualifiers (*(e:'…':)), a subshell (Gate B round 4: $s =(printf '\163…') in zsh)
+    if "`" in command or "(" in plain or ")" in plain:
+        return None
+    if re.search(r"\|&?(?:\s|\\\n)*\{", plain):
+        return None                          # a pipe into a group: echo … | {⏎$s⏎} (Gate B round 10)
+    if "slogin" in command.lower():
+        return None                          # ssh on macOS, which the family words do not name: perl -e qx/slogin/
+    # before the loop only NAME=value; statements with a plain value, run in this shell and always (not in a subshell,
+    # in the background or after && or ||: Gate A round 4). They are the only other variables the line may read
+    # ($D/a.sh in the field line)
+    before = command[:command.rfind("for", 0, head.start(1))]
+    if not re.fullmatch(r"(?:\s*[A-Za-z_]\w*=[A-Za-z0-9._/:@+,=-]*\s*;)*\s*", before):
+        return None
+    literal = set()
+    for a in re.finditer(r"([A-Za-z_]\w*)=([A-Za-z0-9._/:@+,=-]*)", before):
+        if _risky_name(a.group(1)) or _TOKEN_RE.search(a.group(2)) or _SHELL_SETS.fullmatch(a.group(1)):
+            return None                      # IFS=x, PATH=/x, a value that names the family
+        literal.add(a.group(1))
+    # every $ the shell expands (not in single quotes) reads the loop's variable or such a plain one. Anything else ($1,
+    # $@, $(…), ${!q}, a variable set at run time: printf -v C …, one from the environment) keeps the ask
+    for r in re.finditer(r"\$(\{?)([A-Za-z_]\w*)?(\}?)", command):
+        if ctxs[r.start()] != "sq" and (r.group(2) != var and r.group(2) not in literal or
+                                        bool(r.group(1)) != bool(r.group(3))):
+            return None                      # ${s::=ssh}, ${D:=…} assign in zsh and bash (Gate B round 7)
+    # the parts that run $VAR take only plain words, the variables above alone or before a path ($D/a.sh, the field
+    # line), and a redirect to /dev/null or 2>&1: no code (-c "…"), no quotes, no glued text, no here-string. Text
+    # joined there builds the program (bash -c "s$A …" with A=sh, $s"h" with s=ss; Gate B rounds 2 and 4). Every other
+    # part is a data command, a keyword or an assignment before the loop
+    for sg in segs:
+        raw = command[sg["start"]:sg["end"]]
+        cmd = sg.get("cmd", "")
+        toks = raw.split()
+        while toks and toks[0] in ("do", "then", "else", "{", "!"):
+            toks = toks[1:]
+        if re.match(r"\"?\$\{?" + re.escape(var) + r"(?!\w)", cmd):
+            if re.search(r"\|&?(?:\s|\\\n)*\Z", plain[:sg["start"]]):
+                # the text piped into a pass is not shown to this reading. Read from the text: the parser drops the
+                # pipe flag of `… |⏎$s` and `… |\⏎⏎$s` (Gate B rounds 8 and 9)
+                return None
+            args = _HARMLESS_REDIRECT.sub(" ", raw).split()
+            while args and args[0] in ("do", "then", "else", "{", "!"):
+                args = args[1:]
+            first = args[2] if args[:1] == ["command"] and args[1:2] in (["-v"], ["-V"]) else args[0] if args else ""
+            if not first.lstrip('"').startswith("$"):
+                return None                  # a wrapper or a prefix before it: nohup $s, env X=… $s, sudo $s
+            for t in args:
+                if not re.fullmatch(r"[\w./:@+,=%-]+|(\"?)\$\{?[A-Za-z_]\w*\}?(?:/[\w./:@+,=%-]*)?\1", t):
+                    return None
+        elif sg["start"] <= head.start(1) < sg["end"] or not sg.get("words") and (
+                raw.strip() in ("}", "done", "{") or sg["end"] <= len(before)):
+            pass
+        elif cmd not in _LOOP_DATA or toks[:1] != [cmd] or \
+                cmd == "printf" and any(w.startswith("-v") for w in sg["words"][1:]) or \
+                cmd == "sed" and not _sed_prints(sg["words"][1:]) or ">" in _HARMLESS_REDIRECT.sub(" ", "".join(
+                    ch if cx == "" else " " for ch, cx in zip(raw, ctxs[sg["start"]:sg["end"]]))):
+            # another program; a prefix (s=ssh : keeps s in a POSIX shell; Gate B round 3) or a wrapper; printf -v
+            # and -vNAME, which set a variable; a sed that runs or writes; a write to a file, which a pass can run
+            # (echo s$A lb1 > x.sh; $s x.sh with A=sh)
+            return None
+    # each loop word a shell, which runs only what its plain arguments name (the field line: bash zsh sh dash). Not a
+    # launcher, eval or a word of the family, and no builtin that changes the next pass: hash -p /usr/bin/slogin bash,
+    # read s, declare (Gate A round 7, Gate B round 5). A plain word of the family in the arguments of $VAR asks on
+    # its own: it stands in the part that builds its command word
+    return "" if set(head.group(2).split()) <= _LOOP_WORDS else None
+
+
 def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match", parse: Parser, fed: bool,
                  piped_on, data_only) -> str:
     """Why the word at m starts an ssh-family program, or "" when it is a mention that starts nothing."""
@@ -1380,7 +1542,10 @@ def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match",
     if still_open and ctxs[opener] != "sq":     # a substitution the parser keeps whole: "$(sh -c 'ssh …')"
         close = command.find(")" if command[opener] == "$" else "`", pos)
         inner = command[opener + (2 if command[opener] == "$" else 1):close if close > 0 else len(command)]
-        if raw in inner and inner != command and classify(inner, parse).kind != "none":
+        inner_head = _HEAD_ASSIGN.match(inner)
+        if raw in inner and inner != command and (classify(inner, parse).kind != "none" or inner_head and raw in
+                                                   inner[:inner_head.end()]):
+            # a data path in a substitution: the line runs what it prints (`TZ=… grep … environ` lb1; Gate B round 11)
             return f"'{raw}' in a command substitution"
     if word not in _PROGRAM_WORDS and word != "ssh://":
         return ""                            # rsync:// is rsync's own protocol; .ssh/config: the ~/.ssh rules
@@ -1402,8 +1567,15 @@ def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match",
     later = segs[k + 1:] if seg else segs
     # 2. another part runs text: a command word built at run time, $_, fc, eval (also in a function the line calls).
     # The line names the word, and no parser can tell which text that part runs (S=ssh; $S, x=$(echo …); $x, … ; $_)
-    if any(_dynamic_word(command, sg) or _base(sg.get("cmd", "")) in {"eval", "fc"} for sg in segs if sg is not seg):
-        return f"'{raw}' in a line that runs a command word it builds at run time"
+    for sg in segs:
+        if sg is seg or not (_dynamic_word(command, sg) or _base(sg.get("cmd", "")) in {"eval", "fc"}):
+            continue
+        looped = _loop_word(command, sg, parse) if _dynamic_word(command, sg) else None
+        if looped is None:
+            return f"'{raw}' in a line that runs a command word it builds at run time"
+        if looped:
+            return f"'{raw}' in a line whose loop runs a command word ({looped})"
+        # #141: every word of the loop put in, the line starts nothing
     if not seg:
         return f"'{raw}' where this hook cannot read the call"
     if _dynamic_word(command, seg):
@@ -1430,7 +1602,7 @@ def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match",
         return f"'{raw}' started as a program this hook cannot read"
     # 5. a variable before the command or an option names the program: BROWSER="ssh web1" gh …, rg --pre ssh
     head = _HEAD_ASSIGN.match(command, seg["start"])
-    if head and pos < head.end():
+    if head and pos < head.end() and not (len(segs) == 1 and _data_path(command, head, pos, cmd)):
         return f"'{raw}' in a variable the command reads as a program"
     if _PROGRAM_OPTION.search(command[seg["start"]:pos]):
         return f"'{raw}' as the program of an option"

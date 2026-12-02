@@ -402,16 +402,18 @@ def _pending_path(session: str | None):
     return HOME / "pending" / f"{name}.txt"
 
 
-def _save_pending(rewritten: str, session: str | None) -> None:
+def _save_pending(rewritten: str, session: str | None, result: bool = False) -> None:
     """The rewritten prompt, kept for /maisecrets send. Over SSH or in Remote Control there is
     no clipboard and no visible notice (field report, 2026-09-26). The file holds placeholders, never
-    a value; the prompt text around them is the user's own."""
+    a value; the prompt text around them is the user's own. A notification the person did not type (`result`) joins
+    the others that wait (withheld_results.join, #148); a typed prompt replaces them, as it replaces another."""
+    from .home import atomic_write
     try:
         p = _pending_path(session)
-        p.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(rewritten)
+        texts = _wr().join(p, rewritten) if result else [rewritten]
+        if not result:
+            _wr().results_path(p).unlink(missing_ok=True)
+        atomic_write(p, "\n\n".join(texts))
     except OSError as exc:
         incidents.note("prompt.pending", exc)
 
@@ -458,10 +460,14 @@ def take_pending(session: str | None = None) -> str | None:
     if not cands:
         return None
     text = cands[0].read_text(encoding="utf-8")
-    try:
-        cands[0].unlink()
-    except OSError:
-        pass
+    texts = _wr().fresh(_wr().results_path(cands[0]))
+    if texts is not None:               # an older result in the joined text is sent only within its 15 minutes
+        text = "\n\n".join(texts) if texts else None
+    for f in (cands[0], _wr().results_path(cands[0])):    # the results it joined go with it (#148)
+        try:
+            f.unlink()
+        except OSError:
+            pass
     return text
 
 
@@ -1124,7 +1130,9 @@ def user_prompt(payload: dict) -> dict:
         _wr().note(session, mcp_tasks(prompt, str(payload.get("transcript_path") or "")))
     copied = False if peer or report else _clipboard(rewritten)
     if not peer:
-        _save_pending(rewritten, session)
+        # a notification the person did not type (an MCP result, a subagent's report, a command's notice) joins the
+        # others that wait; only a typed prompt replaces them (#148, Gate B)
+        _save_pending(rewritten, session, result=report is not None)
     if cfg.get("scrub_transcript", True):
         refs = [e.ref for e in entries] + [r for v, r in _resolved_values(vault, session) if v in values]
         # the inline scrub can hit an OLDER record of the same value; the record of this prompt

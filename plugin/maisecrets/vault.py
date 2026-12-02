@@ -899,12 +899,28 @@ class WindowsVaultBackend:
         except (ValueError, UnicodeDecodeError):
             return None
 
+    # Exit 44 when an error or one it wraps is "Element not found" (HRESULT 0x80070490): no such item, the wanted end
+    # state of a delete and an empty store for a listing. Any other error exits with its own code.
+    _NOT_FOUND = ("$e = $_.Exception; while ($e) { if ($e.HResult -eq -2147023728) { exit 44 }; "
+                  "$e = $e.InnerException }; ")
+
     def delete(self, key: str) -> None:
-        self._ps(f"try {{ $v.Remove($v.Retrieve('{SERVICE}', '{key}')) }} catch {{}}")
+        # #153: an empty `catch {}` made a refused Remove look done, and forget dropped the index entry
+        r = self._ps(f"try {{ $c = $v.Retrieve('{SERVICE}', '{key}') }} catch {{ {self._NOT_FOUND}exit 3 }}; "
+                     "try { $v.Remove($c) } catch { exit 4 }")
+        if r.returncode not in (0, 44):
+            raise CodedError(f"Credential Locker delete failed (rc {r.returncode})", "store.expire", "rc",
+                             r.returncode)
 
     def keys(self) -> list[str]:
-        r = self._ps(f"try {{ $v.FindAllByResource('{SERVICE}') | ForEach-Object {{ $_.UserName }} }} catch {{}}")
-        return [ln.strip() for ln in r.stdout.splitlines() if ln.strip()] if r.returncode == 0 else []
+        r = self._ps(f"try {{ $l = $v.FindAllByResource('{SERVICE}') }} catch {{ {self._NOT_FOUND}exit 3 }}; "
+                     "$l | ForEach-Object { $_.UserName }")
+        if r.returncode == 44:
+            return []
+        if r.returncode != 0:
+            # never an empty list: repair and wipe read it as a store with nothing left (#153)
+            raise CodedError(f"Credential Locker list failed (rc {r.returncode})", "store.expire", "rc", r.returncode)
+        return [ln.strip() for ln in r.stdout.splitlines() if ln.strip()]
 
     def get_many(self, keys: list[str]) -> dict[str, str]:
         """All values in one PowerShell start (each start costs hundreds of milliseconds; one
@@ -930,10 +946,20 @@ class WindowsVaultBackend:
         return out
 
     def wipe(self) -> int:
-        keys = self.keys()
-        for k in keys:
-            self.delete(k)
-        return len(keys)
+        """Delete every item of the resource. Raises when the listing or a delete fails, after the other items went,
+        so the caller never reports a wipe that did not happen."""
+        n, refused = 0, None
+        for k in self.keys():
+            try:
+                self.delete(k)
+                n += 1
+            except RuntimeError as exc:
+                if is_store_timeout(exc):
+                    raise                    # a Locker that does not answer: never 15 s more per item
+                refused = exc
+        if refused is not None:
+            raise refused
+        return n
 
 
 def make_backend(cfg: dict):
@@ -1730,12 +1756,15 @@ def wipe_everything(cfg: dict, run_dir: str | None = None) -> tuple[int, list[st
     with _lock_for(HOME / ".lock"):
         # a file store raises OSError (a folder that is not writable), the platform stores
         # RuntimeError; either one is a problem to report, never a traceback (2026-09-27)
+        timed_out = False
         try:
             n = backend.wipe() if hasattr(backend, "wipe") else 0
         except (RuntimeError, OSError) as exc:
             problems.append(f"store: {type(exc).__name__}")
+            timed_out = is_store_timeout(exc)
         try:
-            keys = backend.keys() if hasattr(backend, "keys") else []
+            # a store that did not answer is not asked again, item by item (one timeout each, Gate B of #153)
+            keys = backend.keys() if hasattr(backend, "keys") and not timed_out else []
         except (RuntimeError, OSError) as exc:
             keys = []
             problems.append(f"store items not listed: {type(exc).__name__}")   # a value may still be there
@@ -1743,8 +1772,11 @@ def wipe_everything(cfg: dict, run_dir: str | None = None) -> tuple[int, list[st
             try:
                 backend.delete(key)
                 n += 1
-            except (RuntimeError, OSError):
+            except (RuntimeError, OSError) as exc:
                 problems.append(f"store item {key} not deleted")
+                if is_store_timeout(exc):
+                    problems.append("the store did not answer; the other items were not tried")
+                    break
         from . import destinations
         if not destinations.wipe():        # under its lock: a writer holding it would write the record back
             problems.append("destinations.json not deleted")
@@ -1782,7 +1814,9 @@ def wipe_everything(cfg: dict, run_dir: str | None = None) -> tuple[int, list[st
                 pass
             except OSError:
                 problems.append(f"{f.name} not deleted")
-        dirs = [HOME / "pending", HOME / "run", HOME / "vault-refs"] + ([Path(run_dir)] if run_dir else [])
+        # withheld: the notes on blocked MCP background results (withheld_results.py, #149)
+        dirs = [HOME / "pending", HOME / "withheld", HOME / "run", HOME / "vault-refs"] + (
+            [Path(run_dir)] if run_dir else [])
         for d in dirs:
             if d.is_dir():
                 for f in d.iterdir():

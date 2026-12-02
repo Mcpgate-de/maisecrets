@@ -1,4 +1,4 @@
-"""/maisecrets not-a-secret KEY (Codex: `maisecrets: not a secret KEY`): the person says that a stored value is no
+"""`maisecrets: not a secret KEY` (also `/maisecrets not-a-secret KEY`): the person says that a stored value is no
 secret and no personal data. It deletes the entry from the store and puts that exact value on the person's allow list
 (user_rules.ALLOW_FILE), so neither a rule nor the name service masks it again. One exact value, never a pattern.
 
@@ -6,7 +6,7 @@ Only the person's typed prompt does it, as a setting (C22): a subagent, a progra
 or a tool call changes nothing. A key type (a secret, a card, an IBAN, an official, tax or bank number, or a type that
 the vocabulary does not know) needs the same typed command twice within CONFIRM_SECONDS; the first one only asks.
 
-`/maisecrets not-a-secret undo ID` (Codex: `maisecrets: undo not a secret ID`) takes an allowance back. The ID is the
+`maisecrets: undo not a secret ID` (also `/maisecrets not-a-secret undo ID`) takes an allowance back. The ID is the
 key the value had (a key is never given twice, so it stays unique after the entry is gone); /maisecrets list shows
 each allowance with its ID, its type, its date and the masked form. The record (ALLOWED) keeps no value: the masked
 form and a salted hash (_digest), which outlives a wipe of the store. Undo deletes only the line directly under the
@@ -35,21 +35,33 @@ MARK = "# not-a-secret "                        # the comment line above a value
 NO_KEY_CLASSES = ("pii.name", "pii.email", "pii.phone", "pii.ip", "pii.address", "pii.birth_date", "pii.username")
 NO_KEY_TYPES = ("IPV6",)
 
-# the whole prompt, nothing else: the command, `undo` (in the slash form after the name, typed before it), one key
+# the whole prompt, nothing else: the command, `undo` (in the slash form after the name, typed before or after it), one
+# key. The typed form takes the name with hyphens too (`maisecrets: not-a-secret KEY`), as the slash form takes spaces
+# (prompt_commands.canonical)
 _CMD_RE = _LazyRx(r"\A\s*(?:/maisecrets:not-a-secret(?P<slash_undo>[ \t]+undo\b)?|maisecrets:[ \t]*"
-                  r"(?P<typed_undo>undo[ \t]+)?not[ \t]+a[ \t]+secret)(?:[ \t]+(?P<arg>[^\r\n]*?))?\s*\Z", re.I)
+                  r"(?P<typed_undo>undo[ \t]+)?not(?:[ \t]+a[ \t]+|-a-)secret(?![\w-])(?P<typed_undo2>[ \t]+undo\b)?)"
+                  r"(?:[ \t]+(?P<arg>[^\r\n]*?))?\s*\Z", re.I)
 _KEY_RE = _LazyRx("(?:" + re.escape(OPEN) + r")?([A-Z][A-Z0-9_]*_c\d+(?:-\d+)?)(?::[^\r\n]*?)?(?:"
                   + re.escape(CLOSE) + r")?\.?")
 # the same command in a tool call: a nested client would type it for the model, and the writers called by name would
 # skip the prompt. A text match (the C22 class): a form built at run time is not seen
 from .forms import SLASH as _SLASH  # noqa: E402 - each slash form of a command (the entry forms too)
-IN_A_COMMAND_RE = _LazyRx(_SLASH + r"not-a-secret\b|maisecrets:\s*(?:undo\s+)?not\s+a\s+secret\b|"
+IN_A_COMMAND_RE = _LazyRx(_SLASH + r"(?:undo\s+)?not(?:-a-|\s+a\s+)secret\b|"
+                          r"maisecrets:\s*(?:undo\s+)?not(?:-a-|\s+a\s+)secret\b|"
                           r"\b(?:allow_typed|undo_typed)\b", re.I)
-IN_A_COMMAND = ("maisecrets: this command carries /maisecrets not-a-secret, which makes detection weaker; only the "
-                "person does that, as their own prompt. The command did not run. Tell the user the prompt to send.")
-USAGE = ("maisecrets: name one stored value by its key, as /maisecrets list shows it: /maisecrets not-a-secret "
-         "NAME_c12 (Codex: maisecrets: not a secret NAME_c12). To take one back: /maisecrets not-a-secret undo "
-         "NAME_c12. Nothing was changed.")
+# the one form every text names, in every client: the text the person types. It counts as typed in Claude Code with
+# and without the mod, in Cowork and in Codex; the slash form `/maisecrets not-a-secret KEY` is refused with the mod
+# (prompt_commands._command_route) and shows no answer in Cowork
+TYPED = "maisecrets: not a secret"
+UNDO_TYPED = "maisecrets: undo not a secret"
+# the start of a success answer. Claude Code draws every prompt a mod keeps from the model as a yellow line ("Prompt
+# dropped by a hook: …"; an answer without next: "Prompt not submitted: …", measured on 2.1.334), which reads like a
+# failure; the first words say that it worked
+DONE = "maisecrets: ✓ Done. "
+IN_A_COMMAND = (f"maisecrets: this command carries {TYPED}, which makes detection weaker; only the person does that, "
+                "as their own prompt. The command did not run. Tell the user the prompt to send.")
+USAGE = (f"maisecrets: name one stored value by its key, as /maisecrets list shows it: {TYPED} NAME_c12. To take one "
+         f"back: {UNDO_TYPED} NAME_c12. Nothing was changed.")
 
 
 def parse(prompt) -> tuple | None:
@@ -59,7 +71,9 @@ def parse(prompt) -> tuple | None:
     m = _CMD_RE.match(prompt)
     if not m:
         return None
-    verb = "undo" if (m.group("slash_undo") or m.group("typed_undo")) else "allow"
+    if m.group("typed_undo") and m.group("typed_undo2"):
+        return ("usage", "")
+    verb = "undo" if (m.group("slash_undo") or m.group("typed_undo") or m.group("typed_undo2")) else "allow"
     arg = (m.group("arg") or "").strip()
     k = _KEY_RE.fullmatch(arg)
     if not k:
@@ -206,7 +220,7 @@ def allow_typed(key: str, session: str | None, route: str, cfg: dict | None = No
         with _lock():
             if _already(value):
                 _reset()
-                return (f"maisecrets: {shown} is deleted from the store. Its exact value is a line you wrote in your "
+                return (f"{DONE}{shown} is deleted from the store. Its exact value is a line you wrote in your "
                         "allow list already, so maisecrets does not mask it; to mask it again, delete that line.")
             taken = records()
             rid = _new_id(key, taken)
@@ -220,9 +234,9 @@ def allow_typed(key: str, session: str | None, route: str, cfg: dict | None = No
                 "maisecrets masks the value again where it finds it.")
     events.record_weakening("allow", rid, route, typed=True)   # the person typed it: no start notice
     _reset()
-    return (f"maisecrets: {shown} is deleted from the store, and this exact value is on your allow list, so "
+    return (f"{DONE}{shown} is deleted from the store, and this exact value is on your allow list, so "
             "maisecrets does not mask it again. A longer value that contains it is still masked. To take it back: "
-            f"/maisecrets not-a-secret undo {rid} (Codex: maisecrets: undo not a secret {rid}).")
+            f"{UNDO_TYPED} {rid}.")
 
 
 def _confirmed(key: str, session: str | None) -> bool:
@@ -285,9 +299,9 @@ def undo_typed(rid: str, cfg: dict | None = None) -> str:
         atomic_write(ALLOWED, json.dumps(taken, indent=1))
     _reset()
     if not gone:
-        return (f"maisecrets: the allowance {shown} is taken back; its line was no longer in your allow list. "
+        return (f"{DONE}the allowance {shown} is taken back; its line was no longer in your allow list. "
                 "maisecrets masks the value again where it finds it.")
-    return f"maisecrets: the allowance {shown} is taken back. maisecrets masks the value again where it finds it."
+    return f"{DONE}the allowance {shown} is taken back. maisecrets masks the value again where it finds it."
 
 
 def _reset() -> None:
@@ -315,7 +329,7 @@ def answer(payload: dict, cmd: tuple, typed: bool, client: str) -> dict:
                           else "")
     elif not typed:
         from .settings import came_from
-        reason = ("maisecrets: /maisecrets not-a-secret counts only when you type it as your prompt; this one came "
+        reason = (f"maisecrets: {TYPED} counts only when you type it as your prompt; this one came "
                   f"from {came_from(payload)}, so nothing was changed.")
     else:
         route = "slash command" if str(payload.get("prompt", "")).lstrip().startswith("/") else "typed prompt"
@@ -339,7 +353,7 @@ def hint(entries: list) -> str:
                               and not needs_confirmation(str(getattr(e, "type", "")))))
     if not keys:
         return ""
-    return f" Wrong? Type /maisecrets not-a-secret {keys[0] if len(keys) == 1 else 'KEY'}"
+    return f" Wrong? Type {TYPED} {keys[0] if len(keys) == 1 else 'KEY'}"
 
 
 def list_lines() -> list:
@@ -347,10 +361,10 @@ def list_lines() -> list:
     rows = sorted(records().items(), key=lambda kv: kv[1].get("t", 0))
     if not rows:
         return []
-    out = [f"Allowed by you with /maisecrets not-a-secret ({len(rows)}): not masked again",
+    out = [f"Allowed by you with {TYPED} ({len(rows)}): not masked again",
            f"{'id':<14} {'type':<7} {'allowed':<10}  shown as"]
     for rid, r in rows:
         day = time.strftime("%Y-%m-%d", time.localtime(r.get("t", 0))) if isinstance(r.get("t"), int) else "?"
         out.append(f"{rid:<14} {str(r.get('type', '?')):<7} {day:<10}  {r.get('display') or '-'}")
-    out.append("To take one back: /maisecrets not-a-secret undo ID (Codex: maisecrets: undo not a secret ID).")
+    out.append(f"To take one back: {UNDO_TYPED} ID.")
     return out

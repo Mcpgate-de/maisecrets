@@ -1061,10 +1061,23 @@ def is_never_stored_name(value: str) -> bool:
     return bool(parts) and all(p in NEVER_A_NAME for p in parts)
 
 
+# a title of a person right before a span (Gate B of the follow-up to #142: "Rust" and "Jenkins" are surnames too). A
+# greeting is no title: "Hi Claude" is how people talk to the assistant
+# (Gate B re-check: the dative Herrn, Hr. and Fr., Prof., and academic titles after one, as personal._DE_ABBR reads
+# them: "Herr Dr. med. Rust", "Frau Dipl.-Ing. Rust")
+_TITLE_BEFORE_RE = re.compile(r"(?<![\w.-])(?:Herrn?|Frau|Hr|Fr|Mr|Mrs|Ms|Mx|Dr|Prof)\.?[ \t]+"
+                              r"(?:(?:Dr|Prof|Dipl|Mag|med|dent|vet|phil|jur|rer|nat|pol|oec|theol|habil)\."
+                              r"(?:-(?:Ing|Kfm|Inf|Psych|Päd|Volksw|Betriebsw)\.)?[ \t]+){0,4}\Z")
+_TITLE_LOOKBACK = 60          # the longest title chain the rule reads before a span
+
+
 def is_no_person_in(text: str, start: int, end: int) -> bool:
     """The whole rule of the remote path for the NAME span text[start:end]: is_no_person, or a context the text
     shows (is_company_name, is_product_tail, is_hook_label_tail, is_tool_in_context, is_path_segment). Public since
-    0.9.15: a caller that applies the spans itself calls this one."""
+    0.9.15: a caller that applies the spans itself calls this one. A product word right after a title ("Mr Rust",
+    "Herr Jenkins") is a surname: it stays a name."""
+    if is_product_name(text[start:end]) and _TITLE_BEFORE_RE.search(text, max(0, start - _TITLE_LOOKBACK), start):
+        return False
     return (is_no_person(text[start:end]) or is_company_name(text, start, end)
             or is_product_tail(text, start, end) or is_hook_label_tail(text, start, end)
             or is_tool_in_context(text, start, end) or is_path_segment(text, start, end))
