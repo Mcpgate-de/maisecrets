@@ -202,11 +202,13 @@ class RulesTests(unittest.TestCase):
         obj = {"items": [{"note": line} for line in self.t.splitlines()]}
         for layout in ("lines", "json"):
             with mock.patch.object(leaves, "json_text", side_effect=AssertionError("built")) as built, \
+                    mock.patch.object(leaves, "_numbers_as_text", side_effect=AssertionError("copied")) as copied, \
                     mock.patch.object(leaves, "_response_order", side_effect=AssertionError("ordered")) as ordered, \
                     mock.patch.object(D, "findings", side_effect=AssertionError("scanned")) as scanned:
                 with self.assertRaises(ScanIncomplete) as cm:
                     leaves.findings_by_leaf(D, obj, layout=layout, numbers=True, deadline=time.monotonic() - 1)
-            self.assertEqual((built.call_count, ordered.call_count, scanned.call_count), (0, 0, 0), layout)
+            self.assertEqual((copied.call_count, built.call_count, ordered.call_count, scanned.call_count), (0, 0, 0, 0),
+                             layout)
             e = cm.exception
             self.assertEqual((e.findings, e.read, e.reason), ([], [], "deadline"), layout)
             self.assertEqual((e.timing.stopped_in, e.timing.chars_total, e.timing.chars_scanned), ("prepare", 0, 0))
