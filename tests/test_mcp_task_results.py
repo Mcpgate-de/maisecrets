@@ -327,6 +327,16 @@ class HookTests(Base):
         with mock.patch.object(hooks.time, "time", return_value=time.time() + 15 * 60 + 5):
             hooks._save_pending("<task-notification>result E", SESSION, result=True)
         self.assertEqual(hooks.take_pending(SESSION), "<task-notification>result E")
+        # a send within 15 minutes of the newest result: an older result in the joined text that is 20 minutes old
+        # now is no longer sent
+        hooks._save_pending("<task-notification>result F", SESSION, result=True)
+        hooks._save_pending("<task-notification>result G", SESSION, result=True)
+        q = hooks._results_path(hooks._pending_path(SESSION))
+        items = json.loads(q.read_text(encoding="utf-8"))
+        self.assertEqual(len(items), 2)
+        items[0]["at"] -= 20 * 60
+        q.write_text(json.dumps(items), encoding="utf-8")
+        self.assertEqual(hooks.take_pending(SESSION), "<task-notification>result G")
 
     def test_a_notification_that_proves_nothing_is_blocked_without_a_note(self):
         out = self.prompt(notification(self.result, task="zzzzzz123"))

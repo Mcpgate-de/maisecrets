@@ -410,6 +410,21 @@ def _results_path(p):
     return p.with_name(p.name[:-len(".txt")] + ".results.json")
 
 
+def _fresh_results(q, items: bool = False) -> list | None:
+    """The results of a results list younger than 15 minutes, oldest first (their texts, or with `items` the entries);
+    None when there is no readable list."""
+    now = time.time()
+    try:
+        data = json.loads(q.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, list):
+        return None
+    fresh = [i for i in data if isinstance(i, dict) and isinstance(i.get("text"), str)
+             and isinstance(i.get("at"), (int, float)) and now - i["at"] < 15 * 60]
+    return fresh if items else [i["text"] for i in fresh]
+
+
 def _save_pending(rewritten: str, session: str | None, result: bool = False) -> None:
     """The rewritten prompt, kept for /maisecrets send. Over SSH or in Remote Control there is
     no clipboard and no visible notice (field report, 2026-09-26). The file holds placeholders, never
@@ -423,12 +438,7 @@ def _save_pending(rewritten: str, session: str | None, result: bool = False) -> 
         texts = [rewritten]
         if result:
             now = time.time()
-            try:
-                old = json.loads(q.read_text(encoding="utf-8"))
-                old = [i for i in old if isinstance(i, dict) and isinstance(i.get("text"), str)
-                       and isinstance(i.get("at"), (int, float)) and now - i["at"] < 15 * 60]
-            except (OSError, ValueError, TypeError):
-                old = []
+            old = _fresh_results(q, items=True) or []
             items = (old + [{"at": now, "text": rewritten}])[-PENDING_RESULTS:]
             atomic_write(q, json.dumps(items))
             texts = [i["text"] for i in items]
@@ -481,6 +491,10 @@ def take_pending(session: str | None = None) -> str | None:
     if not cands:
         return None
     text = cands[0].read_text(encoding="utf-8")
+    texts = _fresh_results(_results_path(cands[0]))
+    if texts is not None:
+        # the joined text has the time of its newest result: an older one in it is sent only within its 15 minutes
+        text = "\n\n".join(texts) if texts else None
     for f in (cands[0], _results_path(cands[0])):    # the results it joined are sent with it (#148)
         try:
             f.unlink()
