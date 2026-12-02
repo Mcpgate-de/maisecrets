@@ -1625,7 +1625,7 @@ def cmd_sref(args: list[str]) -> int:
 ENTRY_SEND_HEAD = "(maisecrets: the blocked prompt follows)"
 # what a command answers that only the person's own prompt makes: the prompt hook answered it before the command file,
 # so a run here means that the hook did not see it typed
-_TYPED_ONLY = {"demo": "/maisecrets demo on", "not-a-secret": "/maisecrets not-a-secret KEY"}
+_TYPED_ONLY = {"demo": "/maisecrets demo on", "not-a-secret": "maisecrets: not a secret KEY"}
 
 
 ENTRY_WAITING = "A blocked prompt waits: /maisecrets send sends it."

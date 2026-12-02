@@ -165,11 +165,23 @@ _ENTRY_RE = LazyRx(r"\A\s*/(?:maisecrets(?::(?:maisecrets|ms))?|ms)(?:[ \t]+(?P<
                    r"(?P<rest>(?:[ \t][^\r\n]*)?))?\s*\Z", re.I)
 
 
+# not-a-secret as its text form spells it, after the entry: `not a secret KEY`, `not a secret undo KEY`, `undo not a
+# secret KEY` (the mod's meantCommand reads the same words)
+_SPACED_NAS_RE = LazyRx(r"(?P<pre>undo[ \t]+)?not[ \t]+a[ \t]+secret(?![\w-])(?P<post>[ \t]+undo(?![\w-]))?"
+                        r"(?P<rest>(?:[ \t][^\r\n]*)?)", re.I | re.A)     # ASCII case only, as the mod's /i
+
+
 def canonical(prompt):
-    """`/maisecrets:NAME ARGS` for an entry form with a command name (`/maisecrets status test`, `/ms term add X`),
-    so every path reads it as the colon form; any other prompt as it is. The entry alone stays as it is."""
+    """`/maisecrets:NAME ARGS` for an entry form with a command name (`/maisecrets status test`, `/ms term add X`,
+    `/ms not a secret KEY`), so every path reads it as the colon form; any other prompt as it is. The entry alone
+    stays as it is."""
     m = _ENTRY_RE.match(prompt) if isinstance(prompt, str) else None
     name = (m.group("name") or "").lower() if m else ""
+    if name in ("not", "undo"):
+        s = _SPACED_NAS_RE.fullmatch((m.group("name") + m.group("rest")).rstrip())
+        if s is None or (s.group("pre") and s.group("post")):
+            return prompt
+        return "/maisecrets:not-a-secret" + (" undo" if s.group("pre") or s.group("post") else "") + s.group("rest")
     if name not in COMMANDS:
         return prompt
     return f"/maisecrets:{name}{m.group('rest').rstrip()}"
@@ -579,7 +591,17 @@ def spaced_answer(payload: dict) -> dict | None:
     prompt = payload.get("prompt")
     m = _SPACED_RE.match(prompt) if isinstance(prompt, str) else None
     name = m.group("name").lower() if m else ""
-    if name not in COMMANDS or h.client_of(payload) != "codex":
+    if h.client_of(payload) != "codex":
+        return None
+    if name in ("not", "undo"):
+        # `/maisecrets not a secret KEY`: the Codex form of not-a-secret (the words as canonical reads them)
+        s = _SPACED_NAS_RE.fullmatch((m.group("name") + m.group("rest")).rstrip())
+        if s is None or (s.group("pre") and s.group("post")):
+            return None
+        form = not_a_secret.UNDO_TYPED if s.group("pre") or s.group("post") else not_a_secret.TYPED
+        return {"decision": "block", "reason": f"maisecrets: in Codex, send {form}{s.group('rest')}. This prompt "
+                                               "was not sent to the AI."}
+    if name not in COMMANDS:
         return None
     rest = m.group("rest").rstrip()
     return {"decision": "block", "reason": f"maisecrets: in Codex, send maisecrets: {name}{rest}. This prompt "

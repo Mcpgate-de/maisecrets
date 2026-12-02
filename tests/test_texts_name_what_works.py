@@ -70,13 +70,14 @@ class SendCommandTests(unittest.TestCase):
             "maisecrets kept a secret from the AI.", "",
             "  " + "/maisecrets send".ljust(width) + "send the cleaned prompt now",
             "  " + key.ljust(width) + "paste it to edit it first", "",
-            "A wrong hit? /maisecrets " + "not-a-secret SECRET_c12"])
+            "A wrong hit? maisecrets: " + "not a secret SECRET_c12"])
 
     def test_without_the_clipboard_the_notice_shows_the_prompt_under_ms(self):
         lines = self._lines(self._entries(("EMAIL", 3, "email")), copied=False)
         self.assertEqual(lines[0], "maisecrets kept personal data from the AI.")
         self.assertEqual(lines[2:5], ["  /maisecrets send   send the cleaned prompt now", "", "    the cleaned prompt"])
-        self.assertEqual(lines[-1], "A wrong hit? /maisecrets " + "not-a-secret EMAIL_c3")
+        # the text form in every client: with the mod the slash form is refused and names it (field report, 0.9.35)
+        self.assertEqual(lines[-1], "A wrong hit? maisecrets: " + "not a secret EMAIL_c3")
         self.assertFalse(any("paste" in x for x in lines))
 
     def test_the_wrong_hit_line_names_the_one_key_else_key_and_leaves_out_a_term(self):

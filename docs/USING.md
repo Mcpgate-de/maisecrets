@@ -33,7 +33,7 @@ claude plugin install maisecrets@maisecrets     # then start a new session
 ms:(your value)           would this value be caught?
 … ms:(your value) …       inside a prompt: stored, the AI gets a placeholder
 /maisecrets settings      the choices you make
-/maisecrets not-a-secret KEY   a wrong hit: never mask this exact value again
+maisecrets: not a secret KEY   a wrong hit: never mask this exact value again
 /maisecrets:secret-hygiene   secrets that leaked before you installed it
 ```
 
@@ -75,14 +75,14 @@ maisecrets kept a secret from the AI.
   /maisecrets send   send the cleaned prompt now
   ⌘V                 paste it to edit it first
 
-A wrong hit? /maisecrets not-a-secret SECRET_c3
+A wrong hit? maisecrets: not a secret SECRET_c3
 ```
 
 With `/maisecrets shortcut` installed, the first step names the short `/ms`.
 Where no clipboard exists (Remote Control, SSH), the notice shows the cleaned
 prompt under the `/ms` line instead of the paste line. The last line names the
-stored value when there is one, else `KEY`; Codex has no `/ms` and names
-`maisecrets: not a secret KEY`. When a subagent's report or a background
+stored value when there is one, else `KEY`, in the text form that every
+client takes as your own prompt; Codex has no `/ms`. When a subagent's report or a background
 command's notice is blocked, the notice says so, and `/ms` passes it on with
 placeholders.
 Zero requests left the machine for that prompt. The rewritten prompt reads
@@ -209,10 +209,12 @@ Every command is the entry `/maisecrets NAME`, for example `/maisecrets status t
 
 With the mod (the terminal and the desktop app), maisecrets answers your own
 commands itself. Nothing goes to the AI, and the answer is one line under
-your prompt, not "operation blocked by hook". The mod then empties the input
+your prompt. Claude Code draws that line in yellow as "Prompt dropped by a
+hook: …" (it has no other way to show it); an answer that starts with
+"maisecrets: ✓ Done." means the change was made. The mod then empties the input
 box, so the command does not mix into your next prompt; if the client refuses
 that, the text stays in the box. This applies
-to `/maisecrets term add|remove`, `/maisecrets not-a-secret` (and `undo`),
+to `/maisecrets term add|remove`, `maisecrets: not a secret KEY` (and its `undo`),
 `/maisecrets demo`, `/maisecrets forget import:ID`, `/maisecrets report
 incident`, and to every Codex form: `maisecrets: status`,
 `maisecrets: list`, `maisecrets: set KEY VALUE`, `maisecrets: term add NAME`,
@@ -864,8 +866,8 @@ a quoted heredoc, so a shell never reads a reported command as code.
 The CLI form is `python3 -m maisecrets.cli report …`. The value is not in the
 event, so it cannot be in the issue; describe its shape in words.
 
-A wrong hit that should stay unmasked from now on: type `/maisecrets not-a-secret KEY` as your own prompt
-(Codex: `maisecrets: not a secret KEY`). ["A wrong hit in one step"](ADMIN.md#rules-of-your-own) says what
+A wrong hit that should stay unmasked from now on: type `maisecrets: not a secret KEY` as your own prompt
+(the same text in every client). ["A wrong hit in one step"](ADMIN.md#rules-of-your-own) says what
 it does and how `undo` takes it back.
 
 ## Reporting an internal failure

@@ -90,7 +90,8 @@ def _wrong_hit(entries: list, more: int, codex: bool) -> list[str]:
     if not keys and entries and not more:
         return []
     key = keys[0] if len(keys) == 1 and not more else "KEY"
-    return ["", f"A wrong hit? {'maisecrets: not a secret' if codex else '/maisecrets not-a-secret'} {key}"]
+    from .not_a_secret import TYPED      # the text form: it counts as typed in every client
+    return ["", f"A wrong hit? {TYPED} {key}"]
 
 
 def block_notice(entries: list, rewritten: str, copied: bool, codex: bool, cfg: dict, vault, more: int = 0,
