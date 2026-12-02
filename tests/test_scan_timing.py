@@ -61,7 +61,7 @@ class RulesTests(unittest.TestCase):
     def assert_numbers_only(self, rec: ScanTiming):
         d = rec.as_dict()
         self.assertEqual(set(d), {"rules_ms", "ner_ms", "ner_calls", "ner_chunks", "ner_wait_ms", "chars_scanned",
-                                  "chars_total", "stopped_in", "slowest_rule", "slowest_rule_ms"})
+                                  "chars_total", "stopped_in", "slowest_rule", "slowest_rule_ms", "prepare_ms"})
         dumped = json.dumps(d) + repr(rec)
         for v in values_of(self.t):
             self.assertNotIn(v, dumped)
@@ -186,14 +186,105 @@ class RulesTests(unittest.TestCase):
             leaves.findings_by_leaf(D, obj)
         self.assertGreater(whole.chars_total, len(self.t))     # each string after its label
         self.assertEqual(whole.chars_scanned, whole.chars_total)
-        with self.assertRaises(ScanIncomplete) as cm:
-            leaves.findings_by_leaf(D, obj, deadline=time.monotonic() - 1)
-        rec = cm.exception.timing
-        self.assertEqual((rec.stopped_in, rec.chars_total, rec.chars_scanned), ("rules", whole.chars_total, 0))
-        with self.assertRaises(ScanIncomplete) as cm:
-            leaves.findings_by_leaf(D, obj, layout="json", deadline=time.monotonic() - 1)
-        self.assertEqual(cm.exception.timing.stopped_in, "rules")
-        self.assertGreater(cm.exception.timing.chars_total, 0)
+        # the deadline passes after the preparation (#152 checks it there): the rule pass stops
+        with mock.patch.object(timing.Preparation, "check", lambda self: None):
+            with self.assertRaises(ScanIncomplete) as cm:
+                leaves.findings_by_leaf(D, obj, deadline=time.monotonic() - 1)
+            rec = cm.exception.timing
+            self.assertEqual((rec.stopped_in, rec.chars_total, rec.chars_scanned), ("rules", whole.chars_total, 0))
+            with self.assertRaises(ScanIncomplete) as cm:
+                leaves.findings_by_leaf(D, obj, layout="json", deadline=time.monotonic() - 1)
+            self.assertEqual(cm.exception.timing.stopped_in, "rules")
+            self.assertGreater(cm.exception.timing.chars_total, 0)
+
+    def test_an_expired_deadline_stops_a_record_scan_before_its_preparation(self):
+        # #152: the JSON text, the records and the rules of the response were built for a scan that could not start
+        obj = {"items": [{"note": line} for line in self.t.splitlines()]}
+        for layout in ("lines", "json"):
+            with mock.patch.object(leaves, "json_text", side_effect=AssertionError("built")) as built, \
+                    mock.patch.object(leaves, "_numbers_as_text", side_effect=AssertionError("copied")) as copied, \
+                    mock.patch.object(leaves, "_response_order", side_effect=AssertionError("ordered")) as ordered, \
+                    mock.patch.object(D, "findings", side_effect=AssertionError("scanned")) as scanned:
+                with self.assertRaises(ScanIncomplete) as cm:
+                    leaves.findings_by_leaf(D, obj, layout=layout, numbers=True, deadline=time.monotonic() - 1)
+            calls = (copied.call_count, built.call_count, ordered.call_count, scanned.call_count)
+            self.assertEqual(calls, (0, 0, 0, 0), layout)
+            e = cm.exception
+            self.assertEqual((e.findings, e.read, e.reason), ([], [], "deadline"), layout)
+            self.assertEqual((e.timing.stopped_in, e.timing.chars_total, e.timing.chars_scanned), ("prepare", 0, 0))
+            self.assertIsNone(timing.current())
+            self.assert_numbers_only(e.timing)
+
+    def stopped_in_preparation(self, obj, layout: str, after: str, before: str):
+        """The deadline passes once leaves.<after> ran (on the clock of the preparation); leaves.<before> (or
+        D.findings) must not run, and the scan stops in "prepare"."""
+        real, late = time.monotonic, []
+        step = getattr(leaves, after)
+
+        def clock():
+            return real() + (3600 if late else 0)
+
+        def ran(*a):
+            late.append(1)
+            return step(*a)
+
+        target = (D, "findings") if before == "findings" else (leaves, before)
+        with mock.patch.object(timing, "time", mock.Mock(monotonic=clock)), \
+                mock.patch.object(leaves, after, side_effect=ran), \
+                mock.patch.object(*target, side_effect=AssertionError(before)) as never:
+            with self.assertRaises(ScanIncomplete) as cm:
+                leaves.findings_by_leaf(D, obj, layout=layout, deadline=real() + 60)
+        self.assertTrue(late, after)
+        self.assertEqual(never.call_count, 0, before)
+        self.assertEqual((cm.exception.findings, cm.exception.read), ([], []))
+        self.assertEqual(cm.exception.timing.stopped_in, "prepare")
+        self.assertGreater(cm.exception.timing.prepare_ms, 0.0)
+
+    def test_a_deadline_that_passes_while_a_record_scan_is_prepared_stops_before_the_next_step(self):
+        many = {"items": [{"note": line} for line in self.t.splitlines()]}
+        one = {"note": self.t, "title": "build"}   # one record: no record after it
+        # after the JSON text, before the first record; after the last record, before the rules of the response
+        self.stopped_in_preparation(many, "lines", "json_text", "_inline_sentences")
+        self.stopped_in_preparation(one, "lines", "_segments", "_response_order")
+        # layout json: after the JSON text, before the rule pass
+        self.stopped_in_preparation(many, "json", "json_text", "findings")
+
+    def test_a_deadline_that_passes_after_the_first_record_stops_before_the_second(self):
+        many = {"items": [{"note": line} for line in self.t.splitlines()]}
+        real, real_sentences, seen = time.monotonic, leaves._inline_sentences, []
+
+        def clock():
+            return real() + (3600 if seen else 0)
+
+        def sentences(rec):
+            seen.append(1)
+            return real_sentences(rec)
+
+        with mock.patch.object(timing, "time", mock.Mock(monotonic=clock)), \
+                mock.patch.object(leaves, "_inline_sentences", side_effect=sentences):
+            with self.assertRaises(ScanIncomplete) as cm:
+                leaves.findings_by_leaf(D, many, deadline=real() + 60)
+        self.assertEqual(len(seen), 1, "the second record is not built")
+        self.assertEqual(cm.exception.timing.stopped_in, "prepare")
+
+    def test_the_preparation_has_its_own_time_apart_from_the_rules(self):
+        # a clock that moves 1 s at each read of the timing module: no coarse tick can give 0 ms (Windows)
+        ticks = iter(range(10 ** 6))
+        obj = {"items": [{"note": line} for line in self.t.splitlines()]}
+        for layout in ("lines", "json"):
+            with mock.patch.object(timing, "time", mock.Mock(monotonic=lambda: float(next(ticks)))):
+                with scan_timing() as rec:
+                    leaves.findings_by_leaf(D, obj, layout=layout)
+            self.assertGreater(rec.prepare_ms, 0.0, layout)
+            self.assertGreater(rec.rules_ms, 0.0, layout)
+
+    def test_a_deadline_that_does_not_pass_changes_no_finding_of_a_record_scan(self):
+        obj = {"items": [{"note": line, "id": i} for i, line in enumerate(self.t.splitlines())], "n": 10 ** 15}
+        for layout in ("lines", "json"):
+            plain = leaves.findings_by_leaf(D, obj, layout=layout, numbers=True)
+            timed = leaves.findings_by_leaf(D, obj, layout=layout, numbers=True, deadline=time.monotonic() + 3600)
+            self.assertGreater(len(plain), 30, layout)
+            self.assertEqual(repr(timed), repr(plain), layout)
 
 
 class Service:
