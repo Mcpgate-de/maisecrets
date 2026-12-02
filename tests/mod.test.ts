@@ -779,6 +779,11 @@ test('a command after /maisecrets with a space, typed by the person, takes the p
     ['/maisecrets demo on', '/maisecrets:demo on'], ['/maisecrets demo off', '/maisecrets:demo off'],
     ['/maisecrets not-a-secret SECRET_c1', '/maisecrets:not-a-secret SECRET_c1'],
     ['/maisecrets not-a-secret undo SECRET_c1', '/maisecrets:not-a-secret undo SECRET_c1'],
+    // not-a-secret as its text form spells it (field report, 0.9.35: "\"not\" is no maisecrets command")
+    ['/maisecrets not a secret SECRET_c1', '/maisecrets:not-a-secret SECRET_c1'],
+    ['/maisecrets Not  A Secret SECRET_c1', '/maisecrets:not-a-secret SECRET_c1'],
+    ['/maisecrets not a secret undo SECRET_c1', '/maisecrets:not-a-secret undo SECRET_c1'],
+    ['/maisecrets undo not a secret SECRET_c1', '/maisecrets:not-a-secret undo SECRET_c1'],
     ['/maisecrets term remove Bertolt Q', '/maisecrets:term remove Bertolt Q'],
     ['/maisecrets forget import:abc123', '/maisecrets:forget import:abc123'],
     ['/maisecrets report incident', '/maisecrets:report incident'], ['  /maisecrets Demo on', '/maisecrets:demo on']]) {
@@ -1511,7 +1516,8 @@ test('a command from the command.run route reaches Python as the command route, 
   const st = runSetup(on, { answer: { drop: HINT } })
   on('command.run', () => ({ text: 'engine' }))
   for (const [command, args] of [['maisecrets', 'settings ssh_consent on'], ['maisecrets:settings', 'ssh_consent on'],
-    ['maisecrets:term', 'add Bertolt Q'], ['maisecrets:not-a-secret', 'SECRET_c1']]) {
+    ['maisecrets:term', 'add Bertolt Q'], ['maisecrets:not-a-secret', 'SECRET_c1'],
+    ['maisecrets', 'not a secret SECRET_c1'], ['maisecrets', 'undo not a secret SECRET_c1']]) {
     st.checks.length = 0
     const r = await $.command.run({ command, args, origin: { kind: 'composer' } } as any)
     expect(r.text).toBe(HINT.replace(/^maisecrets: /, ''))

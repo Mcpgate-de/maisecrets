@@ -761,6 +761,21 @@ test('/maisecrets with a word that is no command opens the panel with a line tha
   await again.unmount()
 })
 
+test('/maisecrets with a first word of not-a-secret names the text form of that command', async ($, on) => {
+  engine(on, [], { placed: true })
+  on('command.run', () => ({ text: 'engine' }))
+  filled.length = 0
+  for (const args of ['not secret SECRET_c1', 'undo SECRET_c1']) {
+    const r = await $.command.run({ command: 'maisecrets', args } as any)
+    expect(r.text).toBeUndefined()
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect(await ui.find({ type: 'Text', text: /is no maisecrets command\. For a wrong hit, type maisecrets: not a secret KEY \(to take it back: maisecrets: undo not a secret KEY\)/ }))
+      .toBeDefined()
+    await ui.unmount()
+  }
+  expect(filled.filter(f => f !== '')).toEqual([])
+})
+
 test('an older status answer that comes late does not replace a newer one', async ($, on) => {
   const calls: any[] = []
   const clock = { t: 4_000_000 }
