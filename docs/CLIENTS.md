@@ -158,7 +158,10 @@ refuses `block` on `SessionEnd` and on an async hook and drops that hook. Codex 
 and runs its hooks as before.
 
 The field is part of the hook's declaration hash in Codex 0.173 and newer, and not in older versions.
-`maisecrets/codex_trust.py` accepts a trust from either version.
+`maisecrets/codex_trust.py` accepts only the hash of the Codex on PATH (`codex --version`). If no codex answers
+there, status says "trust unknown", never "trusted". A Codex that is not on PATH (the ChatGPT app, an IDE extension)
+is not asked. Every prompt `Blocked` without a reason after a Codex update
+means the trust no longer matches: start `codex` in a terminal and trust the hooks again in `/hooks` (#145).
 
 ## Codex: vault references
 

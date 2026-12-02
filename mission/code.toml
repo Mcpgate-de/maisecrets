@@ -44,7 +44,7 @@
 "maisecrets/checksums.py" = { none = "an old module name: the same module object as maisecrets/detection/checksums.py, whose entry declares its controls" }
 "maisecrets/cli.py" = { controls = ["C13", "C22", "C24", "C31"] }
 "maisecrets/codex_helper.py" = { controls = ["C27"] }
-"maisecrets/codex_trust.py" = { none = "reads Codex's hook trust for /maisecrets:status; it decides nothing and writes nothing" }
+"maisecrets/codex_trust.py" = { controls = ["C13"] }
 "maisecrets/codex_vault.py" = { controls = ["C27"] }
 "maisecrets/consent_report.py" = { none = "a report the person runs over the ssh consent check (C21) of earlier sessions; it changes no setting, consent or decision" }
 "maisecrets/consent_store.py" = { controls = ["C21"] }
