@@ -134,10 +134,14 @@ class ResultHookTests(_Tmp):
     def head(self, check) -> str:
         return sv.head_line("9.9.9", [check], "claude")
 
+    def verdict(self, *earlier, now=None):
+        """A session with a prompt, the given earlier rows, and this command's tool call 1 s ago."""
+        now = time.time() if now is None else now
+        rows = [(now - 900, "user-prompt", "-", "pass"), *earlier, (now - 1, "pre-tool", "Bash", "pass")]
+        return sv.hooks_verdict(self.log(rows), SESSION, now, client="claude")
+
     def test_the_first_status_of_a_session_is_ok_and_claims_no_protection_of_results(self):
-        now = time.time()
-        log = self.log([(now - 60, "user-prompt", "-", "pass"), (now - 1, "pre-tool", "Bash", "pass")])
-        check = sv.hooks_verdict(log, SESSION, now)
+        check = self.verdict()
         self.assertEqual(check.state, "ok", "a working session must not look broken before its first result")
         head = self.head(check)
         self.assertNotIn("protects this session", head)
@@ -148,9 +152,8 @@ class ResultHookTests(_Tmp):
 
     def test_an_earlier_tool_call_with_no_result_hook_is_incomplete(self):
         now = time.time()
-        check = sv.hooks_verdict(self.log([(now - 60, "user-prompt", "-", "pass"),
-                                           (now - 40, "pre-tool", "mcp__demo__t", "pass"),
-                                           (now - 1, "pre-tool", "Bash", "pass")]), SESSION, now, client="claude")
+        check = self.verdict((now - 400, "pre-tool", "mcp__demo__t", "pass"),
+                             (now - 300, "pre-tool", "Read", "pass"), now=now)
         self.assertEqual((check.state, check.fact), ("warn", "no result hook"))
         self.assertIn("1 earlier tool call of this session ended", check.detail)
         head = self.head(check)
@@ -161,29 +164,48 @@ class ResultHookTests(_Tmp):
     def test_a_result_row_of_either_kind_makes_it_protected(self):
         now = time.time()
         for event in ("post-tool", "post-tool-failure"):
-            check = sv.hooks_verdict(self.log([(now - 60, "user-prompt", "-", "pass"),
-                                               (now - 40, "pre-tool", "Bash", "pass"),
-                                               (now - 39, event, "Bash", "pass"),
-                                               (now - 1, "pre-tool", "Bash", "pass")]), SESSION, now)
+            check = self.verdict((now - 400, "pre-tool", "Bash", "pass"), (now - 399, event, "Bash", "pass"),
+                                 (now - 300, "pre-tool", "Bash", "pass"), now=now)
             self.assertEqual((check.state, check.note), ("ok", None), event)
-            self.assertIn("protects this session · all checks ok", self.head(check), event)
+            self.assertIn("protects this session \u00b7 all checks ok", self.head(check), event)
 
     def test_calls_that_cannot_show_a_missing_result_hook_do_not_count(self):
-        # a denied call has no result; a tool whose result hook a client may skip; a call beside this one still runs
         now = time.time()
-        for tool, decision, at in (("Bash", "deny", now - 40), ("Bash", "block", now - 40),
-                                   ("apply_patch", "pass", now - 40), ("SendMessage", "pass", now - 40),
-                                   ("Bash", "pass", now - 1 - sv.EARLIER + 2)):
-            check = sv.hooks_verdict(self.log([(now - 60, "user-prompt", "-", "pass"), (at, "pre-tool", tool, decision),
-                                               (now - 1, "pre-tool", "Bash", "pass")]), SESSION, now)
-            self.assertEqual((check.state, check.note), ("ok", sv.RESULT_PENDING), (tool, decision))
+        follower = (now - 300, "pre-tool", "Read", "pass")
+        cases = {
+            "denied by the hook": [(now - 400, "pre-tool", "Bash", "deny"), follower],
+            "blocked by the hook": [(now - 400, "pre-tool", "Bash", "block"), follower],
+            "a tool whose result hook a client may skip": [(now - 400, "pre-tool", "apply_patch", "pass"), follower],
+            "another tool": [(now - 400, "pre-tool", "SendMessage", "pass"), follower],
+            # the person refused it at the client's ask or stopped it: only this command came after it
+            "no other call after it": [(now - 400, "pre-tool", "Bash", "pass")],
+            # a slow call beside this one, a subagent's: its result is still to come
+            "younger than RECENT": [(now - sv.RECENT + 5, "pre-tool", "mcp__demo__t", "pass"),
+                                    (now - sv.RECENT + 6, "pre-tool", "Read", "pass")],
+            # a later call in the same second is no proof that it ended
+            "followed only within its second": [(now - 400, "pre-tool", "Bash", "pass"),
+                                                (now - 400, "pre-tool", "Read", "pass")],
+        }
+        for name, rows in cases.items():
+            check = self.verdict(*rows, now=now)
+            self.assertEqual((check.state, check.note), ("ok", sv.RESULT_PENDING), name)
 
     def test_another_session_s_calls_do_not_count(self):
         now = time.time()
-        p = self.log([(now - 60, "user-prompt", "-", "pass"), (now - 1, "pre-tool", "Bash", "pass")])
+        p = self.log([(now - 900, "user-prompt", "-", "pass"), (now - 1, "pre-tool", "Bash", "pass")])
         with open(p, "a", encoding="utf-8") as f:
-            f.write(f"{stamp(now - 40)}\tpre-tool\tclaude\tother-session\tBash\tpass\t5ms\tok\n")
+            for at in (now - 400, now - 300):
+                f.write(f"{stamp(at)}\tpre-tool\tclaude\tother-session\tBash\tpass\t5ms\tok\n")
         self.assertEqual(sv.hooks_verdict(p, SESSION, now).state, "ok")
+
+    def test_the_names_and_mod_head_lines_keep_the_result_caveat(self):
+        check = self.verdict()
+        names = sv.Check("warn", "names", "x", None, None)
+        mod = sv.Check("warn", "mod", "did not run", None, None)
+        self.assertIn("names are not checked; tool results not checked yet",
+                      sv.head_line("9.9.9", [check, names], "claude"))
+        self.assertIn("mod off: no lock or click; tool results not checked yet",
+                      sv.head_line("9.9.9", [check, mod], "claude"))
 
 
 class ModLineTests(_Tmp):
@@ -501,6 +523,7 @@ class CheckLineTests(_Tmp):
         out.append(sv.hooks_verdict(log2, SESSION, now))
         log2.write_text(f"{stamp(now - 900)}\tuser-prompt\tclaude\t{SESSION}\t-\tpass\t5ms\tok\n"
                         f"{stamp(now - 600)}\tpre-tool\tclaude\t{SESSION}\tBash\tpass\t5ms\tok\n"
+                        f"{stamp(now - 300)}\tpre-tool\tclaude\t{SESSION}\tRead\tpass\t5ms\tok\n"
                         f"{stamp(now - 5)}\tpre-tool\tclaude\t{SESSION}\tBash\tpass\t5ms\tok\n")
         out += [sv.hooks_verdict(log2, SESSION, now, client=c) for c in (None, "claude", "codex")]  # #151
         for kind in ("claude", "codex", "synced", "other"):

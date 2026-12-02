@@ -1073,6 +1073,29 @@ class ExpireCommand(Base):
         left = json.loads((HOME / "vault-refs" / "released.json").read_text())
         self.assertEqual([i["name"] for items in left.values() for i in items], [names[0]])
 
+    def test_a_store_that_does_not_answer_is_reported_in_either_sweep_and_ends_with_1(self):
+        from maisecrets.home import CodedError
+        backend_class = type(Vault().backend)
+
+        def hang(this, name):
+            raise CodedError("the store did not answer in 5 s", "store.timeout-keychain", "timeout")
+        self.give()
+        with mock.patch.object(backend_class, "delete", hang):
+            rc, out, err = self.expire()
+        self.assertEqual(rc, 1)
+        self.assertIn("the expired values a server gave were not checked: the store did not answer", err)
+        self.assertNotIn("Traceback", out + err)
+        self.assertEqual(len(self.server_names()), 1, "kept for the next sweep")
+        # the sweep of the stored values does not answer: the sweep of the server values runs all the same
+        with mock.patch.object(Vault, "expire", side_effect=CodedError("no answer", "store.timeout-keychain",
+                                                                       "timeout")):
+            rc, out, err = self.expire()
+        self.assertEqual(rc, 1)
+        self.assertIn("the expired stored values were not checked: no answer", err)
+        self.assertNotIn("purged 0 expired value(s)", out, "no count for a sweep that did not run")
+        self.assertIn("purged 1 expired set(s) of values a server gave", out)
+        self.assertEqual(self.server_names(), [])
+
     def test_nothing_a_server_gave_prints_only_the_stored_values_line(self):
         rc, out, err = self.expire()
         self.assertEqual((rc, out, err), (0, "purged 0 expired value(s)\n", ""))

@@ -113,31 +113,35 @@ def _hook_facts(runs: dict, now: float) -> str:
 # the tools whose result hook both clients raise for every call (docs/CLIENTS.md, docs/PROTOCOL.md)
 RESULT_TOOLS = re.compile(r"(?:Bash|PowerShell|mcp__.+)\Z")
 RESULT_EVENTS = ("post-tool", "post-tool-failure")
-EARLIER = 10         # seconds: a call whose tool-call hook ran this long before this command's no longer runs beside it
+EARLIER = RECENT     # seconds: a call whose tool-call hook ran this long before this command's no longer runs beside it
+FOLLOWED = 2         # later tool calls of the session, this command's included: the call did not wait for a person
 RESULT_PENDING = "The tool-result hook runs first after this command; the next status shows it."
 INCOMPLETE_NOTE = "A tool result can reach the AI unmasked."
 
 
 def earlier_calls(log: Path, session: str, before: float) -> int:
     """The tool calls of this session that the tool-call hook let through (not deny, not block) at or before `before`,
-    of a tool whose result hook every client raises (RESULT_TOOLS)."""
+    of a tool whose result hook every client raises (RESULT_TOOLS), and that FOLLOWED later tool calls of the session
+    came after (in a later second). A call the person refused at the client's ask, or stopped, has no result either;
+    this command's own call is one later call, so such a call counts only when one more call came after it. A slow call
+    beside this one (a subagent's) counts only once it is older than `before`."""
     try:
         with open(log, encoding="utf-8", errors="replace") as f:
             rows = f.read().splitlines()
     except OSError:
         return 0
-    n = 0
+    calls = []                                   # (time, counts as a candidate)
     for row in rows:
         cols = row.split("\t")
-        if len(cols) < 6 or cols[1] != "pre-tool" or cols[3] != session[:40] or cols[5] in ("deny", "block") \
-                or not RESULT_TOOLS.match(cols[4]):
+        if len(cols) < 6 or cols[1] != "pre-tool" or cols[3] != session[:40]:
             continue
         try:
             at = time.mktime(time.strptime(cols[0], "%Y-%m-%dT%H:%M:%S"))
         except (ValueError, OverflowError):
             continue
-        n += at <= before
-    return n
+        calls.append((at, cols[5] not in ("deny", "block") and bool(RESULT_TOOLS.match(cols[4]))))
+    return sum(1 for at, candidate in calls
+               if candidate and at <= before and sum(later > at for later, _c in calls) >= FOLLOWED)
 
 
 def hooks_verdict(log: Path, session, now: float | None = None, client: str | None = None) -> Check:
@@ -628,13 +632,14 @@ def head_line(version: str, checks: list, client: str | None) -> str:
     if results_incomplete(checks):
         # prompts and tool calls are checked; an earlier tool result passed no maisecrets hook (#151)
         return f"\u26a0\ufe0f maisecrets {version}: protection incomplete, the tool-result hook did not run{tail}"
+    pending = "; tool results not checked yet" if results_unchecked(checks) else ""
     if any(c.name == "names" and c.state == "warn" for c in checks):
         # secrets are protected; a person's name in a tool result is left to the rules (ner_health)
-        return f"\U0001F512 maisecrets {version} protects secrets in this session; names are not checked{tail}"
+        return f"\U0001F512 maisecrets {version} protects secrets in this session; names are not checked{pending}{tail}"
     if any(c.name == "mod" and c.state == "warn" for c in checks):
         # the hooks protect; without the mod no value or reference is drawn, and the slash forms need it
-        return f"\U0001F512 maisecrets {version} protects this session; mod off: no lock or click{tail}"
-    if results_unchecked(checks):
+        return f"\U0001F512 maisecrets {version} protects this session; mod off: no lock or click{pending}{tail}"
+    if pending:
         # the first status of a session: its own tool result is the first one (#151)
         return (f"\U0001F512 maisecrets {version} protects prompts and tool calls; tool results not checked yet"
                 f"{tail or ' · all checks ok'}")

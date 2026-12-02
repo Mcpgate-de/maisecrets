@@ -415,22 +415,27 @@ def _report_out(events, title: str, body: str, label: str) -> int:
 
 def cmd_expire(_: list[str]) -> int:
     """Both sweeps: the stored values past their expiry, and the values a server gave past their hour
-    (vault_refs.prune_released). A delete the store refused, or a sweep that could not run, ends with 1."""
+    (vault_refs.prune_released). A delete the store refused, or a sweep that could not run (a store that does not
+    answer, a busy lock: both RuntimeError), ends with 1; the other sweep runs all the same."""
     from . import vault_refs
-    from .vault import LockTimeout
     v = Vault()
-    n = v.expire(limit=None)
-    print(f"purged {n} expired value(s)")
     rc = 0
-    if v.last_refused:
+    try:
+        n = v.expire(limit=None)
+    except (OSError, RuntimeError) as exc:
+        print(f"the expired stored values were not checked: {exc}. The next sweep tries again.", file=sys.stderr)
+        rc, n = 1, None
+    if n is not None:
+        print(f"purged {n} expired value(s)")
+    if n is not None and v.last_refused:
         print(f"{v.last_refused} expired value(s) are still in the store: the store refused the delete. "
               "The next sweep tries again.", file=sys.stderr)
         rc = 1
     try:
         removed, refused = vault_refs.prune_released(v.backend)
-    except (OSError, LockTimeout) as exc:
-        print(f"the expired values a server gave were not checked ({type(exc).__name__}). "
-              "The next session start tries again.", file=sys.stderr)
+    except (OSError, RuntimeError) as exc:
+        print(f"the expired values a server gave were not checked: {exc}. The next sweep tries again.",
+              file=sys.stderr)
         return 1
     if removed:
         print(f"purged {removed} expired set(s) of values a server gave")
