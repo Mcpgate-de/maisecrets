@@ -167,6 +167,9 @@ class ResultHookTests(_Tmp):
         self.assertIn("protection incomplete", head)
         self.assertNotIn("protects", head)
         self.assertNotIn("\U0001F512", head)
+        # hooks that run at the same time append their rows out of order
+        shuffled = self.verdict(*reversed(self.broken(now)), now=now)
+        self.assertEqual((shuffled.state, shuffled.fact), ("warn", "no result hook"))
 
     def test_a_result_row_of_either_kind_makes_it_protected(self):
         now = time.time()
@@ -196,7 +199,8 @@ class ResultHookTests(_Tmp):
             "two calls only, two refused asks": changed(1),
             "all in one prompt, a turn ended at an ask": changed(2),
             # a slow call beside this one, a subagent's: its result is still to come
-            "younger than RECENT": changed(3, (now - sv.RECENT + 5, "pre-tool", "Bash", "pass")),
+            "younger than RECENT": self.broken(now)[:3] + [(now - sv.RECENT + 30, "pre-tool", "Bash", "pass"),
+                                                            (now - sv.RECENT + 40, "pre-tool", "Read", "pass")],
             # the last call had only this command after it: the person may have refused it
             "no other call after the last one": changed(4),
             # a later call in the same second is no proof that it ended
