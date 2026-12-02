@@ -402,16 +402,39 @@ def _pending_path(session: str | None):
     return HOME / "pending" / f"{name}.txt"
 
 
-def _save_pending(rewritten: str, session: str | None) -> None:
+PENDING_RESULTS = 8     # blocked MCP background results of one session that wait for one send; the oldest goes first
+
+
+def _results_path(p):
+    """The list of the blocked background results beside a session's pending prompt (#148)."""
+    return p.with_name(p.name[:-len(".txt")] + ".results.json")
+
+
+def _save_pending(rewritten: str, session: str | None, result: bool = False) -> None:
     """The rewritten prompt, kept for /maisecrets send. Over SSH or in Remote Control there is
     no clipboard and no visible notice (field report, 2026-09-26). The file holds placeholders, never
-    a value; the prompt text around them is the user's own."""
+    a value; the prompt text around them is the user's own. A blocked MCP background result (`result`) joins the
+    results of the session that still wait, the newest PENDING_RESULTS of the last 15 minutes, so that one send sends
+    them all (#148); a blocked prompt the person typed replaces them, as one typed prompt replaces another."""
+    from .home import atomic_write
     try:
         p = _pending_path(session)
-        p.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(rewritten)
+        q = _results_path(p)
+        texts = [rewritten]
+        if result:
+            now = time.time()
+            try:
+                old = json.loads(q.read_text(encoding="utf-8"))
+                old = [i for i in old if isinstance(i, dict) and isinstance(i.get("text"), str)
+                       and isinstance(i.get("at"), (int, float)) and now - i["at"] < 15 * 60]
+            except (OSError, ValueError, TypeError):
+                old = []
+            items = (old + [{"at": now, "text": rewritten}])[-PENDING_RESULTS:]
+            atomic_write(q, json.dumps(items))
+            texts = [i["text"] for i in items]
+        else:
+            q.unlink(missing_ok=True)
+        atomic_write(p, "\n\n".join(texts))
     except OSError as exc:
         incidents.note("prompt.pending", exc)
 
@@ -458,10 +481,11 @@ def take_pending(session: str | None = None) -> str | None:
     if not cands:
         return None
     text = cands[0].read_text(encoding="utf-8")
-    try:
-        cands[0].unlink()
-    except OSError:
-        pass
+    for f in (cands[0], _results_path(cands[0])):    # the results it joined are sent with it (#148)
+        try:
+            f.unlink()
+        except OSError:
+            pass
     return text
 
 
@@ -1124,7 +1148,7 @@ def user_prompt(payload: dict) -> dict:
         _wr().note(session, mcp_tasks(prompt, str(payload.get("transcript_path") or "")))
     copied = False if peer or report else _clipboard(rewritten)
     if not peer:
-        _save_pending(rewritten, session)
+        _save_pending(rewritten, session, result=report == "an MCP tool's background result")
     if cfg.get("scrub_transcript", True):
         refs = [e.ref for e in entries] + [r for v, r in _resolved_values(vault, session) if v in values]
         # the inline scrub can hit an OLDER record of the same value; the record of this prompt

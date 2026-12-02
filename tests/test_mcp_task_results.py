@@ -273,6 +273,60 @@ class HookTests(Base):
         self.assertIsNone(wr.take(SESSION))
         self.assertFalse(p.exists())
 
+    def test_two_blocked_results_of_one_session_both_wait_for_the_note_and_for_send(self):
+        # #148: the second block replaced the first, so the note and /maisecrets send named only the second
+        other, other_name = "q7xw2ntb4", "slow/other"
+        self.t = transcript(self.t, [("toolu_1", TOOL, moved()),
+                                     ("toolu_2", "mcp__slow__other", moved(other, other_name))])
+        first = self.prompt(notification(self.result))
+        second = self.prompt(notification("SECOND-RESULT: token " + VALUE[::-1], other, other_name))
+        self.assertEqual([first.get("decision"), second.get("decision")], ["block", "block"])
+        note = wr.take(SESSION)
+        self.assertIn(f"task {TASK} ({NAME})", note)
+        self.assertIn(f"task {other} ({other_name})", note)
+        self.assertIn("the results of the MCP calls", note)
+        sent = hooks.take_pending(SESSION)
+        self.assertIn("SLOW-RESULT: the record token is ⟦SECRET_c", sent)
+        self.assertIn("SECOND-RESULT: token ⟦SECRET_c", sent)
+        self.assertNotIn(VALUE, sent)
+        self.assertLess(sent.index("SLOW-RESULT"), sent.index("SECOND-RESULT"), "in the order they came")
+        self.assertIsNone(hooks.take_pending(SESSION), "taken once")
+        self.prompt(notification(self.result))
+        self.assertNotIn("SECOND-RESULT", hooks.take_pending(SESSION), "a send empties the list")
+
+    def test_the_lists_keep_the_newest_results_and_drop_old_ones(self):
+        for i in range(wr.MAX_NOTES + 2):
+            wr.note(SESSION, [[f"task{i:02d}x", NAME]])
+        note = wr.take(SESSION)
+        self.assertNotIn("task00x", note)
+        self.assertNotIn("task01x", note)
+        self.assertIn(f"task{wr.MAX_NOTES + 1:02d}x", note)
+        self.assertEqual(note.count("(" + NAME + ")"), wr.MAX_NOTES, note)
+        for i in range(hooks.PENDING_RESULTS + 1):
+            hooks._save_pending(f"<task-notification>result {i:02d}", SESSION, result=True)
+        sent = hooks.take_pending(SESSION)
+        self.assertNotIn("result 00", sent)
+        self.assertIn(f"result {hooks.PENDING_RESULTS:02d}", sent)
+        # an hour later the older note is no longer named; a prompt the person typed replaces the waiting results
+        wr.note(SESSION, [["oldtask1", NAME]])
+        with mock.patch.object(wr.time, "time", return_value=time.time() + wr.SECONDS + 5):
+            wr.note(SESSION, [["newtask1", NAME]])
+            note = wr.take(SESSION)
+        self.assertNotIn("oldtask1", note)
+        self.assertIn("newtask1", note)
+        hooks._save_pending("<task-notification>result A", SESSION, result=True)
+        hooks._save_pending("a typed prompt", SESSION)
+        self.assertEqual(hooks.take_pending(SESSION), "a typed prompt")
+        hooks._save_pending("<task-notification>result B", SESSION, result=True)
+        hooks._save_pending("a typed prompt", SESSION)
+        hooks._save_pending("<task-notification>result C", SESSION, result=True)
+        self.assertEqual(hooks.take_pending(SESSION), "<task-notification>result C", "the typed prompt ended the list")
+        # a list file older than 15 minutes is not joined (the session start sweeps it)
+        hooks._save_pending("<task-notification>result D", SESSION, result=True)
+        with mock.patch.object(hooks.time, "time", return_value=time.time() + 15 * 60 + 5):
+            hooks._save_pending("<task-notification>result E", SESSION, result=True)
+        self.assertEqual(hooks.take_pending(SESSION), "<task-notification>result E")
+
     def test_a_notification_that_proves_nothing_is_blocked_without_a_note(self):
         out = self.prompt(notification(self.result, task="zzzzzz123"))
         self.assertEqual(out.get("decision"), "block")
