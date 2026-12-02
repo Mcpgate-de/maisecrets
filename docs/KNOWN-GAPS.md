@@ -357,6 +357,8 @@ a to-do.
   it. The tests prove this contract against a fake PowerShell; no run against a real Credential Locker proves the
   code yet. If Windows gives another code, a read of a missing item fails closed (the hook withholds or refuses)
   and a delete of a missing item is reported as refused: nothing leaks, but the step fails.
+  Also, one stored item that the Locker cannot read for another reason makes each output that needs the values of
+  the session withheld, until the item can be read or is deleted (`maisecrets forget`): fail closed, by design.
 - **A downgrade leaves the list of waiting background results on disk (#155).** From 0.9.41 a blocked MCP result
   waits in `pending/<session>.results.json` beside the blocked prompt. A version before it does not read the list
   and its session start does not delete it, so after a downgrade the file stays until the next upgrade's session

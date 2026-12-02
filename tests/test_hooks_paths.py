@@ -387,9 +387,11 @@ class ExactRedactionTests(unittest.TestCase):
                     mock.patch.object(hooks.sys, "stdout", out), mock.patch.object(hooks.sys, "stderr", err):
                 rc = hooks.main(["hook", "post-tool"])
         self.assertEqual(rc, 0)
+        answer = json.loads(out.getvalue() or "{}")
+        self.assertIn("hookSpecificOutput", answer, "an empty answer lets the output through unchanged, in clear")
+        self.assertIn("withheld", answer["hookSpecificOutput"]["updatedToolOutput"])
         self.assertNotIn(form, out.getvalue())
         self.assertNotIn(PLAIN, out.getvalue())
-        self.assertIn("withheld", json.loads(out.getvalue())["hookSpecificOutput"]["updatedToolOutput"])
 
 
 # ---------------------------------------------------------------- transcript --

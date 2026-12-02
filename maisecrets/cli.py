@@ -1402,7 +1402,7 @@ def _device_step(cfg: dict, backend, server: str, f: dict, end: float, host: str
                 try:
                     sref_client.device_forget(backend, f["origin"], keep_client=True,
                                               wait=sref_client.STEP_LOCK_WAIT, drop_ner=True)
-                except RuntimeError as err:
+                except (RuntimeError, OSError) as err:
                     if isinstance(err, LockTimeout) or is_store_timeout(err):
                         raise
                     # #155: the mark is not kept, so the next code would ask for the same scope again

@@ -2049,10 +2049,11 @@ class DeviceLoginTests(unittest.TestCase):
         S.device_start(self.cfg, self.backend, self.found, self.deadline())
         self.assertEqual(len(self.srv.device_clients), 1)
 
-    def _refuse(self, timeout: bool = False):
+    def _refuse(self, timeout: bool = False, oserror: bool = False):
         """The store refuses to drop the code from the device record (a locked keychain, the Locker, #155)."""
         from maisecrets import vault as V
         err = V.CodedError("Credential Locker timed out", "store.timeout-locker", "timeout") if timeout else \
+            OSError(28, "No space left on device") if oserror else \
             V.CodedError("Credential Locker delete failed (rc 4)", "store.expire", "rc", 4)
 
         def refused(key, *a, **kw):
@@ -2074,6 +2075,22 @@ class DeviceLoginTests(unittest.TestCase):
         self.assertTrue(S.logged_in(self.backend, self.origin))
         with self._refuse(), self.assertRaises(RuntimeError):
             S.device_forget(self.backend, self.origin)    # the helper itself reports the refusal to its caller
+
+    def test_a_file_store_that_cannot_write_after_the_consent_still_ends_in_the_login(self):
+        # Gate A of #155: the file stores raise OSError (a full disk), not RuntimeError
+        S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        self.srv.approve()
+        self.due()
+        with self._refuse(oserror=True):
+            self.assertEqual(S.device_poll(self.cfg, self.backend, self.found, self.deadline()), (S.DEVICE_DONE, 0))
+        S.device_forget(self.backend, self.origin)
+        S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        self.srv.deny()
+        self.due()
+        with self._refuse(oserror=True), self.assertRaises(S.Refused) as cm:
+            S.device_poll(self.cfg, self.backend, self.found, self.deadline())
+        self.assertIn("declined", str(cm.exception))
+        self.assertIn("refused to drop the code", str(cm.exception))
 
     def test_a_refused_change_of_the_device_entry_is_named_in_the_answer_and_a_timeout_raises(self):
         # #155: a declined code whose record the store refused to change ended in the store's exception, and the

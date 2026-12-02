@@ -1525,7 +1525,7 @@ def _device_entry(origin: str) -> str:
 def device_pending(backend, origin: str) -> dict:
     """The device login record of this origin: {"client_id", "reg_scope", "drop_ner"} of the registration, and while a
     code waits {"scope", "device_code", "user_code", "verify", "expires", "interval", "next"}; {} for none or one that
-    cannot be read."""
+    does not parse. A store that cannot be read raises (the keychain, and the Credential Locker since #155)."""
     try:
         raw = backend.get(_device_entry(origin))
         data = json.loads(raw) if raw else {}
@@ -1587,7 +1587,7 @@ def _device_end(backend, origin: str, why: str, wait: float, **kw) -> Refused:
         device_forget(backend, origin, wait=wait, **kw)
     except LockTimeout:
         raise
-    except RuntimeError as exc:
+    except (RuntimeError, OSError) as exc:
         if is_store_timeout(exc):
             raise
         return Refused(f"{why}; the store of this computer refused to drop the code, so it may still be named")
@@ -1779,7 +1779,7 @@ def device_poll(cfg: dict, backend, found: dict, deadline: float) -> tuple:
         try:
             # only the time left in the step: the parent ends the run soon after the deadline
             device_forget(backend, origin, wait=min(STEP_LOCK_WAIT, max(0.05, deadline - time.monotonic())))
-        except RuntimeError:
+        except (RuntimeError, OSError):
             # a busy lock, a refused delete or no answer (#155): the login is kept, and only the spent code stays,
             # which the next ask ends (invalid_grant); never an error in place of a login that worked
             pass

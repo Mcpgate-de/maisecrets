@@ -14,7 +14,7 @@ MAX_NOTES = 8       # the blocked results of one session that the note names; th
 
 
 PENDING_RESULTS = 8     # blocked notifications of one session that wait for one /maisecrets send; the oldest goes first
-LOCK_WAIT = 2.0         # the longest wait for the lock of a list; each holder keeps it for one read and one write
+LOCK_WAIT = 1.0         # the longest wait for the lock of a list; each holder keeps it for one read and one write
 
 
 def held(folder, wait: float = LOCK_WAIT):
