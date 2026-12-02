@@ -261,6 +261,74 @@ class FieldReadsOfIssue126Tests(unittest.TestCase):
         self.assertIn("in the code of su -c: rm", why)
 
 
+class NewlineInTheRemoteCommandOfIssue141Tests(unittest.TestCase):
+    """#141: a newline in the quoted remote command gave write with "its quotes cannot be read" (527 field commands).
+    The remote shell reads a plain newline as `;`: each line is judged as a part of its own. The forms where the two
+    shells read the text in different ways stay off the read list and name their cause."""
+
+    LINES = (["uptime", "df -h"], ["docker ps", "docker logs --tail 5 web"],
+             ["cat /etc/hosts", "tail -n 20 /var/log/syslog"], ["ss -lnt | grep 8161", "free -m"])
+
+    def test_a_newline_between_reads_gives_the_verdict_of_a_semicolon(self):
+        for lines in self.LINES:
+            with self.subTest(lines):
+                semi = kind("ssh lb1 " + shlex_quote("; ".join(lines)))
+                self.assertEqual(semi, "read")
+                for remote in ("\n".join(lines), "\n".join(lines) + "\n", "\n  " + "\n\n  ".join(lines) + "\n"):
+                    self.assertEqual(kind("ssh lb1 " + shlex_quote(remote)), semi)
+                    self.assertEqual(kind('ssh lb1 "' + remote + '"'), semi)
+                    self.assertEqual(_calls("ssh lb1 " + shlex_quote(remote)), [("lb1", "read")])
+        # the text after the quote is a command of its own, with its own verdict
+        self.assertEqual(_calls("ssh lb1 'uptime\ndf -h'; ssh lb2 'uptime\nrm -rf /srv/app'"),
+                         [("lb1", "read"), ("lb2", "write")])
+
+    def test_a_newline_in_the_code_of_su_c_gives_the_verdict_of_a_semicolon(self):
+        for code, want in (("uptime\ndf -h", "read"), ("\nuptime\n  cat /var/log/syslog | tail -5\n", "read"),
+                           ("uptime\nrm -rf /srv", "write"), ("uptime\ncat /etc/shadow", "write")):
+            with self.subTest(code):
+                for su in ('sudo -n /bin/su - root -c "{}"', 'sudo -n su -c "{}"'):
+                    self.assertEqual(kind("ssh lb1 " + shlex_quote(su.format(code))), want)
+                    self.assertEqual(kind("ssh lb1 " + shlex_quote(su.format(code.strip().replace("\n", "; ")))),
+                                     want)
+        why = ssh_consent.classify("ssh lb1 " + shlex_quote('sudo -n su - root -c "uptime\nrm -rf /srv"'), parse).why
+        self.assertIn("in the code of su -c: rm", why)
+
+    def test_the_near_forms_stay_off_the_read_list_and_name_their_cause(self):
+        for remote, cause in (
+                # bash joins the two lines into one command; shlex reads a separator
+                ("uptime \\\ndf -h", "backslash at the end of a line"),
+                ("cat /etc/hosts \\\n/etc/shadow", "backslash at the end of a line"),
+                # shlex keeps the newline in the pattern, a word the grep rule takes
+                ("grep \\\nerror /var/log/syslog", "backslash at the end of a line"),
+                ("cat <<EOF\nx\nEOF", "heredoc"),
+                ("cat <<'EOF'\n/etc/hosts\nEOF", "heredoc"),
+                ("uptime\nrm -rf /srv/app", "read list: rm"),
+                ("uptime\ntouch /tmp/x", "read list: touch"),
+                ("uptime\nbash -c id", "read list: bash"),
+                ("uptime\npython3 /srv/x.py", "read list: python3"),
+                ("uptime\necho $HOME", "uses $ or a backtick"),
+                ("uptime\ncat /srv/`id`", "uses $ or a backtick"),
+                ("uptime\ncat /etc/hosts > /tmp/x", "> outside quotes"),
+                # shlex reads a carriage return as a space; the remote shell keeps it in the word
+                ("uptime\r\ndf -h", "carriage return"),
+                ("cat /etc/hosts\r", "carriage return"),
+                # a newline inside a quote of the remote text is part of the word, not a separator
+                ("ls '/srv/a\nb'", "ls with this option or path"),
+                ('ls "/srv/a\nrm -rf /srv"', "ls with this option or path"),
+                ('sudo -n su - root -c "uptime \\\ndf -h"', "backslash"),
+                ('sudo -n su - root -c "uptime\r\ndf -h"', "carriage return"),
+                ("sudo -n su - root -c \"ls '/srv/a\nb'\"", "ls with this option or path")):
+            with self.subTest(remote):
+                v = ssh_consent.classify("ssh lb1 " + shlex_quote(remote), parse)
+                self.assertEqual(v.kind, "write")
+                self.assertIn(cause, v.why)
+                self.assertNotIn("its quotes cannot be read", v.why)
+        self.assertEqual(kind("ssh lb1 " + shlex_quote("uptime\nmkfs.ext4 /dev/sda")), "deny")
+        self.assertEqual(kind("ssh lb1 'uptime\ndf -h' < /tmp/x"), "write", "local data on stdin")
+        # a NUL in the text keeps the old cut: the stand-in for a quoted newline must not turn it into a newline
+        self.assertEqual(kind("ssh lb1 'uptime\ndf -h\x00'"), "write")
+
+
 class LocalCodeOfIssue130Tests(unittest.TestCase):
     """#130: a read runs without a question, so it must not run local code or change local trust. A command that
     changes the ssh program, its environment, a library it loads or a file it writes on this side asks each time,

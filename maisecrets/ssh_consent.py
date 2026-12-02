@@ -204,13 +204,47 @@ def _su_code(words: list[str], tty: bool) -> "str | None":
     return a[1]
 
 
+_KEEP_NL = "\x00"                            # bash cannot pass a NUL in a word, so no command holds one
+
+
+def _quoted_newlines_kept(parse: Parser) -> Parser:
+    """#141: the caller's parser cuts a segment at a newline inside quotes, so `ssh h 'uptime⏎df -h'` lost its
+    closing quote. This one keeps such a newline inside its word: the remote shell then reads it as `;`, each line a
+    part of its own. A text that holds a NUL keeps the old cut (and its refusal)."""
+    if getattr(parse, "keeps_quoted_newlines", False):
+        return parse
+
+    def kept(text: str):
+        segs, ctxs = parse(text)
+        spots = [i for i, ch in enumerate(text) if ch == "\n" and ctxs[i] in ("sq", "dq", "ansi")]
+        if not spots or _KEEP_NL in text:
+            return segs, ctxs
+        chars = list(text)
+        for i in spots:
+            chars[i] = _KEEP_NL
+        segs = parse("".join(chars))[0]          # same length: the offsets hold for the text with its newlines
+        for sg in segs:
+            sg["words"] = [w.replace(_KEEP_NL, "\n") for w in sg.get("words") or []]
+        return segs, ctxs                        # "text" masks it to Q; a "cmd" with it names no program either
+
+    kept.keeps_quoted_newlines = True            # type: ignore[attr-defined]
+    return kept
+
+
+# a backslash before a newline joins two lines into one command, and a CR stays in the word; shlex reads both in
+# another way (#141)
+_LINE_JOINED = re.compile(r"\\\n")
+
+
 def _read_only(remote: str, parse: Parser, tty: bool = False, local_dollar: bool = False, root: bool = False) -> bool:
     """Whether every part of a remote command line is on the read list: no expansion, no redirection,
     no subshell; named options only; literal absolute paths that are not sensitive (#117: also the reads of content,
     since C2 masks the output with or without a yes). #126: the code of `sudo -n su - root -c "…"` is read as a
-    command line of its own, each part a read under root."""
+    command line of its own, each part a read under root. #141: a plain newline separates parts like `;`."""
     if _AWK_WORD in remote:
         return False                         # the stand-in word is a program name the host may have (Gate B)
+    if "\r" in remote or _LINE_JOINED.search(remote):
+        return False
     remote = _awk_fields(_HARMLESS_REDIRECT.sub("", remote), parse, local_dollar)
     segs, ctxs = parse(remote)
     unquoted = _unquoted(remote, ctxs)
@@ -240,11 +274,17 @@ def _why_not_read(remote: str, parse: Parser, tty: bool = False, local_dollar: b
                   root: bool = False) -> str:
     """The first reason _read_only gives no: for the person who approves, so the question names what to look at. The
     same checks in the same order; a command word that is no plain name is not shown."""
+    if "\r" in remote:
+        return "a carriage return (a CRLF line end; the remote shell keeps it in the word)"
+    if _LINE_JOINED.search(remote):
+        return "a backslash at the end of a line (the remote shell joins the two lines into one command)"
     remote = _awk_fields(_HARMLESS_REDIRECT.sub("", remote), parse, local_dollar)
     segs, ctxs = parse(remote)
     unquoted = _unquoted(remote, ctxs)
     if "$" in remote or "`" in remote:
         return "it uses $ or a backtick (a variable, or a command inside it)"
+    if "<<" in unquoted:
+        return "a heredoc or here-string (<<) in the remote command"
     marks = [c for c in "><()&*?[]{}~" if c in unquoted]
     if marks:
         return f"{' '.join(marks)} outside quotes (a redirect, a subshell, a pattern or a home path)"
@@ -1753,6 +1793,7 @@ def _part_change(command: str, sg: dict, ctxs: list[str]) -> str:
 
 
 def classify(command: str, parse: Parser) -> Verdict:
+    parse = _quoted_newlines_kept(parse)
     if len(command) <= MAX_READ and _TOKEN_RE.search(command):
         unrolled = _fixed_host_loop(command, parse)
         if unrolled is not None:

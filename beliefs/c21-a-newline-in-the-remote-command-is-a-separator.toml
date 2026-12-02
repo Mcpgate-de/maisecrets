@@ -1,0 +1,11 @@
+# c21-a-newline-in-the-remote-command-is-a-separator: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-a-newline-in-the-remote-command-is-a-separator"
+control = "C21"
+serves = ["M3.4"]
+statement = "With ssh_consent on, a plain newline in the remote command or in the code of su -c separates parts like ; and each part is judged as before; a backslash before a newline, a carriage return, a heredoc and a newline inside a quote of the remote text keep the command off the read list and name their cause (#141)."
+runner = ["tests/test_ssh_consent.py::NewlineInTheRemoteCommandOfIssue141Tests::test_the_near_forms_stay_off_the_read_list_and_name_their_cause"]
+
+[proof]
+file = "maisecrets/ssh_consent.py"
+find = "    if \"\\r\" in remote or _LINE_JOINED.search(remote):\n        return False"
+replace = "    if False:\n        return False"
