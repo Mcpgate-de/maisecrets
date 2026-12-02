@@ -610,6 +610,95 @@ class LocalCodeOfIssue130Tests(unittest.TestCase):
                 self.assertEqual(_decision(_pre(command)), "ask")
 
 
+class FieldMentionsOfIssue141Tests(unittest.TestCase):
+    """#141: two asks of 2026-12-02 where the line starts no ssh. The word sat in a sed and a grep pattern of a line
+    whose loop runs $s over shell names, and in a path in PYTHONPATH before a command."""
+
+    # the field command (10:24), with the paths made neutral; the same line without the word never asked
+    FIELD_LOOP = ("D=/tmp/x/nl141/sh; for s in bash zsh sh dash; do command -v $s >/dev/null && { echo \"== $s\"; "
+                  "$s $D/a.sh 2>&1; }; done; sed -n '/echo \\\\\\\\ #; ssh web1 sudo reboot/,+0p' "
+                  "/Users/u/ms-141nl/tests/test_ssh_consent.py; grep -n 'echo \\\\\\\\ #; ssh web1' -B3 "
+                  "/Users/u/ms-141nl/tests/test_ssh_consent.py | head")
+
+    def test_a_loop_over_shell_names_that_run_a_file_makes_no_word_in_data_ask(self):
+        self.assertEqual(kind(self.FIELD_LOOP.replace("ssh web1", "xyz web1")), "none", "the premise")
+        for command in (self.FIELD_LOOP,
+                        "for s in bash zsh; do $s /tmp/a.sh; done; grep -n 'ssh web1' notes.md",
+                        "for x in bash dash; do \"$x\" ./probe.sh; done; echo 'ssh web1 reboot'",
+                        "for s in bash zsh; do command -v $s && $s -n /tmp/a.sh; done; grep 'ssh lb1' f",
+                        "for x in python3 node; do ${x} --version; done; rg -n 'ssh lb1' docs/"):
+            with self.subTest(command):
+                self.assertEqual(kind(command), "none")
+
+    def test_a_long_line_with_such_loops_is_answered_in_time(self):
+        # each pass is read again, once per line and for one loop only: at most 9 readings of the same line with the
+        # word put in (`bash` for $s), whatever the number of mentions and loops
+        n = ssh_consent.MAX_READ - 200
+        loops = "for s in bash zsh sh dash ksh fish ash mksh; do $s /tmp/a.sh; done; "
+        shapes = (lambda m: loops + "grep 'ssh x' f; " * (m // 16),
+                  lambda m: loops + loops.replace(" s ", " x ").replace("$s", "$x") + "grep 'ssh x' f; " * (m // 16),
+                  lambda m: (loops + "echo 'ssh x'; ") * (m // len(loops + "echo 'ssh x'; ")))
+        for shape in shapes:
+            with self.subTest(shape(8)[:90]):
+                line = shape(n)
+                plain = cpu_best(kind, line.replace("$s", "bash").replace("$x", "bash"))
+                whole = cpu_best(kind, line)
+                self.assertLess(whole, 10 * plain + SLACK, f"{plain * 1000:.1f} ms, then {whole * 1000:.1f} ms")
+                self.assertLess(whole, 3.0)
+
+    def test_a_loop_whose_pass_can_start_it_still_asks(self):
+        for command in (
+                "for s in ssh; do $s web1 reboot; done",
+                "for s in bash zsh; do echo 'ssh web1 reboot' | $s; done",
+                "for s in sh; do printf 'ssh web1 reboot' | $s; done",
+                "for s in bash; do $s -c 'ssh web1 reboot'; done",
+                "for s in bash zsh; do \"$s\" -c \"ssh web1 reboot\"; done",
+                "for s in bash; do $s <<< 'ssh web1 reboot'; done",
+                # a loop word that starts a program named in its arguments, or runs text
+                "for s in timeout; do $s 5 /tmp/a.sh; done; grep 'ssh web1' f",
+                "for s in eval; do $s /tmp/a.sh; done; grep 'ssh web1' f",
+                "for s in xargs; do $s /tmp/a.sh; done; grep 'ssh web1' f",
+                # the variable is set elsewhere, the list is built, or another word is built at run time
+                "for s in bash; do s=x; $s /tmp/a.sh; done; grep 'ssh web1' f",
+                "for s in bash; do read s; $s /tmp/a.sh; done; grep 'ssh web1' f",
+                "for s in bash; do $s /tmp/a.sh; done; for s in $(cat l); do :; done; grep 'ssh web1' f",
+                "for s in $(cat list); do $s /tmp/a.sh; done; grep 'ssh web1' f",
+                "for s in b*; do $s /tmp/a.sh; done; grep 'ssh web1' f",
+                "for s in \"bash\"; do $s /tmp/a.sh; done; grep 'ssh web1' f",
+                "IFS=x; for s in bash; do $s /tmp/a.sh; done; grep 'ssh web1' f",
+                "for s in bash; do ${s:=x} /tmp/a.sh; done; grep 'ssh web1' f",
+                "for s in bash; do $s /tmp/a.sh; done; $t; grep 'ssh web1' f",
+                "for s in bash; do :; done; $s /tmp/a.sh; grep 'ssh web1' f",
+                "for s in bash; do $s\"x\" /tmp/a.sh; done; grep 'ssh web1' f",
+                "echo \"for s in bash; do\"; $s web1 reboot; echo done; grep 'ssh lb1' f",
+                "for RANDOM in bash; do $RANDOM /tmp/a.sh; done; grep 'ssh web1' f"):
+            with self.subTest(command):
+                self.assertNotEqual(kind(command), "none")
+
+    def test_a_path_in_a_data_variable_before_the_command_does_not_ask(self):
+        for command in ("PYTHONPATH=/Users/u/ms-ssh python3 -I -c 'import re; print(re.findall(r\"ssh \\w+\", s))'",
+                        "PYTHONPATH=/Users/u/ms-ssh python3 -B /tmp/probe.py /tmp/c4.txt",
+                        "PYTHONPATH=/Users/u/ms-ssh grep -n 'ssh lb1' notes.md",
+                        "LC_ALL=C PYTHONPATH=\"/Users/u/ms-ssh\" python3 -m unittest -q",
+                        "MAISECRETS_HOME=/tmp/ms-ssh/home python3 -m unittest -q"):
+            with self.subTest(command):
+                self.assertEqual(kind(command), "none")
+
+    def test_a_program_variable_or_a_value_that_is_no_plain_path_still_asks(self):
+        for command in ("PATH=/x/ms-ssh:/usr/bin grep a f", "BROWSER=/x/ms-ssh/open gh browse",
+                        "PAGER=/x/ms-ssh/less git log", "EDITOR=/x/ms-ssh/vi git commit",
+                        "VISUAL=/x/ms-ssh/vi crontab -e", "SHELL=/x/ms-ssh/sh make",
+                        "LD_PRELOAD=/x/ms-ssh/a.so ls", "DYLD_INSERT_LIBRARIES=/x/ms-ssh/a.dylib ls",
+                        "BASH_ENV=/x/ms-ssh/env bash run.sh", "ENV=/x/ms-ssh/env sh run.sh",
+                        "PROMPT_COMMAND=/x/ms-ssh/p bash", "PERL5OPT=/x/ms-ssh perl a.pl",
+                        "PYTHONSTARTUP=/x/ms-ssh/s.py python3", "NODE_OPTIONS=/x/ms-ssh node a.js",
+                        "FOO=/x/ms-ssh tool run", "LANG=ssh grep a f", "LANG='ssh web1' grep a f",
+                        "PYTHONPATH=/x/ms-ssh:$HOME python3 a.py", "PYTHONPATH='/x/ms-ssh y' python3 a.py",
+                        "PYTHONPATH=/x/ms-ssh/$(id -u) python3 a.py"):
+            with self.subTest(command):
+                self.assertNotEqual(kind(command), "none")
+
+
 def shlex_quote(text: str) -> str:
     import shlex
     return shlex.quote(text)

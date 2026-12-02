@@ -377,7 +377,13 @@ host, `sshfs`, `ssh-copy-id`, `mosh`, `autossh`), also behind `cd …&&`,
   that starts nothing does not ask: `grep ssh README.md`, a path such as
   `~/work/ms-ssh`, a comment, a commit message, a `git clone ssh://…` URL,
   or the word in Python code. A comment or heredoc whose end the parser cannot
-  be sure of still asks.
+  be sure of still asks. Two run-time forms are read (#141): the command word
+  `$s` of one `for s in bash zsh; do …; done` over plain words (each word is
+  put in and the line read again; a word of the ssh family, a launcher or
+  `eval`, a list with `$` or a pattern, or `s` set elsewhere in the line still
+  asks), and a plain path in `PYTHONPATH`, `PYTHONHASHSEED`, `LC_ALL`, `LANG`,
+  `TZ`, `NO_COLOR` or `MAISECRETS_HOME` before a command
+  (`PYTHONPATH=/srv/ms-ssh python3 …`). Any other variable keeps the ask.
 - **A short deny list is always refused:** `mkfs` or `wipefs` on a device,
   `dd` to a device, `rm -rf /`, a fork bomb, anywhere in a command that names
   an ssh-family call (quotes removed; as a command word, not as a file name;

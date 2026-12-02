@@ -23,6 +23,7 @@ or a variable that holds "ssh" and is set elsewhere is not seen (docs/THREAT-MOD
 """
 from __future__ import annotations
 
+import functools
 import re
 import shlex
 from dataclasses import dataclass, field
@@ -1083,6 +1084,25 @@ _PROGRAM_OPTION = re.compile(r"(?:^|\s)(?:--(?:pre|hostname-bin|compress-prog\w*
                              r"(?:[\w.~-]*/)*$")
 _ALIAS_RE = re.compile(r"(?:^|[\s;&|(])alias\s+([\w.-]+)=(\"[^\"]*\"|'[^']*'|[^\s;&|)]*)")
 _HEAD_ASSIGN = re.compile(r"\s*(?:[A-Za-z_]\w*=(?:\"[^\"]*\"|'[^']*'|[^\s;&|)]*)\s+)+")
+_ONE_ASSIGN = re.compile(r"([A-Za-z_]\w*)=(\"[^\"]*\"|'[^']*'|[^\s;&|)]*)")
+# #141: variables that no program runs as a command and whose value is data: Python's module path (code Python
+# imports is outside C21, as python -c is), the hash seed, the locale, the time zone, the colour switch, the store of
+# maisecrets. A program, a library, a shell's startup file or an option set (PATH, PAGER, LD_PRELOAD, BASH_ENV,
+# NODE_OPTIONS, PYTHONSTARTUP …) and any name not here keep the ask
+_DATA_VARS = {"PYTHONPATH", "PYTHONHASHSEED", "LC_ALL", "LANG", "TZ", "NO_COLOR", "MAISECRETS_HOME"}
+_PLAIN_PATH = re.compile(r"[A-Za-z0-9._/:@+,=-]*/[A-Za-z0-9._/:@+,=-]*")
+
+
+def _data_path(command: str, head: "re.Match", pos: int) -> bool:
+    """The word at pos sits in a path, the value of one of _DATA_VARS before the command: a plain path with no $,
+    no backtick and no space (PYTHONPATH=/Users/u/ms-ssh python3 …, field ask of 2026-12-02)."""
+    for a in _ONE_ASSIGN.finditer(command, head.start(), head.end()):
+        if a.start(2) <= pos < a.end(2):
+            value = a.group(2)
+            if value[:1] in "\"'":
+                value = value[1:-1]
+            return a.group(1) in _DATA_VARS and bool(_PLAIN_PATH.fullmatch(value))
+    return False
 # a part that runs text it did not write itself: a word the shell builds at run time, the last argument, history,
 # eval; a shell or source that runs a file or its input
 _RUN_TEXT = {"eval", "fc", "source", "."}
@@ -1321,6 +1341,76 @@ def _dynamic_word(command: str, sg: dict) -> bool:
     return sg.get("cmd", "").lstrip('"').startswith(("$", "`"))
 
 
+# #141: `for s in bash zsh; do $s FILE; done` builds its command word from a list of literal words (field ask of
+# 2026-12-02). One loop head for the name, after a separator; the list holds plain words only (no $, glob or quote)
+_LOOP_HEAD = re.compile(r"(?:^|[;&|\n(){]|\b(?:do|then|else))\s*for[ \t]+([A-Za-z_]\w*)[ \t]+in"
+                        r"((?:[ \t]+[A-Za-z0-9][A-Za-z0-9._+-]*){1,8})[ \t]*[;\n]\s*do(?=\s)")
+_LOOP_REF = re.compile(r"(\"?)\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*)(?![\w\[{]))\1(?=[\s;&|)]|$)")
+
+
+_LOOP_DEPTH = [0]
+
+
+def _loop_word(command: str, sg: dict, parse: Parser) -> "str | None":
+    """For a part whose command word is $VAR of a loop over literal words: why a pass of the loop starts an ssh-family
+    program, or "" when no pass does. Each word is put in for $VAR and the line is read again. None when the part is
+    not this form: then the word stays a command word built at run time. The name must be a plain loop name
+    (_LOOP_VARS), set by this one head and nowhere else in the line, and no word may be a program that starts another
+    (a launcher, eval, a container client) or one of the family. One loop per line: inside a pass, a second loop's
+    word stays built at run time, so a line is read at most 8 more times (the 8 KB timing test)."""
+    if _LOOP_DEPTH[0]:
+        return None
+    _LOOP_DEPTH[0] += 1
+    try:
+        return _loop_word_at(command, sg["start"], sg["end"], sg.get("cmd", ""), parse)
+    finally:
+        _LOOP_DEPTH[0] -= 1
+
+
+@functools.lru_cache(maxsize=64)
+def _loop_word_at(command: str, start: int, end: int, cmd: str, parse: Parser) -> "str | None":
+    """_loop_word for one part, once per line: each mention of the word asks it again."""
+    sg = {"start": start, "end": end, "cmd": cmd}
+    word = re.match(r"\"?\$\{?([A-Za-z_]\w*)", sg.get("cmd", ""))
+    at = command.find(sg.get("cmd", "").lstrip('"'), sg["start"], sg["end"])    # after ` do`, `command -v`, `{`
+    if not word or at < 0:
+        return None
+    var = word.group(1)
+    if var not in _LOOP_VARS or "IFS" in command:
+        return None                          # IFS=x splits a word into others (xsshx is s, sh)
+    head = next((h for h in _LOOP_HEAD.finditer(command) if h.group(1) == var), None)
+    ctxs = parse(command)[1]
+    if head is None or ctxs[head.start(1)] != "":
+        return None                          # no loop, or a head inside quotes: echo "for s in bash; do"
+    done = re.compile(r"(?<![\w-])done(?![\w-])").search(command, head.end())
+    if not done:
+        return None
+    # the name anywhere but in the head and in $VAR or ${VAR}: read s, s=x, ${s:=x}, printf -v s, a second loop
+    rest = _LOOP_REF.sub(lambda r: " " * len(r.group(0)) if (r.group(2) or r.group(3)) == var else r.group(0),
+                         command)
+    if len(re.findall(r"(?<![\w$])" + re.escape(var) + r"(?!\w)", rest)) != 1:
+        return None
+    words = head.group(2).split()
+    starter = next((w for w in words if w.lower() in _PROGRAM_WORDS | _LAUNCHERS | _RUN_TEXT | _CONTAINER_EXEC |
+                    {"xargs", "parallel", "find", "git", "gh", "glab", "osascript", "trap", "at", "batch", "crontab"}),
+                   None)
+    if starter:
+        return f"the loop word {starter} starts a program"
+    # each $VAR of the body that the shell expands to the word: outside quotes, or "$VAR" whole
+    refs = [r for r in _LOOP_REF.finditer(command, head.end(), done.start()) if (r.group(2) or r.group(3)) == var
+            and ctxs[r.start() + len(r.group(1))] == ("dq" if r.group(1) else "")]
+    if not any(r.start() <= at <= r.start() + len(r.group(1)) for r in refs):
+        return None                          # outside the body, or no plain $VAR: $s"x", ${s}x
+    for w in words:
+        text = command
+        for r in reversed(refs):
+            text = text[:r.start()] + w + text[r.end():]
+        v = classify(text, parse)
+        if v.kind != "none":
+            return f"with {w} for ${var}: {v.why}"
+    return ""
+
+
 def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match", parse: Parser, fed: bool,
                  piped_on, data_only) -> str:
     """Why the word at m starts an ssh-family program, or "" when it is a mention that starts nothing."""
@@ -1402,8 +1492,15 @@ def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match",
     later = segs[k + 1:] if seg else segs
     # 2. another part runs text: a command word built at run time, $_, fc, eval (also in a function the line calls).
     # The line names the word, and no parser can tell which text that part runs (S=ssh; $S, x=$(echo …); $x, … ; $_)
-    if any(_dynamic_word(command, sg) or _base(sg.get("cmd", "")) in {"eval", "fc"} for sg in segs if sg is not seg):
-        return f"'{raw}' in a line that runs a command word it builds at run time"
+    for sg in segs:
+        if sg is seg or not (_dynamic_word(command, sg) or _base(sg.get("cmd", "")) in {"eval", "fc"}):
+            continue
+        looped = _loop_word(command, sg, parse) if _dynamic_word(command, sg) else None
+        if looped is None:
+            return f"'{raw}' in a line that runs a command word it builds at run time"
+        if looped:
+            return f"'{raw}' in a line whose loop runs a command word ({looped})"
+        # #141: every word of the loop put in, the line starts nothing
     if not seg:
         return f"'{raw}' where this hook cannot read the call"
     if _dynamic_word(command, seg):
@@ -1430,7 +1527,7 @@ def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match",
         return f"'{raw}' started as a program this hook cannot read"
     # 5. a variable before the command or an option names the program: BROWSER="ssh web1" gh …, rg --pre ssh
     head = _HEAD_ASSIGN.match(command, seg["start"])
-    if head and pos < head.end():
+    if head and pos < head.end() and not _data_path(command, head, pos):
         return f"'{raw}' in a variable the command reads as a program"
     if _PROGRAM_OPTION.search(command[seg["start"]:pos]):
         return f"'{raw}' as the program of an option"
