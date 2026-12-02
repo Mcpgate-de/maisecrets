@@ -68,7 +68,8 @@ from .prefilter import NONE as _NO_PREFIX, any_keyword as _any_keyword, lacks_pr
 from .prefilter import lacks_required as _lacks_required, response_rules as _response_rules
 from . import prefilter as _prefilter
 from .prefilter import prefix_line  # noqa: F401  detect.prefix_line
-from .vendored_patches import BETTERLEAKS_PATCHES, _VENDORED_END, _SENTENCE_END, _patched  # noqa: F401
+from .vendored_patches import (BETTERLEAKS_PATCHES, BETTERLEAKS_GLOBAL_FILTER_PATCHES, _VENDORED_END,  # noqa: F401
+                               _SENTENCE_END, _patched, _patched_global_filter)
 # The value checks, the own rules and the text index live in modules of their own, so that each file stays readable.
 # The core imports each of their names: `core.<name>` stays the same object. A patch must go to the module that
 # defines it.
@@ -649,7 +650,7 @@ def _load_betterleaks() -> list[Rule]:
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")   # "possible nested set" in some regexes
         cfg = betterleaks_config()
-        global_drop = rule_filter.compile_filter(cfg["filter"]) if cfg.get("filter") else None
+        global_drop = rule_filter.compile_filter(_patched_global_filter(cfg["filter"])) if cfg.get("filter") else None
         rules: list[Rule] = []
         # 379 filters are 45 different texts: each text is read once. A filter is a pure function of its text, so the
         # rules with the same text share it (the parse of every filter was two thirds of rules(), 2026-10-16)
@@ -1946,10 +1947,8 @@ def _phone_ok(text: str, start: int, secret: str) -> bool:
 
 # gitleaks' generic-api-key starts with a lazy `[\w.-]{0,50}?` before its keyword, so the regex
 # engine tries up to 50 prefixes at every position of the text: 80 % of a log scan's time
-# (2026-09-27). Its keywords are found by a plain search first, and the rule runs only in a
-# window around each: from 50 characters before the keyword (the prefix cannot cross a line) to
-# the end of the 8th line after it (the separators may hold line breaks; the window ends after a
-# newline, which the value's terminator class takes the same way as in the whole text).
+# (2026-09-27). Its keywords are found by a plain search first, and the rule is tried only at the
+# places before each keyword where a match can start (_windowed).
 _WINDOWED = {"generic-api-key": _LazyRx(r"(?i)access|auth|api|credential|creds|key|passw(?:or)?d|secret|token")}
 # five more vendored rules have the lazy head of generic-api-key and run in the same windows around their keywords.
 # Each was audited: every match holds one of its keywords within the window (atlassian's ATATT3 branch outside the
@@ -1979,27 +1978,28 @@ def _keyword_window(rule: Rule):
 
 
 def _windowed(rule: Rule, kw: re.Pattern, text: str):
-    spans: list[list[int]] = []
-    nl = _newlines(text)
+    """The matches of the rule's regex over the whole text, tried only where one can start: up to 50 characters before
+    a keyword the search found (the lazy head `[\\w.-]{0,50}?`, on its line), and at the keyword. A keyword that
+    overlaps a found one starts inside it, and a match from the found keyword's start takes it too: no match ends
+    inside a keyword, as no keyword of these rules holds a character that ends a value (whitespace, quotes, `;`) or
+    starts with the `n` or `r` of `\\n`, `\\r`. A new keyword list needs that check again. Each try matches on the whole
+    text: a value after line breaks or a base64 value of any length ends where it ends there. A window to the end of
+    the 9th line after the keyword took the whole rest of a line with no break (a base64 blob, a long token), about
+    1 µs per character after its first keyword (#136)."""
+    rx = rule.regex._for(text) if isinstance(rule.regex, _Lazy) else rule.regex
+    last_end = tried = 0
     for k in kw.finditer(text):
-        a = max(_line_start(text, k.start()), k.start() - 50)
-        # the separators may hold several line breaks (`password for prod:` + blank line +
-        # value, review 2026-09-27). The regex allows 3 whitespace characters before the separator
-        # and 5 after it, so the value can start after 8 line breaks: the window runs to the end
-        # of the 9th line (8 cut `password\n\n\n:\n\n\n\n\n<value>` off, differential test 2026-09-27)
-        i = bisect.bisect_left(nl, k.end()) + 8
-        b = nl[i] + 1 if i < len(nl) else len(text)
-        if spans and a <= spans[-1][1]:
-            spans[-1][1] = max(spans[-1][1], b)
-        else:
-            spans.append([a, b])
-    last_end = -1
-    for a, b in spans:
-        for m in rule.regex.finditer(text[a:b]):
-            if m.start() + a < last_end:
+        s = k.start()
+        # the head holds no line break: a try on the line before ran the head to the break (Gate B, 8 to 26 times)
+        line = text.rfind("\n", max(0, s - 50), s) + 1
+        for p in range(max(s - 50, line, last_end, tried), s + 1):
+            if p < last_end:
                 continue
-            last_end = m.end() + a
-            yield _Shifted(m, a)
+            m = rx.match(text, p)
+            if m is not None:
+                yield m
+                last_end = m.end() if m.end() > p else p + 1
+        tried = s + 1
 
 
 _EMPTY_RE = _LazyRx("")

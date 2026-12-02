@@ -40,7 +40,9 @@ CAUSES = {
     "rate_limited": ("the gateway's limit per minute was reached", "/maisecrets ner"),
     "other": ("the name service cannot be used", "/maisecrets ner"),
 }
-STATE = HOME / "ner-state.json"          # the last cause of this computer, for the status; gone when names work
+# a service that works under load: the mod keeps the band of each such result, no state line (#132)
+UNDER_LOAD = frozenset({"slow", "busy", "rate_limited"})
+STATE = HOME / "ner-state.json"         # the last cause of this computer, for the status; gone when names work
 _WARNED = HOME / "ner-warned.json"       # session digest -> the cause the person last heard of
 _WARNED_MAX = 1000
 
@@ -146,9 +148,24 @@ def record(cause: str, conf: dict) -> None:
         st = _state()
         if st.get("cause") == cause and st.get("source") == key:
             return
-        atomic_write(STATE, json.dumps({"cause": cause, "source": key, "at": time.time()}))
-    except (OSError, ValueError):
+        at = time.time()
+        if st.get("source") == key and st.get("cause") in UNDER_LOAD and cause in UNDER_LOAD and st.get("at"):
+            at = float(st["at"])           # one time under load, whichever of its causes (#132, lasting)
+        atomic_write(STATE, json.dumps({"cause": cause, "source": key, "at": at}))
+    except (OSError, ValueError, TypeError):
         pass
+
+
+def answered(conf: dict) -> None:
+    """The source `conf` answered a part of a result (a partial check): a cause under load goes, so a later one starts
+    its time anew (#132). Another cause stays: a part says nothing of a login."""
+    from .home import atomic_write
+    st = _state()
+    if st.get("cause") in UNDER_LOAD and st.get("source") == source_key(conf):
+        try:
+            atomic_write(STATE, json.dumps({"source": st["source"]}))
+        except (OSError, ValueError):
+            pass
 
 
 def clear(conf: dict | None = None) -> None:
@@ -378,6 +395,41 @@ def sref_hint_lines(cfg: dict, payload: dict, backend=None, codex: bool = False)
             step = _codex(step)
         out.append(SREF_HINT.format(name=name, host=urlsplit(origin).hostname, step=step))
     return out
+
+
+LASTING_S = 600.0          # a service under load that gave no check for this long is a state, not a load (#132)
+
+
+def lasting(conf: dict, cause: str) -> bool:
+    """True when `cause` is the recorded cause of this source since LASTING_S or longer: no result of it was checked,
+    not even in part, since then (clear() and answered() take the cause away), so a timeout that lasts is a service that
+    cannot be asked. The causes under load share one time (record)."""
+    st = _state()
+    same = st.get("cause") == cause or (cause in UNDER_LOAD and st.get("cause") in UNDER_LOAD)
+    if not same or st.get("source") != source_key(conf):
+        return False
+    try:
+        return time.time() - float(st.get("at") or time.time()) >= LASTING_S
+    except (TypeError, ValueError):
+        return False
+
+
+def state_line(cfg: dict, cause: str) -> str | None:
+    """#132: the mod's line above the prompt when the name source of this session cannot be asked, said once per state:
+    since when (the record of this cause), the reason and the one step. None without a source."""
+    conf = _conf(cfg)
+    if not conf:
+        return None
+    fact, step = fact_and_step(cause, conf)
+    st = _state()
+    at = st.get("at") if st.get("cause") == cause and st.get("source") == source_key(conf) else None
+    since = ""
+    if at and " since " not in fact:
+        when = time.localtime(float(at))
+        # an older day gets its date: "since 23:10" of yesterday reads as an hour ago
+        today = when[:3] == time.localtime()[:3]
+        since = time.strftime(" since %H:%M" if today else " since %d %b %H:%M", when)
+    return f"maisecrets: names are not checked{since} (secrets still are): {fact}" + (f" → {step}" if step else "")
 
 
 def result_line(cfg: dict, payload: dict, reason: str, codex: bool = False) -> str | None:

@@ -113,6 +113,28 @@ def scheduled_text(prompt) -> bool:
         return True
 
 
+def recorded(prompt) -> bool:
+    """Whether a record of this text exists. Unlike scheduled_text, records that cannot be read give False: this only
+    adds a line to a block notice (#124)."""
+    if not isinstance(prompt, str) or not prompt.strip():
+        return False
+    try:
+        return (_dir() / _name(prompt)).is_file()
+    except Exception:  # noqa: BLE001 - no line then
+        return False
+
+
+# the lines of a block notice when the blocked prompt is the text of a scheduled task, which waits for the person on
+# each fire (#124): a value stored or a term added after the call masked it, or a task maisecrets did not see made (a
+# task file); and a file that a mention names and that came after the call
+LATE_VALUE = ("This prompt is the text of a scheduled task, and it holds a value, so it waits here each time it "
+              "fires. Schedule it again with CronCreate or ScheduleWakeup (delete a recurring task first): its prompt "
+              "then gets a placeholder.")
+LATE_MENTION = ("This prompt is the text of a scheduled task, so it waits here each time it fires while the file "
+                "exists. Schedule it again without the @ (delete a recurring task first), and ask for a Read of the "
+                "file in it.")
+
+
 def _marker(text: str) -> bool:
     """Whether a text holds a {{Name}} marker in any case or wrap: its record would also stand for the person's typed
     marker, which a recorded text does not take (Gate B, rounds 4 and 5)."""
@@ -183,10 +205,27 @@ def notification(payload: dict, cfg: dict, session: str) -> dict:
     return {"text": rewritten, "count": len(matches) + stored["n"]}
 
 
+def _mention_refusal(text: str, payload: dict, cfg: dict) -> dict | None:
+    """The refusal of a scheduled prompt with an @mention of a file that exists: the prompt hook blocks it on each
+    fire, and nobody may be there (#124). Judged in the cwd of the call and at the time of the call: a durable task can
+    fire in another folder, and a file can come later (the block notice then says so, LATE_MENTION)."""
+    from . import hooks
+    mention = hooks._blocking_mention(text, str(payload.get("cwd") or ""), cfg)
+    if not mention:
+        return None
+    cut = (" (a value in the path became a placeholder, which ends the path)" if f"@{mention}⟦" in text
+           else "")
+    return hooks._deny(f"maisecrets: the scheduled prompt mentions @{mention}, a file or folder that exists{cut}. "
+                       "maisecrets blocks such a prompt each time it fires, because the client would send what it "
+                       "names. The task was not scheduled. Write the prompt without the @ and ask for a Read.")
+
+
 def scheduled(payload: dict, cfg: dict, tool_input) -> dict:
     """PreToolUse of a call that schedules a prompt: its `prompt` with a placeholder for each value the prompt hook
-    would block when the prompt fires (the detector's prompt rules and the store's exact values), and a line that tells
-    the model. {} when the prompt holds none."""
+    would block when the prompt fires (the detector's prompt rules, both channels for a text that starts like a
+    notification, and the store's exact values), and a line that tells the model. {} when the prompt holds none. A
+    prompt that the hook would block for another reason on each fire (an @mention, invisible characters in a
+    notification) is refused (#124)."""
     from . import hooks
     text = tool_input.get("prompt") if isinstance(tool_input, dict) else None
     if not isinstance(text, str) or not text:
@@ -201,6 +240,13 @@ def scheduled(payload: dict, cfg: dict, tool_input) -> dict:
         return hooks._deny("maisecrets: the scheduled prompt holds a {{Name}} form, which maisecrets reads as a name "
                            "to mask when the person types it. The task was not scheduled. Write it without the double "
                            "braces.")
+    note = text.lstrip().startswith("<task-notification>")
+    from . import withheld_results
+    if note and withheld_results.hidden(text):
+        # the prompt hook blocks such a notification on each fire, before it masks anything (C20; Gate B of #124)
+        return hooks._deny("maisecrets: the scheduled prompt starts like a notification and holds invisible characters "
+                           "(Unicode tag characters or variation selectors). maisecrets blocks such a prompt each time "
+                           "it fires. The task was not scheduled. Write the prompt without them.")
     # a key this session cannot resolve now: refused, also one that does not exist yet (the model can guess the next
     # key of a counter, Gate B). The fired text admits none anyway (record)
     from .placeholder import find_refs
@@ -211,11 +257,22 @@ def scheduled(payload: dict, cfg: dict, tool_input) -> dict:
         if foreign:
             return hooks._deny(f"maisecrets: the scheduled prompt names {', '.join(foreign)}, which this session was "
                                "not given. The task was not scheduled. Write the prompt without it.")
-    matches = hooks._prompt_hits(text)
+    # the rules the prompt hook uses when the text fires: both channels for a text that starts like a notification
+    # (Gate B of #124: a value that only the tool channel finds was never masked, and each fire waited)
+    if note:
+        matches = withheld_results.hits(text)
+    else:
+        matches = hooks._prompt_hits(text)
     if not matches and not hooks._has_live(cfg):
         rewritten, entries = text, []
     else:
         rewritten, entries, _v, _s, _m = hooks._take_values_out(text, matches, cfg, hooks.Vault(cfg), session)
+    # judged on the text that fires: a placeholder ends a mention's path, so the masked text can name a folder that
+    # exists (Gate A of #124), and a value in a file name no longer names the file (Gate B). The values found are
+    # stored also when the call is refused, as for the refusal below
+    refused = _mention_refusal(rewritten, payload, cfg)
+    if refused:
+        return refused
     # the fired text admits no reference only with its record: without one, a text with a reference is refused
     if not record(rewritten) and (refs or entries):
         return hooks._deny("maisecrets: the scheduled prompt names a placeholder, and maisecrets could not record it "

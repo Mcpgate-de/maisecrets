@@ -152,6 +152,7 @@ class Layer:
         # a long text whose pieces stopped at `rate_limited` (the person's quota of the minute is spent): as a
         # too_long text, the rules and the line, never cut or withheld for it (#105 review)
         self.quota = False
+        self.asked = True        # False: no string to send, so no service was asked (#132: not "checked again")
 
     def matches(self, text: str, scan) -> list:
         got = self.found.get(text)
@@ -302,7 +303,9 @@ def _prepare(cfg: dict, strings: list, scan, protect=None, use_fallback: bool = 
             pieces.append((s, at))
             at += len(s) + len(SEPARATOR)
     if not pieces:
-        return Layer(found, ner.status("ok"))
+        empty = Layer(found, ner.status("ok"))
+        empty.asked = False
+        return empty
     joined = SEPARATOR.join(s for s, _ in pieces)
     occupied = [(off + m.start, off + m.end) for s, off in pieces for m in found[s]]
     # the stored values of each string: filler for the service, and no cut of a rest splits one (tool_withhold.cut)
@@ -600,13 +603,20 @@ def note_result(layer) -> None:
     NER_DOWN["state"] = layer.status.state if layer is not None else ""
     NER_DOWN["not_ours"] = layer is not None and layer.status.reason == "not_ours"
     NER_DOWN["why"] = (layer.status.reason or layer.status.state) if layer is not None else ""
+    NER_DOWN["checked"] = False
     if layer is not None:
         from . import ner_setup
         NER_DOWN["fallback"] = ner_setup.LAST["source"] == "fallback"
+        # the mod: names are checked again (#132). Only a service that was asked, and the source that is set: the
+        # fallback checks names while that source stays down
+        NER_DOWN["checked"] = layer.status.available and layer.asked and not NER_DOWN["fallback"]
         if layer.status.available:
             from . import ner_health
             # names were checked: the status no longer names a cause, and it may say "checked" for this source
             ner_health.clear(None if NER_DOWN["fallback"] else LAST_CONF.get("v"))
+        elif layer.status.state == "partial" and not NER_DOWN["fallback"] and isinstance(LAST_CONF.get("v"), dict):
+            from . import ner_health
+            ner_health.answered(LAST_CONF["v"])      # it answered in part: no lasting load (#132)
 
 
 def hint(payload: dict, codex: bool = False):
