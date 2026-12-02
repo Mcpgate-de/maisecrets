@@ -879,6 +879,21 @@ class WindowsVaultBackendTests(BackendContract, unittest.TestCase):
         with mock.patch.object(vault, "make_backend", lambda cfg: self.backend):
             _n, problems = vault.wipe_everything({})
         self.assertIn("store items not listed: CodedError", problems)
+        # a Locker that does not answer: one wait, never one per item (Gate B round 2)
+        self.fake.fail_list = False
+        self.backend.put("SECRET_c9", "win-fake-7")
+        late = mock.Mock(side_effect=vault.CodedError("Credential Locker timed out", "store.timeout-locker", "timeout"))
+        with mock.patch.object(vault, "make_backend", lambda cfg: self.backend), \
+                mock.patch.object(self.backend, "delete", late):
+            _n, problems = vault.wipe_everything({})
+        self.assertEqual(late.call_count, 1)
+        self.assertIn("store: CodedError", problems)
+        with mock.patch.object(vault, "make_backend", lambda cfg: self.backend), \
+                mock.patch.object(self.backend, "wipe", return_value=0), \
+                mock.patch.object(self.backend, "delete", late):
+            _n, problems = vault.wipe_everything({})
+        self.assertEqual(late.call_count, 2, "the second pass stops at its first timeout")
+        self.assertIn("the store did not answer; the other items were not tried", problems)
 
 
 # ------------------------------------------------------------------ index --

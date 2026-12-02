@@ -1756,12 +1756,15 @@ def wipe_everything(cfg: dict, run_dir: str | None = None) -> tuple[int, list[st
     with _lock_for(HOME / ".lock"):
         # a file store raises OSError (a folder that is not writable), the platform stores
         # RuntimeError; either one is a problem to report, never a traceback (2026-09-27)
+        timed_out = False
         try:
             n = backend.wipe() if hasattr(backend, "wipe") else 0
         except (RuntimeError, OSError) as exc:
             problems.append(f"store: {type(exc).__name__}")
+            timed_out = is_store_timeout(exc)
         try:
-            keys = backend.keys() if hasattr(backend, "keys") else []
+            # a store that did not answer is not asked again, item by item (one timeout each, Gate B of #153)
+            keys = backend.keys() if hasattr(backend, "keys") and not timed_out else []
         except (RuntimeError, OSError) as exc:
             keys = []
             problems.append(f"store items not listed: {type(exc).__name__}")   # a value may still be there
@@ -1769,8 +1772,11 @@ def wipe_everything(cfg: dict, run_dir: str | None = None) -> tuple[int, list[st
             try:
                 backend.delete(key)
                 n += 1
-            except (RuntimeError, OSError):
+            except (RuntimeError, OSError) as exc:
                 problems.append(f"store item {key} not deleted")
+                if is_store_timeout(exc):
+                    problems.append("the store did not answer; the other items were not tried")
+                    break
         from . import destinations
         if not destinations.wipe():        # under its lock: a writer holding it would write the record back
             problems.append("destinations.json not deleted")
