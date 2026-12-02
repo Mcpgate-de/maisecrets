@@ -143,6 +143,20 @@ class RemotePathTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(self._kept(text, (word,)), [])
 
+    def test_a_product_word_after_a_title_is_a_surname(self):
+        # Gate B of the follow-up to #142: "Rust" is a surname too; a title right before it shows the person. A
+        # greeting does not ("Hi Claude" is how people talk to the assistant)
+        for text, word in (("Mr Rust called about the invoice.", "Rust"), ("Mr. Java called.", "Java"),
+                           ("Herr Rust hat angerufen.", "Rust"), ("Frau Python ruft morgen an.", "Python"),
+                           ("Ask Dr. Kotlin first.", "Kotlin"), ("Mrs Jenkins will sign it.", "Jenkins")):
+            with self.subTest(text=text):
+                self.assertEqual(self._kept(text, (word,)), [word])
+        for text, word in (("Hi Claude, the build is green.", "Claude"), ("Hallo Rust ist schnell.", "Rust"),
+                           ("Rust 1.83 is out, said Mr Brakel.", "Rust"), ("MR Python job", "Python"),
+                           ("Ms A1 B2 is the plan.", "A1 B2")):     # only a product word: a code stays no person
+            with self.subTest(text=text):
+                self.assertNotIn(word, self._kept(text, (word,)))
+
     def test_a_programming_language_in_a_tool_result_stays_clear(self):
         for text, word in (("BUILD SUCCESSFUL: Kotlin 2.0.21, 14 files", "Kotlin"),
                            ("The app is written in Kotlin.", "Kotlin")):
