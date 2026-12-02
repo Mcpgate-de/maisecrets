@@ -204,15 +204,94 @@ def _su_code(words: list[str], tty: bool) -> "str | None":
     return a[1]
 
 
+_KEEP_NL = "\x00"                            # bash cannot pass a NUL in a word, so no command holds one
+
+
+_QUOTED = ("sq", "dq", "ansi")
+
+
+_PLAIN_CALL_WORD = re.compile(r"(?:^|[\s/=])(?:" + "|".join(sorted(map(re.escape, SSH_CMDS), key=len, reverse=True))
+                              + r")\s", re.I)
+
+
+def _shlex_reads(text: str) -> bool:
+    try:
+        shlex.split(text)
+    except ValueError:
+        return False
+    return True
+
+
+def _opens_in_a_call(text: str, ctxs: list[str], sg: "dict | None", q: int) -> bool:
+    """Whether the quote at q opens in an ssh-family call (also behind `perl -e 'alarm N; exec @ARGV'`, as classify
+    reads it), after the call's word, which must stand outside quotes as the parser reads them."""
+    if not sg:
+        return False
+    if sg.get("cmd", "").lower().lstrip("=") not in SSH_CMDS | {"perl"}:
+        return False                         # perl: classify reads the call only behind its alarm form
+    plain = "".join(ch if cx == "" else "Q" for ch, cx in zip(text[sg["start"]:q], ctxs[sg["start"]:q]))
+    return bool(_PLAIN_CALL_WORD.search(plain))
+
+
+def _quoted_newlines_kept(parse: Parser, calls_only: bool) -> Parser:
+    """#141: the caller's parser cuts a segment at a newline inside quotes, so `ssh h 'uptime⏎df -h'` lost its
+    closing quote. This one keeps such a newline inside its word: the remote shell then reads it as `;`, each line a
+    part of its own. A text that holds a NUL keeps the old cut (and its refusal).
+    calls_only (the local command line): only a quote that opens in an ssh-family call. A quote the parser misreads
+    (`)#'` is a comment to bash) must not join the lines of other commands into one word, where an ssh start no
+    longer shows (Gate B). The remote text keeps every quoted newline: a word with a newline is no read there."""
+    parse = getattr(parse, "raw", parse)
+
+    def kept(text: str):
+        segs, ctxs = parse(text)
+        if _KEEP_NL in text or "\n" not in text:
+            return segs, ctxs
+        spots: list[int] = []
+        i, n = 0, len(text)
+        while i < n:
+            if ctxs[i] not in _QUOTED:
+                i += 1
+                continue
+            j = i
+            while j < n and ctxs[j] == ctxs[i]:
+                j += 1
+            lines = [k for k in range(i, j) if text[k] == "\n"]
+            q = i if ctxs[i] == "ansi" else i - 1    # the opening quote: `$'` is ansi, `'` and `"` are plain
+            if lines and (not calls_only or _opens_in_a_call(
+                    text, ctxs, next((sg for sg in segs if sg["start"] <= q < sg["end"]), None), q)):
+                spots += lines
+            i = j
+        if not spots:
+            return segs, ctxs
+        chars = list(text)
+        for i in spots:
+            chars[i] = _KEEP_NL
+        segs = parse("".join(chars))[0]          # same length: the offsets hold for the text with its newlines
+        for sg in segs:
+            sg["words"] = [w.replace(_KEEP_NL, "\n") for w in sg.get("words") or []]
+            sg["joined"] = any(sg["start"] <= k < sg["end"] for k in spots)
+        return segs, ctxs                        # "text" masks it to Q; a "cmd" with it names no program either
+
+    kept.raw = parse                             # type: ignore[attr-defined]
+    return kept
+
+
+# a backslash before a newline joins two lines into one command, and a CR stays in the word; shlex reads both in
+# another way (#141)
+_LINE_JOINED = re.compile(r"\\\n")
+
+
 def _read_only(remote: str, parse: Parser, tty: bool = False, local_dollar: bool = False, root: bool = False) -> bool:
     """Whether every part of a remote command line is on the read list: no expansion, no redirection,
     no subshell; named options only; literal absolute paths that are not sensitive (#117: also the reads of content,
     since C2 masks the output with or without a yes). #126: the code of `sudo -n su - root -c "…"` is read as a
-    command line of its own, each part a read under root."""
+    command line of its own, each part a read under root. #141: a plain newline separates parts like `;`."""
     if _AWK_WORD in remote:
         return False                         # the stand-in word is a program name the host may have (Gate B)
+    if "\r" in remote:
+        return False                         # a backslash-newline leaves a newline in a word: refused below
     remote = _awk_fields(_HARMLESS_REDIRECT.sub("", remote), parse, local_dollar)
-    segs, ctxs = parse(remote)
+    segs, ctxs = _quoted_newlines_kept(parse, calls_only=False)(remote)
     unquoted = _unquoted(remote, ctxs)
     if any(c in unquoted for c in "><()&`$*?[]{}~") or "`" in remote or "$" in remote:
         return False
@@ -224,6 +303,8 @@ def _read_only(remote: str, parse: Parser, tty: bool = False, local_dollar: bool
         except ValueError:
             return False
         code = None if root else _su_code(words, tty)      # one level: no su inside the code of su
+        if code is None and any("\n" in w for w in words):
+            return False                     # csh and tcsh end a quote at the newline and run the next line (Gate B)
         if code is not None:
             if "\\" in remote[sg["start"]:sg["end"]] or not _read_only(code, parse, False, local_dollar, root=True):
                 return False                 # a backslash: the two shells unquote it in different ways (Gate B)
@@ -240,11 +321,17 @@ def _why_not_read(remote: str, parse: Parser, tty: bool = False, local_dollar: b
                   root: bool = False) -> str:
     """The first reason _read_only gives no: for the person who approves, so the question names what to look at. The
     same checks in the same order; a command word that is no plain name is not shown."""
+    if "\r" in remote:
+        return "a carriage return (a CRLF line end; the remote shell keeps it in the word)"
+    if _LINE_JOINED.search(remote):
+        return "a backslash at the end of a line (the remote shell joins the two lines into one command)"
     remote = _awk_fields(_HARMLESS_REDIRECT.sub("", remote), parse, local_dollar)
-    segs, ctxs = parse(remote)
+    segs, ctxs = _quoted_newlines_kept(parse, calls_only=False)(remote)
     unquoted = _unquoted(remote, ctxs)
     if "$" in remote or "`" in remote:
         return "it uses $ or a backtick (a variable, or a command inside it)"
+    if "<<" in unquoted:
+        return "a heredoc or here-string (<<) in the remote command"
     marks = [c for c in "><()&*?[]{}~" if c in unquoted]
     if marks:
         return f"{' '.join(marks)} outside quotes (a redirect, a subshell, a pattern or a home path)"
@@ -258,6 +345,8 @@ def _why_not_read(remote: str, parse: Parser, tty: bool = False, local_dollar: b
         code = None if root else _su_code(words, tty)
         if code is not None and "\\" in remote[sg["start"]:sg["end"]]:
             return "a backslash in the call of su -c"
+        if code is None and any("\n" in w for w in words):
+            return "a newline inside a quoted word (a csh or tcsh login shell runs the next line as a command)"
         if code is not None:
             if not _read_only(code, parse, False, local_dollar, root=True):
                 return "in the code of su -c: " + _why_not_read(code, parse, False, local_dollar, root=True)
@@ -812,6 +901,8 @@ def _ssh_call(words: list[str], fed: bool, parse: Parser, unquoted: str = "", lo
     else:
         i += 1
     i -= 1                                   # words[i + 1:] is the remote command below
+    if any("\n" in w for w in words[:i + 1]):
+        return Call("ssh", "", "unknown", "a newline in an ssh option or in the host")    # #141, Gate B
     users, ports = list(opt.get("users", [])), list(opt.get("ports", []))
     if dest.startswith("ssh://"):
         m = re.match(r"^ssh://(?:([^@/]+)@)?([^:/]+)(?::(\d+))?/?$", dest)
@@ -1753,6 +1844,7 @@ def _part_change(command: str, sg: dict, ctxs: list[str]) -> str:
 
 
 def classify(command: str, parse: Parser) -> Verdict:
+    parse = _quoted_newlines_kept(parse, calls_only=True)
     if len(command) <= MAX_READ and _TOKEN_RE.search(command):
         unrolled = _fixed_host_loop(command, parse)
         if unrolled is not None:
@@ -1772,6 +1864,13 @@ def classify(command: str, parse: Parser) -> Verdict:
     calls: list[Call] = []
     spans: list[tuple[int, int]] = []
     for sg in segs:
+        if sg.get("joined") and _PLAIN_CALL_WORD.search(sg.get("text", "") + " ") \
+                and not _shlex_reads(command[sg["start"]:sg["end"]]):
+            # lines joined, yet its words come from the masked text: a call there is not read (#141, Gate B round 2:
+            # `perl -e 'alarm 5; exec @ARGV' ssh lb1 '⏎ssh lb2 'touch /tmp/p'⏎'` was none; lb1 runs the second ssh)
+            calls.append(Call("ssh", "", "unknown", "an ssh-family call whose quotes this hook cannot read"))
+            spans.append((sg["start"], sg["end"]))
+            continue
         words = sg.get("words") or []
         cmd = sg.get("cmd", "").lower()      # SSH, Scp: the same program on a case-insensitive file system
         cmd = cmd[1:] if cmd.startswith("=") else cmd     # zsh =ssh is the path of ssh (Gate B of #130)
