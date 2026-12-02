@@ -110,9 +110,61 @@ def _hook_facts(runs: dict, now: float) -> str:
     return ", ".join(f"{short} {ago(now - runs[ev])}" for ev, short in SHORT if ev in runs)
 
 
+# the tools whose result hook both clients raise for every call (docs/CLIENTS.md, docs/PROTOCOL.md)
+RESULT_TOOLS = re.compile(r"(?:Bash|PowerShell|mcp__.+)\Z")
+RESULT_EVENTS = ("post-tool", "post-tool-failure")
+EARLIER = RECENT     # seconds: a call whose tool-call hook ran this long before this command's no longer runs beside it
+FOLLOWED = 2         # later tool calls of the session, this command's included: the call did not wait for a person
+MIN_CALLS = 3        # such calls before "incomplete": one refused ask must not be enough, nor two
+MIN_TURNS = 2        # the prompts they came in: a turn the person ended at an ask, or a slow subagent, is one turn
+LET_THROUGH = ("pass", "context")   # a call let through unchanged; a maisecrets ask is logged "rewrite"
+RESULT_PENDING = "The tool-result hook runs first after this command; the next status shows it."
+INCOMPLETE_NOTE = "A tool result can reach the AI unmasked."
+
+
+def earlier_calls(log: Path, session: str, before: float) -> int:
+    """The tool calls of this session that show a missing tool-result hook, or 0 while they are too few to show it.
+    A call counts when the tool-call hook let it through unchanged (LET_THROUGH: a maisecrets ask is logged as a
+    rewrite), at or before `before`, of a tool whose result hook every client raises (RESULT_TOOLS), and FOLLOWED later
+    tool calls of the session came after it (in a later second). A call the person refused at an ask, or stopped, has
+    no result either, and a slow call beside this one (a subagent's) has none yet; so the calls tell only when there are
+    MIN_CALLS of them, from MIN_TURNS prompts of the person (a user-prompt row before each)."""
+    import bisect
+    try:
+        with open(log, encoding="utf-8", errors="replace") as f:
+            rows = f.read().splitlines()
+    except OSError:
+        return 0
+    calls, candidates, prompts = [], [], []
+    for row in rows:
+        cols = row.split("\t")
+        if len(cols) < 6 or cols[1] not in ("pre-tool", "user-prompt") or cols[3] != session[:40]:
+            continue
+        try:
+            at = time.mktime(time.strptime(cols[0], "%Y-%m-%dT%H:%M:%S"))
+        except (ValueError, OverflowError):
+            continue
+        if cols[1] == "user-prompt":
+            prompts.append(at)
+            continue
+        calls.append(at)
+        if cols[5] in LET_THROUGH and RESULT_TOOLS.match(cols[4]):
+            candidates.append(at)
+    calls.sort()
+    prompts.sort()
+    found = [at for at in candidates
+             if at <= before and len(calls) - bisect.bisect_right(calls, at) >= FOLLOWED]
+    turns = {bisect.bisect_right(prompts, at) for at in found} - {0}
+    return len(found) if len(found) >= MIN_CALLS and len(turns) >= MIN_TURNS else 0
+
+
 def hooks_verdict(log: Path, session, now: float | None = None, client: str | None = None) -> Check:
     """`ok` only when, in this session, the tool-call hook ran in the last 2 minutes (this command is a tool call) and
-    the prompt hook ran at all (every session starts with a prompt)."""
+    the prompt hook ran at all (every session starts with a prompt). The tool-result hook runs after a call, so the
+    first status of a session sees none: that is `ok` with the note RESULT_PENDING, and the head line claims no
+    protection of results (#151). A `warn` (head line: protection incomplete) only when an earlier tool call that the
+    tool-call hook let through ended with no result row in this session (earlier_calls). A denied call, a tool whose
+    result hook a client may skip, and a call that may still run beside this one do not count."""
     now = time.time() if now is None else now
     if isinstance(session, list):
         session = this_session(log, session)
@@ -133,7 +185,25 @@ def hooks_verdict(log: Path, session, now: float | None = None, client: str | No
         return Check("warn", "hooks", "no tool-call hook", "a new session",
                      f"the tool-call hook did not run in the last {RECENT // 60} minutes, although this command is a "
                      f"tool call; in this session: {seen}")
+    if not any(ev in runs for ev in RESULT_EVENTS):
+        earlier = earlier_calls(log, session, runs["pre-tool"] - EARLIER)
+        if earlier:
+            return Check("warn", "hooks", "no result hook", reload_next(client),
+                         f"{earlier} earlier tool calls of this session, from more than one prompt, were let through, "
+                         f"but the tool-result hook never ran in it; in this session: {seen}", INCOMPLETE_NOTE)
+        return Check("ok", "hooks", f"ran ({_hook_facts(runs, now)})", None, f"in this session: {seen}",
+                     RESULT_PENDING)
     return Check("ok", "hooks", f"ran ({_hook_facts(runs, now)})", None, f"in this session: {seen}")
+
+
+def results_unchecked(checks: list) -> bool:
+    """The hooks check saw no tool-result hook yet (hooks_verdict, RESULT_PENDING)."""
+    return any(c.name == "hooks" and c.state == "ok" and c.note == RESULT_PENDING for c in checks)
+
+
+def results_incomplete(checks: list) -> bool:
+    """The hooks check saw an earlier tool call end with no tool-result hook (hooks_verdict, INCOMPLETE_NOTE)."""
+    return any(c.name == "hooks" and c.state == "warn" and c.note == INCOMPLETE_NOTE for c in checks)
 
 
 # --- the mod of Claude Code ---------------------------------------------------------------------------------------
@@ -573,12 +643,20 @@ def head_line(version: str, checks: list, client: str | None) -> str:
         return f"maisecrets {version} · status outside a client session{tail}"
     if fails:
         return f"\u26a0\ufe0f maisecrets {version} is NOT protecting this session{tail}"
+    if results_incomplete(checks):
+        # prompts and tool calls are checked; an earlier tool result passed no maisecrets hook (#151)
+        return f"\u26a0\ufe0f maisecrets {version}: protection incomplete, the tool-result hook did not run{tail}"
+    pending = "; tool results not checked yet" if results_unchecked(checks) else ""
     if any(c.name == "names" and c.state == "warn" for c in checks):
         # secrets are protected; a person's name in a tool result is left to the rules (ner_health)
-        return f"\U0001F512 maisecrets {version} protects secrets in this session; names are not checked{tail}"
+        return f"\U0001F512 maisecrets {version} protects secrets in this session; names are not checked{pending}{tail}"
     if any(c.name == "mod" and c.state == "warn" for c in checks):
         # the hooks protect; without the mod no value or reference is drawn, and the slash forms need it
-        return f"\U0001F512 maisecrets {version} protects this session; mod off: no lock or click{tail}"
+        return f"\U0001F512 maisecrets {version} protects this session; mod off: no lock or click{pending}{tail}"
+    if pending:
+        # the first status of a session: its own tool result is the first one (#151)
+        return (f"\U0001F512 maisecrets {version} protects prompts and tool calls; tool results not checked yet"
+                f"{tail or ' · all checks ok'}")
     return f"\U0001F512 maisecrets {version} protects this session{tail or ' · all checks ok'}"
 
 

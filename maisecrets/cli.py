@@ -414,14 +414,36 @@ def _report_out(events, title: str, body: str, label: str) -> int:
 
 
 def cmd_expire(_: list[str]) -> int:
+    """Both sweeps: the stored values past their expiry, and the values a server gave past their hour
+    (vault_refs.prune_released). A delete the store refused, or a sweep that could not run (a store that does not
+    answer, a busy lock: both RuntimeError), ends with 1; the other sweep runs all the same."""
+    from . import vault_refs
     v = Vault()
-    n = v.expire(limit=None)
-    print(f"purged {n} expired value(s)")
-    if v.last_refused:
+    rc = 0
+    try:
+        n = v.expire(limit=None)
+    except (OSError, RuntimeError) as exc:
+        print(f"the sweep of the expired stored values stopped: {exc}. The next sweep tries again.", file=sys.stderr)
+        rc, n = 1, None
+    if n is not None:
+        print(f"purged {n} expired value(s)")
+    if n is not None and v.last_refused:
         print(f"{v.last_refused} expired value(s) are still in the store: the store refused the delete. "
               "The next sweep tries again.", file=sys.stderr)
+        rc = 1
+    try:
+        removed, refused = vault_refs.prune_released(v.backend)
+    except (OSError, RuntimeError) as exc:
+        print(f"the sweep of the expired values a server gave stopped: {exc}. The next sweep tries again.",
+              file=sys.stderr)
         return 1
-    return 0
+    if removed:
+        print(f"purged {removed} expired set(s) of values a server gave")
+    if refused:
+        print(f"{refused} expired set(s) of values a server gave are still in the store: the store refused the "
+              "delete. The next sweep tries again.", file=sys.stderr)
+        rc = 1
+    return rc
 
 
 def cmd_scan(args: list[str]) -> int:
