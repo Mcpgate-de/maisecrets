@@ -218,7 +218,6 @@ def _shell_contexts(command: str) -> list[str]:
     depth: list[int] = [0]           # open '(' inside the current $( ) scope
     pending: list[tuple[str, bool]] = []   # heredocs announced on the current line: (tag, quoted)
     escaped: set[int] = set()        # the characters a plain backslash escaped
-    closes_subst: set[int] = set()   # the ) that closes a $( ): a word goes on after it
     i = 0
     while i < n:
         c = command[i]
@@ -326,10 +325,12 @@ def _shell_contexts(command: str) -> list[str]:
         before = i - 1
         while before in escaped and command[before] == "\n":
             before -= 2                  # the character before the dropped backslash-newline
-        # across a dropped backslash-newline a subshell's or case pattern's ) ends a word too, and so does zsh's {
-        # (Gate B round 4: `(cd x && git pull)\⏎# don't` is a comment); the plain )# is outside #141
-        ends = " \t\n;&|(" + (")" if before != i - 1 and before not in closes_subst and out[before:before + 1] != [
-            "arith"] else "") + ("{" if before != i - 1 else "")
+        # across a dropped backslash-newline a ) ends a word too: a subshell's and a case pattern's in every shell
+        # (Gate B round 4: `(cd x && git pull)\⏎# don't`), and zsh's { at the start of a command. The ) of $( ) and
+        # $(( )) does not, but the parser cannot always tell it from a case pattern's (Gate B round 5): a comment there
+        # is the safe reading, since an ssh word in a comment after a backslash asks (comment_is_sure). The plain )# is
+        # outside #141
+        ends = " \t\n;&|(" + (")" + "{" if before != i - 1 else "")
         if c == "#" and (before < 0 or command[before] in ends) and before not in escaped:
             eol = command.find("\n", i)
             eol = n if eol < 0 else eol
@@ -376,7 +377,6 @@ def _shell_contexts(command: str) -> list[str]:
             elif len(stack) > 1:
                 stack.pop()
                 depth.pop()
-                closes_subst.add(i)
             i += 1
             continue
         if c == "`":

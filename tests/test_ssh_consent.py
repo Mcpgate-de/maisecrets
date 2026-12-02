@@ -348,9 +348,11 @@ class NewlineInTheRemoteCommandOfIssue141Tests(unittest.TestCase):
                               ("x\\ \\\n# c", False), ("\\\n# c", True), ("x \\\n\\\n# c", True),
                               ("x\\\\ # c", True), ("# c", True), ("x # c", True), ("x# c", False),
                               # Gate B round 4: a subshell's or case pattern's ) ends a word across the joined line,
-                              # the ) of $( ) and $(( )) does not; zsh reads { as a word end (the stricter reading)
+                              # and zsh's { at the start of a command. The ) of $( ) and $(( )) does not in the shells,
+                              # but the parser cannot always tell it from a case pattern's (round 5): a comment there
+                              # is the safe reading, the next test shows that an ssh in it asks
                               ("(true)\\\n# c", True), ("((1))\\\n# c", True), ("case a in a)\\\n# c", True),
-                              ("x $(true)\\\n# c", False), ("x $((1))\\\n# c", False), ("{\\\n# c", True)):
+                              ("x $(true)\\\n# c", True), ("x $((1))\\\n# c", True), ("{\\\n# c", True)):
             with self.subTest(text):
                 ctxs = hooks._shell_contexts(text)
                 self.assertEqual(ctxs[text.index("#")] == "comment", comment)
@@ -391,7 +393,12 @@ class NewlineInTheRemoteCommandOfIssue141Tests(unittest.TestCase):
                         "(true)\\\n#'\nssh lb1 rm -rf /srv/app\n#'", "(true)\\\n#\"\nssh lb1 reboot\n#\"",
                         "case a in a)\\\n#\"\nssh lb1 reboot\n#\"\n;; esac",
                         "ssh lb1 uptime\n((1))\\\n#\"\nssh lb1 reboot\n#\"",
-                        "{\\\n#\"\nssh lb1 reboot\n#\"\n}"):
+                        "{\\\n#\"\nssh lb1 reboot\n#\"\n}",
+                        # round 5: the parser's depth closes $( ) at the case pattern's ), the shells start a comment
+                        "echo $(case a in a)\\\n# don't\nssh web1 touch /tmp/p;; esac)\necho 'ok'",
+                        "out=$(case \"$h\" in web1)\\\n# don't wait\nssh web1 touch /tmp/p;; esac)\necho 'done'",
+                        # the safe reading: the shells run this ssh after `$(true)#`, the parser reads a comment
+                        "echo $(true)\\\n#; ssh lb1 rm -rf /srv/app", "echo $((1))\\\n#; ssh lb1 rm -rf /srv/app"):
             with self.subTest(command):
                 self.assertIn(kind(command), ("write", "unknown"))
         # a quoted newline in another program beside the call (Gate A)
