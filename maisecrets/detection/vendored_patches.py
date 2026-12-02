@@ -94,6 +94,23 @@ _VENDORED_END = r"""(?:\\?['"\x60]|[\s;]|\\[nr]|$)"""
 _SENTENCE_END = r"""(?:\\?['"\x60]|[\s;]|\\[nr]|$|(?<!['"\x60])[.,:!?)](?=\s|$)(?!\s*['"\x60]))"""
 
 
+# Corrections to the global filter of the vendored rules, as (upstream text, corrected text). The global filter drops
+# a finding whose value is the word true, false or null; upstream writes `(?i)^true|false|null$` without a group,
+# which reads "starts with true, or holds false, or ends with null". A bare provider token with "false" inside or
+# "null" at its end was no hit (#138; betterleaks v1.10.1 and main, and gitleaks, carry the same text). A sync that
+# changes the upstream text turns tests/test_rules_from_the_catalogs.py red
+BETTERLEAKS_GLOBAL_FILTER_PATCHES = (
+    ("`(?i)^true|false|null$`", "`(?i)^(?:true|false|null)$`"),
+)
+
+
+def _patched_global_filter(text: str) -> str:
+    """The global filter of betterleaks.json with BETTERLEAKS_GLOBAL_FILTER_PATCHES applied."""
+    for expect, fixed in BETTERLEAKS_GLOBAL_FILTER_PATCHES:
+        text = text.replace(expect, fixed)
+    return text
+
+
 def _patched(r: dict):
     """The rule with its BETTERLEAKS_PATCHES entry applied, then the sentence terminator, or None for a rule that is
     left out. A regex or filter correction applies only to the text it expects."""

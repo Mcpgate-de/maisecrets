@@ -653,6 +653,36 @@ class BetterleaksPatchTests(unittest.TestCase):
                     with self.subTest(rule=rule_id, text=text[:12]):
                         self.assertIn(rule_id, kinds_over(text, tok, "tool"))
 
+    def test_a_bare_provider_token_with_false_inside_or_null_at_its_end_is_found(self):
+        # #138: the global filter read `(?i)^true|false|null$` without a group: "starts with true, or holds false, or
+        # ends with null". A bare token with "false" inside or "null" at its end was no hit in either channel
+        r = random.Random(138)
+        for word in ("false", "FaLsE", "null", "NULL"):
+            for _ in range(5):
+                gl = rd(r, 20 - len(word), AN)
+                gl = gl[:6] + word + gl[6:] if word.lower() == "false" else gl + word
+                gh = rd(r, 36 - len(word), AN)
+                gh = gh[:9] + word + gh[9:] if word.lower() == "false" else gh + word
+                for rule_id, tok in (("gitlab-pat", J(["glp", "at-"]) + gl), ("github-pat", J(["gh", "p_"]) + gh)):
+                    for channel in ("prompt", "tool"):
+                        with self.subTest(rule=rule_id, word=word, channel=channel):
+                            self.assertIn((rule_id, "SECRET", tok), found(tok, channel))
+
+    def test_the_global_filter_drops_only_the_whole_words_true_false_null(self):
+        from maisecrets.detection import rule_filter
+        cfg = detect.betterleaks_config()
+        # the upstream text the correction expects; a sync that changes it turns this red: check the correction
+        # against the new filter, and drop it if upstream added the group
+        for expect, _ in detect.BETTERLEAKS_GLOBAL_FILTER_PATCHES:
+            self.assertEqual(cfg["filter"].count(expect), 1)
+        drop = rule_filter.compile_filter(detect._patched_global_filter(cfg["filter"]))
+        for word in ("true", "false", "null", "TRUE", "False", "Null"):
+            with self.subTest(dropped=word):
+                self.assertTrue(drop({"secret": word, "match": word, "path": "", "line": word}))
+        for kept in ("trueQ7rT2vX9kM4n", "Q7rT2vfalseX9kM4n", "Q7rT2vX9kM4nnull", "truefalse", "nullable"):
+            with self.subTest(kept=kept):
+                self.assertFalse(drop({"secret": kept, "match": kept, "path": "", "line": kept}))
+
     def test_a_coveralls_personal_token_of_36_or_37_characters_is_found(self):
         # betterleaks main after v1.10.1: 36 or 37 characters; the vendored rule took 37 only
         rule = "coveralls-personal-api-token"
