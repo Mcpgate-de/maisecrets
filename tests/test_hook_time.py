@@ -125,6 +125,9 @@ class SlowRegexWatchdogTests(unittest.TestCase):
         self.assertEqual(answer["decision"], "block")
         self.assertIn("took longer", answer["reason"])
         self.assertLess(took, 1.5 + 2.5)
+        # the mod's hooks watch reads this row: with none it says that the hooks did not run (#151)
+        rows = [ln.split("\t") for ln in (self.home / "hooks.log").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([(c[1], c[5], c[7]) for c in rows], [("user-prompt", "block", "watchdog")])
 
 
 @unittest.skipIf(os.name == "nt", "Windows has no SIGALRM")
