@@ -342,6 +342,15 @@ class NewlineInTheRemoteCommandOfIssue141Tests(unittest.TestCase):
             with self.subTest(command):
                 self.assertEqual(kind(command), "unknown")
 
+    def test_a_comment_starts_where_bash_starts_one(self):
+        # measured in bash, zsh, sh and dash: a backslash-newline is dropped, an escaped blank stays in the word
+        for text, comment in (("x \\\n# c", True), ("x\\\n# c", False), ("x\\ # c", False), ("x\\\t# c", False),
+                              ("x\\ \\\n# c", False), ("\\\n# c", True), ("x \\\n\\\n# c", True),
+                              ("x\\\\ # c", True), ("# c", True), ("x # c", True), ("x# c", False)):
+            with self.subTest(text):
+                ctxs = hooks._shell_contexts(text)
+                self.assertEqual(ctxs[text.index("#")] == "comment", comment)
+
     def test_a_quote_the_parser_misreads_does_not_join_the_lines_of_other_commands(self):
         # bash reads `)#` as the start of a comment, the parser reads a quote: the middle line runs (Gate B)
         for command, worst in (("ssh lb1 uptime\n(true)#'\nssh lb1 'rm -rf /srv/app'\n#'", "write"),
@@ -360,6 +369,19 @@ class NewlineInTheRemoteCommandOfIssue141Tests(unittest.TestCase):
                         "for h in lb1; do ssh $h '\"cat /etc/hosts\ndf -h\n'; done"):
             with self.subTest(command):
                 self.assertIn(kind(command), ("write", "unknown"))
+        # bash reads no comment after a backslash-newline or an escaped blank: `nginx\⏎#'` is the word `nginx#` and an
+        # open quote, so the next line goes to lb1 as remote text (Gate B round 3, 30 forms went write -> read)
+        for start in ("", "nice ", "perl -e 'alarm 5; exec @ARGV' "):
+            for remote in ("systemctl is-active nginx", "uptime", "cat /etc/hosts"):
+                for glue in ("\\\n", "\\ ", "\\\t"):
+                    for q in ("'", '"'):
+                        head = f"{start}ssh lb1 {remote}{glue}"
+                        for command in (f"{head}#{q}\ntouch /tmp/p; ssh lb2 {q}\nuptime\n{q}",
+                                        f"{head}#{q}\ntouch /tmp/p; ssh lb2 {q}\nuptime\n{q}\n#'",
+                                        f"{head}#{q}\ntouch /tmp/p{q}",
+                                        f"{head}# ssh lb2 {q}\ntouch /tmp/p\n{q}"):
+                            with self.subTest(command):
+                                self.assertIn(kind(command), ("write", "unknown"))
         # a quoted newline in another program beside the call (Gate A)
         self.assertEqual(kind('git commit -m "a\nb" && ssh lb1 rm -rf /srv'), "write")
         self.assertEqual(kind('git commit -m "a\nb" && ssh lb1 uptime'), "read")
@@ -760,12 +782,14 @@ class ClassifierMatrixTests(unittest.TestCase):
             "SSH web1 'systemctl restart x'", "Scp f web1:/x", "RSYNC -a ./ web1:/srv/",
             "ssh -A web1 uptime", "ssh -X web1 uptime", "ssh -o ForwardAgent=yes web1 uptime",
             "ssh -o 'SetEnv BASH_ENV=/x' web1 uptime", "sshfs -o reconnect web1:/ /mnt/w", "autossh -M 0 -f -N web1",
+            # #141: an escaped blank ends no word, so `\ #` is no comment: the parser now reads the ssh call itself
+            # (rounds 4 to 6 asked for it as unknown, when the parser took the # for a comment)
+            "echo \\ #; ssh web1 sudo reboot",
         ],
         "unknown": [
             # rounds 4 to 6 (Opus, codex): a # or << the parser reads as a comment or heredoc, where the shell does
             # not and runs the ssh after it. A comment or heredoc after a bracket, brace, parenthesis, backslash or
             # backtick is not sure, and an ssh word in it asks
-            "echo \\ #; ssh web1 sudo reboot",
             "(( x |# 2 )); ssh web1 reboot", "(( x=(#) )); ssh web1 reboot", "(( 1 # 2 )); ssh web1 reboot",
             "[[ a =~ (#) ]]; ssh web1 reboot", "[[ a =~ x|# ]]; ssh web1 reboot", "echo $[(#)]; ssh web1 reboot",
             "case a in (#) ;; esac; ssh web1 reboot", "ls *(#qN); ssh web1 reboot",
