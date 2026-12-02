@@ -1440,19 +1440,31 @@ def _loop_passes(command: str, var: str, parse: Parser) -> "str | None":
         while toks and toks[0] in ("do", "then", "else", "{", "!"):
             toks = toks[1:]
         if re.match(r"\"?\$\{?" + re.escape(var) + r"(?!\w)", cmd):
-            word = toks[2] if toks[:1] == ["command"] and toks[1:2] in (["-v"], ["-V"]) else toks[0] if toks else ""
+            at = 2 if toks[:1] == ["command"] and toks[1:2] in (["-v"], ["-V"]) else 0
+            word = toks[at] if len(toks) > at else ""
             ok = re.fullmatch(r"(\"?)\$(?:\{" + re.escape(var) + r"\}|" + re.escape(var) + r")\1", word)
             if sg.get("piped") or not ok or not mine:
                 return None                  # piped into, wrapped (nohup $s), or glued to text ($s"h" with s=ss)
+            # its arguments: plain words, a plain variable alone or before a path ($D/a.sh), a redirect to /dev/null
+            # or 2>&1. No code (-c "…"), no quotes, no here-string, no process substitution: text joined there builds
+            # the program (bash -c "s$A …" with A=sh; bash <(printf '\163…'); Gate B round 4)
+            args = _HARMLESS_REDIRECT.sub(" ", raw).split()
+            while args and args[0] in ("do", "then", "else", "{", "!"):
+                args = args[1:]
+            for t in args[at + 1:]:
+                v = re.fullmatch(r"\$\{?([A-Za-z_]\w*)\}?(?:/[\w./:@+,=%-]*)?", t)
+                if not re.fullmatch(r"[\w./:@+,=%-]+", t) and not (v and v.group(1) in literal):
+                    return None
         elif sg["start"] <= head.start(1) < sg["end"] or not sg.get("words") and (
                 raw.strip() in ("}", "done", "{") or sg["end"] <= len(before)):
             pass
         elif cmd not in _LOOP_DATA or toks[:1] != [cmd] or \
                 cmd == "printf" and any(w.startswith("-v") for w in sg["words"][1:]) or \
-                cmd == "sed" and not _sed_prints(sg["words"][1:]):
+                cmd == "sed" and not _sed_prints(sg["words"][1:]) or ">" in _HARMLESS_REDIRECT.sub(" ", "".join(
+                    ch if cx == "" else " " for ch, cx in zip(raw, ctxs[sg["start"]:sg["end"]]))):
             # another program; a prefix (s=ssh : keeps s in a POSIX shell; Gate B round 3) or a wrapper; printf -v
-            # and -vNAME, which set a variable; a sed that runs or writes. A file the line writes and a pass runs is
-            # read in the pass (written to a file that a later part runs)
+            # and -vNAME, which set a variable; a sed that runs or writes; a write to a file, which a pass can run
+            # (echo s$A lb1 > x.sh; $s x.sh with A=sh)
             return None
     # a word of the family (slogin is ssh on macOS), or one that starts the program named in its arguments or runs
     # text: a launcher, eval, a container client (the maintainer's go for #141 keeps their ask)

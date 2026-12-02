@@ -743,6 +743,14 @@ class FieldMentionsOfIssue141Tests(unittest.TestCase):
                 "(D=x); for s in sh; do $s -c \"$D lb1 touch /tmp/p\"; done; grep 'ssh lb1' f",
                 "D=x & for s in sh; do $s -c \"$D lb1 touch /tmp/p\"; done; grep 'ssh lb1' f",
                 "grep -q x f && D=x; for s in sh; do $s -c \"$D lb1 touch /tmp/p\"; done; grep 'ssh lb1' f",
+                # Gate B round 4: text joined in the arguments of the part that runs $s, or a script a data command
+                # writes, builds the program
+                "A=sh; for s in bash; do $s -c \"s$A lb1 touch /tmp/p\"; done; grep 'ssh lb1' f",
+                "A=ss; B=h; for s in bash; do $s -c \"$A$B lb1 touch /tmp/p\"; done; grep 'ssh lb1' f",
+                "A=sh; for s in bash; do $s <<< \"s$A lb1 touch /tmp/p\"; done; grep 'ssh lb1' f",
+                "for s in bash; do $s <(printf '\\163\\163\\150 lb1 touch /tmp/p'); done; grep 'ssh lb1' f",
+                "for s in bash; do $s -c 'printf \"\\163\\163\\150 lb1 touch /tmp/p\" | sh'; done; grep 'ssh lb1' f",
+                "A=sh; for s in bash; do echo s$A lb1 touch /tmp/p > /tmp/x.sh; $s /tmp/x.sh; done; grep 'ssh lb1' f",
                 # a variable the line never sets: its value comes from the environment
                 "for s in sh; do $s -c \"$D lb1 touch /tmp/p\"; done; grep 'ssh lb1' f",
                 # the family word in another part, so the loop reading is the only reason to ask (Gate B round 3)
