@@ -740,6 +740,7 @@ class FieldMentionsOfIssue141Tests(unittest.TestCase):
                 # Gate B round 3: printf -vNAME, and a prefix that a POSIX shell keeps after a special builtin
                 "for s in true; do printf -vs ssh; $s lb1 touch /tmp/p; done; grep 'ssh lb1' f",
                 "for s in true; do s=ssh :; $s lb1 touch /tmp/p; done; grep 'ssh lb1' f",
+                "A=sh; for s in bash; do s=s$A :; $s lb1 touch /tmp/p; done; grep 'ssh lb1' f",
                 # Gate A round 4: an assignment that may not run, so an inherited value stays
                 "(D=x); for s in sh; do $s -c \"$D lb1 touch /tmp/p\"; done; grep 'ssh lb1' f",
                 "D=x & for s in sh; do $s -c \"$D lb1 touch /tmp/p\"; done; grep 'ssh lb1' f",
