@@ -556,6 +556,17 @@ class CommandRouteTests(unittest.TestCase):
         self.assertNotEqual(out["drop"], prompt_commands.COWORK_RUN_SLOW, "the status ran out of time")
         self.assertIn("rules: ", out["drop"], "a line of the status output")
 
+    def test_the_child_output_is_read_as_utf8_and_a_lost_stream_is_empty(self):
+        # Windows CI: without encoding= the parent decoded with the code page, and stdout came back None
+        seen = {}
+
+        def child(argv, **kw):
+            seen.update(kw)
+            return subprocess.CompletedProcess(argv, 0, stdout=None, stderr="rules: 0")
+        with mock.patch("subprocess.run", child):
+            self.assertEqual(self.route("/maisecrets:status"), {"drop": "rules: 0", "whole": True})
+        self.assertEqual(seen.get("encoding"), "utf-8")
+
     def test_a_routed_command_that_runs_too_long_says_so(self):
         import re
         seen = {}

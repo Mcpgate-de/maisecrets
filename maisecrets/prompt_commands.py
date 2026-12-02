@@ -345,11 +345,12 @@ def _cowork_child(plan: dict, session, timeout: float, sref: bool = False) -> st
         env["CLAUDE_CODE_SESSION_ID"] = session
     try:
         # subprocess.run kills the child when the time is up
+        # the child writes UTF-8 (PYTHONUTF8); without encoding=, Windows decodes with the code page and gives None
         r = subprocess.run([sys.executable, entry, *plan["argv"]], input=plan.get("stdin", ""), capture_output=True,
-                           text=True, env=env, timeout=timeout)
+                           text=True, encoding="utf-8", errors="replace", env=env, timeout=timeout)
     except subprocess.TimeoutExpired:
         return None
-    return (r.stdout + r.stderr).strip()
+    return ((r.stdout or "") + (r.stderr or "")).strip()
 
 
 COWORK_RUN_SLOW = "maisecrets: this command did not finish in time. Send it again."
