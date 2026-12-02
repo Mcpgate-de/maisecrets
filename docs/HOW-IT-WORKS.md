@@ -149,13 +149,17 @@ A hook that took too long and that the watchdog ended writes its row too, in
 the 1.5 s that follow its answer (after the guard's heartbeat, before the scrub
 of a blocked prompt), so a tool-result hook that the watchdog ended counts as a
 hook that ran when that row comes in time. The
-panel of `/maisecrets` claims each protection only after a row of its hook. It
-can open before the first prompt of a session, so with no prompt-hook row it
-says `no prompt checked in this session yet` and claims no protection; with a
-prompt-hook row and no tool-call row it says
-`protects prompts; tool calls and results not checked yet`. When it cannot tell
-the session, it says `protection not checked`. After a tool call it shows the
-head lines of the status command for the tool-result hook. It is no tool
+panel of `/maisecrets` claims each protection only after a row of its hook; a
+failed check still comes first. It can open before the first prompt of a
+session, so with no prompt-hook row it says `no prompt checked in this session
+yet` and claims no protection. A tool-call row with no prompt-hook row is the
+failure that the status command shows, unless `hooks.log` holds its full 2000
+rows: then the row can be gone, and the panel claims nothing. With a
+prompt-hook row and no tool-call row it says `protects prompts; tool calls and
+results not checked yet`. When it cannot tell the session, or the hooks check
+itself fails, it says `protection not checked` (the status command too). After
+a tool call it shows the head lines of the status command for the tool-result
+hook. It is no tool
 call, so there a call counts only with two later calls; for a short time the
 status command can say `protection incomplete` while the panel still says
 `tool results not checked yet`.

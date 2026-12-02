@@ -195,18 +195,32 @@ def _no_prompt_hook(seen: str, client: str | None) -> Check:
                  f"the prompt hook did not run; in this session: {seen}")
 
 
+LOG_ROWS = 2000      # hooks._run_log keeps this many rows of hooks.log
+
+
+def _rows(log: Path) -> int:
+    try:
+        with open(log, encoding="utf-8", errors="replace") as f:
+            return sum(1 for _ in f)
+    except OSError:
+        return LOG_ROWS
+
+
 def _seen(runs: dict, now: float) -> str:
     return ", ".join(f"{name} {ago(now - runs[ev])}" if ev in runs else f"{name} not yet" for ev, name in HOOK_NAMES)
 
 
 def pane_hooks_verdict(log: Path, session: str, runs: dict, now: float) -> Check:
     """The hooks check of the panel (hub.pane_status), which is no tool call and no prompt, so each claim of the head
-    line needs a row of its hook. No prompt-hook row: a `warn` with NOT_YET_NOTE, and the head line claims nothing (the
-    panel can open before the first prompt; and the capped log can drop the prompt row of a long session while its
-    tool-call rows stay, so no FAIL, unlike hooks_verdict). A prompt row and no tool-call row: `ok` with
+    line needs a row of its hook. A tool-call row with no prompt-hook row is the FAIL of hooks_verdict (a tool call
+    comes from a prompt), unless hooks.log is at its cap of LOG_ROWS, which can drop the prompt row of a long session
+    while its tool-call rows stay. No prompt-hook row otherwise: a `warn` with NOT_YET_NOTE, and the head line claims
+    nothing (the panel can open before the first prompt). A prompt row and no tool-call row: `ok` with
     TOOLS_PENDING, the head line claims prompts only. Else results_verdict, a call counted at EARLIER seconds before
     now."""
     seen = _seen(runs, now)
+    if "user-prompt" not in runs and "pre-tool" in runs and _rows(log) < LOG_ROWS:
+        return _no_prompt_hook(seen, "claude")
     if "user-prompt" not in runs:
         return Check("warn", "hooks", "not seen in this session yet", "/maisecrets status",
                      f"hooks.log holds no prompt-hook row of this session; in this session: {seen}", NOT_YET_NOTE)
@@ -589,7 +603,9 @@ def report(root: Path, claude_dir: Path | None = None, codex_home: Path | None =
     sessions = selftest.sessions_of_this_command()
     client = client_of(log, sessions)
     version = installed_version(root)
-    checks = [_guarded(lambda: hooks_verdict(log, sessions, client=client)),
+    def hooks() -> Check:      # named: _guarded gives a failed hooks check UNKNOWN_NOTE, so no head line claims
+        return hooks_verdict(log, sessions, client=client)
+    checks = [_guarded(hooks),
               _guarded(lambda: version_verdict(newest(root, claude_dir, codex_home))),
               _guarded(codex_verdict, root, codex_home),
               _guarded(store_verdict),
@@ -696,7 +712,8 @@ def head_line(version: str, checks: list, client: str | None) -> str:
         return f"maisecrets {version}: no prompt checked in this session yet{tail}"
     if any(c.name == "hooks" and c.state == "ok" and c.note == TOOLS_PENDING for c in checks):
         # the panel saw the prompt hook and no tool call yet
-        return (f"\U0001F512 maisecrets {version} protects prompts; tool calls and results not checked yet"
+        names = "; names are not checked" if any(c.name == "names" and c.state == "warn" for c in checks) else ""
+        return (f"\U0001F512 maisecrets {version} protects prompts; tool calls and results not checked yet{names}"
                 f"{tail or ' · all checks ok'}")
     if results_incomplete(checks):
         # prompts and tool calls are checked; an earlier tool result passed no maisecrets hook (#151)

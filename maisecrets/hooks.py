@@ -3181,8 +3181,9 @@ def _run_log(event: str, payload: dict, how: str, decision: str, ms: int, cap: b
     """One line per hook run in ~/.maisecrets/hooks.log: time, event, client, session, tool,
     decision, duration, how it ended. Never a value, never a command. Without it a silent pass
     cannot be told from a hook that did not run (field report, 2026-09-26: a placeholder went
-    unchanged into a file and no record said whether the hook ran). Capped at 2000 lines; the watchdog appends
-    only (`cap` False), so its row costs one write and the next run cuts the file."""
+    unchanged into a file and no record said whether the hook ran). Capped at 2000 lines; the watchdog cuts only
+    at four times the size (`cap` False), so its row costs one write, and a host where every run times out still
+    has a bound."""
     try:
         from .vault import HOME, atomic_write
         HOME.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -3194,7 +3195,7 @@ def _run_log(event: str, payload: dict, how: str, decision: str, ms: int, cap: b
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         with os.fdopen(fd, "a", encoding="utf-8") as f:
             f.write(line)
-        if cap and path.stat().st_size > 2000 * 100:
+        if path.stat().st_size > 2000 * 100 * (1 if cap else 4):
             lines = path.read_text(encoding="utf-8").splitlines()
             if len(lines) > 2000:
                 atomic_write(path, "\n".join(lines[-2000:]) + "\n")

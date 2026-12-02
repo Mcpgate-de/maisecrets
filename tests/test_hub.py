@@ -339,8 +339,13 @@ class StatusTests(unittest.TestCase):
         self.assertNotIn("protects this session", out["line"])
         self.assertEqual(self._hooks_note(out), [])
 
-        # a tool-call row with no prompt row (the capped log can drop it): no claim, and no FAIL
+        # a tool-call row with no prompt row: the status command's FAIL, a tool call comes from a prompt
         self._rows("S-noprompt", (20, "pre-tool", "Bash", "pass"))
+        out = ask(action="status", session_id="S-noprompt")
+        self.assertIn("NOT protecting", out["line"])
+        self.assertIn("(hooks)", out["line"])
+        # but a log at its cap can have dropped the prompt row: no claim, and no FAIL
+        self._rows("S-other", *[(30, "pre-tool", "Read", "pass")] * sv.LOG_ROWS)
         out = ask(action="status", session_id="S-noprompt")
         self.assertRegex(out["line"], r"^maisecrets \S+: no prompt checked in this session yet$")
 
