@@ -24,13 +24,14 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _isolate  # noqa: E402,F401  first: no client environment, a temp home and temp dir
+import _tokens  # noqa: E402
 SKILL = ROOT / "skills" / "secret-hygiene"
 SCRIPTS = SKILL / "scripts"
 HAS_GIT = shutil.which("git") is not None
 
 
 def _token() -> str:
-    return "ghp_" + "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(36))
+    return _tokens.github_pat()   # a token the detector finds whole (#138)
 
 
 def _clean_env() -> dict:
@@ -368,8 +369,8 @@ def _files_full_of_secrets() -> dict:
         f"site{i},https://site{i}.example.com/login,user{i},{p},\n" for i, p in enumerate(pw))
     bearer = "ey" + "J" + _rnd(20) + "." + _rnd(30) + "." + _rnd(24)
     cookie, cookie2 = _rnd(32, "0123456789abcdef"), _rnd(26, "0123456789abcdef")
-    token = "gh" + "p_" + _rnd(36)
-    har = json.dumps({"log": {"version": "1.2", "entries": [{
+    token = _tokens.github_pat()
+    har =json.dumps({"log": {"version": "1.2", "entries": [{
         "request": {"method": "GET", "url": "https://api.example.com/v1/me",
                     "headers": [{"name": "Authorization", "value": "Bearer " + bearer},
                                 {"name": "Cookie", "value": "session=" + cookie},

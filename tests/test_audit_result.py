@@ -23,6 +23,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _isolate  # noqa: E402,F401  first: no client environment, a temp home and temp dir
+import _tokens  # noqa: E402
 SCRIPTS = ROOT / "skills" / "secret-hygiene" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import audit_transcripts as at  # noqa: E402
@@ -49,23 +50,18 @@ def _shape_found(token: str) -> bool:
     return any(m.value == token and at.classify(m.kind, None)[1] == "shape" for m in detect.scan(token))
 
 
-def _provider_token(prefix: str, n: int) -> str:
-    # #88: a random body can make a token that the detector drops by its body (a placeholder word at an end, or the
-    # global filter of the vendored rules: "false" inside, "null" at the end; a separate issue). Such a token is no
-    # random real token, and the audit counted 11 of 12
-    for _ in range(100):      # a few bodies in a million are dropped: a hundred misses mean the detector lost the rule
-        token = prefix + _rnd(n)
-        if _shape_found(token):
-            return token
-    raise AssertionError(f"the detector finds no {prefix} token as a bare token")
+def _provider_token(prefix: str, n: int, rule: str) -> str:
+    # #88: a random body can make a token that the detector drops by its body (a placeholder word at an end). Such a
+    # token is no random real token, and the audit counted 11 of 12. The rules of _gl and _gh are shapes to the audit
+    return _tokens.provider_token(prefix, n, rule, body=_rnd)
 
 
 def _gl() -> str:
-    return _provider_token("glp" + "at-", 20)
+    return _provider_token("glp" + "at-", 20, "gitlab-pat")
 
 
 def _gh() -> str:
-    return _provider_token("gh" + "p_", 36)
+    return _provider_token("gh" + "p_", 36, "github-pat")
 
 
 def _env(base: Path, home: Path) -> dict:
@@ -113,7 +109,9 @@ class GeneratorTests(unittest.TestCase):
         prefix, good = "glp" + "at-", "Q7rT2vX9kM4nP8sW3yZ6"
         self.assertTrue(_shape_found(prefix + good), "premise: the detector keeps the clean body")
         dropped = ("Q7rT2vX9kM4nP8sWfake", "Q7rT2vX9kM4nP8sDummy", "Q7rT2vX9kM4nP8sample", "bogusT2vX9kM4nP8sW3y",
-                   "Q7rT2vX9kM4nchangeme", "Q7rT2vfAlSeX9kM4nP8s", "Q7rT2vX9kM4nP8sWNuLl")
+                   "Q7rT2vX9kM4nchangeme")
+        for kept in ("Q7rT2vfAlSeX9kM4nP8s", "Q7rT2vX9kM4nP8sWNuLl"):   # the global filter dropped them (#138)
+            self.assertTrue(_shape_found(prefix + kept), kept)
         for bad in dropped + ("Q7rT2vX9kM4nP8sWmock",):
             self.assertEqual(len(bad), 20)
             if bad in dropped:
@@ -137,7 +135,8 @@ class ClassificationRunTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.base, True)
         self.env = _env(self.base, _home(self.base))
         self.gl, self.gh, self.model = _gl(), _gh(), _gh()
-        self.test_body = _provider_token("gh" + "p_test", 32)   # a real format whose random body starts with "test"
+        # a real format whose random body starts with "test"
+        self.test_body = _provider_token("gh" + "p_test", 32, "github-pat")
         self.stored, self.guess, self.in_test = "Qz" + _rnd(14), "Wx" + _rnd(14), "Kv" + _rnd(14)
         _store(self.env, self.stored)
         _session(self.base, [

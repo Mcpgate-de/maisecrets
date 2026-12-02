@@ -21,6 +21,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _isolate  # noqa: E402,F401  first: no client environment, a temp home and temp dir
+import _tokens  # noqa: E402
 SCRIPT = ROOT / "skills" / "secret-hygiene" / "scripts" / "audit_approvals.py"
 ALNUM = string.ascii_letters + string.digits
 
@@ -42,7 +43,7 @@ def _digits(n: int) -> str:
 
 
 def _token() -> str:
-    return "gh" + "p_" + _rnd(36)
+    return _tokens.github_pat(body=_rnd)   # a token the detector finds whole (#138)
 
 
 def _module():
@@ -271,7 +272,7 @@ class ApprovalAuditTests(unittest.TestCase):
         self.assertIn("<project 2>/.codex/config.toml", run.report)
 
     def test_a_token_split_by_a_slash_in_a_project_folder_is_never_printed(self):
-        head, tail = "gh" + "p_" + _rnd(18), _rnd(18)
+        head, tail = _tokens.split_github_pat((18, 18), _rnd)
         self.secrets += [head, tail]
         self.write_json(self.claude / ".claude.json", {"projects": {f"/srv/{head}/{tail}": {}}})
         rules = self.dir / "w" / head / tail / ".codex" / "rules"
@@ -334,7 +335,7 @@ class ApprovalAuditTests(unittest.TestCase):
     def test_a_set_config_folder_always_prints_as_its_placeholder(self):
         cases = [("relative letters", Path(_letters(40))), ("plain parts", self.dir / "plain" / _letters(40)),
                  ("digits", self.dir / _digits(16)), ("card form", self.dir / "-".join(_digits(4) for _ in range(4))),
-                 ("split token", self.dir / ("gh" + "p_" + _rnd(18)) / _rnd(18))]
+                 ("split token", self.dir.joinpath(*_tokens.split_github_pat((18, 18), _rnd)))]
         for what, folder in cases:
             with self.subTest(what):
                 self.secrets += [x for x in folder.parts if len(x) >= 8 and x not in self.dir.parts]
@@ -350,7 +351,7 @@ class ApprovalAuditTests(unittest.TestCase):
                 self.assertIn("<claude config>/settings.json (Claude Code user settings): ", run.report)
 
     def test_a_json_key_of_letters_digits_or_a_split_token_prints_as_a_number(self):
-        head, a, b = "gh" + "p_" + _rnd(12), _rnd(12), _rnd(12)
+        head, a, b = _tokens.split_github_pat((12, 12, 12), _rnd)
         self.secrets += [head + a + b]
         name = _letters(40)
         self.secrets.append(name)
@@ -361,7 +362,7 @@ class ApprovalAuditTests(unittest.TestCase):
         self.assertIn("[key 2].[key 3].[key 4]", run.report)
 
     def test_a_toml_section_and_key_of_letters_or_a_split_token_print_as_numbers(self):
-        head, tail = "gh" + "p_" + _rnd(18), _rnd(18)
+        head, tail = _tokens.split_github_pat((18, 18), _rnd)
         sec, key = _letters(40), _letters(40)
         self.secrets += [head + tail, sec, key]
         (self.codex / "config.toml").write_text(f'[{sec}]\n{key} = "{self.token}"\n[{head}]\n{tail} = "{self.token}"\n',
@@ -443,7 +444,7 @@ class ApprovalAuditTests(unittest.TestCase):
         mod = _module()
         detect = mod._detector.load()
         rules = mod._detector.secret_rules(detect)
-        head, tail = "gh" + "p_" + _rnd(18), _rnd(18)
+        head, tail = _tokens.split_github_pat((18, 18), _rnd)
         self.assertEqual(mod.joined_check(detect, rules, f"<x>/{head}/{tail}.rules"), "[label withheld]")
         self.assertEqual(mod.joined_check(detect, rules, f"[{head}].[{tail}]"), "[label withheld]")
         self.assertEqual(mod.joined_check(detect, rules, "<codex home>/rules/default.rules"),
