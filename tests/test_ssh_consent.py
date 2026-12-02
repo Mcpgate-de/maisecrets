@@ -626,7 +626,7 @@ class FieldMentionsOfIssue141Tests(unittest.TestCase):
                         "for s in bash zsh; do $s /tmp/a.sh; done; grep -n 'ssh web1' notes.md",
                         "for x in bash dash; do \"$x\" ./probe.sh; done; echo 'ssh web1 reboot'",
                         "for s in bash zsh; do command -v $s && $s -n /tmp/a.sh; done; grep 'ssh lb1' f",
-                        "for x in python3 node; do ${x} --version; done; grep -rn 'ssh lb1' docs/",
+                        "for x in ksh mksh; do ${x} --version; done; grep -rn 'ssh lb1' docs/",
                         "for s in bash zsh; do $s --version | head -1; done; sed -n '/ssh lb1/p' notes.md",
                         # a $ in single quotes is text for the data command
                         "for s in bash zsh; do $s /tmp/a.sh; done; grep -n 'ssh lb1$' notes.md"):
@@ -765,6 +765,10 @@ class FieldMentionsOfIssue141Tests(unittest.TestCase):
                 "D=x; for s in declare bash; do $s D=slogin; $s -c $D; done; grep 'ssh lb1' f",
                 "for s in xcrun; do $s slogin lb1 touch /tmp/p; done; grep 'ssh lb1' f",
                 "for s in perl; do $s -e qx/slogin/; done; grep 'ssh lb1' f",
+                # an interpreter builds the name from one plain word (the proof run of round 13)
+                "for s in perl; do $s -e exec+lc+S.S.H; done; echo ssh",
+                # a shell that reads the data variable without naming it (env | cut …)
+                "PYTHONPATH=/usr/bin/ssh bash -c 'eval \"$(env | cut -d= -f2 | grep /usr/bin/) lb1\"'",
                 # a plain value or a variable from the environment as the code of a shell (sh -c ssh starts it)
                 "C=ssh; for s in sh; do $s -c $C; done; grep 'ssh lb1' f",
                 "for s in sh; do $s -c $X; done; grep 'ssh lb1' f",

@@ -1350,8 +1350,9 @@ def _dynamic_word(command: str, sg: dict) -> bool:
 
 # #141: `for s in bash zsh; do $s FILE; done` builds its command word from a list of literal words (field ask of
 # 2026-12-02). One loop head for the name, after a separator; the list holds plain words only (no $, glob or quote).
-# The loop words it reads: a shell or an interpreter
-_LOOP_WORDS = _SHELLS | {"python", "python3", "node", "ruby", "perl"}
+# The loop words it reads: a shell. Its code from one plain word cannot build a name; an interpreter's can
+# (perl -e exec+lc+S.S.H, the proof run of round 13)
+_LOOP_WORDS = set(_SHELLS)
 # names the shell sets itself, so $NAME is no longer the plain value of the line: $_ is the last argument of the part
 # before (_=x; … echo "ssh …"; $s -c "$_"; Gate B round 7), the others change with cd, read, getopts or the clock
 _SHELL_SETS = re.compile(r"_|PWD|OLDPWD|REPLY|OPTARG|OPTIND|LINENO|RANDOM|SRANDOM|SECONDS|EPOCH\w*|HISTCMD|PPID|"
@@ -1467,10 +1468,10 @@ def _loop_passes(command: str, var: str, parse: Parser) -> "str | None":
             # and -vNAME, which set a variable; a sed that runs or writes; a write to a file, which a pass can run
             # (echo s$A lb1 > x.sh; $s x.sh with A=sh)
             return None
-    # each loop word a shell or an interpreter, which runs only what its plain arguments name (the field line: bash zsh
-    # sh dash). Not a launcher, eval or a word of the family, and no builtin that changes the next pass: hash -p
-    # /usr/bin/slogin bash, read s, declare (Gate A round 7, Gate B round 5). A plain word of the family in the
-    # arguments of $VAR asks on its own: it stands in the part that builds its command word
+    # each loop word a shell, which runs only what its plain arguments name (the field line: bash zsh sh dash). Not a
+    # launcher, eval or a word of the family, and no builtin that changes the next pass: hash -p /usr/bin/slogin bash,
+    # read s, declare (Gate A round 7, Gate B round 5). A plain word of the family in the arguments of $VAR asks on
+    # its own: it stands in the part that builds its command word
     return "" if set(head.group(2).split()) <= _LOOP_WORDS else None
 
 
