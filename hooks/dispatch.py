@@ -323,7 +323,7 @@ if len(sys.argv) == 2 and sys.argv[1] == "session-start":
     # a blocked prompt older than 15 minutes is never sent; the file goes too (retention)
     pending = HOME / "pending"
     if pending.is_dir():
-        for f in pending.glob("*.txt"):
+        for f in [*pending.glob("*.txt"), *pending.glob("*.results.json")]:   # the results list of #148 too
             try:
                 if time.time() - f.stat().st_mtime > 15 * 60:
                     f.unlink()

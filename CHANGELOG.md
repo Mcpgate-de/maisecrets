@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+## [0.9.41] - 2026-12-02
+
+### Fixes
+
+- a wipe waits for a Credential Locker that does not answer once, not once per item (95896c4)
+- a blocked subagent report or command notice no longer drops the waiting MCP results (bbb3b3a)
+- /maisecrets send sends a waiting MCP result only within its 15 minutes (cb02cb0)
+- a logout the store refuses says so and still drops a waiting device login (4e15741)
+- status no longer calls the hooks trusted when Codex refuses the trust (7729103)
+- a wipe deletes the notes on blocked MCP background results too (adc26da)
+- two blocked MCP background results both reach the note and /maisecrets send (fb6f734)
+- on Windows, forget, expire and wipe report a value the Credential Locker did not delete (8df53a3)
+- read the output of a routed command as UTF-8 on Windows (#139) (4ee8288)
+- run only reading commands on the command route (#139) (c681727)
+- /maisecrets status, list, rules, term, audit and sref show their output in Cowork, and a refused login names maisecrets: sref login URL (be6e4d8)
+- a loop over shell names and a module path no longer ask when the line starts no ssh (5eb0ab4)
+- "an Herrn Rust", "Hr. Rust", "Prof. Rust" and "Herr Dr. med. Rust" keep the surname masked too (720fecd)
+- a product or language word right after a title, such as "Mr Rust" or "Herr Jenkins", stays masked as a surname (f48a037)
+- Python, Java and Rust alone are no longer masked as a person's name (27cc16c)
+- in Codex, /maisecrets not a secret KEY names the form to send, and not-a-secret never waits in the input box for an Enter (fd292c5)
+- Kotlin, JavaScript, TypeScript, Golang, Gradle and Android alone are no longer masked as a person's name (f87216f)
+- a not-a-secret or term add that worked starts with "✓ Done." in its answer (2bf495a)
+- /maisecrets not a secret KEY, with spaces, is the same command as not-a-secret, and every hint names one form (7e8d649)
+
 ## [0.9.40] - 2026-12-02
 
 ### Fixes

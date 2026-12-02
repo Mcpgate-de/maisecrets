@@ -33,3 +33,15 @@ slack
 tomcat
 windmill
 windsurf
+# programming languages and build tools: "Kotlin" in a Kotlin repository was masked (field report, 0.9.35). None is
+# a gold person span of its own in Nemotron test or Gretel (Rust only inside a double surname, which stays a
+# name). Swift is one 3 times, so it stays out.
+android
+golang
+gradle
+java
+javascript
+kotlin
+python
+rust
+typescript
