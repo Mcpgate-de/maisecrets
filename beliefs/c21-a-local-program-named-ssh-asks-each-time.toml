@@ -1,0 +1,11 @@
+# c21-a-local-program-named-ssh-asks-each-time: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-a-local-program-named-ssh-asks-each-time"
+control = "C21"
+serves = ["M3.4"]
+statement = "With ssh_consent on, an ssh-family call whose program is not the bare name or a system directory (./ssh, bin/ssh, /tmp/x/ssh) is no read: it asks each time, also inside a window, because another program runs with the person's keys (#130)."
+runner = ["tests/test_ssh_consent.py::LocalCodeOfIssue130Tests::test_a_local_program_named_ssh_asks_each_time"]
+
+[proof]
+file = "maisecrets/ssh_consent.py"
+find = "_SYSTEM_PROGRAM = re.compile(r\"^(?:(?:/usr(?:/local)?|/opt/homebrew)?/s?bin/)?[a-z][a-z0-9-]*$\", re.I)"
+replace = "_SYSTEM_PROGRAM = re.compile(r\"^.*$\", re.I)"
