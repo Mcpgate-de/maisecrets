@@ -441,6 +441,8 @@ class FakeSecurity:
     def __init__(self) -> None:
         self.items: dict = {}
         self.calls: list = []
+        self.fail_remove = False   # the Locker refuses PasswordVault.Remove (#153)
+        self.fail_list = False     # the Locker refuses FindAllByResource with an error other than "not found"
         self.rc: dict = {}          # command name -> forced return code
 
     def _done(self, args, rc, out, text):
@@ -519,6 +521,8 @@ class FakePowerShell:
     def __init__(self) -> None:
         self.items: dict = {}
         self.calls: list = []
+        self.fail_remove = False   # the Locker refuses PasswordVault.Remove (#153)
+        self.fail_list = False     # the Locker refuses FindAllByResource with an error other than "not found"
 
     def run(self, args, input=None, capture_output=False, text=False, timeout=None, **kw):
         import re
@@ -542,11 +546,23 @@ class FakePowerShell:
             lines = [k + " " + base64.b64encode(self.items[(svc, k)].encode()).decode()
                      for k in keys if (svc, k) in self.items]
             return done(0, "".join(ln + "\r\n" for ln in lines))
+        # a script with an empty `catch {}` swallows every error and exits 0, as PowerShell does; the script of #153
+        # exits 44 on "Element not found" (HRESULT 0x80070490) and with its own code on any other error
+        swallow = "catch {}" in body
         if "FindAllByResource" in body:
             svc = re.search(r"FindAllByResource\('([^']*)'\)", body).group(1)
-            return done(0, "".join(k + "\r\n" for s, k in self.items if s == svc))
-        if body.startswith("try { $v.Remove($v.Retrieve("):
+            names = [k for s, k in self.items if s == svc]
+            if self.fail_list:
+                return done(0 if swallow else 3)
+            if not names:                  # the Locker raises "Element not found" for a resource with no item
+                return done(0 if swallow else 44)
+            return done(0, "".join(k + "\r\n" for k in names))
+        if "$v.Remove(" in body:
             svc, key = re.search(r"Retrieve\('([^']*)', '([^']*)'\)", body).groups()
+            if (svc, key) not in self.items:
+                return done(0 if swallow else 44)
+            if self.fail_remove:
+                return done(0 if swallow else 4)
             self.items.pop((svc, key), None)
             return done(0)
         if "RetrievePassword(); [Console]::Out.Write(" in body:
@@ -788,11 +804,54 @@ class WindowsVaultBackendTests(BackendContract, unittest.TestCase):
         with mock.patch.object(self.fake, "run", return_value=subprocess.CompletedProcess([], 1, "", "")):
             with self.assertRaises(RuntimeError):
                 self.backend.put("SECRET_c1", "win-fake-3")
-            self.assertEqual(self.backend.keys(), [])
+            with self.assertRaisesRegex(RuntimeError, r"\(rc 1\)"):   # never an empty store (#153)
+                self.backend.keys()
             self.assertEqual(self.backend.get_many(["SECRET_c1"]), {})
         with mock.patch.object(self.fake, "run", return_value=subprocess.CompletedProcess([], 0, "SECRET_c1 a", "")):
             self.assertIsNone(self.backend.get("SECRET_c1"))
             self.assertEqual(self.backend.get_many(["SECRET_c1"]), {})
+
+
+    def test_a_delete_the_locker_refuses_raises_and_a_missing_item_is_a_successful_delete(self):
+        # #153: `catch {}` made a refused Remove look done, and the caller dropped the index entry
+        self.backend.put("SECRET_c1", "win-fake-4")
+        self.backend.delete("SECRET_c7")                 # no such item: the wanted end state
+        self.fake.fail_remove = True
+        with self.assertRaisesRegex(RuntimeError, r"\(rc 4\)"):
+            self.backend.delete("SECRET_c1")
+        self.assertIn((vault.SERVICE, "SECRET_c1"), self.fake.items)
+        with self.assertRaises(RuntimeError):
+            self.backend.wipe()
+
+    def test_a_listing_the_locker_refuses_raises_and_an_empty_store_lists_nothing(self):
+        # #153: a refused FindAllByResource looked like an empty store
+        self.assertEqual(self.backend.keys(), [])        # "Element not found": no item of the resource
+        self.backend.put("SECRET_c1", "win-fake-5")
+        self.fake.fail_list = True
+        with self.assertRaisesRegex(RuntimeError, r"\(rc 3\)"):
+            self.backend.keys()
+        with self.assertRaises(RuntimeError):
+            self.backend.wipe()
+
+    def test_forget_expire_and_wipe_report_a_delete_the_locker_refuses(self):
+        v = Vault(dict(JSONCFG))
+        v.backend = self.backend
+        e = v.put("win-forget-fake-value-81", "SECRET", "manual", session="S1")
+        self.fake.fail_remove = True
+        self.assertEqual(v.forget(e.key), "store")
+        self.assertIn(e.key, v._index["entries"], "the index keeps an entry whose value is still stored")
+        v._index["entries"][e.key]["expires"] = time.time() - 1
+        v._save_index()                                  # a mutation reads the index from disk
+        self.assertEqual(v.expire(limit=None), 0)
+        self.assertEqual(v.last_refused, 1)
+        self.assertFalse(v._index["entries"][e.key].get("purged"))
+        with mock.patch.object(vault, "make_backend", lambda cfg: self.backend):
+            _n, problems = vault.wipe_everything({})
+        self.assertIn(f"store item {e.key} not deleted", problems)
+        self.fake.fail_remove, self.fake.fail_list = False, True
+        with mock.patch.object(vault, "make_backend", lambda cfg: self.backend):
+            _n, problems = vault.wipe_everything({})
+        self.assertIn("store items not listed: CodedError", problems)
 
 
 # ------------------------------------------------------------------ index --

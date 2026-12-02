@@ -899,12 +899,28 @@ class WindowsVaultBackend:
         except (ValueError, UnicodeDecodeError):
             return None
 
+    # Exit 44 when an error or one it wraps is "Element not found" (HRESULT 0x80070490): no such item, the wanted end
+    # state of a delete and an empty store for a listing. Any other error exits with its own code.
+    _NOT_FOUND = ("$e = $_.Exception; while ($e) { if ($e.HResult -eq -2147023728) { exit 44 }; "
+                  "$e = $e.InnerException }; ")
+
     def delete(self, key: str) -> None:
-        self._ps(f"try {{ $v.Remove($v.Retrieve('{SERVICE}', '{key}')) }} catch {{}}")
+        # #153: an empty `catch {}` made a refused Remove look done, and forget dropped the index entry
+        r = self._ps(f"try {{ $c = $v.Retrieve('{SERVICE}', '{key}') }} catch {{ {self._NOT_FOUND}exit 3 }}; "
+                     "try { $v.Remove($c) } catch { exit 4 }")
+        if r.returncode not in (0, 44):
+            raise CodedError(f"Credential Locker delete failed (rc {r.returncode})", "store.expire", "rc",
+                             r.returncode)
 
     def keys(self) -> list[str]:
-        r = self._ps(f"try {{ $v.FindAllByResource('{SERVICE}') | ForEach-Object {{ $_.UserName }} }} catch {{}}")
-        return [ln.strip() for ln in r.stdout.splitlines() if ln.strip()] if r.returncode == 0 else []
+        r = self._ps(f"try {{ $l = $v.FindAllByResource('{SERVICE}') }} catch {{ {self._NOT_FOUND}exit 3 }}; "
+                     "$l | ForEach-Object { $_.UserName }")
+        if r.returncode == 44:
+            return []
+        if r.returncode != 0:
+            # never an empty list: repair and wipe read it as a store with nothing left (#153)
+            raise CodedError(f"Credential Locker list failed (rc {r.returncode})", "store.expire", "rc", r.returncode)
+        return [ln.strip() for ln in r.stdout.splitlines() if ln.strip()]
 
     def get_many(self, keys: list[str]) -> dict[str, str]:
         """All values in one PowerShell start (each start costs hundreds of milliseconds; one
@@ -930,10 +946,18 @@ class WindowsVaultBackend:
         return out
 
     def wipe(self) -> int:
-        keys = self.keys()
-        for k in keys:
-            self.delete(k)
-        return len(keys)
+        """Delete every item of the resource. Raises when the listing or a delete fails, after the other items went,
+        so the caller never reports a wipe that did not happen."""
+        n, refused = 0, None
+        for k in self.keys():
+            try:
+                self.delete(k)
+                n += 1
+            except RuntimeError as exc:
+                refused = exc
+        if refused is not None:
+            raise refused
+        return n
 
 
 def make_backend(cfg: dict):
