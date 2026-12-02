@@ -30,6 +30,16 @@ class SpanRuleTests(unittest.TestCase):
                 self.assertTrue(rm.is_no_person(span))
                 self.assertTrue(rm.is_no_person_in(f"see {span} here", 4, 4 + len(span)))
 
+    def test_a_programming_language_or_build_tool_alone_is_no_person(self):
+        # "Kotlin" in a Kotlin repository was masked as a name (field report, 0.9.35). None of these words is in a
+        # gold person span of Nemotron test or Gretel; Python, Java, Swift and Rust are, so they stay out
+        for span in ("Kotlin", "kotlin", "KOTLIN", "JavaScript", "TypeScript", "Golang", "Gradle", "Android"):
+            with self.subTest(span=span):
+                self.assertTrue(rm.is_no_person(span))
+        for span in ("Rust", "Swift", "Python", "Java", "Kotlin Brakel"):
+            with self.subTest(span=span):
+                self.assertFalse(rm.is_no_person(span), "a name, or a full name with the word, stays a name")
+
     def test_a_name_of_the_same_shapes_stays_a_name(self):
         # an initial and a surname, an all-caps name, a short name, an initial and a long caps word
         for span in ("Mara Feldkamp", "Jonte Brakel", "JONAS WEBER", "Li", "G. Feldkamp", "G. FELDKAMP", "G. VOSKA",
@@ -126,6 +136,12 @@ class RemotePathTests(unittest.TestCase):
 
     def test_a_technical_acronym_alone_stays_clear(self):
         for text, word in (("Is the NER service on?", "NER"), ("Which NER model runs?", "NER")):
+            with self.subTest(text=text):
+                self.assertEqual(self._kept(text, (word,)), [])
+
+    def test_a_programming_language_in_a_tool_result_stays_clear(self):
+        for text, word in (("BUILD SUCCESSFUL: Kotlin 2.0.21, 14 files", "Kotlin"),
+                           ("The app is written in Kotlin.", "Kotlin")):
             with self.subTest(text=text):
                 self.assertEqual(self._kept(text, (word,)), [])
 
