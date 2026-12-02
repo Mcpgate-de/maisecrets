@@ -1,0 +1,13 @@
+# c13-codex-status-never-calls-an-unknown-codex-version-trusted: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c13-codex-status-never-calls-an-unknown-codex-version-trusted"
+control = "C13"
+serves = ["M5.2"]
+statement = "When no codex on PATH gives its version and a hook has onFailure, the status says trust unknown and names /hooks, never trusted, because from Codex 0.173 on the version decides which trust counts (#145)."
+runner = ["tests/test_codex_trust.py::CodexTrustStatusTests::test_an_unknown_codex_version_is_trust_unknown_and_never_trusted"]
+
+[proof]
+file = "maisecrets/codex_trust.py"
+find = '''                    unknown += 1
+'''
+replace = '''                    pass
+'''

@@ -211,15 +211,96 @@ class CodexTrustStatusTests(unittest.TestCase):
                                 "trusted_content_hash": codex_trust.content_hash(self.root, windows=False)}})
         self.assertEqual(self.lines(), "codex hooks: trusted (1 of 1)")
 
-    def test_a_hook_with_on_failure_is_trusted_by_the_hash_of_each_codex(self):
+    def on_failure_fixture(self) -> str:
         fx = json.loads(FIXTURE["hooks/hooks.json"])
         fx["hooks"]["UserPromptSubmit"][0]["hooks"][0]["onFailure"] = "block"
         (self.root / "hooks" / "hooks.json").write_text(json.dumps(fx), encoding="utf-8")
-        contents = codex_trust.content_hash(self.root, windows=False)
-        for trusted in (FIXTURE_DECLARATION, FIXTURE_DECLARATION_WITH_ON_FAILURE):   # Codex 0.171, Codex 0.173
+        return codex_trust.content_hash(self.root, windows=False)
+
+    def lines_for(self, version: tuple | None) -> str:
+        with mock.patch.object(codex_trust, "codex_version", return_value=version):
+            return self.lines()
+
+    def test_a_hook_with_on_failure_is_trusted_only_by_the_hash_of_the_installed_codex(self):
+        contents = self.on_failure_fixture()
+        for version, good, bad in (((0, 171, 0), FIXTURE_DECLARATION, FIXTURE_DECLARATION_WITH_ON_FAILURE),
+                                   ((0, 172, 9), FIXTURE_DECLARATION, FIXTURE_DECLARATION_WITH_ON_FAILURE),
+                                   ((0, 173, 0), FIXTURE_DECLARATION_WITH_ON_FAILURE, FIXTURE_DECLARATION),
+                                   ((0, 174, 0), FIXTURE_DECLARATION_WITH_ON_FAILURE, FIXTURE_DECLARATION)):
+            with self.subTest(version=version):
+                self.config({self.KEY: {"trusted_hash": good, "trusted_content_hash": contents}})
+                self.assertEqual(self.lines_for(version), "codex hooks: trusted (1 of 1)")
+                self.config({self.KEY: {"trusted_hash": bad, "trusted_content_hash": contents}})
+                self.assertIn("1 of 1 not trusted", self.lines_for(version))
+
+    def test_a_trust_from_codex_0_171_is_not_trusted_on_codex_0_173(self):
+        # the field case of #145: Codex 0.173.0 blocked every prompt with no reason, while status said "trusted"
+        contents = self.on_failure_fixture()
+        self.config({self.KEY: {"trusted_hash": FIXTURE_DECLARATION, "trusted_content_hash": contents}})
+        lines = self.lines_for((0, 173, 0))
+        self.assertNotIn("codex hooks: trusted", lines)
+        self.assertIn("WARNING", lines)
+        self.assertIn("start codex in a terminal", lines)
+        self.assertIn("/hooks", lines)
+
+    def test_an_unknown_codex_version_is_trust_unknown_and_never_trusted(self):
+        contents = self.on_failure_fixture()
+        for trusted in (FIXTURE_DECLARATION, FIXTURE_DECLARATION_WITH_ON_FAILURE):
             with self.subTest(trusted=trusted):
                 self.config({self.KEY: {"trusted_hash": trusted, "trusted_content_hash": contents}})
-                self.assertEqual(self.lines(), "codex hooks: trusted (1 of 1)")
+                lines = self.lines_for(None)
+                self.assertNotIn("codex hooks: trusted", lines)
+                self.assertIn("codex hooks: trust unknown", lines)
+                self.assertIn("/hooks", lines)
+
+    def test_an_unknown_codex_version_still_names_changed_contents(self):
+        contents = self.on_failure_fixture()
+        self.config({self.KEY: {"trusted_hash": FIXTURE_DECLARATION, "trusted_content_hash": contents}})
+        (self.root / "B.txt").write_text("changed")
+        self.assertIn("WARNING", self.lines_for(None))
+        self.assertIn("trusted for other contents", self.lines_for(None))
+        self.config({self.KEY: {"trusted_hash": "sha256:" + "0" * 64, "trusted_content_hash": contents}})
+        self.assertIn("1 of 1 not trusted", self.lines_for(None))
+
+    def test_a_hook_without_on_failure_needs_no_codex_version(self):
+        # both hash forms are the same then, so status does not start codex
+        self.config({self.KEY: {"trusted_hash": FIXTURE_DECLARATION,
+                                "trusted_content_hash": codex_trust.content_hash(self.root, windows=False)}})
+        with mock.patch.object(codex_trust, "codex_version", side_effect=AssertionError("started codex")):
+            self.assertEqual(self.lines(), "codex hooks: trusted (1 of 1)")
+
+    def test_the_codex_on_path_decides_the_status(self):
+        stub_codex(self, self.home, "0.173.0", 0)
+        contents = self.on_failure_fixture()
+        self.config({self.KEY: {"trusted_hash": FIXTURE_DECLARATION, "trusted_content_hash": contents}})
+        self.assertIn("1 of 1 not trusted", self.lines())
+
+    def test_unknown_wins_over_a_hook_that_needs_no_version(self):
+        fx = json.loads(FIXTURE["hooks/hooks.json"])
+        fx["hooks"]["SessionStart"] = [{"hooks": [{"type": "command", "command": "true", "timeout": 5}]}]
+        fx["hooks"]["UserPromptSubmit"][0]["hooks"][0]["onFailure"] = "block"
+        (self.root / "hooks" / "hooks.json").write_text(json.dumps(fx), encoding="utf-8")
+        contents = codex_trust.content_hash(self.root, windows=False)
+        start = codex_trust.declaration_hash("SessionStart", fx["hooks"]["SessionStart"][0],
+                                             fx["hooks"]["SessionStart"][0]["hooks"][0], False)
+        self.config({self.KEY: {"trusted_hash": FIXTURE_DECLARATION_WITH_ON_FAILURE, "trusted_content_hash": contents},
+                     "fx@fxm:hooks/hooks.json:session_start:0:0": {"trusted_hash": start,
+                                                                   "trusted_content_hash": contents}})
+        self.assertIn("codex hooks: trust unknown", self.lines_for(None))
+        self.assertEqual(self.lines_for((0, 173, 0)), "codex hooks: trusted (2 of 2)")
+
+    def test_the_status_verdict_of_trust_unknown_is_a_warning_and_not_ok(self):
+        from maisecrets import status_verdict
+        self.on_failure_fixture()
+        # codex_verdict reads the folder as this platform's Codex spells it ("\\" on Windows)
+        contents = codex_trust.content_hash(self.root)
+        self.config({self.KEY: {"trusted_hash": FIXTURE_DECLARATION_WITH_ON_FAILURE, "trusted_content_hash": contents}})
+        with mock.patch.object(codex_trust, "codex_version", return_value=None):
+            check = status_verdict.codex_verdict(self.root, self.home)
+        self.assertEqual((check.state, check.fact), ("warn", "trust unknown"))
+        with mock.patch.object(codex_trust, "codex_version", return_value=(0, 171, 0)):
+            check = status_verdict.codex_verdict(self.root, self.home)
+        self.assertEqual(check.state, "FAIL")
 
     def test_a_file_written_into_the_folder_is_a_change_codex_skips_the_hooks_for(self):
         self.config({self.KEY: {"trusted_hash": FIXTURE_DECLARATION,
@@ -276,6 +357,96 @@ class CodexTrustStatusTests(unittest.TestCase):
     def test_a_folder_codex_did_not_install_gets_no_line(self):
         self.config(None)
         self.assertEqual(codex_trust.status_lines(ROOT, self.home), [])
+
+
+def stub_codex(test: unittest.TestCase, home: Path, version: str, code: int, wait: float = 0) -> None:
+    """A codex on a PATH of its own that prints `codex-cli <version>` and exits with <code>, after <wait> s."""
+    bindir = home / "bin"
+    bindir.mkdir(exist_ok=True)
+    if os.name == "nt":
+        stub = bindir / "codex.cmd"
+        # cmd.exe finds ping only on PATH, and PATH holds only the stub
+        pause = f'"%SystemRoot%\\System32\\ping.exe" -n {int(wait) + 1} 127.0.0.1 >NUL\r\n' if wait else ""
+        stub.write_text(f"@echo off\r\n{pause}echo codex-cli {version}\r\nexit /b {code}\r\n", encoding="utf-8")
+    else:
+        stub = bindir / "codex"
+        pause = f"/bin/sleep {wait}\n" if wait else ""         # PATH holds only the stub
+        stub.write_text(f'#!/bin/sh\n[ "$1" = "--version" ] || exit 9\n{pause}echo "codex-cli {version}"\n'
+                        f"exit {code}\n", encoding="utf-8")
+        stub.chmod(0o755)
+    patcher = mock.patch.dict(os.environ, {"PATH": str(bindir)})
+    patcher.start()
+    test.addCleanup(patcher.stop)
+
+
+class CodexVersionTests(unittest.TestCase):
+    """The version of the codex on PATH, which decides the hash form from 0.173 on (#145). No tomllib needed."""
+
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp(prefix="maisecrets-codex-bin-"))
+        self.addCleanup(shutil.rmtree, self.home, True)
+
+    def test_the_version_is_read_from_codex_version_output(self):
+        for out, want in (("codex-cli 0.173.0\n", (0, 173, 0)), ("codex-cli 0.173.0-alpha.4\n", (0, 173, 0)),
+                          ("codex-cli 0.173.0-alpha.2\n", (0, 173, 0)), ("codex-cli 0.173.0-alpha.1\n", None),
+                          ("codex-cli 0.174.0-alpha.1", (0, 174, 0)), ("codex-cli 0.171.0", (0, 171, 0)),
+                          ("", None), ("something else", None)):
+            with self.subTest(out=out):
+                self.assertEqual(codex_trust._parse_version(out), want)
+
+    def test_codex_version_asks_the_codex_on_path(self):
+        stub_codex(self, self.home, "0.173.0", 0)
+        self.assertEqual(codex_trust.codex_version(), (0, 173, 0))
+
+    def test_a_codex_that_fails_or_hangs_is_unknown(self):
+        stub_codex(self, self.home, "0.173.0", 1)
+        self.assertIsNone(codex_trust.codex_version())
+        stub_codex(self, self.home, "0.173.0", 0, wait=5)
+        import time
+        began = time.monotonic()
+        with mock.patch.object(codex_trust, "VERSION_TIMEOUT", 0.3):
+            self.assertIsNone(codex_trust.codex_version())
+        self.assertLess(time.monotonic() - began, 3)
+
+    @unittest.skipIf(os.name == "nt", "a POSIX shell stub")
+    def test_output_that_is_not_utf8_is_read_and_not_raised(self):
+        stub_codex(self, self.home, "0.173.0", 0)
+        stub = self.home / "bin" / "codex"
+        stub.write_text("#!/bin/sh\nprintf 'codex-cli 0.173.0 \\377\\n'\n", encoding="utf-8")
+        self.assertEqual(codex_trust.codex_version(), (0, 173, 0))
+
+    def test_the_timeout_leaves_room_in_the_prompt_hook_watchdog(self):
+        # the status runs in the prompt hook, whose watchdog answers after 7 s (hooks.WATCHDOG_SECONDS)
+        self.assertLessEqual(codex_trust.VERSION_TIMEOUT, 1.0)
+
+    def test_a_codex_in_the_current_folder_is_not_started(self):
+        stub_codex(self, self.home, "0.173.0", 0)
+        found = shutil.which("codex")
+        self.assertIsNotNone(found)
+        old = os.getcwd()
+        os.chdir(os.path.dirname(found))
+        self.addCleanup(os.chdir, old)
+        with mock.patch("subprocess.Popen", side_effect=AssertionError("started a codex from the current folder")):
+            self.assertIsNone(codex_trust.codex_version())
+        if os.name != "nt":            # a link in the current folder to a codex elsewhere counts as here
+            elsewhere = self.home / "elsewhere"
+            elsewhere.mkdir()
+            os.replace(found, elsewhere / "codex")
+            os.symlink(elsewhere / "codex", found)
+            with mock.patch("subprocess.Popen", side_effect=AssertionError("followed a link in the current folder")):
+                self.assertIsNone(codex_trust.codex_version())
+
+    def test_no_writable_temp_folder_is_unknown_and_not_an_error(self):
+        stub_codex(self, self.home, "0.173.0", 0)
+        with mock.patch("tempfile.TemporaryFile", side_effect=FileNotFoundError("no temp folder")):
+            self.assertIsNone(codex_trust.codex_version())
+
+    def test_codex_version_is_none_without_a_codex(self):
+        with mock.patch("shutil.which", return_value=None):
+            self.assertIsNone(codex_trust.codex_version())
+        with mock.patch("shutil.which", return_value="/x/codex"), \
+                mock.patch("subprocess.Popen", side_effect=OSError("no")):
+            self.assertIsNone(codex_trust.codex_version())
 
 
 if __name__ == "__main__":

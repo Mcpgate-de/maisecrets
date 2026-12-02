@@ -132,6 +132,17 @@ a to-do.
   holds the interpreter until it ends, so a hook past the client's timeout
   fails open. A tool result with more than 100 new
   values is masked without storing the rest.
+- **Every prompt is `Blocked` without a reason after a Codex update: trust the
+  hooks again.** Start `codex` in a terminal, open `/hooks` and trust the
+  maisecrets entries. Codex 0.173 puts `onFailure` into the hook's trust hash,
+  so a trust from 0.172 or older no longer counts, and Codex blocks the prompt
+  without a reason (`hook: UserPromptSubmit Blocked`). maisecrets cannot say it
+  at the session start, because Codex does not run an untrusted hook.
+  `/maisecrets status` reads the version from the `codex` on PATH
+  (`codex --version`). If none answers there, it says "trust unknown". The
+  ChatGPT app and an IDE extension bring their own Codex, which may not be on
+  PATH: there the status says "trust unknown", or names the form of the other
+  Codex when it has another version.
 - **Tool output above 50K characters** is spilled to a file by Claude Code
   and is not rewritten.
 - **An image or a PDF that Claude reads** goes to the model as a picture or a
