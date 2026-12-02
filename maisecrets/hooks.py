@@ -402,48 +402,17 @@ def _pending_path(session: str | None):
     return HOME / "pending" / f"{name}.txt"
 
 
-PENDING_RESULTS = 8     # blocked MCP background results of one session that wait for one send; the oldest goes first
-
-
-def _results_path(p):
-    """The list of the blocked background results beside a session's pending prompt (#148)."""
-    return p.with_name(p.name[:-len(".txt")] + ".results.json")
-
-
-def _fresh_results(q, items: bool = False) -> list | None:
-    """The results of a results list younger than 15 minutes, oldest first (their texts, or with `items` the entries);
-    None when there is no readable list."""
-    now = time.time()
-    try:
-        data = json.loads(q.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    if not isinstance(data, list):
-        return None
-    fresh = [i for i in data if isinstance(i, dict) and isinstance(i.get("text"), str)
-             and isinstance(i.get("at"), (int, float)) and now - i["at"] < 15 * 60]
-    return fresh if items else [i["text"] for i in fresh]
-
-
 def _save_pending(rewritten: str, session: str | None, result: bool = False) -> None:
     """The rewritten prompt, kept for /maisecrets send. Over SSH or in Remote Control there is
     no clipboard and no visible notice (field report, 2026-09-26). The file holds placeholders, never
-    a value; the prompt text around them is the user's own. A blocked MCP background result (`result`) joins the
-    results of the session that still wait, the newest PENDING_RESULTS of the last 15 minutes, so that one send sends
-    them all (#148); a blocked prompt the person typed replaces them, as one typed prompt replaces another."""
+    a value; the prompt text around them is the user's own. A notification the person did not type (`result`) joins
+    the others that wait (withheld_results.join, #148); a typed prompt replaces them, as it replaces another."""
     from .home import atomic_write
     try:
         p = _pending_path(session)
-        q = _results_path(p)
-        texts = [rewritten]
-        if result:
-            now = time.time()
-            old = _fresh_results(q, items=True) or []
-            items = (old + [{"at": now, "text": rewritten}])[-PENDING_RESULTS:]
-            atomic_write(q, json.dumps(items))
-            texts = [i["text"] for i in items]
-        else:
-            q.unlink(missing_ok=True)
+        texts = _wr().join(p, rewritten) if result else [rewritten]
+        if not result:
+            _wr().results_path(p).unlink(missing_ok=True)
         atomic_write(p, "\n\n".join(texts))
     except OSError as exc:
         incidents.note("prompt.pending", exc)
@@ -491,11 +460,10 @@ def take_pending(session: str | None = None) -> str | None:
     if not cands:
         return None
     text = cands[0].read_text(encoding="utf-8")
-    texts = _fresh_results(_results_path(cands[0]))
-    if texts is not None:
-        # the joined text has the time of its newest result: an older one in it is sent only within its 15 minutes
+    texts = _wr().fresh(_wr().results_path(cands[0]))
+    if texts is not None:               # an older result in the joined text is sent only within its 15 minutes
         text = "\n\n".join(texts) if texts else None
-    for f in (cands[0], _results_path(cands[0])):    # the results it joined are sent with it (#148)
+    for f in (cands[0], _wr().results_path(cands[0])):    # the results it joined go with it (#148)
         try:
             f.unlink()
         except OSError:

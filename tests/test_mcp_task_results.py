@@ -315,11 +315,11 @@ class HookTests(Base):
         self.assertNotIn("task01x", note)
         self.assertIn(f"task{wr.MAX_NOTES + 1:02d}x", note)
         self.assertEqual(note.count("(" + NAME + ")"), wr.MAX_NOTES, note)
-        for i in range(hooks.PENDING_RESULTS + 1):
+        for i in range(wr.PENDING_RESULTS + 1):
             hooks._save_pending(f"<task-notification>result {i:02d}", SESSION, result=True)
         sent = hooks.take_pending(SESSION)
         self.assertNotIn("result 00", sent)
-        self.assertIn(f"result {hooks.PENDING_RESULTS:02d}", sent)
+        self.assertIn(f"result {wr.PENDING_RESULTS:02d}", sent)
         # an hour later the older note is no longer named; a prompt the person typed replaces the waiting results
         wr.note(SESSION, [["oldtask1", NAME]])
         with mock.patch.object(wr.time, "time", return_value=time.time() + wr.SECONDS + 5):
@@ -343,7 +343,7 @@ class HookTests(Base):
         # now is no longer sent
         hooks._save_pending("<task-notification>result F", SESSION, result=True)
         hooks._save_pending("<task-notification>result G", SESSION, result=True)
-        q = hooks._results_path(hooks._pending_path(SESSION))
+        q = wr.results_path(hooks._pending_path(SESSION))
         items = json.loads(q.read_text(encoding="utf-8"))
         self.assertEqual(len(items), 2)
         items[0]["at"] -= 20 * 60

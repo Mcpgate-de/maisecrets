@@ -13,6 +13,38 @@ SECONDS = 3600      # a note older than this is dropped: the model stopped waiti
 MAX_NOTES = 8       # the blocked results of one session that the note names; the oldest goes first (#148)
 
 
+PENDING_RESULTS = 8     # blocked notifications of one session that wait for one /maisecrets send; the oldest goes first
+
+
+def results_path(p):
+    """The list of the blocked notifications beside a session's pending prompt `p` (pending/<session>.txt, #148)."""
+    return p.with_name(p.name[:-len(".txt")] + ".results.json")
+
+
+def fresh(q, items: bool = False) -> list | None:
+    """The entries of the list `q` younger than 15 minutes, oldest first (their texts, or with `items` the entries);
+    None when there is no readable list."""
+    now = time.time()
+    try:
+        data = json.loads(q.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, list):
+        return None
+    kept = [i for i in data if isinstance(i, dict) and isinstance(i.get("text"), str)
+            and isinstance(i.get("at"), (int, float)) and now - i["at"] < 15 * 60]
+    return kept if items else [i["text"] for i in kept]
+
+
+def join(p, text: str) -> list:
+    """Add a blocked notification to the list beside the pending prompt `p`: the newest PENDING_RESULTS of the last
+    15 minutes, so that one send sends them all (#148). Returns their texts, oldest first. Raises OSError."""
+    from .home import atomic_write
+    items = ((fresh(results_path(p), items=True) or []) + [{"at": time.time(), "text": text}])[-PENDING_RESULTS:]
+    atomic_write(results_path(p), json.dumps(items))
+    return [i["text"] for i in items]
+
+
 def path_of(session: str):
     from .vault import HOME
     return HOME / "withheld" / f"{session}.json"
