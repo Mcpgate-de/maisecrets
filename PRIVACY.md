@@ -54,8 +54,10 @@ It reads no other file of yours, except through a tool call that you or the agen
   `hooks.log` holds one line per hook run. `net-receipts/` holds one receipt per tool result that the result hook
   checked: a SHA-256 hash of the result with a keyed proof, never a text of it. Receipts older than five minutes go
   at the next tool result. `pending/` holds a blocked prompt with
-  placeholders for 15 minutes. `withheld/` holds, for an hour, the task id and the server and tool
-  name of an MCP result the prompt hook blocked, so the AI learns of it once. `incidents.json` and the `incident-marker.*` folders hold
+  placeholders for 15 minutes; blocked results of background work (MCP results, subagent reports) wait there
+  together, up to 8 per session (`<session>.results.json`), each for 15 minutes. `withheld/` holds, for an hour, the
+  task id and the server and tool name of up to 8 MCP results the prompt hook blocked in a session, so the AI learns
+  of them once. `incidents.json` and the `incident-marker.*` folders hold
   maisecrets' own internal failures as closed codes (code, cause, client, tool class, a
   count, the number of days, the plugin version); never an error text, a path, a prompt, a
   command, a session id or a value. None of them holds a value.
