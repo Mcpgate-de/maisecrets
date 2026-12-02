@@ -337,6 +337,13 @@ class HookTests(Base):
         items[0]["at"] -= 20 * 60
         q.write_text(json.dumps(items), encoding="utf-8")
         self.assertEqual(hooks.take_pending(SESSION), "<task-notification>result G")
+        # a list file that cannot be read: the send takes the joined text, both results
+        hooks._save_pending("<task-notification>result H", SESSION, result=True)
+        hooks._save_pending("<task-notification>result I", SESSION, result=True)
+        q.write_text("{damaged", encoding="utf-8")
+        self.assertEqual(hooks.take_pending(SESSION),
+                         "<task-notification>result H\n\n<task-notification>result I")
+        self.assertFalse(q.exists(), "the damaged list goes with the send")
 
     def test_a_notification_that_proves_nothing_is_blocked_without_a_note(self):
         out = self.prompt(notification(self.result, task="zzzzzz123"))
