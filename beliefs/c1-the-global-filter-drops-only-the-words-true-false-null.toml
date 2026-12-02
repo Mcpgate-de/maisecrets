@@ -1,0 +1,11 @@
+# c1-the-global-filter-drops-only-the-words-true-false-null: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c1-the-global-filter-drops-only-the-words-true-false-null"
+control = "C1"
+serves = ["M1.3"]
+statement = "The global filter of the vendored betterleaks rules drops a value that is the word true, false or null, not a token that holds one of these words, so a bare provider token with false inside or null at its end is a hit."
+runner = ["tests/test_rules_from_the_catalogs.py::BetterleaksPatchTests::test_a_bare_provider_token_with_false_inside_or_null_at_its_end_is_found"]
+
+[proof]
+file = "maisecrets/detection/vendored_patches.py"
+find = '    ("`(?i)^true|false|null$`", "`(?i)^(?:true|false|null)$`"),'
+replace = ""

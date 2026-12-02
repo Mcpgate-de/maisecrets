@@ -68,7 +68,8 @@ from .prefilter import NONE as _NO_PREFIX, any_keyword as _any_keyword, lacks_pr
 from .prefilter import lacks_required as _lacks_required, response_rules as _response_rules
 from . import prefilter as _prefilter
 from .prefilter import prefix_line  # noqa: F401  detect.prefix_line
-from .vendored_patches import BETTERLEAKS_PATCHES, _VENDORED_END, _SENTENCE_END, _patched  # noqa: F401
+from .vendored_patches import (BETTERLEAKS_PATCHES, BETTERLEAKS_GLOBAL_FILTER_PATCHES, _VENDORED_END,  # noqa: F401
+                               _SENTENCE_END, _patched, _patched_global_filter)
 # The value checks, the own rules and the text index live in modules of their own, so that each file stays readable.
 # The core imports each of their names: `core.<name>` stays the same object. A patch must go to the module that
 # defines it.
@@ -649,7 +650,7 @@ def _load_betterleaks() -> list[Rule]:
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")   # "possible nested set" in some regexes
         cfg = betterleaks_config()
-        global_drop = rule_filter.compile_filter(cfg["filter"]) if cfg.get("filter") else None
+        global_drop = rule_filter.compile_filter(_patched_global_filter(cfg["filter"])) if cfg.get("filter") else None
         rules: list[Rule] = []
         # 379 filters are 45 different texts: each text is read once. A filter is a pure function of its text, so the
         # rules with the same text share it (the parse of every filter was two thirds of rules(), 2026-10-16)

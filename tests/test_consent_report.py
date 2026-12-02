@@ -4,10 +4,8 @@ import contextlib
 import io
 import json
 import os
-import random
 import shutil
 import stat
-import string
 import sys
 import tempfile
 import unittest
@@ -16,6 +14,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _isolate  # noqa: E402,F401
+import _tokens  # noqa: E402
 
 from maisecrets import consent_report  # noqa: E402
 
@@ -116,7 +115,7 @@ class ConsentReportTests(unittest.TestCase):
         self.assertEqual(json.loads(text)["commands"], 7, "the odd records add nothing")
 
     def test_a_detected_value_is_masked_in_a_window(self):
-        token = "glp" + "at-" + "".join(random.choices(string.ascii_letters + string.digits, k=20))
+        token = _tokens.gitlab_pat()   # a token the detector finds whole (#138)
         _session(self.home / "projects" / "p1", "s4", [f"S=ssh; $S web9 'curl -H \"PRIVATE-TOKEN: {token}\" x'"])
         target = self.home / "masked.jsonl"
         self.assertEqual(self.run_report("--excerpts", str(target))[0], 0)
@@ -126,7 +125,7 @@ class ConsentReportTests(unittest.TestCase):
 
     def test_a_value_the_window_cuts_is_masked_whole(self):
         # codex, review round 5: the window cut a token, and the detectors no longer saw the rest of it
-        token = "glp" + "at-" + "".join(random.choices(string.ascii_letters + string.digits, k=24))
+        token = _tokens.gitlab_pat(24)
         for cmd in (f"x{'y' * 40} {token}; S=ssh; $S web9", f"S=ssh; $S web9 {'z' * 40} {token}x"):
             with self.subTest(cmd[:10]):
                 excerpt = consent_report._excerpt(cmd, "'ssh' x")
