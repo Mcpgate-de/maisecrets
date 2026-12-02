@@ -350,6 +350,16 @@ class NewlineInTheRemoteCommandOfIssue141Tests(unittest.TestCase):
                                ("(true)#'\nssh lb1 'rm -rf /srv/app'\n#'", "write")):
             with self.subTest(command):
                 self.assertEqual(kind(command), worst)
+        # a joined call that shlex still cannot read: lb1 runs `ssh lb2 touch /tmp/p` (Gate B round 2)
+        for command in ("perl -e 'alarm 5; exec @ARGV' ssh lb1 '\nssh lb2 'touch /tmp/p'\n'",
+                        "perl -e 'alarm 5; exec @ARGV' ssh lb1 '\nssh lb2 'touch /tmp/p'\n' x",
+                        "perl -e 'alarm 5; exec @ARGV' ssh lb1 x'\nssh lb2 'touch /tmp/p'\n'",
+                        "perl -e 'alarm 5; exec @ARGV' ssh lb1 \\''\nssh lb2 'touch /tmp/p'\n\"",
+                        "sftp lb1 '\"uptime\nssh lb2 uptime\n' EXIT",
+                        "for h in lb1; do ssh $h \\''uptime\nssh lb2 uptime\n'; done",
+                        "for h in lb1; do ssh $h '\"cat /etc/hosts\ndf -h\n'; done"):
+            with self.subTest(command):
+                self.assertIn(kind(command), ("write", "unknown"))
         # a quoted newline in another program beside the call (Gate A)
         self.assertEqual(kind('git commit -m "a\nb" && ssh lb1 rm -rf /srv'), "write")
         self.assertEqual(kind('git commit -m "a\nb" && ssh lb1 uptime'), "read")

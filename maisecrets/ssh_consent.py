@@ -214,6 +214,14 @@ _PLAIN_CALL_WORD = re.compile(r"(?:^|[\s/=])(?:" + "|".join(sorted(map(re.escape
                               + r")\s", re.I)
 
 
+def _shlex_reads(text: str) -> bool:
+    try:
+        shlex.split(text)
+    except ValueError:
+        return False
+    return True
+
+
 def _opens_in_a_call(text: str, ctxs: list[str], sg: "dict | None", q: int) -> bool:
     """Whether the quote at q opens in an ssh-family call (also behind `perl -e 'alarm N; exec @ARGV'`, as classify
     reads it), after the call's word, which must stand outside quotes as the parser reads them."""
@@ -261,6 +269,7 @@ def _quoted_newlines_kept(parse: Parser, calls_only: bool) -> Parser:
         segs = parse("".join(chars))[0]          # same length: the offsets hold for the text with its newlines
         for sg in segs:
             sg["words"] = [w.replace(_KEEP_NL, "\n") for w in sg.get("words") or []]
+            sg["joined"] = any(sg["start"] <= k < sg["end"] for k in spots)
         return segs, ctxs                        # "text" masks it to Q; a "cmd" with it names no program either
 
     kept.raw = parse                             # type: ignore[attr-defined]
@@ -1855,6 +1864,13 @@ def classify(command: str, parse: Parser) -> Verdict:
     calls: list[Call] = []
     spans: list[tuple[int, int]] = []
     for sg in segs:
+        if sg.get("joined") and _PLAIN_CALL_WORD.search(sg.get("text", "") + " ") \
+                and not _shlex_reads(command[sg["start"]:sg["end"]]):
+            # lines joined, yet its words come from the masked text: a call there is not read (#141, Gate B round 2:
+            # `perl -e 'alarm 5; exec @ARGV' ssh lb1 '⏎ssh lb2 'touch /tmp/p'⏎'` was none; lb1 runs the second ssh)
+            calls.append(Call("ssh", "", "unknown", "an ssh-family call whose quotes this hook cannot read"))
+            spans.append((sg["start"], sg["end"]))
+            continue
         words = sg.get("words") or []
         cmd = sg.get("cmd", "").lower()      # SSH, Scp: the same program on a case-insensitive file system
         cmd = cmd[1:] if cmd.startswith("=") else cmd     # zsh =ssh is the path of ssh (Gate B of #130)
