@@ -392,8 +392,8 @@ host, `sshfs`, `ssh-copy-id`, `mosh`, `autossh`), also behind `cd …&&`,
   second form is a plain path in `PYTHONPATH`,
   `PYTHONHASHSEED`, `LC_ALL`, `LANG`, `TZ`, `NO_COLOR` or `MAISECRETS_HOME` before a command
   (`PYTHONPATH=/srv/ms-ssh python3 …`), when the command is Python or one of the
-  commands above that print, search or count (not `sed`), and the line names
-  the variable only there. Any other variable
+  commands above that print, search or count (not `sed`), the line has no
+  other command, and the line names the variable only there. Any other variable
   keeps the ask.
 - **A short deny list is always refused:** `mkfs` or `wipefs` on a device,
   `dd` to a device, `rm -rf /`, a fork bomb, anywhere in a command that names

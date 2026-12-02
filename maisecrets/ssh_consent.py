@@ -1096,8 +1096,9 @@ _PLAIN_PATH = re.compile(r"[A-Za-z0-9._/:@+,=-]*/[A-Za-z0-9._/:@+,=-]*")
 def _data_path(command: str, head: "re.Match", pos: int, cmd: str) -> bool:
     """The word at pos sits in a path, the value of one of _DATA_VARS before the command: a plain path with no $,
     no backtick and no space (PYTHONPATH=/Users/u/ms-ssh python3 …, field ask of 2026-12-02). Only before Python or a
-    command that prints or searches, and not when the line names the variable again: there the value can become a
-    command (TZ=/usr/bin/ssh bash -c '$TZ …', find -exec bash, busybox sh, perl's $ENV{TZ}; Gate B rounds 7 and 9)."""
+    command that prints or searches, in a line of this one command (the caller), and not when the line names the
+    variable again: there the value can become a command (TZ=/usr/bin/ssh bash -c '$TZ …', find -exec bash, busybox
+    sh, perl's $ENV{TZ}, cat /proc/self/environ | … | xargs; Gate B rounds 7, 9 and 10)."""
     if not (re.fullmatch(r"python3?(?:\.\d+)?", cmd) or cmd in _LOOP_DATA - {"sed"}):
         return False
     for a in _ONE_ASSIGN.finditer(command, head.start(), head.end()):
@@ -1419,6 +1420,8 @@ def _loop_passes(command: str, var: str, parse: Parser) -> "str | None":
     # glob qualifiers (*(e:'…':)), a subshell (Gate B round 4: $s =(printf '\163…') in zsh)
     if "`" in command or "(" in plain or ")" in plain:
         return None
+    if re.search(r"\|&?(?:\s|\\\n)*\{", plain):
+        return None                          # a pipe into a group: echo … | {⏎$s⏎} (Gate B round 10)
     if "slogin" in command.lower():
         return None                          # ssh on macOS, which the family words do not name: perl -e qx/slogin/
     # before the loop only NAME=value; statements with a plain value, run in this shell and always (not in a subshell,
@@ -1596,7 +1599,7 @@ def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match",
         return f"'{raw}' started as a program this hook cannot read"
     # 5. a variable before the command or an option names the program: BROWSER="ssh web1" gh …, rg --pre ssh
     head = _HEAD_ASSIGN.match(command, seg["start"])
-    if head and pos < head.end() and not _data_path(command, head, pos, cmd):
+    if head and pos < head.end() and not (len(segs) == 1 and _data_path(command, head, pos, cmd)):
         return f"'{raw}' in a variable the command reads as a program"
     if _PROGRAM_OPTION.search(command[seg["start"]:pos]):
         return f"'{raw}' as the program of an option"

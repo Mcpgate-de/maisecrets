@@ -772,6 +772,9 @@ class FieldMentionsOfIssue141Tests(unittest.TestCase):
                 # Gate B round 9: a line continuation, then a blank line, after the pipe
                 "for s in bash; do echo 'ssh lb1 touch /tmp/p' |\\\n\n$s; done",
                 "for s in bash zsh dash; do printf '%s' 'ssh lb1 touch /tmp/p' | \\\n\n $s; done",
+                # Gate B round 10: a pipe into a group across a line break
+                "for s in bash; do echo 'ssh lb1 touch /tmp/p' | {\n$s\n}; done",
+                "for s in bash; do echo 'ssh lb1 touch /tmp/p' | { true\n$s\n}; done",
                 # an interpreter builds the name from one plain word (the proof run of round 13)
                 "for s in perl; do $s -e exec+lc+S.S.H; done; echo ssh",
                 # a shell that reads the data variable without naming it (env | cut …)
@@ -834,7 +837,10 @@ class FieldMentionsOfIssue141Tests(unittest.TestCase):
                         "TZ=/opt/ms-ssh sed -n p f",
                         # code that names the variable builds the program name from it
                         "PYTHONPATH=/x/ms-ssh python3 -c \"import os, subprocess as p; "
-                        "p.run([os.environ['PYTHONPATH'].split('-')[1], 'lb1'])\""):
+                        "p.run([os.environ['PYTHONPATH'].split('-')[1], 'lb1'])\"",
+                        # Gate B round 10: a later part runs what the command prints
+                        "TZ=/opt/ms-ssh cat /proc/self/environ | tr '\\0' '\\n' | grep ms- | cut -d- -f2 | "
+                        "xargs -I{} {} lb1 touch /tmp/p"):
             with self.subTest(command):
                 self.assertEqual(kind(command), "unknown", "it asks each time, and no window covers it")
 
