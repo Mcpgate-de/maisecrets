@@ -765,6 +765,7 @@ class FieldMentionsOfIssue141Tests(unittest.TestCase):
                 "D=x; for s in declare bash; do $s D=slogin; $s -c $D; done; grep 'ssh lb1' f",
                 "for s in xcrun; do $s slogin lb1 touch /tmp/p; done; grep 'ssh lb1' f",
                 "for s in perl; do $s -e qx/slogin/; done; grep 'ssh lb1' f",
+                "for s in sh; do $s -c slogin; done; grep 'ssh lb1' f",
                 # Gate B round 8: a pipe the parser loses at a line break
                 "for s in bash; do echo ssh lb1 touch /tmp/p |\n$s; done",
                 "for s in bash zsh dash; do printf '%s' 'ssh lb1 touch /tmp/p' | \n\n $s; done",
