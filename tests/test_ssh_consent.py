@@ -676,7 +676,7 @@ class FieldMentionsOfIssue141Tests(unittest.TestCase):
                 "for s in bash; do $s /tmp/a.sh; done; $t; grep 'ssh web1' f",
                 "for s in bash; do :; done; $s /tmp/a.sh; grep 'ssh web1' f",
                 "for s in bash; do $s\"x\" /tmp/a.sh; done; grep 'ssh web1' f",
-                "echo \"x; for s in bash; do\"; $s web1 reboot; echo done; grep 'ssh lb1' f",
+                "echo \"x; for s in bash; do \"; $s web1 reboot; echo done; grep 'ssh lb1' f",
                 # in single quotes the shell does not put the word in: there $s stays built at run time
                 "for s in true; do $s; bash -c '$s; grep ssh f'; done",
                 # Gate B: text from outside the line reaches the shell of a pass (stdin of the loop, an argument)
@@ -684,6 +684,8 @@ class FieldMentionsOfIssue141Tests(unittest.TestCase):
                 "echo 'ssh lb1 touch /tmp/p' | for s in bash; do $s; done",
                 "f() { for s in bash; do $s -c \"$1\"; done; }; f 'ssh lb1 touch /tmp/p'",
                 "set -- 'ssh lb1 touch /tmp/p'; for s in bash; do $s -c \"$1\"; done",
+                "set -- x 'ssh lb1 touch /tmp/p'; shift; for s in bash; do $s -c \"$1\"; done",
+                "f() { for s in bash; do $s; done; }; echo 'ssh lb1 touch /tmp/p' | f",
                 "exec <<< 'ssh lb1 touch /tmp/p'; for s in bash; do $s; done",
                 "( for s in bash; do $s; done ) < /tmp/cmds; grep 'ssh lb1' f",
                 # Gate B: $s glued to more text builds the word itself (s is ss: ss"h" is the program)
@@ -694,6 +696,11 @@ class FieldMentionsOfIssue141Tests(unittest.TestCase):
                 "for s in xy; do ${s:0:1} lb1; done; grep 'ssh lb1' f",
                 "for s in xy; do $s:u lb1; done; grep 'ssh lb1' f",
                 "for s in slogin; do $s lb1 touch /tmp/p; done; grep 'ssh lb1' f",
+                # Gate A round 2: another part changes the program a loop word names
+                "hash -p /usr/bin/ssh bash; for s in bash; do $s lb1 touch /tmp/p; done",
+                "ln -sf /usr/bin/ssh /tmp/x/bash; PATH=/tmp/x; for s in bash; do $s lb1 touch /tmp/p; done",
+                "for s in bash; do source /tmp/sets; $s -V; done; grep 'ssh web1' f",
+                "enable -f /tmp/x.so bash; for s in bash; do $s -V; done; grep 'ssh web1' f",
                 "for RANDOM in bash; do $RANDOM /tmp/a.sh; done; grep 'ssh web1' f"):
             with self.subTest(command):
                 self.assertEqual(kind(command), "unknown", "it asks each time, and no window covers it")

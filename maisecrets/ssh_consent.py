@@ -1347,25 +1347,19 @@ _LOOP_HEAD = re.compile(r"(?:^|[;&|\n(){]|\b(?:do|then|else))\s*for[ \t]+([A-Za-
                         r"((?:[ \t]+[A-Za-z0-9][A-Za-z0-9._+-]*){1,8})[ \t]*[;\n]\s*do(?=\s)")
 
 
-_LOOP_DEPTH = [0]
-
-
 def _loop_word(command: str, sg: dict, parse: Parser) -> "str | None":
     """For a part whose command word is $VAR of a loop over literal words: why a pass of the loop starts an ssh-family
     program, or "" when no pass does. Each word is put in for $VAR and the line is read again. None when the part is
     not this form: then the word stays a command word built at run time. The name must be a plain loop name
     (_LOOP_VARS), set by this one head and nowhere else in the line, and no word may be a program that starts another
-    (a launcher, eval, a container client) or one of the family. One loop per line: inside a pass, a second loop's
-    word stays built at run time, so a line is read at most 8 more times (the 8 KB timing test)."""
+    (a launcher, eval, a container client) or one of the family. One loop per line: any other part that changes a
+    program, also another word built at run time, keeps the ask, so a pass holds no loop to read again and a line is
+    read at most 8 more times (the 8 KB timing test)."""
     word = re.match(r"\"?\$\{?([A-Za-z_]\w*)", sg.get("cmd", ""))
     at = command.find(sg.get("cmd", "").lstrip('"'), sg["start"], sg["end"])    # after ` do`, `command -v`, `{`
-    if _LOOP_DEPTH[0] or not word or at < 0:
+    if not word or at < 0:
         return None
-    _LOOP_DEPTH[0] += 1
-    try:
-        found = _loop_passes(command, word.group(1), parse)
-    finally:
-        _LOOP_DEPTH[0] -= 1
+    found = _loop_passes(command, word.group(1), parse)
     if found is None or at not in found[0]:
         return None                          # outside the body, or no plain $VAR: $s"x", ${s}x
     return found[1]
@@ -1391,6 +1385,12 @@ def _loop_passes(command: str, var: str, parse: Parser) -> "tuple[frozenset, str
         # a pass reads no text from outside the line: stdin of the loop (<<< …, a pipe into it, exec < f), the
         # arguments of the line or of a function (Gate B: for s in bash; do $s; done <<< 'ssh …' starts it)
         return None
+    for sg in parse(command)[0]:
+        if not re.match(r"\"?\$\{?" + re.escape(var) + r"(?!\w)", sg.get("cmd", "")) and \
+                _part_change(command, sg, ctxs):
+            # a part that changes which program a word names: hash -p /usr/bin/ssh bash, PATH=, alias, source, a
+            # copy into a program directory, another word built at run time (Gate A round 2)
+            return None
     # every $VAR and ${VAR} of the line: in the body, outside quotes or in double quotes, the shell puts the word in;
     # in single quotes it is text. Anything else (${s:-x}, zsh $s[1,3] and $s:u, \$s, a heredoc, outside the body) is no
     # word this can put in, so the line is read as before (Gate B: `bash -c $s"h"' lb1 …'` with s=ss)
@@ -1414,7 +1414,7 @@ def _loop_passes(command: str, var: str, parse: Parser) -> "tuple[frozenset, str
     words = head.group(2).split()
     starter = next((w for w in words if w.lower() in _PROGRAM_WORDS | _LAUNCHERS | _RUN_TEXT | _CONTAINER_EXEC |
                     {"xargs", "parallel", "find", "git", "gh", "glab", "osascript", "trap", "at", "batch", "crontab",
-                     "slogin"} or re.search(r"ssh|scp|sftp|rsync|mosh", w, re.I)), None)
+                     "slogin"}), None)
     if starter:
         return starts, f"the loop word {starter} starts a program"
     for w in words:
