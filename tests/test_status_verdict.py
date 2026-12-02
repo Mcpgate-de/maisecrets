@@ -121,6 +121,71 @@ class HooksLineTests(_Tmp):
         self.assertIn("Next:", text)
 
 
+class ResultHookTests(_Tmp):
+    """#151: the head line claims the protection of tool results only after the tool-result hook ran in the session."""
+
+    def log(self, rows) -> Path:
+        """rows: (time, event, tool, decision) of this session."""
+        p = self.tmp / "hooks.log"
+        p.write_text("".join(f"{stamp(t)}\t{ev}\tclaude\t{SESSION}\t{tool}\t{dec}\t5ms\tok\n"
+                             for t, ev, tool, dec in rows))
+        return p
+
+    def head(self, check) -> str:
+        return sv.head_line("9.9.9", [check], "claude")
+
+    def test_the_first_status_of_a_session_is_ok_and_claims_no_protection_of_results(self):
+        now = time.time()
+        log = self.log([(now - 60, "user-prompt", "-", "pass"), (now - 1, "pre-tool", "Bash", "pass")])
+        check = sv.hooks_verdict(log, SESSION, now)
+        self.assertEqual(check.state, "ok", "a working session must not look broken before its first result")
+        head = self.head(check)
+        self.assertNotIn("protects this session", head)
+        self.assertIn("\U0001F512", head)
+        self.assertIn("tool results not checked yet", head)
+        self.assertIn("The tool-result hook runs first after this command",
+                      "\n".join(sv.check_lines([check], "claude")))
+
+    def test_an_earlier_tool_call_with_no_result_hook_is_incomplete(self):
+        now = time.time()
+        check = sv.hooks_verdict(self.log([(now - 60, "user-prompt", "-", "pass"),
+                                           (now - 40, "pre-tool", "mcp__demo__t", "pass"),
+                                           (now - 1, "pre-tool", "Bash", "pass")]), SESSION, now, client="claude")
+        self.assertEqual((check.state, check.fact), ("warn", "no result hook"))
+        self.assertIn("1 earlier tool call of this session ended", check.detail)
+        head = self.head(check)
+        self.assertIn("protection incomplete", head)
+        self.assertNotIn("protects", head)
+        self.assertNotIn("\U0001F512", head)
+
+    def test_a_result_row_of_either_kind_makes_it_protected(self):
+        now = time.time()
+        for event in ("post-tool", "post-tool-failure"):
+            check = sv.hooks_verdict(self.log([(now - 60, "user-prompt", "-", "pass"),
+                                               (now - 40, "pre-tool", "Bash", "pass"),
+                                               (now - 39, event, "Bash", "pass"),
+                                               (now - 1, "pre-tool", "Bash", "pass")]), SESSION, now)
+            self.assertEqual((check.state, check.note), ("ok", None), event)
+            self.assertIn("protects this session · all checks ok", self.head(check), event)
+
+    def test_calls_that_cannot_show_a_missing_result_hook_do_not_count(self):
+        # a denied call has no result; a tool whose result hook a client may skip; a call beside this one still runs
+        now = time.time()
+        for tool, decision, at in (("Bash", "deny", now - 40), ("Bash", "block", now - 40),
+                                   ("apply_patch", "pass", now - 40), ("SendMessage", "pass", now - 40),
+                                   ("Bash", "pass", now - 1 - sv.EARLIER + 2)):
+            check = sv.hooks_verdict(self.log([(now - 60, "user-prompt", "-", "pass"), (at, "pre-tool", tool, decision),
+                                               (now - 1, "pre-tool", "Bash", "pass")]), SESSION, now)
+            self.assertEqual((check.state, check.note), ("ok", sv.RESULT_PENDING), (tool, decision))
+
+    def test_another_session_s_calls_do_not_count(self):
+        now = time.time()
+        p = self.log([(now - 60, "user-prompt", "-", "pass"), (now - 1, "pre-tool", "Bash", "pass")])
+        with open(p, "a", encoding="utf-8") as f:
+            f.write(f"{stamp(now - 40)}\tpre-tool\tclaude\tother-session\tBash\tpass\t5ms\tok\n")
+        self.assertEqual(sv.hooks_verdict(p, SESSION, now).state, "ok")
+
+
 class ModLineTests(_Tmp):
     """The mod of Claude Code (status_verdict.mod_verdict): a `mod` row in hooks.log, which the mod's prompt check and
     its ask at the session start write (note_mod), tells that it runs in this session."""
@@ -434,6 +499,10 @@ class CheckLineTests(_Tmp):
         log2.write_text(f"{stamp(now - 900)}\tuser-prompt\tclaude\t{SESSION}\tBash\tpass\t5ms\tok\n"
                         f"{stamp(now - 900)}\tpre-tool\tclaude\t{SESSION}\tBash\tpass\t5ms\tok\n")
         out.append(sv.hooks_verdict(log2, SESSION, now))
+        log2.write_text(f"{stamp(now - 900)}\tuser-prompt\tclaude\t{SESSION}\t-\tpass\t5ms\tok\n"
+                        f"{stamp(now - 600)}\tpre-tool\tclaude\t{SESSION}\tBash\tpass\t5ms\tok\n"
+                        f"{stamp(now - 5)}\tpre-tool\tclaude\t{SESSION}\tBash\tpass\t5ms\tok\n")
+        out += [sv.hooks_verdict(log2, SESSION, now, client=c) for c in (None, "claude", "codex")]  # #151
         for kind in ("claude", "codex", "synced", "other"):
             for inst, new in (("0.9.13", "0.9.13"), ("0.9.12", "0.9.13"), ("0.9.13", None), ("0.10.0-rc1", "0.9.13")):
                 out.append(sv.version_verdict({"installed": inst, "newest": new, "kind": kind, "market": "maisecrets",
