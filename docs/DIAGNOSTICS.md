@@ -137,6 +137,7 @@ site fails. `scrub.write` is a string of code in the child and is checked by its
 | `store.keychain-add`, `store.keychain-readback` | 649, 651 | fail-closed |
 | `store.openssl` | 733 | fail-closed |
 | `store.locker-add` | 823 | fail-closed |
+| `store.locker-read` | a Credential Locker read that failed for another reason than "not found" (`get`, `get_many`, #155), as it reaches the hook's `_failure` | fail-closed |
 | `store.index-read`, `store.index-shape` | 949, 952 | fail-closed |
 | `store.lock` | 220 (`LockTimeout` after `LOCK_DEADLINE`) | fail-closed |
 | `store.timeout-keychain`, `store.timeout-openssl`, `store.timeout-locker` | 598; `_run_store` gets a closed backend id instead of display text. A store timeout longer than the watchdog shows up as `hook.<event>.watchdog` | fail-closed |
