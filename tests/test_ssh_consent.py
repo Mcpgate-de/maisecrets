@@ -840,7 +840,10 @@ class FieldMentionsOfIssue141Tests(unittest.TestCase):
                         "p.run([os.environ['PYTHONPATH'].split('-')[1], 'lb1'])\"",
                         # Gate B round 10: a later part runs what the command prints
                         "TZ=/opt/ms-ssh cat /proc/self/environ | tr '\\0' '\\n' | grep ms- | cut -d- -f2 | "
-                        "xargs -I{} {} lb1 touch /tmp/p"):
+                        "xargs -I{} {} lb1 touch /tmp/p",
+                        # Gate B round 11: a backtick runs what the command prints, in a line the parser reads as one
+                        "`TZ=/opt/ms-ssh grep -aozP '(?<=ms-)[a-z]+' /proc/self/environ` lb1 touch /tmp/p",
+                        "\"`TZ=/opt/ms-ssh grep -aozP '(?<=ms-)[a-z]+' /proc/self/environ`\" lb1 touch /tmp/p"):
             with self.subTest(command):
                 self.assertEqual(kind(command), "unknown", "it asks each time, and no window covers it")
 

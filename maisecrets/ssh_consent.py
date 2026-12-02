@@ -1542,7 +1542,10 @@ def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match",
     if still_open and ctxs[opener] != "sq":     # a substitution the parser keeps whole: "$(sh -c 'ssh …')"
         close = command.find(")" if command[opener] == "$" else "`", pos)
         inner = command[opener + (2 if command[opener] == "$" else 1):close if close > 0 else len(command)]
-        if raw in inner and inner != command and classify(inner, parse).kind != "none":
+        inner_head = _HEAD_ASSIGN.match(inner)
+        if raw in inner and inner != command and (classify(inner, parse).kind != "none" or inner_head and raw in
+                                                   inner[:inner_head.end()]):
+            # a data path in a substitution: the line runs what it prints (`TZ=… grep … environ` lb1; Gate B round 11)
             return f"'{raw}' in a command substitution"
     if word not in _PROGRAM_WORDS and word != "ssh://":
         return ""                            # rsync:// is rsync's own protocol; .ssh/config: the ~/.ssh rules
