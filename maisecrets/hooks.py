@@ -410,7 +410,7 @@ def _save_pending(rewritten: str, session: str | None, result: bool = False) -> 
     from .home import atomic_write
     try:
         p = _pending_path(session)
-        with _wr().held(p.parent):          # one list, never two writers or a send between read and write (#155)
+        with _wr().held(p.parent, code="prompt.pending"):    # one list: never two writers, or a send in between (#155)
             texts = _wr().join(p, rewritten) if result else [rewritten]
             if not result:
                 _wr().results_path(p).unlink(missing_ok=True)
@@ -460,7 +460,7 @@ def take_pending(session: str | None = None) -> str | None:
     cands = [c for c in cands if time.time() - c.stat().st_mtime < 15 * 60]   # a stale prompt is not sent
     if not cands:
         return None
-    with _wr().held(d):                 # a result that joins now waits for the next send, never for none (#155)
+    with _wr().held(d, code="prompt.pending"):   # a result that joins now waits for the next send (#155)
         try:
             text = cands[0].read_text(encoding="utf-8")
         except OSError:

@@ -17,7 +17,7 @@ PENDING_RESULTS = 8     # blocked notifications of one session that wait for one
 LOCK_WAIT = 1.0         # the longest wait for the lock of a list; each holder keeps it for one read and one write
 
 
-def held(folder, wait: float = LOCK_WAIT):
+def held(folder, wait: float | None = None, code: str = "prompt.withheld"):
     """The lock of the lists in `folder` (pending/ or withheld/) around one read-modify-write or one read-and-delete
     (#155): without it a note taken while another was written reached the model twice, or was lost. When the wait
     ends (a holder that hangs), the caller goes on without it: a late note is worse than one that comes twice."""
@@ -28,10 +28,10 @@ def held(folder, wait: float = LOCK_WAIT):
     def ctx():
         lock = _lock_for(folder / ".lock")
         try:
-            lock.enter(wait)
+            lock.enter(LOCK_WAIT if wait is None else wait)
             entered = True
         except (LockTimeout, OSError) as exc:
-            incidents.note("prompt.withheld", exc)
+            incidents.note(code, exc)
             entered = False
         try:
             yield entered

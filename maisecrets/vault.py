@@ -751,8 +751,12 @@ class KeychainBackend:
         happen."""
         n = 0
         for _ in range(10000):
-            r = _run_store("keychain", ["security", "delete-generic-password", "-s", SERVICE],
+            try:
+                r = _run_store("keychain", ["security", "delete-generic-password", "-s", SERVICE],
                                capture_output=True, timeout=5)
+            except RuntimeError as exc:      # a timeout: the items that went before it count too (#155)
+                exc.deleted = n
+                raise
             if r.returncode == 44:
                 break
             if r.returncode != 0:
@@ -935,7 +939,9 @@ class WindowsVaultBackend:
         import base64
         if not keys:
             return {}
-        wanted = ",".join("'" + k + "'" for k in keys if re.fullmatch(r"[A-Z][A-Z_]*_c\d{1,9}", k))
+        # the key form of placeholder.KEY_RE (IPV6_c1 too: a type with a digit was skipped and read as absent, Gate B
+        # of #155); any other string is no key of this store and never goes into the script
+        wanted = ",".join("'" + k + "'" for k in keys if re.fullmatch(r"[A-Z][A-Z0-9_]{0,39}?_c\d{1,9}", k))
         # an item that is not there is skipped; any other error stops the read (#155), as get does
         r = self._ps("foreach ($k in @(" + wanted + ")) { try { "
                      f"$c = $v.Retrieve('{SERVICE}', $k); $c.RetrievePassword(); "
@@ -1845,5 +1851,6 @@ def wipe_everything(cfg: dict, run_dir: str | None = None) -> tuple[int, list[st
                         else:
                             f.unlink()
                     except OSError:
-                        problems.append(f"{f.name} not deleted")
+                        if f.name != ".lock":    # a list's lock held at this moment (#155) holds no value
+                            problems.append(f"{f.name} not deleted")
     return n, problems

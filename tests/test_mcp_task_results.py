@@ -381,6 +381,11 @@ class ListLockTests(Base):
     """#155: the two lists had no lock. A note taken (a PostToolUse) while another was written (the prompt hook)
     reached the model twice; a send between the read and the write of the results list sent a result twice."""
 
+    def setUp(self):
+        super().setUp()
+        # the second thread must wait out the 0.5 s below even on a loaded runner (Gate B of #155)
+        _hygiene.patch(self, wr, "LOCK_WAIT", 30.0)
+
     def _between(self, target, other):
         """Run `other` in a second thread when `target`'s first write of a list starts; it gets 0.5 s before the write
         goes on. Returns the list of what `other` returned (filled when the thread ends)."""

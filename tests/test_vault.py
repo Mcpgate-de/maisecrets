@@ -775,6 +775,23 @@ class KeychainBackendTests(BackendContract, unittest.TestCase):
         self.assertIn("store: RuntimeError", problems)
         self.assertEqual(self.fake.items, {})
 
+    def test_a_wipe_that_times_out_halfway_counts_the_items_it_deleted(self):
+        for i in (1, 2, 3):
+            self.backend.put(f"SECRET_c{i}", f"kc-fake-wipe-{i}")
+        real, wiped = self.fake.run, []
+
+        def late_after_two(args, *a, **kw):
+            if list(args[1:]) == ["delete-generic-password", "-s", vault.SERVICE]:
+                if len(wiped) == 2:
+                    raise subprocess.TimeoutExpired(args, 5)
+                wiped.append(1)
+            return real(args, *a, **kw)
+        self.fake.run = late_after_two
+        with self.assertRaises(vault.CodedError) as cm:
+            self.backend.wipe()
+        self.assertTrue(vault.is_store_timeout(cm.exception))
+        self.assertEqual(cm.exception.deleted, 2)
+
     def test_a_short_value_goes_through_stdin_and_never_onto_the_command_line(self):
         self.backend.put("SECRET_c1", "short-fake-value-99")
         stored = "b64:" + base64.b64encode(b"short-fake-value-99").decode()
@@ -858,6 +875,11 @@ class WindowsVaultBackendTests(BackendContract, unittest.TestCase):
         self.assertNotIn("Remove-Item", self.fake.calls[0][0][4])
         self.assertEqual(self.backend.get_many([]), {})
 
+    def test_get_many_reads_a_key_whose_type_has_a_digit(self):
+        # Gate B of #155: IPV6_c1 failed the key filter and read as absent, so its value was not hunted in the output
+        self.backend.put("IPV6_c1", "win-fake-ipv6-value")
+        self.assertEqual(self.backend.get_many(["IPV6_c1"]), {"IPV6_c1": "win-fake-ipv6-value"})
+
     def test_a_failed_add_raises_and_a_failed_read_raises(self):
         with mock.patch.object(self.fake, "run", return_value=subprocess.CompletedProcess([], 1, "", "")):
             with self.assertRaises(RuntimeError):
@@ -914,6 +936,26 @@ class WindowsVaultBackendTests(BackendContract, unittest.TestCase):
         self.assertEqual(n, 2)
         self.assertIn("store item SECRET_c2 not deleted", problems)
         self.assertEqual(list(self.fake.items), [(vault.SERVICE, "SECRET_c2")])
+
+    def test_a_list_lock_that_another_hook_holds_is_no_problem_of_the_wipe(self):
+        # Gate B of #155: on Windows a held lock file cannot be deleted; it holds no value, so the wipe says nothing
+        pending = vault.HOME / "pending"
+        pending.mkdir(parents=True, exist_ok=True)
+        (pending / ".lock").write_text("")
+        (pending / "S1.txt").write_text("a prompt with a placeholder")
+        real = Path.unlink
+
+        def held_open(path, *a, **kw):
+            if path.name in (".lock", "S1.txt"):
+                raise PermissionError(13, "in use")
+            return real(path, *a, **kw)
+        with mock.patch.object(vault, "make_backend", lambda cfg: self.backend), \
+                mock.patch.object(Path, "unlink", held_open):
+            _n, problems = vault.wipe_everything({})
+        self.assertIn("S1.txt not deleted", problems)
+        self.assertNotIn(".lock not deleted", problems)
+        for f in (pending / ".lock", pending / "S1.txt"):
+            f.unlink()
 
     def test_a_wipe_that_times_out_halfway_counts_the_items_it_deleted(self):
         for i in (1, 2, 3):
