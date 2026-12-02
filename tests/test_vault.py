@@ -915,6 +915,20 @@ class WindowsVaultBackendTests(BackendContract, unittest.TestCase):
         self.assertIn("store item SECRET_c2 not deleted", problems)
         self.assertEqual(list(self.fake.items), [(vault.SERVICE, "SECRET_c2")])
 
+    def test_a_wipe_that_times_out_halfway_counts_the_items_it_deleted(self):
+        for i in (1, 2, 3):
+            self.backend.put(f"SECRET_c{i}", f"win-fake-wipe-{i}")
+        real = self.backend.delete
+
+        def late_on_the_second(key):
+            if key == "SECRET_c2":
+                raise vault.CodedError("Credential Locker timed out", "store.timeout-locker", "timeout")
+            return real(key)
+        with mock.patch.object(self.backend, "delete", side_effect=late_on_the_second):
+            with self.assertRaises(vault.CodedError) as cm:
+                self.backend.wipe()
+        self.assertEqual(cm.exception.deleted, 1, "the item before the timeout counts")
+
 
     def test_a_delete_the_locker_refuses_raises_and_a_missing_item_is_a_successful_delete(self):
         # #153: `catch {}` made a refused Remove look done, and the caller dropped the index entry

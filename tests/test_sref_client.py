@@ -2368,6 +2368,23 @@ class DeviceLoginTests(unittest.TestCase):
             S.device_start(self.cfg, self.backend, self.found, self.deadline())
         self.assertTrue(cm.exception.scope_refused)
 
+    def test_a_refused_client_at_the_device_endpoint_registers_again(self):
+        S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        self.srv.device_answer = (400, {"error": "invalid_client"})
+        with self.assertRaises(S.Refused) as cm:
+            S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        self.assertNotIn("refused to drop", str(cm.exception))
+        self.assertEqual(S.device_pending(self.backend, self.origin), {}, "the refused client goes")
+
+    def test_a_refused_change_at_the_device_endpoint_is_named_in_the_answer(self):
+        # #155: the gateway refused the client, and the store refused to drop it: the answer says both
+        S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        self.srv.device_answer = (400, {"error": "invalid_client"})
+        with self._refuse(), self.assertRaises(S.Refused) as cm:
+            S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        self.assertIn("no usable device code (HTTP 400, invalid_client)", str(cm.exception))
+        self.assertIn("refused to drop the code", str(cm.exception))
+
     def test_a_proxy_error_at_the_device_endpoint_is_no_oauth_answer(self):
         S.device_start(self.cfg, self.backend, self.found, self.deadline())
         clients = len(self.srv.device_clients)
