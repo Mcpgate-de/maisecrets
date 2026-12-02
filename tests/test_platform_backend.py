@@ -54,16 +54,20 @@ NOT_FOUND = "0x80070490"
 class LockerCodesTests(unittest.TestCase):
     """#155: the codes a real Credential Locker gives for an item that is not there. The store code reads only
     "Element not found" as absent (exit 44 of its scripts); any other code makes a read, a delete or a listing fail.
-    A synthetic item name under the resource of this temp home, deleted at the end."""
+    Synthetic item names under the resource of this temp home, beside a synthetic item that is there (the usual
+    case: the store holds other items), each deleted at the end."""
 
     def setUp(self):
         self.b = vault.WindowsVaultBackend()
-        self.key = "SECRET_c" + str(900000000 + secrets.randbelow(10 ** 8))
-        self.addCleanup(self._drop)
+        self.key, self.other = (f"SECRET_c{900000000 + secrets.randbelow(10 ** 8)}" for _ in range(2))
+        self.addCleanup(self._drop, self.key)
+        self.addCleanup(self._drop, self.other)
+        # one synthetic item that is there, as in a store in use
+        self.b.put(self.other, "locker-probe-" + secrets.token_hex(8))
 
-    def _drop(self):
+    def _drop(self, key):
         try:
-            self.b.delete(self.key)
+            self.b.delete(key)
         except Exception:  # noqa: BLE001 - the cleanup of a test that failed
             pass
 
@@ -77,22 +81,27 @@ class LockerCodesTests(unittest.TestCase):
 
     def test_a_missing_item_gives_element_not_found(self):
         res, key = vault.SERVICE, self.key
+        # a resource with no item at all: the listing of an empty store
+        empty = f"{res}-empty-{secrets.token_hex(4)}"
         seen = {
-            "Retrieve": self.codes(f"$v.Retrieve('{res}', '{key}') | Out-Null"),
-            "Remove": self.codes("$v.Remove((New-Object Windows.Security.Credentials.PasswordCredential("
-                                 f"'{res}', '{key}', 'x')))"),
-            "FindAllByResource": self.codes(f"$v.FindAllByResource('{res}') | Out-Null"),
+            "Retrieve of a missing item": self.codes(f"$v.Retrieve('{res}', '{key}') | Out-Null"),
+            "FindAllByResource of an empty resource": self.codes(f"$v.FindAllByResource('{empty}') | Out-Null"),
+            # recorded, not checked: the store reaches Remove only after a Retrieve that worked (an item another
+            # process removed in between); a credential that was never added is the nearest a test can get
+            "Remove of an item never added": self.codes(
+                f"$v.Remove((New-Object Windows.Security.Credentials.PasswordCredential('{res}', '{key}', 'x')))"),
         }
         # an annotation: the public API of the run serves it without a token (#155 records the observed codes)
-        print("::notice title=Credential Locker codes::" + "; ".join(f"{k} of a missing item: {v}"
-                                                                     for k, v in seen.items()), flush=True)
-        for call, got in seen.items():
-            self.assertIn(NOT_FOUND, got.split(), f"{call}: {got}")
+        print("::notice title=Credential Locker codes::" + "; ".join(f"{k}: {v}" for k, v in seen.items()),
+              flush=True)
+        for call in ("Retrieve of a missing item", "FindAllByResource of an empty resource"):
+            self.assertIn(NOT_FOUND, seen[call].split(), f"{call}: {seen[call]}")
 
     def test_the_store_reads_a_missing_item_as_absent(self):
         self.assertIsNone(self.b.get(self.key))
-        self.assertEqual(self.b.get_many([self.key]), {})
+        self.assertEqual(self.b.get_many([self.key, self.other]).keys(), {self.other})
         self.b.delete(self.key)                      # the wanted end state: no error
+        self.assertIn(self.other, self.b.keys())
         self.assertNotIn(self.key, self.b.keys())
 
     def test_a_synthetic_value_round_trips_and_goes(self):
@@ -104,7 +113,7 @@ class LockerCodesTests(unittest.TestCase):
         self.b.delete(self.key)
         self.assertIsNone(self.b.get(self.key))
         self.assertNotIn(self.key, self.b.keys())
-
+        self.assertIn(self.other, self.b.keys(), "only its own item went")
 
 if __name__ == "__main__":
     unittest.main()
