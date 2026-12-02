@@ -33,7 +33,7 @@ claude plugin install maisecrets@maisecrets     # then start a new session
 ms:(your value)           would this value be caught?
 … ms:(your value) …       inside a prompt: stored, the AI gets a placeholder
 /maisecrets settings      the choices you make
-/maisecrets not-a-secret KEY   a wrong hit: never mask this exact value again
+maisecrets: not a secret KEY   a wrong hit: never mask this exact value again
 /maisecrets:secret-hygiene   secrets that leaked before you installed it
 ```
 
@@ -75,14 +75,14 @@ maisecrets kept a secret from the AI.
   /maisecrets send   send the cleaned prompt now
   ⌘V                 paste it to edit it first
 
-A wrong hit? /maisecrets not-a-secret SECRET_c3
+A wrong hit? maisecrets: not a secret SECRET_c3
 ```
 
 With `/maisecrets shortcut` installed, the first step names the short `/ms`.
 Where no clipboard exists (Remote Control, SSH), the notice shows the cleaned
 prompt under the `/ms` line instead of the paste line. The last line names the
-stored value when there is one, else `KEY`; Codex has no `/ms` and names
-`maisecrets: not a secret KEY`. When a subagent's report or a background
+stored value when there is one, else `KEY`, in the text form that every
+client takes as your own prompt; Codex has no `/ms`. When a subagent's report or a background
 command's notice is blocked, the notice says so, and `/ms` passes it on with
 placeholders.
 Zero requests left the machine for that prompt. The rewritten prompt reads
@@ -205,14 +205,16 @@ mod, `/maisecrets settings` shows the text view below.
 
 ### Your own commands in Claude Code
 
-Every command is the entry `/maisecrets NAME`, for example `/maisecrets status test`; `/ms NAME` is the same, and in the terminal so are `/maisecrets:maisecrets NAME` and `/maisecrets:ms NAME`. The / menu shows only the entry and `/maisecrets:report` and `/maisecrets:sref`, which only you start. The older form `/maisecrets:NAME` still runs where the client loads the mod (Claude Code 2.1.287 and later); without the mod the client answers that only Claude can run it, so type the entry there. A command that changes what maisecrets does (a setting, the name service, a term, not-a-secret, the demo) counts only from your own prompt, so send its text form, for example `maisecrets: term add NAME` or `maisecrets: set KEY VALUE`. Typed as `/maisecrets NAME` in the terminal, it changes nothing: maisecrets names the text form, and you type it. If the command holds a value, maisecrets names the form without it, and you type the words yourself. A forget is `/maisecrets:maisecrets forget KEY`. A login or a logout typed as `/maisecrets sref login NAME` or `/maisecrets sref logout` goes into your input box as `/maisecrets:sref login NAME` (only when the box is empty): press Enter to run it. The browser still asks for your consent at the gateway. In Cowork, which shows no answer to a command typed with a slash, the text form shows its answer too.
+Every command is the entry `/maisecrets NAME`, for example `/maisecrets status test`; `/ms NAME` is the same, and in the terminal so are `/maisecrets:maisecrets NAME` and `/maisecrets:ms NAME`. The / menu shows only the entry and `/maisecrets:report` and `/maisecrets:sref`, which only you start. The older form `/maisecrets:NAME` still runs where the client loads the mod (Claude Code 2.1.287 and later); without the mod the client answers that only Claude can run it, so type the entry there. A command that changes what maisecrets does (a setting, the name service, a term, not-a-secret, the demo) counts only from your own prompt, so send its text form, for example `maisecrets: term add NAME` or `maisecrets: set KEY VALUE`. Typed as `/maisecrets NAME` in the terminal, it changes nothing: maisecrets names the text form, and you type it. If the command holds a value, maisecrets names the form without it, and you type the words yourself. A forget is `/maisecrets:maisecrets forget KEY`. A login or a logout typed as `/maisecrets sref login NAME` or `/maisecrets sref logout` goes into your input box as `/maisecrets:sref login NAME` (only when the box is empty): press Enter to run it. The browser still asks for your consent at the gateway. In Cowork, which draws no panel, `/maisecrets NAME` for a command that changes nothing (status, list, rules, term, audit, sref status, settings, ner, guard status) shows its whole output as the answer; send and the setup commands run only in the terminal, and the refusal of a login names the form that starts the device login there, `maisecrets: sref login URL` (#139).
 
 With the mod (the terminal and the desktop app), maisecrets answers your own
 commands itself. Nothing goes to the AI, and the answer is one line under
-your prompt, not "operation blocked by hook". The mod then empties the input
+your prompt. Claude Code draws that line in yellow as "Prompt dropped by a
+hook: …" (it has no other way to show it); an answer that starts with
+"maisecrets: ✓ Done." means the change was made. The mod then empties the input
 box, so the command does not mix into your next prompt; if the client refuses
 that, the text stays in the box. This applies
-to `/maisecrets term add|remove`, `/maisecrets not-a-secret` (and `undo`),
+to `/maisecrets term add|remove`, `maisecrets: not a secret KEY` (and its `undo`),
 `/maisecrets demo`, `/maisecrets forget import:ID`, `/maisecrets report
 incident`, and to every Codex form: `maisecrets: status`,
 `maisecrets: list`, `maisecrets: set KEY VALUE`, `maisecrets: term add NAME`,
@@ -864,8 +866,8 @@ a quoted heredoc, so a shell never reads a reported command as code.
 The CLI form is `python3 -m maisecrets.cli report …`. The value is not in the
 event, so it cannot be in the issue; describe its shape in words.
 
-A wrong hit that should stay unmasked from now on: type `/maisecrets not-a-secret KEY` as your own prompt
-(Codex: `maisecrets: not a secret KEY`). ["A wrong hit in one step"](ADMIN.md#rules-of-your-own) says what
+A wrong hit that should stay unmasked from now on: type `maisecrets: not a secret KEY` as your own prompt
+(the same text in every client). ["A wrong hit in one step"](ADMIN.md#rules-of-your-own) says what
 it does and how `undo` takes it back.
 
 ## Reporting an internal failure

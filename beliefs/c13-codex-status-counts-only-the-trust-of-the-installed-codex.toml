@@ -1,0 +1,12 @@
+# c13-codex-status-counts-only-the-trust-of-the-installed-codex: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c13-codex-status-counts-only-the-trust-of-the-installed-codex"
+control = "C13"
+serves = ["M5.2"]
+statement = "The status calls the Codex hooks trusted only when the trust matches the hash form of the installed Codex (with onFailure from 0.173, without it before); a trust from 0.172 or older on Codex 0.173 is not trusted and names /hooks, and an unknown Codex version is trust unknown, never trusted (#145)."
+runner = ["tests/test_codex_trust.py::CodexTrustStatusTests::test_a_trust_from_codex_0_171_is_not_trusted_on_codex_0_173",
+          "tests/test_codex_trust.py::CodexTrustStatusTests::test_a_hook_with_on_failure_is_trusted_only_by_the_hash_of_the_installed_codex"]
+
+[proof]
+file = "maisecrets/codex_trust.py"
+find = '''                elif entry.get("trusted_hash") != declaration_hash(event, group, handler, windows):'''
+replace = '''                elif entry.get("trusted_hash") not in (declaration_hash(event, group, handler, windows), declaration_hash(event, group, {k: v for k, v in handler.items() if k != "onFailure"}, windows)):'''

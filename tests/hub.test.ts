@@ -682,10 +682,13 @@ test('a command that no person typed gets the same answer from the menu command'
   engine(on, [], { placed: true })
   filled.length = 0
   on('command.run', () => ({ text: 'engine' }))
-  const r = await $.command.run({ command: 'maisecrets', args: 'not-a-secret SECRET_c1' } as any)
-  expect(r.text).toBe('maisecrets: I put /maisecrets:not-a-secret SECRET_c1 into the input box. Press Enter to run it, '
-    + 'or clear the box.')
-  expect(filled).toContain('/maisecrets:not-a-secret SECRET_c1')
+  // not-a-secret never waits in the box from here (Gate B of #143): the line names the text form the person types
+  let r = await $.command.run({ command: 'maisecrets', args: 'not-a-secret SECRET_c1' } as any)
+  expect(r.text).toBe('Type maisecrets: not a secret KEY as your own prompt. Nothing was changed.')
+  expect(filled).toEqual([])
+  r = await $.command.run({ command: 'maisecrets', args: 'list' } as any)
+  expect(r.text).toBe('maisecrets: I put /maisecrets:list into the input box. Press Enter to run it, or clear the box.')
+  expect(filled).toContain('/maisecrets:list')
 })
 
 // a mistyped command name: the closest command goes into the box, and the note says so; the demo adds where it starts
@@ -759,6 +762,46 @@ test('/maisecrets with a word that is no command opens the panel with a line tha
   const again = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await again.find({ type: 'Text', text: /is no maisecrets command/ })).toBeUndefined()
   await again.unmount()
+})
+
+test('/maisecrets with a first word of not-a-secret names the text form of that command', async ($, on) => {
+  engine(on, [], { placed: true })
+  on('command.run', () => ({ text: 'engine' }))
+  filled.length = 0
+  for (const args of ['not secret SECRET_c1', 'undo SECRET_c1']) {
+    const r = await $.command.run({ command: 'maisecrets', args } as any)
+    expect(r.text).toBeUndefined()
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect(await ui.find({ type: 'Text', text: /is no maisecrets command\. For a wrong hit, type maisecrets: not a secret KEY \(to take it back: maisecrets: undo not a secret KEY\)/ }))
+      .toBeDefined()
+    await ui.unmount()
+  }
+  expect(filled.filter(f => f !== '')).toEqual([])
+})
+
+// Gate B: a command.run that is not the person's (an AI can start the command) never leaves not-a-secret in the box
+test('/maisecrets not a secret from another origin fills no box and names the text form', async ($, on) => {
+  engine(on, [], { placed: true })
+  on('command.run', () => ({ text: 'engine' }))
+  filled.length = 0
+  for (const args of ['not a secret SECRET_c1', 'undo not a secret SECRET_c1', 'not-a-secret SECRET_c1']) {
+    const r = await $.command.run({ command: 'maisecrets', args, origin: { kind: 'peer' } } as any)
+    expect(r.text).toBe('Type maisecrets: not a secret KEY as your own prompt. Nothing was changed.')
+  }
+  expect(filled).toEqual([])
+})
+
+// the mod reads the spaced words as Python's canonical does, and no more (Gate A: the same negatives on both sides)
+test('/maisecrets with words that only look like not a secret is no command', async ($, on) => {
+  engine(on, [], { placed: true })
+  on('command.run', () => ({ text: 'engine' }))
+  filled.length = 0
+  for (const args of ['not a secretive SECRET_c1', 'undo not a secret undo SECRET_c1', 'not secret SECRET_c1',
+    'not a ſecret SECRET_c1']) {
+    const r = await $.command.run({ command: 'maisecrets', args, origin: { kind: 'peer' } } as any)
+    expect(r.text).toBeUndefined()
+  }
+  expect(filled.filter(f => f !== '')).toEqual([])
 })
 
 test('an older status answer that comes late does not replace a newer one', async ($, on) => {

@@ -30,6 +30,20 @@ class SpanRuleTests(unittest.TestCase):
                 self.assertTrue(rm.is_no_person(span))
                 self.assertTrue(rm.is_no_person_in(f"see {span} here", 4, 4 + len(span)))
 
+    def test_a_programming_language_or_build_tool_alone_is_no_person(self):
+        # "Kotlin" in a Kotlin repository was masked as a name (field report, 0.9.35). None of these words is a gold
+        # person span of its own in Nemotron test or Gretel (the list acts on a span of the word alone)
+        for span in ("Kotlin", "kotlin", "KOTLIN", "JavaScript", "TypeScript", "Golang", "Gradle", "Android",
+                     "Python", "PYTHON", "Java", "Rust", "rust"):
+            with self.subTest(span=span):
+                self.assertTrue(rm.is_no_person(span))
+        # Swift alone is a gold person span 3 times; Rust stands in gold names only inside a longer name, such as a
+        # double surname: those stay names
+        for span in ("Swift", "Kotlin Brakel", "Lena Brakel-Rust", "Rust-Brakel", "Jonte Rust", "Rust Brakel",
+                     "Python Brakel", "Java Brakel"):
+            with self.subTest(span=span):
+                self.assertFalse(rm.is_no_person(span), "a name, or a full name with the word, stays a name")
+
     def test_a_name_of_the_same_shapes_stays_a_name(self):
         # an initial and a surname, an all-caps name, a short name, an initial and a long caps word
         for span in ("Mara Feldkamp", "Jonte Brakel", "JONAS WEBER", "Li", "G. Feldkamp", "G. FELDKAMP", "G. VOSKA",
@@ -126,6 +140,30 @@ class RemotePathTests(unittest.TestCase):
 
     def test_a_technical_acronym_alone_stays_clear(self):
         for text, word in (("Is the NER service on?", "NER"), ("Which NER model runs?", "NER")):
+            with self.subTest(text=text):
+                self.assertEqual(self._kept(text, (word,)), [])
+
+    def test_a_product_word_after_a_title_is_a_surname(self):
+        # Gate B of the follow-up to #142: "Rust" is a surname too; a title right before it shows the person. A
+        # greeting does not ("Hi Claude" is how people talk to the assistant)
+        for text, word in (("Mr Rust called about the invoice.", "Rust"), ("Mr. Java called.", "Java"),
+                           ("Herr Rust hat angerufen.", "Rust"), ("Frau Python ruft morgen an.", "Python"),
+                           ("Ask Dr. Kotlin first.", "Kotlin"), ("Mrs Jenkins will sign it.", "Jenkins"),
+                           ("Bitte an Herrn Rust senden.", "Rust"), ("Hr. Rust kommt.", "Rust"),
+                           ("Fr. Rust kommt.", "Rust"), ("Prof. Rust liest.", "Rust"),
+                           ("Herr Prof. Rust liest.", "Rust"), ("Herr Dr. med. Rust operiert.", "Rust"),
+                           ("Frau Dipl.-Ing. Rust plant.", "Rust")):
+            with self.subTest(text=text):
+                self.assertEqual(self._kept(text, (word,)), [word])
+        for text, word in (("Hi Claude, the build is green.", "Claude"), ("Hallo Rust ist schnell.", "Rust"),
+                           ("Rust 1.83 is out, said Mr Brakel.", "Rust"), ("MR Python job", "Python"),
+                           ("Ms A1 B2 is the plan.", "A1 B2")):     # only a product word: a code stays no person
+            with self.subTest(text=text):
+                self.assertNotIn(word, self._kept(text, (word,)))
+
+    def test_a_programming_language_in_a_tool_result_stays_clear(self):
+        for text, word in (("BUILD SUCCESSFUL: Kotlin 2.0.21, 14 files", "Kotlin"),
+                           ("The app is written in Kotlin.", "Kotlin")):
             with self.subTest(text=text):
                 self.assertEqual(self._kept(text, (word,)), [])
 

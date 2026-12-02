@@ -142,7 +142,7 @@ Details: `PRIVACY.md` and `SECURITY.md` in this folder.
 /maisecrets list          the stored values (placeholders and masked displays, never a secret)
 /maisecrets settings      the choices you make
 /maisecrets forget        delete a stored value
-/maisecrets not-a-secret  a wrong hit: delete it and never mask that exact value again
+maisecrets: not a secret KEY  a wrong hit (type it as text): delete it and never mask that exact value again
 /maisecrets demo          try it with real data, in a new session: no prompt goes to the AI until /clear
 /maisecrets report        an issue text for a problem
 ```

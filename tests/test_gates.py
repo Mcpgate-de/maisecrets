@@ -885,7 +885,7 @@ class NoticeTests(unittest.TestCase):
         self.assertRegex(mail[2], r"^  (/ms|/maisecrets send) +send the cleaned prompt now$", "/ms first")
         self.assertRegex(mail[3], r"^  (⌘V|Ctrl\+V) +paste it to edit it first$")
         self.assertEqual(mail[4], "")
-        self.assertRegex(mail[-1], r"^A wrong hit\? /maisecrets not-a-secret EMAIL_c\d+$", "the one key by name")
+        self.assertRegex(mail[-1], r"^A wrong hit\? maisecrets: not a secret EMAIL_c\d+$", "the one key by name")
         self.assertNotIn("github.com", "\n".join(mail))
         self.assertNotIn("/maisecrets report", "\n".join(mail))
         self.assertNotIn("mcpgate.de", "\n".join(mail))

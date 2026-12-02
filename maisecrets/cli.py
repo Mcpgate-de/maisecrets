@@ -1542,17 +1542,25 @@ def cmd_sref(args: list[str]) -> int:
     server, f = next(iter(found.items()))
     host = urlsplit(f["origin"]).hostname
     if action == "logout":
-        if quick:
-            # a step in Cowork has a few seconds: short lock waits, and a busy store says so (#134)
-            from .vault import LockTimeout
-            try:
-                sref_client.forget(backend, f["origin"], sref_client.STEP_LOCK_WAIT, sref_client.STEP_LOCK_WAIT)
-            except LockTimeout:
-                print("maisecrets: the store of this Cowork task was busy for a moment. Send the same maisecrets: "
-                      f"sref logout {shlex.quote(server)} again.")
-                return 1
-        else:
-            sref_client.forget(backend, f["origin"])
+        from .vault import LockTimeout
+        try:
+            if quick:
+                # a step in Cowork has a few seconds: short lock waits, and a busy store says so (#134)
+                try:
+                    sref_client.forget(backend, f["origin"], sref_client.STEP_LOCK_WAIT, sref_client.STEP_LOCK_WAIT)
+                except LockTimeout:
+                    print("maisecrets: the store of this Cowork task was busy for a moment. Send the same "
+                          f"maisecrets: sref logout {shlex.quote(server)} again.")
+                    return 1
+            else:
+                sref_client.forget(backend, f["origin"])
+        except LockTimeout:
+            raise
+        except RuntimeError:
+            # the store refused to delete the login (a locked keychain, the Credential Locker, #153): never "logged out"
+            print(f"maisecrets: the store refused to delete the login of {host}; it is still stored. Send the logout "
+                  "again; if it stays, /maisecrets status shows the store.")
+            return 1
         print(f"maisecrets: logged out of {host}.")
         return 0
     if cowork.active():
@@ -1625,7 +1633,7 @@ def cmd_sref(args: list[str]) -> int:
 ENTRY_SEND_HEAD = "(maisecrets: the blocked prompt follows)"
 # what a command answers that only the person's own prompt makes: the prompt hook answered it before the command file,
 # so a run here means that the hook did not see it typed
-_TYPED_ONLY = {"demo": "/maisecrets demo on", "not-a-secret": "/maisecrets not-a-secret KEY"}
+_TYPED_ONLY = {"demo": "/maisecrets demo on", "not-a-secret": "maisecrets: not a secret KEY"}
 
 
 ENTRY_WAITING = "A blocked prompt waits: /maisecrets send sends it."

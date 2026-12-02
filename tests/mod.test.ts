@@ -779,6 +779,11 @@ test('a command after /maisecrets with a space, typed by the person, takes the p
     ['/maisecrets demo on', '/maisecrets:demo on'], ['/maisecrets demo off', '/maisecrets:demo off'],
     ['/maisecrets not-a-secret SECRET_c1', '/maisecrets:not-a-secret SECRET_c1'],
     ['/maisecrets not-a-secret undo SECRET_c1', '/maisecrets:not-a-secret undo SECRET_c1'],
+    // not-a-secret as its text form spells it (field report, 0.9.35: "\"not\" is no maisecrets command")
+    ['/maisecrets not a secret SECRET_c1', '/maisecrets:not-a-secret SECRET_c1'],
+    ['/maisecrets Not  A Secret SECRET_c1', '/maisecrets:not-a-secret SECRET_c1'],
+    ['/maisecrets not a secret undo SECRET_c1', '/maisecrets:not-a-secret undo SECRET_c1'],
+    ['/maisecrets undo not a secret SECRET_c1', '/maisecrets:not-a-secret undo SECRET_c1'],
     ['/maisecrets term remove Bertolt Q', '/maisecrets:term remove Bertolt Q'],
     ['/maisecrets forget import:abc123', '/maisecrets:forget import:abc123'],
     ['/maisecrets report incident', '/maisecrets:report incident'], ['  /maisecrets Demo on', '/maisecrets:demo on']]) {
@@ -1503,6 +1508,32 @@ test('a person types /maisecrets NAME or a hidden /maisecrets:NAME: the command 
   expect(st.fills).toEqual([])
 })
 
+// #139: in Cowork Python runs the command itself (prompt_commands._cowork_command) and answers its output whole: every
+// line is the command's output, shown as its text; Cowork draws no line above the prompt, so none goes to ui.log
+test('a routed command whose output Python gives whole shows every line as its text', async ($, on) => {
+  const OUT = 'maisecrets: first line of the output\nsecond line\nthird line'
+  const st = runSetup(on, { answer: { drop: OUT, whole: true } })
+  on('command.run', () => ({ text: 'engine' }))
+  for (const [command, args] of [['maisecrets', 'status'], ['maisecrets:status', '']]) {
+    st.logs.length = 0
+    const r = await $.command.run({ command, args, origin: { kind: 'composer' } } as any)
+    expect(r.text).toBe(OUT.replace(/^maisecrets: /, ''))
+    expect((r as any).isTextDisplayOnly).toBe(true)
+    expect(st.logs).toEqual([])
+  }
+  expect(st.spawns.length).toBe(0)
+  expect(st.fills).toEqual([])
+})
+
+// the same answer without "whole" keeps the lines above the prompt and the short line as the text (the terminal)
+test('a routed answer of several lines without whole goes above the prompt', async ($, on) => {
+  const st = runSetup(on, { answer: { drop: 'maisecrets: first line\nsecond line' } })
+  on('command.run', () => ({ text: 'engine' }))
+  const r = await $.command.run({ command: 'maisecrets', args: 'status', origin: { kind: 'composer' } } as any)
+  expect(r.text).toBe('answered without the AI, the output is above.')
+  expect(st.logs).toEqual(['maisecrets: first line', 'second line'])
+})
+
 // the engine stamps every local command run `composer`: the route tells Python so, and Python makes no change there
 // that only the person's own prompt may make (prompt_commands.COMMAND_ROUTE, C22)
 test('a command from the command.run route reaches Python as the command route, never as the person', async ($, on) => {
@@ -1511,7 +1542,8 @@ test('a command from the command.run route reaches Python as the command route, 
   const st = runSetup(on, { answer: { drop: HINT } })
   on('command.run', () => ({ text: 'engine' }))
   for (const [command, args] of [['maisecrets', 'settings ssh_consent on'], ['maisecrets:settings', 'ssh_consent on'],
-    ['maisecrets:term', 'add Bertolt Q'], ['maisecrets:not-a-secret', 'SECRET_c1']]) {
+    ['maisecrets:term', 'add Bertolt Q'], ['maisecrets:not-a-secret', 'SECRET_c1'],
+    ['maisecrets', 'not a secret SECRET_c1'], ['maisecrets', 'undo not a secret SECRET_c1']]) {
     st.checks.length = 0
     const r = await $.command.run({ command, args, origin: { kind: 'composer' } } as any)
     expect(r.text).toBe(HINT.replace(/^maisecrets: /, ''))

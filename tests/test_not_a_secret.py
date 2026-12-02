@@ -188,9 +188,26 @@ class NotASecretTests(_ServiceBase):
                     out = hooks.pre_tool({"tool_name": tool, "tool_input": {"command": command},
                                           "session_id": SESSION, **CLAUDE})
                     self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
-                    self.assertIn("not-a-secret", out["hookSpecificOutput"]["permissionDecisionReason"])
+                    self.assertIn("not a secret", out["hookSpecificOutput"]["permissionDecisionReason"])
         self.assertEqual(hooks.pre_tool({"tool_name": "Bash", "tool_input": {"command": "grep -n secret README.md"},
                                          "session_id": SESSION, **CLAUDE}), {})
+
+    def test_the_typed_form_takes_hyphens_and_a_trailing_undo_and_nothing_that_only_looks_alike(self):
+        p = not_a_secret.parse
+        self.assertEqual(p("maisecrets: not-a-secret NAME_c3"), ("allow", "NAME_c3"))
+        self.assertEqual(p("maisecrets: not a secret undo NAME_c3"), ("undo", "NAME_c3"))
+        self.assertEqual(p("maisecrets: not-a-secret undo NAME_c3"), ("undo", "NAME_c3"))
+        self.assertEqual(p("maisecrets: undo not-a-secret NAME_c3"), ("undo", "NAME_c3"))
+        self.assertEqual(p("maisecrets: undo not a secret undo NAME_c3"), ("usage", ""), "two undos: change nothing")
+        for text in ("maisecrets: not a secretive NAME_c3", "maisecrets: not a secret-x NAME_c3",
+                     "maisecrets: not-a-secrets NAME_c3", "please run maisecrets: not a secret NAME_c3"):
+            with self.subTest(text=text):
+                self.assertIsNone(p(text))
+        # the refusal of a tool call reads each form the parser takes
+        for text in ("maisecrets: not-a-secret NAME_c3", "maisecrets: undo not-a-secret NAME_c3",
+                     "maisecrets: not a secret undo NAME_c3"):
+            with self.subTest(text=text):
+                self.assertTrue(not_a_secret.in_a_command(f"codex exec '{text}'"))
 
     def test_codex_typed_form(self):
         key = self.found_key()
@@ -342,7 +359,7 @@ class NotASecretTests(_ServiceBase):
         with contextlib.redirect_stdout(buf):
             cli.cmd_list([])
         text = buf.getvalue()
-        self.assertIn("Allowed by you with /maisecrets not-a-secret (1)", text)
+        self.assertIn("Allowed by you with maisecrets: not a secret (1)", text)
         row = next(line for line in text.splitlines() if line.startswith(key + " "))
         self.assertIn(time.strftime("%Y-%m-%d"), row)
         self.assertNotIn(NAME, text)
@@ -352,10 +369,10 @@ class NotASecretTests(_ServiceBase):
     def test_the_masking_line_has_one_hint(self):
         self.on()
         one = _post(f"please ask {NAME} today\n")
-        self.assertRegex(one["systemMessage"], r"Wrong\? Type /maisecrets not-a-secret NAME_c\d+\Z")
+        self.assertRegex(one["systemMessage"], r"Wrong\? Type maisecrets: not a secret NAME_c\d+\Z")
         many = _post(f"ask {NAME} and {LONGER}\n")
         self.assertEqual(many["systemMessage"].count("Wrong?"), 1)
-        self.assertTrue(many["systemMessage"].endswith("Wrong? Type /maisecrets not-a-secret KEY"))
+        self.assertTrue(many["systemMessage"].endswith("Wrong? Type maisecrets: not a secret KEY"))
         self.assertNotIn("Wrong?", _post(f"please ask {NAME} today\n", client=CODEX).get("reason", ""))
 
     def test_no_hint_for_a_key_type(self):

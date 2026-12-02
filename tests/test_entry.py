@@ -67,6 +67,22 @@ class CanonicalTests(unittest.TestCase):
                 with self.subTest(form=form, args=args):
                     self.assertEqual(prompt_commands.canonical("  " + form.format(args) + " "), colon)
 
+    def test_not_a_secret_with_spaces_is_the_same_command(self):
+        # the text form spells it `not a secret`, and a person types that after the slash too (field report, 0.9.35)
+        for form in ENTRY_FORMS:
+            for args, colon in (("not a secret " + KEY, "/maisecrets:not-a-secret " + KEY),
+                                ("Not  A\tSecret " + KEY, "/maisecrets:not-a-secret " + KEY),
+                                ("not a secret undo " + KEY, "/maisecrets:not-a-secret undo " + KEY),
+                                ("undo not a secret " + KEY, "/maisecrets:not-a-secret undo " + KEY),
+                                ("not a secret", "/maisecrets:not-a-secret")):
+                with self.subTest(form=form, args=args):
+                    self.assertEqual(prompt_commands.canonical(form.format(args)), colon)
+        for prompt in ("/maisecrets not a secretive " + KEY, "/maisecrets undo not a secret undo " + KEY,
+                       "/maisecrets not secret " + KEY, "/maisecrets undo " + KEY,
+                       "/ms not a ſecret " + KEY):           # ASCII case only, as the mod reads it (Gate B)
+            with self.subTest(prompt=prompt):
+                self.assertIs(prompt_commands.canonical(prompt), prompt)
+
     def test_other_prompts_stay_as_they_are(self):
         for prompt in ("/maisecrets", "/ms", "/maisecrets:maisecrets", "/maisecrets:ms", "/maisecrets:status",
                        "/maisecrets wibble on", "/ms secret-hygiene", "/msx list", "/mss list", "/maisecretsx list",
@@ -79,6 +95,20 @@ class CanonicalTests(unittest.TestCase):
             self.assertTrue(prompt_commands.entry_alone(prompt), prompt)
         for prompt in ("/ms list", "/msx", "/maisecrets:status"):
             self.assertFalse(prompt_commands.entry_alone(prompt), prompt)
+
+    def test_codex_names_its_form_of_not_a_secret_with_spaces(self):
+        for prompt, form in (("/maisecrets not a secret " + KEY, "maisecrets: not a secret " + KEY),
+                             ("/maisecrets undo not a secret " + KEY, "maisecrets: undo not a secret " + KEY),
+                             ("/maisecrets not-a-secret " + KEY, "maisecrets: not-a-secret " + KEY)):
+            with self.subTest(prompt=prompt):
+                out = prompt_commands.spaced_answer({"prompt": prompt, **CODEX})
+                self.assertEqual(out["decision"], "block")
+                self.assertIn(f"send {form}. ", out["reason"])
+                from maisecrets import not_a_secret
+                self.assertIsNotNone(not_a_secret.parse(form), "the named form is one the hook reads")
+        self.assertIsNone(prompt_commands.spaced_answer({"prompt": "/maisecrets not a secretive " + KEY, **CODEX}))
+        claude = {"prompt": "/maisecrets not a secret " + KEY, "prompt_id": "p"}
+        self.assertIsNone(prompt_commands.spaced_answer(claude))
 
     def test_codex_keeps_its_prompt(self):
         payload = {"prompt": "/ms list", **CODEX}
@@ -126,8 +156,66 @@ class PersonOnlyThroughTheEntryTests(_HookBase):
                 out = self.hook(form.format("term add " + NAME))
                 self.assertEqual(out["decision"], "block")
                 self.assertIn("on your list now", out["reason"])
+                self.assertTrue(out["reason"].startswith("maisecrets: ✓ Done. "), out["reason"])
                 self.assertNotIn(NAME, out["reason"])
                 self.assertNotIn(NAME, self.mod(f"write to {NAME} today").get("text", NAME), "the term was added")
+
+    def test_not_a_secret_with_spaces_through_the_entry_allows_the_value(self):
+        from maisecrets import not_a_secret
+        from maisecrets.user_rules import ALLOW_FILE
+        for prompt in ("/ms not a secret {}", "/maisecrets:maisecrets not a secret {}", "/maisecrets not a secret {}",
+                       "maisecrets: not-a-secret {}"):
+            with self.subTest(prompt=prompt):
+                ALLOW_FILE.unlink(missing_ok=True)
+                not_a_secret.ALLOWED.unlink(missing_ok=True)
+                key = Vault().put(NAME, "NAME", "ner", session=SESSION).key
+                out = self.hook(prompt.format(key))
+                self.assertEqual(out["decision"], "block")
+                self.assertIn("is on your allow list", out["reason"])
+                # the client draws it as a yellow drop line: the first words say that it worked (measured, 2.1.334)
+                self.assertTrue(out["reason"].startswith("maisecrets: ✓ Done. "), out["reason"])
+                self.assertIn(key, not_a_secret.records())
+                out = self.hook(prompt.replace("not a secret", "undo not a secret")
+                                .replace("not-a-secret", "not-a-secret undo").format(key))
+                self.assertIn("is taken back", out["reason"])
+                self.assertTrue(out["reason"].startswith("maisecrets: ✓ Done. "), out["reason"])
+                out = self.hook(prompt.format(key))
+                self.assertFalse(out["reason"].startswith("maisecrets: ✓ Done."), "a refusal says no success")
+                self.assertNotIn(key, not_a_secret.records())
+
+    def test_every_not_a_secret_text_names_the_one_text_form(self):
+        # the hints mixed three forms (field report, 0.9.35); with the mod the slash form is refused, so every text
+        # names the text form, which counts as typed in every client
+        from maisecrets import not_a_secret
+        from maisecrets.user_rules import ALLOW_FILE
+        ALLOW_FILE.unlink(missing_ok=True)
+        e = Vault().put(NAME, "NAME", "ner", session=SESSION)
+        texts = {"usage": not_a_secret.USAGE, "hint": not_a_secret.hint([e]), "refused": not_a_secret.IN_A_COMMAND,
+                 "allowed": self.hook("maisecrets: not a secret " + e.key)["reason"],
+                 "list": "\n".join(not_a_secret.list_lines()),
+                 "not typed": self.hook("maisecrets: not a secret " + e.key, source="cron")["reason"]}
+        for what, text in texts.items():
+            with self.subTest(what=what):
+                self.assertNotRegex(text, r"/maisecrets[: ]not-a-secret|Codex:")
+        self.assertIn("maisecrets: undo not a secret " + e.key, texts["allowed"])
+        self.assertIn("maisecrets: undo not a secret ID", texts["list"])
+        self.assertIn("maisecrets: not a secret " + e.key, texts["hint"])
+
+    def test_a_term_added_to_a_broken_list_says_no_plain_success(self):
+        # Gate B: the term is written, but every tool result is withheld until the list is fixed
+        from maisecrets import terms
+        (Path(HOME) / "terms.txt").unlink(missing_ok=True)
+        real = terms.parse
+
+        def parse(text, *a, **k):
+            if NAME in text:            # the list with the new term: a line of it is broken
+                raise terms.TermsError("terms.txt: broken", 3)
+            return real(text, *a, **k)
+        with mock.patch.object(terms, "parse", side_effect=parse):
+            changed, text, _ = terms.add_typed(NAME)
+        self.assertTrue(changed)
+        self.assertIn("has an error at line 3", text)
+        self.assertFalse(text.startswith("maisecrets: ✓ Done."), text)
 
     def test_a_forget_through_the_entry_leaves_the_typed_note_the_cli_takes(self):
         Vault().put(PASSWORD, "SECRET", "manual", session=SESSION)
@@ -155,9 +243,9 @@ class PersonOnlyThroughTheEntryTests(_HookBase):
 
     def test_codex_keeps_its_answer_for_the_slash_form(self):
         # Codex has no slash commands: its prompt is not read as the entry, and it adds nothing
+        # (no assertion of a block: that came only from the term cache of an earlier test, and the test failed alone)
         out = self.hook("/ms term add " + NAME, source=None, **CODEX)
-        self.assertEqual(out.get("decision"), "block")
-        self.assertNotIn("on your list now", out["reason"])
+        self.assertNotIn("on your list now", out.get("reason", ""))
         self.assertFalse((Path(HOME) / "terms.txt").exists() and NAME in (Path(HOME) / "terms.txt").read_text())
 
 
@@ -329,8 +417,9 @@ class InvocabilityTests(unittest.TestCase):
                 self.assertTrue(settings.IN_A_COMMAND_RE.search(f"claude -p '{change}'"))
                 self.assertTrue(settings.IN_A_COMMAND_RE.search(f"claude -p '{form.format('term remove Bob')}'"))
                 self.assertTrue(settings.IN_A_COMMAND_RE.search(f"claude -p '{form.format('ner local')}'"))
-                weaker = form.format("not-a-secret " + KEY)
-                self.assertTrue(not_a_secret.IN_A_COMMAND_RE.search(f"claude -p '{weaker}'"))
+                for words in ("not-a-secret ", "not a secret ", "not a secret undo ", "undo not a secret "):
+                    weaker = form.format(words + KEY)
+                    self.assertTrue(not_a_secret.IN_A_COMMAND_RE.search(f"claude -p '{weaker}'"), weaker)
                 self.assertTrue(value_files.removal_in_command(f"claude -p '{form.format('forget import:abc')}'"))
         # a path that ends in /ms is no command
         self.assertFalse(demo.IN_A_COMMAND_RE.search("ls /tmp/ms demo"))

@@ -4,13 +4,45 @@ it. The next hook answer that reaches the model (a prompt that passes, a tool re
 from __future__ import annotations
 
 import json
-import os
 import time
 
 from . import incidents
 from .hooks import _SESSION_ID_RE, client_of
 
-SECONDS = 3600
+SECONDS = 3600      # a note older than this is dropped: the model stopped waiting for that result long ago
+MAX_NOTES = 8       # the blocked results of one session that the note names; the oldest goes first (#148)
+
+
+PENDING_RESULTS = 8     # blocked notifications of one session that wait for one /maisecrets send; the oldest goes first
+
+
+def results_path(p):
+    """The list of the blocked notifications beside a session's pending prompt `p` (pending/<session>.txt, #148)."""
+    return p.with_name(p.name[:-len(".txt")] + ".results.json")
+
+
+def fresh(q, items: bool = False) -> list | None:
+    """The entries of the list `q` younger than 15 minutes, oldest first (their texts, or with `items` the entries);
+    None when there is no readable list."""
+    now = time.time()
+    try:
+        data = json.loads(q.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, list):
+        return None
+    kept = [i for i in data if isinstance(i, dict) and isinstance(i.get("text"), str)
+            and isinstance(i.get("at"), (int, float)) and now - i["at"] < 15 * 60]
+    return kept if items else [i["text"] for i in kept]
+
+
+def join(p, text: str) -> list:
+    """Add a blocked notification to the list beside the pending prompt `p`: the newest PENDING_RESULTS of the last
+    15 minutes, so that one send sends them all (#148). Returns their texts, oldest first. Raises OSError."""
+    from .home import atomic_write
+    items = ((fresh(results_path(p), items=True) or []) + [{"at": time.time(), "text": text}])[-PENDING_RESULTS:]
+    atomic_write(results_path(p), json.dumps(items))
+    return [i["text"] for i in items]
 
 
 def path_of(session: str):
@@ -18,16 +50,34 @@ def path_of(session: str):
     return HOME / "withheld" / f"{session}.json"
 
 
+def _fresh_items(data, now: float) -> list:
+    """The notes of a file that are younger than SECONDS. A file of 0.9.40 holds one note, {"at", "tasks"}."""
+    items = data.get("items") if isinstance(data, dict) and "items" in data else [data]
+    out = []
+    for item in items if isinstance(items, list) else []:
+        try:
+            if now - float(item["at"]) <= SECONDS and isinstance(item["tasks"], list) and item["tasks"]:
+                out.append({"at": float(item["at"]), "tasks": item["tasks"]})
+        except (KeyError, TypeError, ValueError):
+            continue                       # a damaged note: the others still count
+    return out
+
+
 def note(session: str | None, tasks: list | None) -> None:
-    """Keep the note for the next answer that reaches the model; nothing without a proven task."""
+    """Keep the note for the next answer that reaches the model; nothing without a proven task. A second blocked
+    result of the session joins the first (#148): the file holds the newest MAX_NOTES notes of the last SECONDS."""
     if not tasks or not session or not _SESSION_ID_RE.fullmatch(session):
         return
+    from .home import atomic_write
+    now = time.time()
+    p = path_of(session)
     try:
-        p = path_of(session)
-        p.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump({"at": time.time(), "tasks": tasks}, f)
+        try:
+            old = _fresh_items(json.loads(p.read_text(encoding="utf-8")), now)
+        except (OSError, ValueError):
+            old = []
+        items = (old + [{"at": now, "tasks": tasks}])[-MAX_NOTES:]
+        atomic_write(p, json.dumps({"items": items}))
     except OSError as exc:
         incidents.note("prompt.withheld", exc)
 
@@ -42,21 +92,26 @@ def take(session: str | None) -> str | None:
         p.unlink()
     except (OSError, ValueError):
         return None
-    try:
-        tasks = data["tasks"] if time.time() - float(data["at"]) <= SECONDS else None
-    except (KeyError, TypeError, ValueError):
+    named = []
+    for item in _fresh_items(data, time.time()):
+        try:
+            named += [f"task {t} ({n})" for t, n in item["tasks"] if isinstance(t, str) and isinstance(n, str)]
+        except (TypeError, ValueError):
+            continue                       # a damaged note
+    named = list(dict.fromkeys(named))[-MAX_NOTES:]
+    if not named:
         return None
-    if not isinstance(tasks, list) or not tasks:
-        return None
-    try:
-        named = ", ".join(f"task {t} ({n})" for t, n in tasks[:4] if isinstance(t, str) and isinstance(n, str))
-    except (TypeError, ValueError):
-        return None                        # a damaged file
-    return (f"maisecrets: the result of the MCP call that went to the background ({named}) held a value (a secret "
-            "or personal data), so maisecrets blocked it and it did not reach you. Do not wait for it. The user can "
-            "send it with placeholders: /maisecrets send. Or make the call again from a subagent (the Agent tool), "
-            "where it runs in the foreground and maisecrets masks its result; first check whether the call already "
-            "did its work.")
+    if len(named) == 1:
+        return (f"maisecrets: the result of the MCP call that went to the background ({named[0]}) held a value (a "
+                "secret or personal data), so maisecrets blocked it and it did not reach you. Do not wait for it. The "
+                "user can send it with placeholders: /maisecrets send. Or make the call again from a subagent (the "
+                "Agent tool), where it runs in the foreground and maisecrets masks its result; first check whether "
+                "the call already did its work.")
+    return (f"maisecrets: the results of the MCP calls that went to the background ({', '.join(named)}) held values "
+            "(secrets or personal data), so maisecrets blocked them and they did not reach you. Do not wait for "
+            "them. The user can send them with placeholders: /maisecrets send sends them together. Or make the calls "
+            "again from a subagent (the Agent tool), where they run in the foreground and maisecrets masks their "
+            "results; first check whether each call already did its work.")
 
 
 def with_note(event: str, payload: dict, obj: dict) -> dict:

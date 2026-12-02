@@ -131,6 +131,21 @@ class RetentionTests(unittest.TestCase):
         self.assertIsNone(vmod.make_backend(hooks.load_config()).get(e.key))
         self.assertTrue(Path(_TMP, "config.json").exists(), "the config stays")
 
+    def test_wipe_everything_removes_the_notes_of_withheld_results_and_names_one_it_cannot_delete(self):
+        # #149: the wipe left withheld/<session>.json, the note on a blocked MCP background result
+        from maisecrets import withheld_results as wr
+        wr.note("S1", [["task1abc", "slow/lookup"]])
+        self.assertTrue(wr.path_of("S1").exists())
+        _n, problems = wipe_everything(hooks.load_config(), None)
+        self.assertEqual(problems, [])
+        self.assertEqual(list(Path(_TMP, "withheld").iterdir()), [])
+        self.assertIsNone(wr.take("S1"))
+        stuck = Path(_TMP, "withheld", "S2.json")
+        stuck.mkdir(parents=True)                      # a name that unlink refuses, also for root
+        self.addCleanup(lambda: stuck.rmdir() if stuck.is_dir() else None)
+        _n, problems = wipe_everything(hooks.load_config(), None)
+        self.assertIn("S2.json not deleted", problems)
+
 
 class McpScrubTests(unittest.TestCase):
     def setUp(self):

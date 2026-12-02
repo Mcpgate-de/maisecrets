@@ -519,6 +519,9 @@ class FakePowerShell:
     def __init__(self) -> None:
         self.items: dict = {}
         self.calls: list = []
+        self.fail_remove = False   # the Locker refuses PasswordVault.Remove (#153)
+        self.fail_retrieve = False  # the Locker refuses Retrieve with an error other than "not found"
+        self.fail_list = False     # the Locker refuses FindAllByResource with an error other than "not found"
 
     def run(self, args, input=None, capture_output=False, text=False, timeout=None, **kw):
         import re
@@ -542,11 +545,40 @@ class FakePowerShell:
             lines = [k + " " + base64.b64encode(self.items[(svc, k)].encode()).decode()
                      for k in keys if (svc, k) in self.items]
             return done(0, "".join(ln + "\r\n" for ln in lines))
+        # The exit code of an error is read from the script, as PowerShell runs it: an empty `catch {}` swallows the
+        # error (exit 0); the script of #153 exits with the code its catch names for "Element not found" (HRESULT
+        # 0x80070490, written signed) and with the code at the end of the catch for any other error.
+        not_found = str(0x80070490 - 2 ** 32)
+
+        def caught(error: str) -> int:
+            if body.startswith("try {") and "catch {}" in body:
+                return 0
+            if error == "not found":
+                # Windows PowerShell 5.1 wraps the WinRT error in a MethodInvocationException: the HRESULT is only
+                # in its InnerException, so only a script that walks the chain finds it (Gate B)
+                walks = "while ($e) {" in body and "$e = $e.InnerException" in body
+                m = re.search(r"\$e\.HResult -eq " + not_found + r"\) \{ exit (\d+) \}", body)
+                if m and walks:
+                    return int(m.group(1))
+            if error == "remove":
+                return int(re.search(r"\$v\.Remove\(\$c\) \} catch \{ exit (\d+) \}", body).group(1))
+            return int(re.search(r"\}; exit (\d+) \}", body).group(1))
         if "FindAllByResource" in body:
             svc = re.search(r"FindAllByResource\('([^']*)'\)", body).group(1)
-            return done(0, "".join(k + "\r\n" for s, k in self.items if s == svc))
-        if body.startswith("try { $v.Remove($v.Retrieve("):
+            names = [k for s, k in self.items if s == svc]
+            if self.fail_list:
+                return done(caught("other"))
+            if not names:                  # the Locker raises "Element not found" for a resource with no item
+                return done(caught("not found"))
+            return done(0, "".join(k + "\r\n" for k in names))
+        if "$v.Remove(" in body:
             svc, key = re.search(r"Retrieve\('([^']*)', '([^']*)'\)", body).groups()
+            if (svc, key) not in self.items:
+                return done(caught("not found"))
+            if self.fail_retrieve:
+                return done(caught("other"))
+            if self.fail_remove:
+                return done(caught("remove"))
             self.items.pop((svc, key), None)
             return done(0)
         if "RetrievePassword(); [Console]::Out.Write(" in body:
@@ -788,11 +820,80 @@ class WindowsVaultBackendTests(BackendContract, unittest.TestCase):
         with mock.patch.object(self.fake, "run", return_value=subprocess.CompletedProcess([], 1, "", "")):
             with self.assertRaises(RuntimeError):
                 self.backend.put("SECRET_c1", "win-fake-3")
-            self.assertEqual(self.backend.keys(), [])
+            with self.assertRaisesRegex(RuntimeError, r"\(rc 1\)"):   # never an empty store (#153)
+                self.backend.keys()
             self.assertEqual(self.backend.get_many(["SECRET_c1"]), {})
         with mock.patch.object(self.fake, "run", return_value=subprocess.CompletedProcess([], 0, "SECRET_c1 a", "")):
             self.assertIsNone(self.backend.get("SECRET_c1"))
             self.assertEqual(self.backend.get_many(["SECRET_c1"]), {})
+
+
+    def test_a_delete_the_locker_refuses_raises_and_a_missing_item_is_a_successful_delete(self):
+        # #153: `catch {}` made a refused Remove look done, and the caller dropped the index entry
+        self.backend.put("SECRET_c1", "win-fake-4")
+        self.backend.delete("SECRET_c7")                 # no such item: the wanted end state
+        self.fake.fail_retrieve = True                   # the Locker refuses the lookup with another error
+        with self.assertRaisesRegex(RuntimeError, r"\(rc 3\)"):
+            self.backend.delete("SECRET_c1")
+        self.fake.fail_retrieve = False
+        self.fake.fail_remove = True
+        with self.assertRaisesRegex(RuntimeError, r"\(rc 4\)"):
+            self.backend.delete("SECRET_c1")
+        self.assertIn((vault.SERVICE, "SECRET_c1"), self.fake.items)
+        with self.assertRaises(RuntimeError):
+            self.backend.wipe()
+        # a Locker that does not answer stops the wipe at the first item: no 15 s more per item (Gate B)
+        self.backend.put("SECRET_c2", "win-fake-6")
+        late = mock.Mock(side_effect=vault.CodedError("Credential Locker timed out", "store.timeout-locker", "timeout"))
+        with mock.patch.object(self.backend, "delete", late):
+            with self.assertRaisesRegex(RuntimeError, "timed out"):
+                self.backend.wipe()
+        self.assertEqual(late.call_count, 1)
+
+    def test_a_listing_the_locker_refuses_raises_and_an_empty_store_lists_nothing(self):
+        # #153: a refused FindAllByResource looked like an empty store
+        self.assertEqual(self.backend.keys(), [])        # "Element not found": no item of the resource
+        self.backend.put("SECRET_c1", "win-fake-5")
+        self.fake.fail_list = True
+        with self.assertRaisesRegex(RuntimeError, r"\(rc 3\)"):
+            self.backend.keys()
+        with self.assertRaises(RuntimeError):
+            self.backend.wipe()
+
+    def test_forget_expire_and_wipe_report_a_delete_the_locker_refuses(self):
+        v = Vault(dict(JSONCFG))
+        v.backend = self.backend
+        e = v.put("win-forget-fake-value-81", "SECRET", "manual", session="S1")
+        self.fake.fail_remove = True
+        self.assertEqual(v.forget(e.key), "store")
+        self.assertIn(e.key, v._index["entries"], "the index keeps an entry whose value is still stored")
+        v._index["entries"][e.key]["expires"] = time.time() - 1
+        v._save_index()                                  # a mutation reads the index from disk
+        self.assertEqual(v.expire(limit=None), 0)
+        self.assertEqual(v.last_refused, 1)
+        self.assertFalse(v._index["entries"][e.key].get("purged"))
+        with mock.patch.object(vault, "make_backend", lambda cfg: self.backend):
+            _n, problems = vault.wipe_everything({})
+        self.assertIn(f"store item {e.key} not deleted", problems)
+        self.fake.fail_remove, self.fake.fail_list = False, True
+        with mock.patch.object(vault, "make_backend", lambda cfg: self.backend):
+            _n, problems = vault.wipe_everything({})
+        self.assertIn("store items not listed: CodedError", problems)
+        # a Locker that does not answer: one wait, never one per item (Gate B round 2)
+        self.fake.fail_list = False
+        self.backend.put("SECRET_c9", "win-fake-7")
+        late = mock.Mock(side_effect=vault.CodedError("Credential Locker timed out", "store.timeout-locker", "timeout"))
+        with mock.patch.object(vault, "make_backend", lambda cfg: self.backend), \
+                mock.patch.object(self.backend, "delete", late):
+            _n, problems = vault.wipe_everything({})
+        self.assertEqual(late.call_count, 1)
+        self.assertIn("store: CodedError", problems)
+        with mock.patch.object(vault, "make_backend", lambda cfg: self.backend), \
+                mock.patch.object(self.backend, "wipe", return_value=0), \
+                mock.patch.object(self.backend, "delete", late):
+            _n, problems = vault.wipe_everything({})
+        self.assertEqual(late.call_count, 2, "the second pass stops at its first timeout")
+        self.assertIn("the store did not answer; the other items were not tried", problems)
 
 
 # ------------------------------------------------------------------ index --

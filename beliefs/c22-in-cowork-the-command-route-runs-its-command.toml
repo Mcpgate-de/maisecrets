@@ -1,0 +1,11 @@
+# c22-in-cowork-the-command-route-runs-its-command: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c22-in-cowork-the-command-route-runs-its-command"
+control = "C22"
+serves = ["M4.2"]
+statement = "In Cowork a command of the mod's command.run route that changes nothing (`/maisecrets status`, a hidden `/maisecrets:list`) runs its CLI entry in Python and answers its whole output, masked; no command file follows that route there, so None was the answer \"this command did not run\" (#139, E2E of 0.9.40)."
+runner = ["tests/test_cowork.py::CommandRouteTests::test_a_routed_status_runs_for_real_in_cowork"]
+
+[proof]
+file = "maisecrets/prompt_commands.py"
+find = '''        return _cowork_command(payload, plan)'''
+replace = '''        return None'''

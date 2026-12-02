@@ -7,5 +7,5 @@ runner = ["tests/test_entry.py::CommandRouteTests::test_a_text_form_the_prompt_h
 
 [proof]
 file = "maisecrets/prompt_commands.py"
-find = '''        if typed.startswith("maisecrets: ") and not person_only(typed):'''
+find = '''        if typed.startswith("maisecrets: ") and not sref_text and not person_only(typed):'''
 replace = '''        if False:'''

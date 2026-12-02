@@ -774,10 +774,18 @@ const ENTRY_CMD = /^\s*\/(?:maisecrets(?::(?:maisecrets|ms))?|ms)(?:[ \t]+([^\s]
 const ENTRY_ALONE = '/maisecrets:maisecrets'
 const MS_TYPED = /^\s*\/ms(?![\w:-])/i
 // the command meant by an entry form: its colon form, or null for no command of maisecrets
+// not-a-secret as its text form spells it: `not a secret KEY`, `not a secret undo KEY`, `undo not a secret KEY`
+// (prompt_commands.canonical reads the same words)
+const SPACED_NAS = /^(undo[ \t]+)?not[ \t]+a[ \t]+secret(?![\w-])([ \t]+undo(?![\w-]))?((?:[ \t][^\r\n]*)?)$/i
 function meantCommand(text) {
   const m = ENTRY_CMD.exec(typeof text === 'string' ? text : '')
   if (!m) return null
   if (m[1] === undefined) return /^\s*\/maisecrets\s*$/i.test(text) ? null : ENTRY_ALONE
+  if (['not', 'undo'].includes(m[1].toLowerCase())) {
+    const s = SPACED_NAS.exec(`${m[1]}${m[2]}`.replace(/\s+$/, ''))
+    if (!s || (s[1] && s[2])) return null
+    return `/maisecrets:not-a-secret${s[1] || s[2] ? ' undo' : ''}${s[3]}`
+  }
   if (!COMMANDS.includes(m[1].toLowerCase())) return null
   return `/maisecrets:${m[1].toLowerCase()}${m[2].replace(/\s+$/, '')}`
 }
@@ -853,8 +861,15 @@ async function offer($, e, command) {
   return { drop: filledNote(a.masked) + maskedNote(a) }
 }
 const firstWord = (args) => (typeof args === 'string' ? args.trim().split(/\s+/)[0] : '') || ''
-const unknownLine = (word) => `"${word.slice(0, 40)}" is no maisecrets command. Try: status, settings, ner, ` +
-  'sref login, list, forget, term, audit, rules, put, send.'
+// a first word that starts not-a-secret names that command, in the form that counts as the person's own
+const NAS_START = ['not', 'undo']
+const NAS_TYPED = 'maisecrets: not a secret'
+const NAS_UNDO_TYPED = 'maisecrets: undo not a secret'
+const NAS_SLASH = /^\s*\/maisecrets:not-a-secret(?![\w-])/i
+const unknownLine = (word) => `"${word.slice(0, 40)}" is no maisecrets command. ` +
+  (NAS_START.includes(word.toLowerCase())
+    ? `For a wrong hit, type ${NAS_TYPED} KEY (to take it back: ${NAS_UNDO_TYPED} KEY).`
+    : 'Try: status, settings, ner, sref login, list, forget, term, audit, rules, put, send.')
 const NARROW = 90       // below this many columns the choices go under the name
 const pane = { sub: null, groups: [], note: null, status: null, statusSession: null, notes: [],
   showNotes: false, error: null, view: null, hint: null, statusGen: 0, open: false, statusAt: null, statusDue: false, focused: null }
@@ -1764,6 +1779,10 @@ async function runOwn($, own, kind, runnable, ownCmd, fill, viaMs = false, passO
     }
     return { drop: `maisecrets: /maisecrets ${name} needs the AI. Send ${form} to run it.`, entryBox: form }
   }
+  // Cowork (#139): Python ran the command, and every line is its output; Cowork draws no line above the prompt
+  if (ownAnswer !== null && typeof ownAnswer.drop === 'string' && ownAnswer.whole === true) {
+    return { drop: ownAnswer.drop }
+  }
   if (ownAnswer !== null && typeof ownAnswer.drop === 'string') {
     if (fill) fillSoon($, typeof ownAnswer.fill === 'string' ? ownAnswer.fill : '')
     return { drop: showOwn($, ownAnswer.drop, OWN_ABOVE), box: ownAnswer.box }
@@ -1925,6 +1944,11 @@ function registerSettingsPane(on) {
     // `/maisecrets status`, typed by the person: it runs now, as its colon form (no second Enter)
     if (typed && RUN_ORIGINS.has(e?.origin?.kind)) return await runTyped($, typed)
     const meant = typed ?? nearCommand(spaced)
+    // not-a-secret never waits in the box from this route: an AI that starts the command could put it there for a
+    // reflex Enter (prompt_commands._command_route names it only); the person types the text form
+    if (meant && NAS_SLASH.test(meant)) {
+      return { text: `Type ${NAS_TYPED} KEY as your own prompt. Nothing was changed.`, isTextDisplayOnly: true }
+    }
     if (meant) {
       const a = await checkFill($, meant, e?.origin?.kind)
       if (!a) return { text: CHECK_FAILED }      // a command run: nothing was put into the box

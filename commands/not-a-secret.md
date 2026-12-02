@@ -5,7 +5,7 @@ allowed-tools: Bash(bash "${CLAUDE_PLUGIN_ROOT}/hooks/run.sh" list), PowerShell(
 user-invocable: false
 ---
 
-The maisecrets prompt hook answers `/maisecrets:not-a-secret KEY` and `/maisecrets:not-a-secret undo KEY` itself, before this command runs, and only when the person types it as their own prompt. Do not delete a value or change the allow list in another way, and do not write maisecrets files: if the user wants this, tell them the prompt to send (in Codex: `maisecrets: not a secret KEY`).
+The maisecrets prompt hook answers `/maisecrets:not-a-secret KEY` and `/maisecrets:not-a-secret undo KEY` itself, before this command runs, and only when the person types it as their own prompt. Do not delete a value or change the allow list in another way, and do not write maisecrets files: if the user wants this, tell them the prompt to send: `maisecrets: not a secret KEY` (to take one back: `maisecrets: undo not a secret KEY`).
 
 If this command runs anyway, the hook did not answer it. Run exactly this command and show the user its output as is (the stored values and the allowances, by key), then stop:
 

@@ -1128,9 +1128,11 @@ def _add_typed(words: str, floor: bool = False) -> tuple[bool, str, list]:
     if common:
         note = (" Note: the term is a common word, so it is masked in every text; a longer variant, such as the "
                 "full name, masks less.")
+    broken = False
     try:
         parse(new)
     except TermsError as exc:
+        broken = True
         note += (f" Your list has an error at line {exc.line}: until you fix it, maisecrets withholds every tool "
                 "result.")
     if surnames:
@@ -1138,7 +1140,9 @@ def _add_typed(words: str, floor: bool = False) -> tuple[bool, str, list]:
                  "and \"Surname, First name\" are masked too; /maisecrets term shows them. Masked as well: the joined "
                  "forms first.last, first-last and first_last. The first name alone stays visible; to mask it, add "
                  "it as a term of its own.")
-    return True, (f"maisecrets: the term is on your list now as {label} (line {line} of {_shown_path()}). From now "
+    from .not_a_secret import DONE      # the client draws this answer as a yellow drop line: say that it worked
+    head = "maisecrets: the term" if broken else f"{DONE}The term"     # a broken list is no plain success
+    return True, (f"{head} is on your list now as {label} (line {line} of {_shown_path()}). From now "
                   f"on the AI sees a placeholder in place of it. This prompt was not sent to the AI.{note}"
                   ), [v.strip().strip("*").strip() for v in words.split("|")] + [words]
 
