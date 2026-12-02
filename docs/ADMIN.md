@@ -380,13 +380,14 @@ host, `sshfs`, `ssh-copy-id`, `mosh`, `autossh`), also behind `cd …&&`,
   be sure of still asks. Two run-time forms are read (#141): the command word
   `$s` of one `for s in bash zsh; do …; done` over plain words, when every
   other part of the line only prints, searches or counts (`echo`, `printf`,
-  `grep`, `sed -n '/…/p'`, `head`, `tail`, `cat`, `wc`, `ls`, `cut`), and only
-  `NAME=value;` with a plain value comes before the loop, in a line of at most
-  2048 characters. Each word is put in and the line is read again.
-  A word of the ssh family, a launcher or `eval`, `$s` glued to text or as an
-  argument of the program it names, stdin into the loop, `$(…)`, a backtick,
-  a backslash, a `$` in single quotes, a write to a file, or any other program
-  in the line still asks. The second form is a plain path in `PYTHONPATH`,
+  `grep`, `sed -n '/…/p'`, `head`, `tail`, `cat`, `wc`, `ls`, `cut`) without
+  a write, only `NAME=value;` with a plain value comes before the loop, and
+  the parts that run `$s` take only plain words, such a variable alone or
+  before a path (`$D/a.sh`) and a redirect to `/dev/null`. A word of the ssh
+  family, a launcher or `eval`, `$s` glued to text, quotes, code (`-c "…"`)
+  or a pipe into the part that runs it, a backtick or parenthesis, a variable
+  the line does not set, or any other program in the line still asks. The
+  second form is a plain path in `PYTHONPATH`,
   `PYTHONHASHSEED`, `LC_ALL`, `LANG`, `TZ`, `NO_COLOR` or `MAISECRETS_HOME` before a command
   (`PYTHONPATH=/srv/ms-ssh python3 …`). Any other variable keeps the ask.
 - **A short deny list is always refused:** `mkfs` or `wipefs` on a device,

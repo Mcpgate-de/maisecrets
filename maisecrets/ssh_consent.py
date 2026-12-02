@@ -1342,10 +1342,8 @@ def _dynamic_word(command: str, sg: dict) -> bool:
 
 
 # #141: `for s in bash zsh; do $s FILE; done` builds its command word from a list of literal words (field ask of
-# 2026-12-02). One loop head for the name, after a separator; the list holds plain words only (no $, glob or quote)
-# a longer line is not read for a loop: each of up to 8 passes reads it whole again (Gate A: 3.4 s for 8 KB, cold)
-_LOOP_MAX = 2048
-# the other parts such a line may hold: commands that print, search or count and start nothing
+# 2026-12-02). One loop head for the name, after a separator; the list holds plain words only (no $, glob or quote).
+# The other parts such a line may hold: commands that print, search or count and start nothing
 _LOOP_DATA = {"echo", "printf", "grep", "egrep", "fgrep", "sed", "head", "tail", "cat", "wc", "ls", "cut", "true", ":"}
 # a sed script that only prints: an address (a /regex/, a line number, $) or a range, then p (no e, w, r, s///e)
 _SED_PRINT = re.compile(r"(?:(?:/(?:[^/\\\n]|\\.)*/|\d+|\$)(?:,(?:/(?:[^/\\\n]|\\.)*/|[+~]?\d+|\$))?)?p")
@@ -1377,33 +1375,30 @@ _LOOP_HEAD = re.compile(r"(?:^|[;&|\n(){]|\b(?:do|then|else))\s*for[ \t]+([A-Za-
 
 
 def _loop_word(command: str, sg: dict, parse: Parser) -> "str | None":
-    """For a part whose command word is $VAR of a loop over literal words: why a pass of the loop starts an ssh-family
-    program, or "" when no pass does. Each word is put in for $VAR and the line is read again. None when the part is
-    not this form: then the word stays a command word built at run time. The name must be a plain loop name
-    (_LOOP_VARS), set by this one head and nowhere else in the line, and no word may be a program that starts another
-    (a launcher, eval, a container client) or one of the family. One loop per line: any other part that changes a
-    program, also another word built at run time, keeps the ask, so a pass holds no loop to read again and a line is
-    read at most 8 more times (the 8 KB timing test)."""
+    """For a part whose command word is $VAR of a loop over literal words: why the loop starts an ssh-family program
+    ("" when it starts none). None when the line is not this closed form: then the word stays a command word built at
+    run time and asks (_loop_passes)."""
     word = re.match(r"\"?\$\{?([A-Za-z_]\w*)", sg.get("cmd", ""))
     return _loop_passes(command, word.group(1), parse) if word else None
 
 
 @functools.lru_cache(maxsize=64)
 def _loop_passes(command: str, var: str, parse: Parser) -> "str | None":
-    """The loop of var, read once per line however many parts and mentions it has: why a pass starts an ssh-family
-    program ("" when none does). None when the line is not a loop over literal words whose other parts only print,
-    search or count."""
-    if var not in _LOOP_VARS or len(command) > _LOOP_MAX:
+    """The loop of var, read once per line however many parts and mentions it has. The closed form: before the loop
+    only NAME=value; with plain values; each other part prints, searches or counts; the parts that run $VAR take only
+    plain words. Then each pass runs a loop word with plain arguments, and the line shows every word the passes run;
+    only the loop words themselves can start a program the line does not show. Their reason, or "" when none does.
+    None when the line is not this form."""
+    if var not in _LOOP_VARS:
         return None
     head = next((h for h in _LOOP_HEAD.finditer(command) if h.group(1) == var), None)
-    segs, ctxs = parse(command)
-    done = re.compile(r"(?<![\w-])done(?![\w-])").search(command, head.end()) if head else None
-    if not done:
+    if head is None:
         return None
-    # no text that a pass runs and its reading cannot see: a backtick, or a backslash outside single quotes, which
-    # build text (bash -c "s\sh …" with s=bash). Stdin of a pass is read in the pass ($s <<< '…'); a $( is no plain
-    # variable below
-    if "`" in command or any(ch == "\\" and cx != "sq" for ch, cx in zip(command, ctxs)):
+    segs, ctxs = parse(command)
+    plain = "".join(ch if cx == "" else " " for ch, cx in zip(command, ctxs))
+    # a backtick or a parenthesis outside quotes runs text the parts below do not show: `…`, $(…), <(…), zsh =(…) and
+    # glob qualifiers (*(e:'…':)), a subshell (Gate B round 4: $s =(printf '\163…') in zsh)
+    if "`" in command or "(" in plain or ")" in plain:
         return None
     # before the loop only NAME=value; statements with a plain value, run in this shell and always (not in a subshell,
     # in the background or after && or ||: Gate A round 4). They are the only other variables the line may read
@@ -1416,44 +1411,32 @@ def _loop_passes(command: str, var: str, parse: Parser) -> "str | None":
         if _risky_name(a.group(1)) or _TOKEN_RE.search(a.group(2)):
             return None                      # IFS=x, PATH=/x, a value that names the family
         literal.add(a.group(1))
-    # every $ the shell expands (not in single quotes): $VAR or ${VAR} of the loop in its body, or such a variable.
-    # Anything else ($1, $@, $(…), ${s:-x}, ${!q}, zsh $s[1,3] and $s:u, a variable set at run time: printf -v C …)
-    # keeps the ask. A $ in single quotes is text; a child shell that would expand it is no data command below
-    refs = []
-    for r in re.finditer(r"\$(\{?)([A-Za-z_]\w*)?(\}?)", command):
-        if ctxs[r.start()] == "sq":
-            continue
-        name, braced, after = r.group(2), r.group(1), command[r.end():r.end() + 1]
-        if bool(braced) != bool(r.group(3)) or not braced and after and after in "[:":
+    # every $ the shell expands (not in single quotes) reads the loop's variable or such a plain one. Anything else ($1,
+    # $@, $(…), ${!q}, a variable set at run time: printf -v C …, one from the environment) keeps the ask
+    for r in re.finditer(r"\$\{?([A-Za-z_]\w*)?", command):
+        if ctxs[r.start()] != "sq" and r.group(1) != var and r.group(1) not in literal:
             return None
-        if name == var and head.end() <= r.start() < done.start():
-            refs.append(r)
-        elif name not in literal:
-            return None
-    # each $VAR is the command word of a part (alone, not glued to text: $s"h" with s=ss builds the program), or an
-    # argument of a data command; every other part is a data command, a literal assignment, or a keyword
+    # the parts that run $VAR take only plain words, the variables above alone or before a path ($D/a.sh, the field
+    # line), and a redirect to /dev/null or 2>&1: no code (-c "…"), no quotes, no glued text, no here-string. Text
+    # joined there builds the program (bash -c "s$A …" with A=sh, $s"h" with s=ss; Gate B rounds 2 and 4). Every other
+    # part is a data command, a keyword or an assignment before the loop
     for sg in segs:
         raw = command[sg["start"]:sg["end"]]
-        mine = [r for r in refs if sg["start"] <= r.start() < sg["end"]]
         cmd = sg.get("cmd", "")
         toks = raw.split()
         while toks and toks[0] in ("do", "then", "else", "{", "!"):
             toks = toks[1:]
         if re.match(r"\"?\$\{?" + re.escape(var) + r"(?!\w)", cmd):
-            at = 2 if toks[:1] == ["command"] and toks[1:2] in (["-v"], ["-V"]) else 0
-            word = toks[at] if len(toks) > at else ""
-            ok = re.fullmatch(r"(\"?)\$(?:\{" + re.escape(var) + r"\}|" + re.escape(var) + r")\1", word)
-            if sg.get("piped") or not ok or not mine:
-                return None                  # piped into, wrapped (nohup $s), or glued to text ($s"h" with s=ss)
-            # its arguments: plain words, a plain variable alone or before a path ($D/a.sh), a redirect to /dev/null
-            # or 2>&1. No code (-c "…"), no quotes, no here-string, no process substitution: text joined there builds
-            # the program (bash -c "s$A …" with A=sh; bash <(printf '\163…'); Gate B round 4)
+            if sg.get("piped"):
+                return None                  # the text piped into a pass is not shown to this reading
             args = _HARMLESS_REDIRECT.sub(" ", raw).split()
             while args and args[0] in ("do", "then", "else", "{", "!"):
                 args = args[1:]
-            for t in args[at + 1:]:
-                v = re.fullmatch(r"\$\{?([A-Za-z_]\w*)\}?(?:/[\w./:@+,=%-]*)?", t)
-                if not re.fullmatch(r"[\w./:@+,=%-]+", t) and not (v and v.group(1) in literal):
+            first = args[2] if args[:1] == ["command"] and args[1:2] in (["-v"], ["-V"]) else args[0] if args else ""
+            if not first.lstrip('"').startswith("$"):
+                return None                  # a wrapper or a prefix before it: nohup $s, env X=… $s, sudo $s
+            for t in args:
+                if not re.fullmatch(r"[\w./:@+,=%-]+|(\"?)\$\{?[A-Za-z_]\w*\}?(?:/[\w./:@+,=%-]*)?\1", t):
                     return None
         elif sg["start"] <= head.start(1) < sg["end"] or not sg.get("words") and (
                 raw.strip() in ("}", "done", "{") or sg["end"] <= len(before)):
@@ -1467,20 +1450,12 @@ def _loop_passes(command: str, var: str, parse: Parser) -> "str | None":
             # (echo s$A lb1 > x.sh; $s x.sh with A=sh)
             return None
     # a word of the family (slogin is ssh on macOS), or one that starts the program named in its arguments or runs
-    # text: a launcher, eval, a container client (the maintainer's go for #141 keeps their ask)
+    # text: a launcher, eval, a container client (the maintainer's go for #141 keeps their ask). A plain word of the
+    # family in the arguments of $VAR asks on its own: it stands in the part that builds its command word
     starter = next((w for w in head.group(2).split() if w.lower() in _PROGRAM_WORDS | _LAUNCHERS | _RUN_TEXT |
                     _CONTAINER_EXEC | {"xargs", "parallel", "find", "git", "gh", "glab", "osascript", "trap", "at",
                                        "batch", "crontab", "slogin"}), None)
-    if starter:
-        return f"the loop word {starter} starts a program"
-    for w in head.group(2).split():
-        text = command
-        for r in reversed(refs):
-            text = text[:r.start()] + w + text[r.end():]
-        v = classify(text, parse)
-        if v.kind != "none":
-            return f"with {w} for ${var}: {v.why}"
-    return ""
+    return f"the loop word {starter} starts a program" if starter else ""
 
 
 def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match", parse: Parser, fed: bool,

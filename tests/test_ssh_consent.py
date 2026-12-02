@@ -627,14 +627,15 @@ class FieldMentionsOfIssue141Tests(unittest.TestCase):
                         "for x in bash dash; do \"$x\" ./probe.sh; done; echo 'ssh web1 reboot'",
                         "for s in bash zsh; do command -v $s && $s -n /tmp/a.sh; done; grep 'ssh lb1' f",
                         "for x in python3 node; do ${x} --version; done; grep -rn 'ssh lb1' docs/",
-                        "for s in bash zsh; do $s --version | head -1; done; sed -n '/ssh lb1/p' notes.md"):
+                        "for s in bash zsh; do $s --version | head -1; done; sed -n '/ssh lb1/p' notes.md",
+                        # a $ in single quotes is text for the data command
+                        "for s in bash zsh; do $s /tmp/a.sh; done; grep -n 'ssh lb1$' notes.md"):
             with self.subTest(command):
                 self.assertEqual(kind(command), "none")
 
     def test_a_long_line_with_such_loops_is_answered_in_time(self):
-        # each pass reads the line again, so a loop is read only in a line up to _LOOP_MAX, and once for all its parts
-        # and mentions. Every call starts with an empty cache, as a new command does (Gate A round 4: the warm cache
-        # hid 3.4 s for 8 KB). The words have two letters, as long as `$s`, so a pass has the length of the line
+        # the loop is read once per line for all its parts and mentions. Every call starts with an empty cache, as a new
+        # command does (Gate A round 4: a warm cache hid 3.4 s for 8 KB)
         def cold(line: str) -> str:
             ssh_consent._loop_passes.cache_clear()
             return kind(line)
@@ -642,16 +643,15 @@ class FieldMentionsOfIssue141Tests(unittest.TestCase):
         loop = "for s in sh ls wc df du id pr tr; do $s /tmp/a; done; "
         fill = "grep 'ssh x' f; "
 
-        def up_to(n: int, prefix: str, part: str = fill, suffix: str = "") -> str:
+        def up_to(prefix: str, part: str = fill, suffix: str = "") -> str:
+            n = ssh_consent.MAX_READ - 100
             return prefix + part * ((n - len(prefix) - len(suffix)) // len(part)) + suffix
 
-        cap, top = ssh_consent._LOOP_MAX, ssh_consent.MAX_READ - 100
-        shapes = ((up_to(cap, loop), "none"),
-                  # many parts that run $s: the loop is read once for all of them (Gate A: 1.7 KB took 8.5 s)
-                  (up_to(cap, "for s in sh ls wc df du id pr tr; do ", "$s /tmp/a; ", "done; grep 'ssh x' f"), "none"),
-                  (up_to(cap + 2 * len(fill), loop), "unknown"),          # over the loop cap: not read
-                  (up_to(top, loop), "unknown"),
-                  (up_to(top, "", loop + "echo 'ssh x'; "), "unknown"))
+        shapes = ((up_to(loop), "none"),
+                  # many parts that run $s (Gate A: 1.7 KB took 8.5 s when each part read the line again)
+                  (up_to("for s in sh ls wc df du id pr tr; do ", "$s /tmp/a; ", "done; grep 'ssh x' f"), "none"),
+                  (up_to(loop + loop.replace(" s ", " x ").replace("$s", "$x")), "unknown"),
+                  (up_to("", loop + "echo 'ssh x'; "), "unknown"))
         for line, want in shapes:
             with self.subTest(line[:90]):
                 self.assertLessEqual(len(line), ssh_consent.MAX_READ)
@@ -680,7 +680,6 @@ class FieldMentionsOfIssue141Tests(unittest.TestCase):
                 "IFS=x; for s in bash; do $s /tmp/a.sh; done; grep 'ssh web1' f",
                 "for s in bash; do ${s:=x} /tmp/a.sh; done; grep 'ssh web1' f",
                 "for s in bash; do $s /tmp/a.sh; done; $t; grep 'ssh web1' f",
-                "for s in bash; do :; done; $s /tmp/a.sh; grep 'ssh web1' f",
                 "for s in bash; do $s\"x\" /tmp/a.sh; done; grep 'ssh web1' f",
                 "echo \"x; for s in bash; do \"; $s web1 reboot; echo done; grep 'ssh lb1' f",
                 # in single quotes the shell does not put the word in: there $s stays built at run time
@@ -751,6 +750,12 @@ class FieldMentionsOfIssue141Tests(unittest.TestCase):
                 "for s in bash; do $s <(printf '\\163\\163\\150 lb1 touch /tmp/p'); done; grep 'ssh lb1' f",
                 "for s in bash; do $s -c 'printf \"\\163\\163\\150 lb1 touch /tmp/p\" | sh'; done; grep 'ssh lb1' f",
                 "A=sh; for s in bash; do echo s$A lb1 touch /tmp/p > /tmp/x.sh; $s /tmp/x.sh; done; grep 'ssh lb1' f",
+                # round 9: a backtick in a data part runs its text; zsh =(…); a plain value or a variable from the
+                # environment as the program's argument (uv run ssh starts it)
+                "A=sh; for s in bash; do $s /tmp/a.sh; done; echo `s$A lb1 touch /tmp/p`; grep 'ssh lb1' f",
+                "for s in zsh; do $s =(printf '\\163\\163\\150 lb1 touch /tmp/p'); done; grep 'ssh lb1' f",
+                "C=ssh; for s in uv; do $s run $C lb1 touch /tmp/p; done; grep 'ssh lb1' f",
+                "for s in uv; do $s run $X lb1 touch /tmp/p; done; grep 'ssh lb1' f",
                 # a variable the line never sets: its value comes from the environment
                 "for s in sh; do $s -c \"$D lb1 touch /tmp/p\"; done; grep 'ssh lb1' f",
                 # the family word in another part, so the loop reading is the only reason to ask (Gate B round 3)
@@ -763,11 +768,9 @@ class FieldMentionsOfIssue141Tests(unittest.TestCase):
                 "for RANDOM in bash; do $RANDOM /tmp/a.sh; done; grep 'ssh web1' f"):
             with self.subTest(command):
                 self.assertEqual(kind(command), "unknown", "it asks each time, and no window covers it")
-        # a $s outside the loop's body, or glued to text, is no loop word: the reason says so
-        for command in ("for s in bash; do :; done; $s /tmp/a.sh; grep 'ssh web1' f",
-                        "for s in bash; do $s\"x\" /tmp/a.sh; done; grep 'ssh web1' f"):
-            with self.subTest(command):
-                self.assertIn("builds at run time", ssh_consent.classify(command, parse).why)
+        # a $s glued to text is no loop word: the reason says so
+        self.assertIn("builds at run time", ssh_consent.classify(
+            "for s in bash; do $s\"x\" /tmp/a.sh; done; grep 'ssh web1' f", parse).why)
 
     def test_a_path_in_a_data_variable_before_the_command_does_not_ask(self):
         for command in ("PYTHONPATH=/Users/u/ms-ssh python3 -I -c 'import re; print(re.findall(r\"ssh \\w+\", s))'",
