@@ -121,6 +121,8 @@ LET_THROUGH = ("pass", "context")   # a call let through unchanged; a maisecrets
 RESULT_PENDING = "The tool-result hook runs first after this command; the next status shows it."
 INCOMPLETE_NOTE = "A tool result can reach the AI unmasked."
 NOT_YET_NOTE = "No prompt of this session reached maisecrets yet; the next prompt shows whether the hooks run."
+TOOLS_PENDING = "The tool-call hook runs first at the next tool call; the panel shows it then."
+UNKNOWN_NOTE = "maisecrets cannot tell whether its hooks run in this session."
 
 
 def earlier_calls(log: Path, session: str, before: float) -> int:
@@ -198,16 +200,19 @@ def _seen(runs: dict, now: float) -> str:
 
 
 def pane_hooks_verdict(log: Path, session: str, runs: dict, now: float) -> Check:
-    """The hooks check of the panel (hub.pane_status), which is no tool call and no prompt. A tool-call row with no
-    prompt row is the FAIL of hooks_verdict: a tool call comes from a prompt. With neither, no prompt of the session
-    reached maisecrets yet (the panel can open first): a `warn` with NOT_YET_NOTE, and the head line claims nothing.
-    Else results_verdict, a call counted at EARLIER seconds before now."""
+    """The hooks check of the panel (hub.pane_status), which is no tool call and no prompt, so each claim of the head
+    line needs a row of its hook. No prompt-hook row: a `warn` with NOT_YET_NOTE, and the head line claims nothing (the
+    panel can open before the first prompt; and the capped log can drop the prompt row of a long session while its
+    tool-call rows stay, so no FAIL, unlike hooks_verdict). A prompt row and no tool-call row: `ok` with
+    TOOLS_PENDING, the head line claims prompts only. Else results_verdict, a call counted at EARLIER seconds before
+    now."""
+    seen = _seen(runs, now)
     if "user-prompt" not in runs:
-        if "pre-tool" in runs:
-            return _no_prompt_hook(_seen(runs, now), "claude")
         return Check("warn", "hooks", "not seen in this session yet", "/maisecrets status",
-                     f"hooks.log holds no prompt-hook row of this session; in this session: {_seen(runs, now)}",
-                     NOT_YET_NOTE)
+                     f"hooks.log holds no prompt-hook row of this session; in this session: {seen}", NOT_YET_NOTE)
+    if "pre-tool" not in runs:
+        return Check("ok", "hooks", f"ran ({_hook_facts(runs, now)})", None, f"in this session: {seen}",
+                     TOOLS_PENDING)
     return results_verdict(log, session, runs, now - EARLIER, now, "claude")
 
 
@@ -230,6 +235,11 @@ def results_verdict(log: Path, session: str, runs: dict, before: float, now: flo
 def results_unchecked(checks: list) -> bool:
     """The hooks check saw no tool-result hook yet (hooks_verdict, RESULT_PENDING)."""
     return any(c.name == "hooks" and c.state == "ok" and c.note == RESULT_PENDING for c in checks)
+
+
+def hooks_unknown(checks: list) -> bool:
+    """The hooks check could not tell (no session id, or the check failed): the head line claims nothing."""
+    return any(c.name == "hooks" and c.state == "warn" and c.note == UNKNOWN_NOTE for c in checks)
 
 
 def prompts_unchecked(checks: list) -> bool:
@@ -555,7 +565,7 @@ def _guarded(fn, *args) -> Check:
     except Exception as exc:  # noqa: BLE001 - one line that fails must not hide the others
         name = getattr(fn, "__name__", "check").replace("_verdict", "")
         return Check("warn", name if name in NAMES else "check", "not checked", "maisecrets: report incident",
-                     f"could not be checked ({type(exc).__name__})")
+                     f"could not be checked ({type(exc).__name__})", UNKNOWN_NOTE if name == "hooks" else None)
 
 
 def client_of(log: Path, sessions: list) -> str | None:
@@ -679,9 +689,15 @@ def head_line(version: str, checks: list, client: str | None) -> str:
         return f"maisecrets {version} · status outside a client session{tail}"
     if fails:
         return f"\u26a0\ufe0f maisecrets {version} is NOT protecting this session{tail}"
+    if hooks_unknown(checks):
+        return f"maisecrets {version}: protection not checked{tail}"
     if prompts_unchecked(checks):
         # the panel opened before the first prompt of the session reached maisecrets: no claim yet
         return f"maisecrets {version}: no prompt checked in this session yet{tail}"
+    if any(c.name == "hooks" and c.state == "ok" and c.note == TOOLS_PENDING for c in checks):
+        # the panel saw the prompt hook and no tool call yet
+        return (f"\U0001F512 maisecrets {version} protects prompts; tool calls and results not checked yet"
+                f"{tail or ' · all checks ok'}")
     if results_incomplete(checks):
         # prompts and tool calls are checked; an earlier tool result passed no maisecrets hook (#151)
         return f"\u26a0\ufe0f maisecrets {version}: protection incomplete, the tool-result hook did not run{tail}"

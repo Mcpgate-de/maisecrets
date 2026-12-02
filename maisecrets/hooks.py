@@ -3177,11 +3177,12 @@ def _decision_of(event: str, obj: dict) -> str:
     return "answer"
 
 
-def _run_log(event: str, payload: dict, how: str, decision: str, ms: int) -> None:
+def _run_log(event: str, payload: dict, how: str, decision: str, ms: int, cap: bool = True) -> None:
     """One line per hook run in ~/.maisecrets/hooks.log: time, event, client, session, tool,
     decision, duration, how it ended. Never a value, never a command. Without it a silent pass
     cannot be told from a hook that did not run (field report, 2026-09-26: a placeholder went
-    unchanged into a file and no record said whether the hook ran). Capped at 2000 lines."""
+    unchanged into a file and no record said whether the hook ran). Capped at 2000 lines; the watchdog appends
+    only (`cap` False), so its row costs one write and the next run cuts the file."""
     try:
         from .vault import HOME, atomic_write
         HOME.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -3193,7 +3194,7 @@ def _run_log(event: str, payload: dict, how: str, decision: str, ms: int) -> Non
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         with os.fdopen(fd, "a", encoding="utf-8") as f:
             f.write(line)
-        if path.stat().st_size > 2000 * 100:
+        if cap and path.stat().st_size > 2000 * 100:
             lines = path.read_text(encoding="utf-8").splitlines()
             if len(lines) > 2000:
                 atomic_write(path, "\n".join(lines[-2000:]) + "\n")
@@ -3419,10 +3420,10 @@ def main(argv: list[str]) -> int:
                 incidents.write_marker(f"hook.{event}.watchdog", stage, _hs.version())
                 _heartbeat(event, payload, done=True)
                 _quarantine_running_rule(time.perf_counter() - clock)
-                # the row of this run, before the scrub child whose start can use the 1.5 s (#120): the hook ran
-                # and answered, so the status and the mod's hooks watch do not say that it did not run (#151)
+                # the row of this run, one append, before the scrub child whose start can use the 1.5 s (#120):
+                # the hook ran and answered, so the status and the mod's hooks watch do not say it did not (#151)
                 try:
-                    _run_log(event, payload, "watchdog", _decision_of(event, obj), ms)
+                    _run_log(event, payload, "watchdog", _decision_of(event, obj), ms, cap=False)
                 except Exception:  # noqa: BLE001 - the scrub below must still run
                     pass
                 _scrub_failed_prompt(event, payload)

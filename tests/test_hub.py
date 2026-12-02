@@ -298,8 +298,18 @@ class StatusTests(unittest.TestCase):
         hooks._run_log("session-start", {"session_id": "ran-once"}, "answer", "pass", 0)
         hooks._run_log("user-prompt", {"session_id": "ran-once"}, "answer", "pass", 0)
         out = ask(action="status", session_id="ran-once")
-        self.assertIn("protects prompts and tool calls; tool results not checked yet", out["line"])
+        # no tool-call row yet: the line claims the prompts only
+        self.assertIn("protects prompts; tool calls and results not checked yet", out["line"])
         self.assertEqual(self._hooks_note(out), [])
+
+    def test_no_session_id_claims_nothing(self):
+        out = ask(action="status")
+        self.assertRegex(out["line"], r"^maisecrets \S+: protection not checked$")
+
+    def test_a_hooks_check_that_raises_claims_nothing(self):
+        with mock.patch.object(sv, "last_runs", side_effect=RuntimeError("boom")):
+            out = ask(action="status", session_id="S-raise")
+        self.assertRegex(out["line"], r"^maisecrets \S+: protection not checked$")
 
     def test_a_session_start_row_alone_claims_no_prompt_protection(self):
         hooks._run_log("session-start", {"session_id": "start-only"}, "answer", "pass", 0)
@@ -329,11 +339,10 @@ class StatusTests(unittest.TestCase):
         self.assertNotIn("protects this session", out["line"])
         self.assertEqual(self._hooks_note(out), [])
 
-        # a tool-call row with no prompt row: the status command's FAIL, a tool call comes from a prompt
+        # a tool-call row with no prompt row (the capped log can drop it): no claim, and no FAIL
         self._rows("S-noprompt", (20, "pre-tool", "Bash", "pass"))
         out = ask(action="status", session_id="S-noprompt")
-        self.assertIn("NOT protecting", out["line"])
-        self.assertIn("(hooks)", out["line"])
+        self.assertRegex(out["line"], r"^maisecrets \S+: no prompt checked in this session yet$")
 
         self._rows("S-broken", *self.BROKEN)
         out = ask(action="status", session_id="S-broken")

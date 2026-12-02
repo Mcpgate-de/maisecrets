@@ -118,6 +118,20 @@ class SlowRegexWatchdogTests(unittest.TestCase):
         self.assertEqual((check.state, check.note), ("ok", None))
         self.assertIn("protects this session", sv.head_line("9.9.9", [check], "claude"))
 
+    def test_the_watchdog_row_only_appends(self):
+        # the watchdog's row costs one write: the cut of a full log (a read and an fsynced rewrite) waits for the
+        # next run, so the scrub of a blocked prompt after the row keeps its time
+        from maisecrets import vault
+        log = self.home / "hooks.log"
+        log.write_text("".join(f"2026-01-01T00:00:00\tpre-tool\tclaude\tother\tmcp__a_long_server__a_long_tool"
+                               f"\tpass\t1ms\tok{i:060d}\n" for i in range(2100)))
+        row = {"session_id": "s1", "tool_name": "Bash"}
+        with mock.patch.object(vault, "HOME", self.home):
+            hooks._run_log("post-tool", row, "watchdog", "redact", 1, cap=False)
+            self.assertEqual(len(log.read_text().splitlines()), 2101)
+            hooks._run_log("post-tool", row, "ok", "redact", 1)
+            self.assertEqual(len(log.read_text().splitlines()), 2000)
+
     def test_a_slow_regex_in_a_prompt_blocks_it_in_time(self):
         r, took = self.run_hook("user-prompt", {"session_id": "s1", "hook_event_name": "UserPromptSubmit",
                                                 "prompt": "aaaa"})
