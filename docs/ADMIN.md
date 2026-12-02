@@ -377,7 +377,24 @@ host, `sshfs`, `ssh-copy-id`, `mosh`, `autossh`), also behind `cd …&&`,
   that starts nothing does not ask: `grep ssh README.md`, a path such as
   `~/work/ms-ssh`, a comment, a commit message, a `git clone ssh://…` URL,
   or the word in Python code. A comment or heredoc whose end the parser cannot
-  be sure of still asks.
+  be sure of still asks. Two run-time forms are read (#141): the command word
+  `$s` of one `for s in bash zsh; do …; done` over shell names, in a line that
+  names the ssh family at
+  most 8 times, when every
+  other part of the line only prints, searches or counts (`echo`, `printf`,
+  `grep`, `sed -n '/…/p'`, `head`, `tail`, `cat`, `wc`, `ls`, `cut`) without
+  a write, only `NAME=value;` with a plain value comes before the loop, and
+  the parts that run `$s` take only plain words, such a variable alone or
+  before a path (`$D/a.sh`) and a redirect to `/dev/null`. Any other loop word
+  (the ssh family, a launcher, `eval`, `hash`), `$s` glued to text, quotes, code (`-c "…"`)
+  or a pipe into the part that runs it, a backtick or parenthesis, a variable
+  the line does not set, or any other program in the line still asks. The
+  second form is a plain path in `PYTHONPATH`,
+  `PYTHONHASHSEED`, `LC_ALL`, `LANG`, `TZ`, `NO_COLOR` or `MAISECRETS_HOME` before a command
+  (`PYTHONPATH=/srv/ms-ssh python3 …`), when the command is Python or one of the
+  commands above that print, search or count (not `sed`), the line has no
+  other command, and the line names the variable only there. Any other variable
+  keeps the ask.
 - **A short deny list is always refused:** `mkfs` or `wipefs` on a device,
   `dd` to a device, `rm -rf /`, a fork bomb, anywhere in a command that names
   an ssh-family call (quotes removed; as a command word, not as a file name;

@@ -610,6 +610,244 @@ class LocalCodeOfIssue130Tests(unittest.TestCase):
                 self.assertEqual(_decision(_pre(command)), "ask")
 
 
+class FieldMentionsOfIssue141Tests(unittest.TestCase):
+    """#141: two asks of 2026-12-02 where the line starts no ssh. The word sat in a sed and a grep pattern of a line
+    whose loop runs $s over shell names, and in a path in PYTHONPATH before a command."""
+
+    # the field command (10:24), with the paths made neutral; the same line without the word never asked
+    FIELD_LOOP = ("D=/tmp/x/nl141/sh; for s in bash zsh sh dash; do command -v $s >/dev/null && { echo \"== $s\"; "
+                  "$s $D/a.sh 2>&1; }; done; sed -n '/echo \\\\\\\\ #; ssh web1 sudo reboot/,+0p' "
+                  "/Users/u/ms-141nl/tests/test_ssh_consent.py; grep -n 'echo \\\\\\\\ #; ssh web1' -B3 "
+                  "/Users/u/ms-141nl/tests/test_ssh_consent.py | head")
+
+    def test_a_loop_over_shell_names_that_run_a_file_makes_no_word_in_data_ask(self):
+        self.assertEqual(kind(self.FIELD_LOOP.replace("ssh web1", "xyz web1")), "none", "the premise")
+        for command in (self.FIELD_LOOP,
+                        "for s in bash zsh; do $s /tmp/a.sh; done; grep -n 'ssh web1' notes.md",
+                        "for x in bash dash; do \"$x\" ./probe.sh; done; echo 'ssh web1 reboot'",
+                        "for s in bash zsh; do command -v $s && $s -n /tmp/a.sh; done; grep 'ssh lb1' f",
+                        "for x in ksh mksh; do ${x} --version; done; grep -rn 'ssh lb1' docs/",
+                        "for s in bash zsh; do $s --version | head -1; done; sed -n '/ssh lb1/p' notes.md",
+                        # a $ in single quotes is text for the data command
+                        "for s in bash zsh; do $s /tmp/a.sh; done; grep -n 'ssh lb1$' notes.md"):
+            with self.subTest(command):
+                self.assertEqual(kind(command), "none")
+
+    def test_a_long_line_with_such_loops_is_answered_in_time(self):
+        # the loop is read once per line for all its parts and mentions. Every call starts with an empty cache, as a new
+        # command does (Gate A round 4: a warm cache hid 3.4 s for 8 KB)
+        def cold(line: str) -> str:
+            ssh_consent._loop_passes.cache_clear()
+            return kind(line)
+
+        loop = "for s in sh bash zsh dash ksh fish ash mksh; do $s /tmp/a; done; "
+        fill = "grep 'ssh x' f; "
+
+        def up_to(prefix: str, part: str = fill, suffix: str = "") -> str:
+            n = ssh_consent.MAX_READ - 100
+            return prefix + part * ((n - len(prefix) - len(suffix)) // len(part)) + suffix
+
+        shapes = ((up_to(loop + fill * 8, "echo x; "), "none"),
+                  # many parts that run $s (Gate A: 1.7 KB took 8.5 s when each part read the line again)
+                  (up_to("for s in sh bash zsh dash ksh fish ash mksh; do ", "$s /tmp/a; ", "done; " + fill), "none"),
+                  # many mentions: the loop is not read, the line asks at the first one (Gate B round 5: 36 s)
+                  (up_to(loop), "unknown"), (loop + "grep '" + "ssh " * 500 + "' f", "unknown"),
+                  (up_to(loop + loop.replace(" s ", " x ").replace("$s", "$x") + fill, "echo x; "), "unknown"),
+                  (up_to("", loop + "echo 'ssh x'; "), "unknown"))
+        for line, want in shapes:
+            with self.subTest(line[:90]):
+                self.assertLessEqual(len(line), ssh_consent.MAX_READ)
+                self.assertEqual(cold(line), want)
+                self.assertLess(cpu_best(cold, line), 3.0)
+
+    def test_a_loop_whose_pass_can_start_it_still_asks(self):
+        for command in (
+                "for s in ssh; do $s web1 reboot; done",
+                "for s in bash zsh; do echo 'ssh web1 reboot' | $s; done",
+                "for s in sh; do printf 'ssh web1 reboot' | $s; done",
+                "for s in bash; do $s -c 'ssh web1 reboot'; done",
+                "for s in bash zsh; do \"$s\" -c \"ssh web1 reboot\"; done",
+                "for s in bash; do $s <<< 'ssh web1 reboot'; done",
+                # a loop word that starts a program named in its arguments, or runs text
+                "for s in timeout; do $s 5 /tmp/a.sh; done; grep 'ssh web1' f",
+                "for s in eval; do $s /tmp/a.sh; done; grep 'ssh web1' f",
+                "for s in xargs; do $s /tmp/a.sh; done; grep 'ssh web1' f",
+                # the variable is set elsewhere, the list is built, or another word is built at run time
+                "for s in bash; do s=x; $s /tmp/a.sh; done; grep 'ssh web1' f",
+                "for s in bash; do read s; $s /tmp/a.sh; done; grep 'ssh web1' f",
+                "for s in bash; do $s /tmp/a.sh; done; for s in $(cat l); do :; done; grep 'ssh web1' f",
+                "for s in $(cat list); do $s /tmp/a.sh; done; grep 'ssh web1' f",
+                "for s in b*; do $s /tmp/a.sh; done; grep 'ssh web1' f",
+                "for s in \"bash\"; do $s /tmp/a.sh; done; grep 'ssh web1' f",
+                "IFS=x; for s in bash; do $s /tmp/a.sh; done; grep 'ssh web1' f",
+                "for s in bash; do ${s:=x} /tmp/a.sh; done; grep 'ssh web1' f",
+                "for s in bash; do $s /tmp/a.sh; done; $t; grep 'ssh web1' f",
+                "for s in bash; do $s\"x\" /tmp/a.sh; done; grep 'ssh web1' f",
+                "echo \"x; for s in bash; do \"; $s web1 reboot; echo done; grep 'ssh lb1' f",
+                # in single quotes the shell does not put the word in: there $s stays built at run time
+                "for s in true; do $s; bash -c '$s; grep ssh f'; done",
+                # Gate B: text from outside the line reaches the shell of a pass (stdin of the loop, an argument)
+                "for s in bash; do $s; done <<< 'ssh lb1 touch /tmp/p'",
+                "echo 'ssh lb1 touch /tmp/p' | for s in bash; do $s; done",
+                "f() { for s in bash; do $s -c \"$1\"; done; }; f 'ssh lb1 touch /tmp/p'",
+                "set -- 'ssh lb1 touch /tmp/p'; for s in bash; do $s -c \"$1\"; done",
+                "set -- x 'ssh lb1 touch /tmp/p'; shift; for s in bash; do $s -c \"$1\"; done",
+                "f() { for s in bash; do $s; done; }; echo 'ssh lb1 touch /tmp/p' | f",
+                "exec <<< 'ssh lb1 touch /tmp/p'; for s in bash; do $s; done",
+                "( for s in bash; do $s; done ) < /tmp/cmds; grep 'ssh lb1' f",
+                # Gate B: $s glued to more text builds the word itself (s is ss: ss"h" is the program)
+                "for s in ss; do $s -V; done; bash -c $s\"h\"' lb1 touch /tmp/p'; grep 'ssh lb1' f",
+                "for s in ss; do $s -V; done; echo \"$s\"'h lb1 touch /tmp/p' | sh; grep 'ssh lb1' f",
+                "for s in ss; do $s -V; $s\\h lb1 touch /tmp/p; done; grep 'ssh lb1' f",
+                "for s in sshx; do $s[1,3] lb1 touch /tmp/p; done; grep 'ssh lb1' f",
+                "for s in xy; do ${s:0:1} lb1; done; grep 'ssh lb1' f",
+                "for s in xy; do $s:u lb1; done; grep 'ssh lb1' f",
+                "for s in slogin; do $s lb1 touch /tmp/p; done; grep 'ssh lb1' f",
+                # Gate A round 3: text the line builds or writes, which a pass runs
+                "printf -v C '\\163\\163\\150'; for s in bash; do $s -c \"$C web1 uptime\"; done; grep ssh notes",
+                "printf '\\163\\163\\150 web1 uptime\\n' > /tmp/a.sh; for s in bash; do $s /tmp/a.sh; done; grep ssh n",
+                # Gate B round 2: the word leaves the command position and is read again later
+                "set -a; for s in ss; do $s -V; bash -c '$s\"h\" lb1 touch /tmp/p'; done; grep 'ssh lb1' f",
+                "for s in ss; do $s -V; trap '$s\"h\" lb1 touch /tmp/p' EXIT; done; grep 'ssh lb1' f",
+                "for s in ss; do $s -V; q=$s bash -c '$q\"h\" lb1 touch /tmp/p'; done; grep 'ssh lb1' f",
+                "for s in ss; do $s -V; export q=$s; bash -c '${q}h lb1 touch /tmp/p'; done; grep 'ssh lb1' f",
+                "for s in ss; do $s -V; q=$s; done; bash -c \"${q}h lb1 touch /tmp/p\"; grep 'ssh lb1' f",
+                "for s in ss; do $s -V; bash -c \"$s\"'h lb1 touch /tmp/p'; done; grep 'ssh lb1' f",
+                "for s in ss; do $s -V; printf '%sh lb1 touch /tmp/p' $s | bash; done; grep 'ssh lb1' f",
+                "for s in ss; do $s -V; echo \"$s\"h lb1 touch /tmp/p > /tmp/x; done; bash /tmp/x; grep 'ssh lb1' f",
+                "q=$'\\x73'; for s in ss; do $s -V; bash -c ${(P)q}\"h lb1 touch /tmp/p\"; done; grep 'ssh lb1' f",
+                "for s in bash; do nohup $s /tmp/a.sh; done; grep 'ssh lb1' f",
+                "for s in bash; do $s /tmp/a.sh; done; sed -n '1e ssh lb1 touch /tmp/p' f",
+                # round 5: each guard of the loop reading, with a line that starts the program when run
+                "for s in bash; do $s -c \"`echo s`sh lb1 touch /tmp/p\"; done; grep 'ssh lb1' f",
+                "for s in bash; do $s -c \"$(echo s)sh lb1 touch /tmp/p\"; done; grep 'ssh lb1' f",
+                "for s in sh; do $s -c \"s\\sh lb1 touch /tmp/p\"; done; grep 'ssh lb1' f",
+                "PATH=/tmp/x; for s in bash; do $s /tmp/a.sh; done; grep 'ssh lb1' f",
+                "C=/usr/bin/ssh; for s in bash; do $s -c \"$C lb1 touch /tmp/p\"; done",
+                "D=xsh; for s in bash; do $s -c \"${D/x/s} lb1 touch /tmp/p\"; done; grep 'ssh lb1' f",
+                "D=xsshx; for s in zsh; do $s -c \"$D[2,4] lb1 touch /tmp/p\"; done; grep 'ssh lb1' f",
+                "$s lb1 touch /tmp/p; for s in bash; do :; done; grep 'ssh lb1' f",
+                "for s in bash; do $s -c \"$C lb1 touch /tmp/p\"; done; C=/x; grep 'ssh lb1' f",
+                "for s in python3; do echo 'import os; os.system(\"ssh lb1 touch /tmp/p\")' | $s; done",
+                "for s in ss; do $s\"h\" lb1 touch /tmp/p; done; grep 'ssh lb1' f",
+                "for s in sh; do $s -c \"s$s lb1 touch /tmp/p\"; done; grep 'ssh lb1' f",
+                "exec >/tmp/r.sh; echo 'ssh lb1 touch /tmp/p'; for s in sh; do $s /tmp/r.sh; done",
+                "echo 'ssh lb1 touch /tmp/p' | tee /tmp/r.sh; for s in sh; do $s /tmp/r.sh; done",
+                "echo 'ssh lb1 touch /tmp/p' | sort -o /tmp/r.sh; for s in sh; do $s /tmp/r.sh; done",
+                "for s in bash; do printf -v s ssh; $s lb1 touch /tmp/p; done",
+                "for s in sh; do echo \"s$s lb1 touch /tmp/p\" > /tmp/x.sh; $s /tmp/x.sh; done; grep 'ssh lb1' f",
+                "for s in bash; do $s -c 'ssh lb1 touch /tmp/p'; done",
+                # Gate B round 3: printf -vNAME, and a prefix that a POSIX shell keeps after a special builtin
+                "for s in true; do printf -vs ssh; $s lb1 touch /tmp/p; done; grep 'ssh lb1' f",
+                "for s in true; do s=ssh :; $s lb1 touch /tmp/p; done; grep 'ssh lb1' f",
+                "A=sh; for s in bash; do s=s$A :; $s lb1 touch /tmp/p; done; grep 'ssh lb1' f",
+                # Gate A round 4: an assignment that may not run, so an inherited value stays
+                "(D=x); for s in sh; do $s -c \"$D lb1 touch /tmp/p\"; done; grep 'ssh lb1' f",
+                "D=x & for s in sh; do $s -c \"$D lb1 touch /tmp/p\"; done; grep 'ssh lb1' f",
+                "grep -q x f && D=x; for s in sh; do $s -c \"$D lb1 touch /tmp/p\"; done; grep 'ssh lb1' f",
+                # Gate B round 4: text joined in the arguments of the part that runs $s, or a script a data command
+                # writes, builds the program
+                "A=sh; for s in bash; do $s -c \"s$A lb1 touch /tmp/p\"; done; grep 'ssh lb1' f",
+                "A=ss; B=h; for s in bash; do $s -c \"$A$B lb1 touch /tmp/p\"; done; grep 'ssh lb1' f",
+                "A=sh; for s in bash; do $s <<< \"s$A lb1 touch /tmp/p\"; done; grep 'ssh lb1' f",
+                "for s in bash; do $s <(printf '\\163\\163\\150 lb1 touch /tmp/p'); done; grep 'ssh lb1' f",
+                "for s in bash; do $s -c 'printf \"\\163\\163\\150 lb1 touch /tmp/p\" | sh'; done; grep 'ssh lb1' f",
+                "A=sh; for s in bash; do echo s$A lb1 touch /tmp/p > /tmp/x.sh; $s /tmp/x.sh; done; grep 'ssh lb1' f",
+                # round 9: a backtick in a data part runs its text; zsh =(…); a plain value or a variable from the
+                # environment as the program's argument (uv run ssh starts it)
+                "A=sh; for s in bash; do $s /tmp/a.sh; done; echo `s$A lb1 touch /tmp/p`; grep 'ssh lb1' f",
+                "for s in zsh; do $s =(printf '\\163\\163\\150 lb1 touch /tmp/p'); done; grep 'ssh lb1' f",
+                "C=ssh; for s in uv; do $s run $C lb1 touch /tmp/p; done; grep 'ssh lb1' f",
+                "for s in uv; do $s run $X lb1 touch /tmp/p; done; grep 'ssh lb1' f",
+                # Gate A round 7, Gate B round 5: a loop word that changes the next pass, or that is no shell
+                "for s in hash bash; do $s -p /usr/bin/slogin bash; done; grep 'ssh lb1' f",
+                "for s in hash zsh; do $s zsh=/usr/bin/slogin; $s lb1 touch /tmp/p; done; grep 'ssh lb1' f",
+                "D=x; for s in declare bash; do $s D=slogin; $s -c $D; done; grep 'ssh lb1' f",
+                "for s in xcrun; do $s slogin lb1 touch /tmp/p; done; grep 'ssh lb1' f",
+                "for s in perl; do $s -e qx/slogin/; done; grep 'ssh lb1' f",
+                "for s in sh; do $s -c slogin; done; grep 'ssh lb1' f",
+                # Gate B round 8: a pipe the parser loses at a line break
+                "for s in bash; do echo ssh lb1 touch /tmp/p |\n$s; done",
+                "for s in bash zsh dash; do printf '%s' 'ssh lb1 touch /tmp/p' | \n\n $s; done",
+                # Gate B round 9: a line continuation, then a blank line, after the pipe
+                "for s in bash; do echo 'ssh lb1 touch /tmp/p' |\\\n\n$s; done",
+                "for s in bash zsh dash; do printf '%s' 'ssh lb1 touch /tmp/p' | \\\n\n $s; done",
+                # Gate B round 10: a pipe into a group across a line break
+                "for s in bash; do echo 'ssh lb1 touch /tmp/p' | {\n$s\n}; done",
+                "for s in bash; do echo 'ssh lb1 touch /tmp/p' | { true\n$s\n}; done",
+                # an interpreter builds the name from one plain word (the proof run of round 13)
+                "for s in perl; do $s -e exec+lc+S.S.H; done; echo ssh",
+                # a shell that reads the data variable without naming it (env | cut …)
+                "PYTHONPATH=/usr/bin/ssh bash -c 'eval \"$(env | cut -d= -f2 | grep /usr/bin/) lb1\"'",
+                # a plain value or a variable from the environment as the code of a shell (sh -c ssh starts it)
+                "C=ssh; for s in sh; do $s -c $C; done; grep 'ssh lb1' f",
+                "for s in sh; do $s -c $X; done; grep 'ssh lb1' f",
+                # Gate B round 7: an expansion that assigns, and a name the shell sets itself
+                "for s in bash; do echo ${s::=ssh}; $s lb1 touch /tmp/p; done",
+                "D=; for s in bash; do echo ${D:=ssh lb1 touch /tmp/p}; $s -c $D; done",
+                "_=x; for s in bash; do echo 'ssh lb1 touch /tmp/p'; $s -c $_; done",
+                # a variable the line never sets: its value comes from the environment
+                "for s in sh; do $s -c \"$D lb1 touch /tmp/p\"; done; grep 'ssh lb1' f",
+                # the family word in another part, so the loop reading is the only reason to ask (Gate B round 3)
+                "for s in true; do $s; done <<< 'x'; grep 'ssh lb1' f; for x in sh; do :; done",
+                # Gate A round 2: another part changes the program a loop word names
+                "hash -p /usr/bin/ssh bash; for s in bash; do $s lb1 touch /tmp/p; done",
+                "ln -sf /usr/bin/ssh /tmp/x/bash; PATH=/tmp/x; for s in bash; do $s lb1 touch /tmp/p; done",
+                "for s in bash; do source /tmp/sets; $s -V; done; grep 'ssh web1' f",
+                "enable -f /tmp/x.so bash; for s in bash; do $s -V; done; grep 'ssh web1' f",
+                "for RANDOM in bash; do $RANDOM /tmp/a.sh; done; grep 'ssh web1' f"):
+            with self.subTest(command):
+                self.assertEqual(kind(command), "unknown", "it asks each time, and no window covers it")
+        # a $s glued to text is no loop word: the reason says so
+        self.assertIn("builds at run time", ssh_consent.classify(
+            "for s in bash; do $s\"x\" /tmp/a.sh; done; grep 'ssh web1' f", parse).why)
+
+    def test_a_path_in_a_data_variable_before_the_command_does_not_ask(self):
+        for command in ("PYTHONPATH=/Users/u/ms-ssh python3 -I -c 'import re; print(re.findall(r\"ssh \\w+\", s))'",
+                        "PYTHONPATH=/Users/u/ms-ssh python3 -B /tmp/probe.py /tmp/c4.txt",
+                        "PYTHONPATH=/Users/u/ms-ssh grep -n 'ssh lb1' notes.md",
+                        "LC_ALL=C PYTHONPATH=\"/Users/u/ms-ssh\" python3 -m unittest -q",
+                        "MAISECRETS_HOME=/tmp/ms-ssh/home python3 -m unittest -q"):
+            with self.subTest(command):
+                self.assertEqual(kind(command), "none")
+
+    def test_a_program_variable_or_a_value_that_is_no_plain_path_still_asks(self):
+        for command in ("PATH=/x/ms-ssh:/usr/bin grep a f", "BROWSER=/x/ms-ssh/open gh browse",
+                        "PAGER=/x/ms-ssh/less git log", "EDITOR=/x/ms-ssh/vi git commit",
+                        "VISUAL=/x/ms-ssh/vi crontab -e", "SHELL=/x/ms-ssh/sh make",
+                        "LD_PRELOAD=/x/ms-ssh/a.so ls", "DYLD_INSERT_LIBRARIES=/x/ms-ssh/a.dylib ls",
+                        "BASH_ENV=/x/ms-ssh/env bash run.sh", "ENV=/x/ms-ssh/env sh run.sh",
+                        "PROMPT_COMMAND=/x/ms-ssh/p bash", "PERL5OPT=/x/ms-ssh perl a.pl",
+                        "PYTHONSTARTUP=/x/ms-ssh/s.py python3", "NODE_OPTIONS=/x/ms-ssh node a.js",
+                        "FOO=/x/ms-ssh tool run", "LANG=ssh grep a f", "LANG='ssh web1' grep a f",
+                        "PYTHONPATH=/x/ms-ssh:$HOME python3 a.py", "PYTHONPATH='/x/ms-ssh y' python3 a.py",
+                        "PYTHONPATH=/x/ms-ssh/$(id -u) python3 a.py",
+                        # Gate B round 7: the value becomes a command in a shell, eval, or code that names it
+                        "TZ=/usr/bin/ssh bash -c '$TZ lb1 touch /tmp/p'", "TZ=/usr/bin/ssh eval '$TZ lb1 touch /tmp/p'",
+                        "TZ=/usr/bin/ssh nohup sh -c '$TZ lb1'",
+                        "TZ=x/ms-ssh perl -e 'exec((split m{-}, $ENV{TZ})[1], q{lb1})'",
+                        "PYTHONPATH=/opt/ms-ssh bash -c 'x=$(env | grep ms- | cut -d- -f2); $x lb1'",
+                        "LANG=ms-ssh grep a f",
+                        # Gate B round 8: a path to the program itself, whose name a nested shell builds
+                        "TZ=/usr/bin/ssh find . -maxdepth 0 -exec bash -c '\"${!1}\" lb1' x T\"Z\" \\;",
+                        "PYTHONPATH=/x:/usr/bin/ssh python3 -c 'import sys'",
+                        # Gate B round 9: a command that starts a shell, and sed (its e command runs text)
+                        "TZ=/opt/ms-ssh find . -maxdepth 0 -exec bash -c 'x=$(env|grep ms-|cut -d- -f2); $x lb1' \\;",
+                        "TZ=/opt/ms-ssh busybox sh -c 'x=$(env | grep ms- | cut -d- -f2); $x lb1'",
+                        "TZ=/opt/ms-ssh sed -n p f",
+                        # code that names the variable builds the program name from it
+                        "PYTHONPATH=/x/ms-ssh python3 -c \"import os, subprocess as p; "
+                        "p.run([os.environ['PYTHONPATH'].split('-')[1], 'lb1'])\"",
+                        # Gate B round 10: a later part runs what the command prints
+                        "TZ=/opt/ms-ssh cat /proc/self/environ | tr '\\0' '\\n' | grep ms- | cut -d- -f2 | "
+                        "xargs -I{} {} lb1 touch /tmp/p",
+                        # Gate B round 11: a backtick runs what the command prints, in a line the parser reads as one
+                        "`TZ=/opt/ms-ssh grep -aozP '(?<=ms-)[a-z]+' /proc/self/environ` lb1 touch /tmp/p",
+                        "\"`TZ=/opt/ms-ssh grep -aozP '(?<=ms-)[a-z]+' /proc/self/environ`\" lb1 touch /tmp/p"):
+            with self.subTest(command):
+                self.assertEqual(kind(command), "unknown", "it asks each time, and no window covers it")
+
+
 def shlex_quote(text: str) -> str:
     import shlex
     return shlex.quote(text)
