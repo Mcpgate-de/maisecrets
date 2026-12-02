@@ -290,7 +290,10 @@ Notes:
     consent, term or allow list (C21, C22). The scheduling call is refused for a text that carries such a control
     (the texts a tool call is refused for, a check `ms:(…)`, an inline `ms:(value)`, a `forget`, `sref` or `term`
     command and a `{{Name}}` form in any case or wrap; each read in the text as it came and in the form its record is
-    named by, so no refused text shares a record with the person's typed copy), for a key that this session cannot resolve now
+    named by, so no refused text shares a record with the person's typed copy), for an @mention of a file that exists
+    in the text that fires (the prompt hook blocks it on each fire; #124; a placeholder ends the path of a mention, so
+    `@src/<value>` fires as `@src/`), judged in the folder and at the time of the call, for a key that this session
+    cannot resolve now
     (another session's, or one that does not exist yet), and for a text with a placeholder whose record cannot be
     written. A control is refused and not recorded, because a record would also refuse the person's own typed copy;
     with the mod, a prompt the person types removes a record of its text and of the masked text the mod passes on
@@ -310,5 +313,30 @@ Notes:
   passes them on (harness `subagent_report_blocked_when_off`, `background_notice_masked`, `mcp_task_result`); another
   kind of notification takes the same path but is not measured. A notification that the mod's Python answers before
   its rewrite (an incident report, a self-test, a check `ms:(…)`, the demo) gets no #120 ticket and stays strict on a
-  timeout. A scheduled text that starts with `<task-notification>` is masked with the prompt rules only; a value that
-  only the tool channel finds keeps its fire blocked.
+  timeout. A scheduled text that starts with `<task-notification>` is masked with the rules of both channels, as the
+  prompt hook judges it when it fires, and the scheduling call is refused when such a text holds invisible characters,
+  which the hook blocks on each fire (C20; #124).
+
+  Known limits after #124 (the sixth Gate B round of !720; none lets a value reach the model or a key into another
+  session):
+  - A value that maisecrets learns after the task was made (a stored value, a term) makes the fired text hold a value
+    again. The prompt hook blocks each fire, with the mod too (the client gives the model its own copy, so the mod
+    cannot rewrite it). The same holds for a file that a mention names and that comes after the call (a task that
+    writes the file it mentions), and for a durable task that fires in another folder. The block notice then says that
+    the prompt is the text of a scheduled task and how to schedule it again; the session still waits for the person.
+    The line comes from the record alone, so a person who types a recorded text without the mod gets it too (not in
+    Codex, which has no scheduled task).
+  - A refused scheduling call keeps the values that its masking stored (a mention found in the masked text, or a
+    record that cannot be written). The model wrote them, and no key of them reaches the model.
+  - A record has no session, and only the mod removes one (a prompt of origin `composer` or `bridge`). Without the mod,
+    in Codex, and for a slash line that is no maisecrets command, the person's typed copy of a recorded text admits no
+    key and changes no setting. The mod also records a fired control from a task file that the model wrote; that
+    record refuses the control, it does not run it.
+  - The PreToolUse hook writes the record before the task exists. When the person refuses the call or the call fails,
+    the record stays (30 days; a text with a placeholder for good), with the effect of the point above.
+  - The scheduling call refuses more than it must: `{{…}}` in any case reads as a name marker (`{{firstName}}`), and
+    prose that names a writer of a control (`apply_typed`, `grant_typed`, `grant_by_code`) reads as a control. The
+    model gets a refusal and writes the prompt again; the run does not stall.
+  - The tests of the record removal call `rewrite_prompt(origin="composer")` directly; they do not show that the real
+    mod sends each typed prompt to Python. The mod's fallback ticket call starts a new time budget, so a slow machine
+    can wait twice for one notification; no test holds that bound.
