@@ -305,6 +305,7 @@ class StatusTests(unittest.TestCase):
         hooks._run_log("session-start", {"session_id": "start-only"}, "answer", "pass", 0)
         out = ask(action="status", session_id="start-only")
         self.assertNotIn("protects prompts and tool calls", out["line"])
+        self.assertNotIn("all checks ok", out["line"])      # origin/next said "ran in this session", all ok
         self.assertEqual(self._hooks_note(out), [{"name": "hooks", "fact": "not seen in this session yet",
                                                   "next": "/maisecrets status"}])
 

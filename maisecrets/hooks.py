@@ -3417,15 +3417,15 @@ def main(argv: list[str]) -> int:
             def last() -> None:
                 # the marker first: under load the scrub child's start used the 1.5 s, and no marker came (#120)
                 incidents.write_marker(f"hook.{event}.watchdog", stage, _hs.version())
-                # the row of this run, before the heartbeat that a stalled home can hold: the hook ran and answered,
-                # so the status does not say it did not run (#151)
-                try:
-                    _run_log(event, payload, "watchdog", _decision_of(event, obj), ms)
-                except Exception:  # noqa: BLE001 - the steps below must still run
-                    pass
                 _heartbeat(event, payload, done=True)
                 _quarantine_running_rule(time.perf_counter() - clock)
                 _scrub_failed_prompt(event, payload)
+                # last, after the steps that protect: the hook ran and answered, so the status does not say that it
+                # did not run (#151)
+                try:
+                    _run_log(event, payload, "watchdog", _decision_of(event, obj), ms)
+                except Exception:  # noqa: BLE001 - never out of the bounded thread
+                    pass
             t = threading.Thread(target=last, daemon=True)
             t.start()
             t.join(1.5)
