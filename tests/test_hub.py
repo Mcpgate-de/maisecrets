@@ -339,21 +339,20 @@ class StatusTests(unittest.TestCase):
         self.assertNotIn("protects this session", out["line"])
         self.assertEqual(self._hooks_note(out), [])
 
-        # a tool-call row with no prompt row: the status command's FAIL, a tool call comes from a prompt
+        # a session whose start row is kept and whose tool call has no prompt row: the status command's FAIL (a tool
+        # call comes from a prompt), also with the rows of other sessions mixed in and a mod row first
+        self._rows("S-noprompt", (40, "mod", "-", "pass"), (40, "session-start", "-", "pass"))
+        self._rows("S-other", *[(30, "pre-tool", "Read", "pass")] * 5)
         self._rows("S-noprompt", (20, "pre-tool", "Bash", "pass"))
         out = ask(action="status", session_id="S-noprompt")
         self.assertIn("NOT protecting", out["line"])
         self.assertIn("(hooks)", out["line"])
-        # also in a log that was cut before, where other sessions' rows come first
-        log = HOME / "hooks.log"
-        log.write_text("".join(f"{time.strftime('%Y-%m-%dT%H:%M:%S')}\tpre-tool\tclaude\tS-other\tRead\tpass\t1ms\tok\n"
-                               for _ in range(2000)) + log.read_text(encoding="utf-8"), encoding="utf-8")
-        out = ask(action="status", session_id="S-noprompt")
-        self.assertIn("NOT protecting", out["line"])
-        # but when the log starts with a row of this session, the cut can have dropped its prompt row: no claim, no FAIL
+        # a session whose start row the cut removed, with its rows mixed with others' and another session's row first:
+        # its prompt row can be gone too, so no claim and no FAIL
+        self._rows("S-other", (30, "pre-tool", "Read", "pass"))
+        self._rows("S-cut", (25, "pre-tool", "Bash", "pass"))
+        self._rows("S-other", (24, "pre-tool", "Read", "pass"))
         self._rows("S-cut", (20, "pre-tool", "Bash", "pass"))
-        log.write_text("".join(ln + "\n" for ln in reversed(log.read_text(encoding="utf-8").splitlines())),
-                       encoding="utf-8")
         out = ask(action="status", session_id="S-cut")
         self.assertRegex(out["line"], r"^maisecrets \S+: no prompt checked in this session yet$")
 

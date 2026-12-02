@@ -195,15 +195,20 @@ def _no_prompt_hook(seen: str, client: str | None) -> Check:
                  f"the prompt hook did not run; in this session: {seen}")
 
 
-def _first_row_is(log: Path, session: str) -> bool:
-    """The first row of hooks.log is a row of this session: the cut of the log (hooks._run_log keeps the newest rows)
-    can have dropped its older rows. When another session's row comes first, no row of this session was cut."""
+def _start_kept(log: Path, session: str) -> bool:
+    """The first hook row of this session in hooks.log is its session-start row. The cut of the log (hooks._run_log)
+    keeps a tail of whole rows, so every later row of the session is still there, the prompt-hook row of its first
+    tool call too. A session whose start row is gone (cut, or a resume that started later) cannot tell (#151)."""
+    tag = session[:40]
     try:
         with open(log, encoding="utf-8", errors="replace") as f:
-            cols = f.readline().split("\t")
+            for row in f:
+                cols = row.split("\t")
+                if len(cols) >= 4 and cols[3] == tag and cols[1] != MOD_EVENT:
+                    return cols[1] == "session-start"
     except OSError:
-        return True
-    return len(cols) < 4 or cols[3] == session[:40]
+        pass
+    return False
 
 
 def _seen(runs: dict, now: float) -> str:
@@ -213,14 +218,14 @@ def _seen(runs: dict, now: float) -> str:
 def pane_hooks_verdict(log: Path, session: str, runs: dict, now: float) -> Check:
     """The hooks check of the panel (hub.pane_status), which is no tool call and no prompt, so each claim of the head
     line needs a row of its hook. A tool-call row with no prompt-hook row is the FAIL of hooks_verdict (a tool call
-    comes from a prompt), unless the first row of hooks.log is a row of this session: then the cut of the log can
+    comes from a prompt), when the session's first row is its start row (_start_kept); else the cut of the log can
     have dropped its prompt row while its tool-call rows stay. No prompt-hook row otherwise: a `warn` with
     NOT_YET_NOTE, and the head line claims nothing (the panel can open before the first prompt). A prompt row and no
     tool-call row: `ok` with
     TOOLS_PENDING, the head line claims prompts only. Else results_verdict, a call counted at EARLIER seconds before
     now."""
     seen = _seen(runs, now)
-    if "user-prompt" not in runs and "pre-tool" in runs and not _first_row_is(log, session):
+    if "user-prompt" not in runs and "pre-tool" in runs and _start_kept(log, session):
         return _no_prompt_hook(seen, "claude")
     if "user-prompt" not in runs:
         return Check("warn", "hooks", "not seen in this session yet", "/maisecrets status",

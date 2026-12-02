@@ -153,9 +153,10 @@ panel of `/maisecrets` claims each protection only after a row of its hook; a
 failed check still comes first. It can open before the first prompt of a
 session, so with no prompt-hook row it says `no prompt checked in this session
 yet` and claims no protection. A tool-call row with no prompt-hook row is the
-failure that the status command shows, unless the oldest row in `hooks.log` is
-a row of this session: then the cut of the log (it keeps the newest 2000 rows)
-can have removed the prompt-hook row, and the panel claims nothing. With a
+failure that the status command shows, when the session's start row is still
+in `hooks.log`. When the cut of the log (it keeps the newest 2000 rows) removed
+the start row, it can have removed the prompt-hook row too, and the panel
+claims nothing. With a
 prompt-hook row and no tool-call row it says `protects prompts; tool calls and
 results not checked yet`. When it cannot tell the session, or the hooks check
 itself fails, it says `protection not checked` (the status command too). After
