@@ -546,23 +546,35 @@ class FakePowerShell:
             lines = [k + " " + base64.b64encode(self.items[(svc, k)].encode()).decode()
                      for k in keys if (svc, k) in self.items]
             return done(0, "".join(ln + "\r\n" for ln in lines))
-        # a script with an empty `catch {}` swallows every error and exits 0, as PowerShell does; the script of #153
-        # exits 44 on "Element not found" (HRESULT 0x80070490) and with its own code on any other error
-        swallow = "catch {}" in body
+        # The exit code of an error is read from the script, as PowerShell runs it: an empty `catch {}` swallows the
+        # error (exit 0); the script of #153 exits with the code its catch names for "Element not found" (HRESULT
+        # 0x80070490, written signed) and with the code at the end of the catch for any other error.
+        not_found = str(0x80070490 - 2 ** 32)
+
+        def caught(error: str) -> int:
+            if body.startswith("try {") and "catch {}" in body:
+                return 0
+            if error == "not found":
+                m = re.search(r"\.HResult -eq " + not_found + r"\) \{ exit (\d+) \}", body)
+                if m:
+                    return int(m.group(1))
+            if error == "remove":
+                return int(re.search(r"\$v\.Remove\(\$c\) \} catch \{ exit (\d+) \}", body).group(1))
+            return int(re.search(r"\}; exit (\d+) \}", body).group(1))
         if "FindAllByResource" in body:
             svc = re.search(r"FindAllByResource\('([^']*)'\)", body).group(1)
             names = [k for s, k in self.items if s == svc]
             if self.fail_list:
-                return done(0 if swallow else 3)
+                return done(caught("other"))
             if not names:                  # the Locker raises "Element not found" for a resource with no item
-                return done(0 if swallow else 44)
+                return done(caught("not found"))
             return done(0, "".join(k + "\r\n" for k in names))
         if "$v.Remove(" in body:
             svc, key = re.search(r"Retrieve\('([^']*)', '([^']*)'\)", body).groups()
             if (svc, key) not in self.items:
-                return done(0 if swallow else 44)
+                return done(caught("not found"))
             if self.fail_remove:
-                return done(0 if swallow else 4)
+                return done(caught("remove"))
             self.items.pop((svc, key), None)
             return done(0)
         if "RetrievePassword(); [Console]::Out.Write(" in body:

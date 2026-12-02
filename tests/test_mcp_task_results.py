@@ -297,6 +297,7 @@ class HookTests(Base):
     def test_the_lists_keep_the_newest_results_and_drop_old_ones(self):
         for i in range(wr.MAX_NOTES + 2):
             wr.note(SESSION, [[f"task{i:02d}x", NAME]])
+        self.assertEqual(len(json.loads(wr.path_of(SESSION).read_text(encoding="utf-8"))["items"]), wr.MAX_NOTES)
         note = wr.take(SESSION)
         self.assertNotIn("task00x", note)
         self.assertNotIn("task01x", note)
