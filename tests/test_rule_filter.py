@@ -66,9 +66,9 @@ class FilterReaderTests(unittest.TestCase):
         self.assertEqual(len(ids), len([r for r in by_id.values() if "regex" in r and not r.get("skipReport")
                                         and r["id"] not in ("generic-api-key", "generic-credential-uri",
                                                             "generic-password", "generic-username")]))
-        glob = rule_filter.compile_filter(VENDORED["filter"])
+        glob = rule_filter.compile_filter(detect._patched_global_filter(VENDORED["filter"]))   # #138
         samples = [env(v, line) for v in ("aaaaaaaaaaaaaaaa", tok(24), tok(40, string.hexdigits.lower()),
-                                          "example-" + tok(12), "${API_TOKEN}", "true")
+                                          "example-" + tok(12), "${API_TOKEN}", "true", tok(20) + "null")
                    for line in ("", "token = x", "password: test")]
         differ = 0
         for rule in loaded:

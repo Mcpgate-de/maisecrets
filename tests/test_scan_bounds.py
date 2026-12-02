@@ -7,6 +7,7 @@ Every token is generated at run time, so no literal sits in the tree.
 """
 from __future__ import annotations
 
+import base64
 import dataclasses
 import os
 import random
@@ -16,12 +17,13 @@ import sys
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _isolate  # noqa: E402  first: a temp vault home, never the real one
-from _timing import assert_linear  # noqa: E402
+from _timing import SLACK, assert_linear, cpu_per_call  # noqa: E402
 Path(_isolate.HOME).mkdir(parents=True, exist_ok=True)
 Path(_isolate.HOME, "config.json").write_text('{"backend": "jsonfile", "allow_plaintext_store": true}')
 
@@ -385,3 +387,131 @@ class KeywordHeadWindowTests(unittest.TestCase):
                 self.assertEqual(got, want, rule.id)
                 hits += len(want)
         self.assertGreater(hits, 100)   # the fuzz reaches the rules' values, not only their keywords
+
+
+class LongRunWindowTests(unittest.TestCase):
+    """#136: on a line with no break (a base64 blob, a long token) the window of a keyword ran to the end of the text,
+    so generic-api-key tried its lazy head at each place of the rest of it. Now the rule is tried only where a match
+    can start (50 characters before a keyword up to its end), each try on the whole text."""
+    B64 = AN + "+/"
+    RUN = AN + "_-"
+
+    def windowed_rules(self):
+        return [r for r in detect.rules()
+                if r.id == "generic-api-key" or r.id in KeywordHeadWindowTests.HEADED]
+
+    def spans(self, it, rule):
+        n = rule.regex.groups or 0
+        return [(m.start(), m.end()) + tuple((m.start(g), m.end(g)) for g in range(1, n + 1)) for m in it]
+
+    def piece(self, r: random.Random) -> str:
+        x = r.random()
+        if x < 0.25:
+            return rnd(r.randint(200, 3000), r.choice([self.B64, self.RUN]))
+        if x < 0.45:   # a real-shaped key inside the run, a value up to the base64 branch's long runs
+            label = r.choice(["api_key", "token", "secret", "AUTH", "x-api-key", "password", "jfrog", "codecov",
+                              "atlassian", "etsy", "key"])
+            value = rnd(r.choice([10, 24, 32, 64, 73, 150, 151, 255, 256, 300, 1200, 5000]),
+                        r.choice([string.ascii_lowercase + string.digits, self.B64, self.RUN]))
+            sep = r.choice(["=", ":", " = ", "=>", ",", ":=", "'='", "\n=\n"])
+            return label + sep + value + r.choice(["'", '"', ";", " ", " ", "\\n", "\n", "", "!", "=", "==", "-"])
+        if x < 0.55:   # a PEM banner, and base64 of one
+            banner = "-----BEGIN " + r.choice(["RSA PRIVATE KEY", "OPENSSH PRIVATE KEY", "PUBLIC KEY"]) + "-----"
+            return r.choice([banner, base64.b64encode((banner + rnd(200)).encode()).decode()])
+        if x < 0.65:   # word-like runs that hold keywords
+            return "".join(r.choice(["password", "token", "secret", "key", "api", "monkey", "access", "Auth", "_",
+                                     "credential", "x"]) for _ in range(r.randint(5, 200)))
+        if x < 0.70:
+            return "ATATT3" + rnd(r.choice([180, 186, 190]), self.RUN + "=")
+        return r.choice(["", "", "", " ", "\n", "-"])
+
+    def text(self, r: random.Random) -> str:
+        out = []
+        while sum(map(len, out)) < r.choice([5000, 12000, 30000]):
+            out.append(self.piece(r))
+        return "".join(out)
+
+    def test_fuzz_long_runs_find_what_the_whole_text_regex_finds(self):
+        r = random.Random(136)
+        rules = self.windowed_rules()
+        self.assertEqual(len(rules), 6)
+        hits = long = 0
+        for i in range(70):
+            text = self.text(r)
+            for rule in rules:
+                want = self.spans(rule.regex.finditer(text), rule)
+                got = self.spans(detect._matches(rule, text, "tool"), rule)
+                self.assertEqual(got, want, (i, rule.id))
+                hits += len(want)
+                long += sum(1 for s in want if s[1] - s[0] > 300)
+        self.assertGreater(hits, 40)
+        self.assertGreater(long, 8)   # base64 values longer than any bounded match
+
+    def test_a_long_value_and_the_keywords_inside_it(self):
+        # a value of every length around 256 with each end; a run that ends in a sign that ends no value; a long
+        # value that holds the next keyword (a place to try inside the match)
+        rule = next(r for r in detect.rules() if r.id == "generic-api-key")
+        cases = []
+        for n in range(236, 276):
+            for end in (" ", "!", "", "=", "\\n", "\n"):
+                cases.append("Q" * 5000 + "api_key=" + rnd(n, string.ascii_lowercase + string.digits + "+/") + end
+                             + "Q" * 300 + " token=" + rnd(40) + " " + "Q" * 300)
+        cases.append("Q" * 5000 + "token=" + rnd(900, self.B64) + "secret=" + rnd(900, self.B64) + " key=" + rnd(30)
+                     + " ")
+        cases.append("Q" * 5000 + "api_key=" + rnd(900, string.ascii_lowercase) + "!" + "Q" * 30 + "token="
+                     + rnd(40) + " ")
+        # the second keyword 51 characters after the first: the leftmost match starts inside the first keyword
+        for gap in (46, 47, 48, 49):
+            cases.append("Q" * 5000 + " key" + "x" * gap + "token=" + rnd(30) + " ")
+        for text in cases:
+            self.assertEqual(self.spans(detect._matches(rule, text, "tool"), rule),
+                             self.spans(rule.regex.finditer(text), rule), text[5000:5030])
+
+    def test_findings_are_the_same_as_with_the_regex_over_the_whole_text(self):
+        r = random.Random(1360)
+        found = 0
+        for i in range(30):
+            text = self.text(r)
+            got = [(m.kind, m.start, m.end, m.value) for m in detect.scan(text, channel="tool")]
+            with mock.patch.dict(detect._WINDOWED, clear=True), \
+                    mock.patch.dict(detect._KEYWORD_WINDOW_RULES, clear=True):
+                want = [(m.kind, m.start, m.end, m.value) for m in detect.scan(text, channel="tool")]
+            self.assertEqual(got, want, i)
+            found += len(want)
+        self.assertGreater(found, 25)
+
+    def test_a_long_run_costs_its_keyword_windows_not_its_length(self):
+        # load-proof: two CPU times of the same moment on the same text. The keyword search reads each character
+        # once; generic-api-key adds at most 50 tries per keyword. Before #136 the rule tried each place of the rest
+        # of the line after its first keyword: about 60 times the keyword search.
+        rule = next(r for r in detect.rules() if r.id == "generic-api-key")
+        kw = detect._WINDOWED["generic-api-key"]
+        text = "".join(rnd(4000, self.RUN) + "key" for _ in range(40))   # 160k characters, no line break
+        detect._matches(rule, "warm " * 1000)
+        search = cpu_per_call(lambda: list(kw.finditer(text)))
+        rule_time = cpu_per_call(lambda: list(detect._matches(rule, text, "tool")))
+        self.assertLess(rule_time, 25 * search + SLACK, (rule_time, search))
+
+    def test_a_keyword_at_a_line_start_is_not_tried_from_the_line_before(self):
+        # Gate B: a line of word characters, then a keyword at the start of the next line. The head holds no line
+        # break, so a try on the line before ran the head to the break: 8 to 26 times the time before #136, about 30
+        # times the keyword search (now about 1.2 times)
+        rule = next(r for r in detect.rules() if r.id == "generic-api-key")
+        kw = detect._WINDOWED["generic-api-key"]
+        text = ("a.b-c_" * 9 + "\nkey\n") * 2600
+        detect._matches(rule, "warm " * 1000)
+        search = cpu_per_call(lambda: list(kw.finditer(text)))
+        rule_time = cpu_per_call(lambda: list(detect._matches(rule, text, "tool")))
+        self.assertLess(rule_time, 6 * search + SLACK, (rule_time, search))
+
+    def test_a_place_between_close_keywords_is_tried_once(self):
+        # keywords a few characters apart: each place is tried once, not once per keyword within 50 characters. The
+        # regex over the whole text tries each place once too, so the two times stay close (a try per keyword was
+        # about 10 times it)
+        rule = next(r for r in detect.rules() if r.id == "generic-api-key")
+        r = random.Random(1361)
+        text = "".join(r.choice(["key", "token", "x", "api", "-", "a"]) for _ in range(8000))[:20000]
+        detect._matches(rule, "warm " * 1000)
+        whole = cpu_per_call(lambda: list(rule.regex.finditer(text)))
+        tried = cpu_per_call(lambda: list(detect._matches(rule, text, "tool")))
+        self.assertLess(tried, 3 * whole + SLACK, (tried, whole))

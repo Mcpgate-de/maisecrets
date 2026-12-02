@@ -25,6 +25,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _isolate  # noqa: E402,F401  first: no client environment, a temp home and temp dir
+import _tokens  # noqa: E402
 SCRIPTS = ROOT / "skills" / "secret-hygiene" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import _detector  # noqa: E402
@@ -49,7 +50,7 @@ def _rnd(n: int, alphabet: str = ALNUM) -> str:
 
 
 def _gh() -> str:
-    return "gh" + "p_" + _rnd(36)
+    return _tokens.github_pat(body=_rnd)   # a token the detector finds whole (#138)
 
 
 class StringsTests(unittest.TestCase):
@@ -206,7 +207,7 @@ class GateAFixTests(unittest.TestCase):
                     self.assertEqual([r[5] for r in rows].count(value), 1)
 
     def test_a_hit_near_a_border_counts_once(self):
-        token = "gh" + "p_" + _rnd(36)
+        token = _gh()
         log = "\n".join(f"deploy step {i} finished in {i * 7} ms on the build host" for i in range(40))
         for first, second in ((log, "GITHUB_TOKEN=" + token), ("GITHUB_TOKEN=" + token, log)):
             rec = self.sibling_record(first, second)
@@ -218,7 +219,7 @@ class GateAFixTests(unittest.TestCase):
                     self.assertEqual([r[5] for r in rows], [token])
 
     def test_an_opaque_blob_is_left_out_only_in_its_own_schema(self):
-        tokens = {name: "gh" + "p_" + _rnd(36) for name in ("enc", "sig", "url")}
+        tokens = {name: _gh() for name in ("enc", "sig", "url")}
         png = "data:image/png;base64,"
         opaque = {"type": "response_item", "payload": {
             "type": "reasoning", "encrypted_content": "GITHUB_TOKEN=" + tokens["enc"], "content": [
@@ -296,7 +297,7 @@ class GateAFixTests(unittest.TestCase):
         self.assertEqual({r[4] for r in rows}, old)
 
     def test_the_cache_knows_the_rule_selection_and_the_mode(self):
-        text = "x" * 600 + "\nexport GITHUB_TOKEN=" + "gh" + "p_" + _rnd(36)
+        text = "x" * 600 + "\nexport GITHUB_TOKEN=" + _gh()
         _detector._worker_init(self.enabled, "full")
         self.assertTrue(at.scan_once(self.detect, text, self.enabled, "tool"))
         self.assertEqual(at.scan_once(self.detect, text, {"aws-access-token"}, "tool"), ())
@@ -309,7 +310,7 @@ class GateAFixTests(unittest.TestCase):
         long = "\n\n".join(f"\ud800 paragraph {i} " + "word " * 60 for i in range(40))
         line = json.dumps({"type": "user", "message": {"content": [{"type": "tool_result", "content": long}]}})
         self.assertIn("\\ud800", line)
-        token = "gh" + "p_" + _rnd(36)
+        token = _gh()
         good = json.dumps({"type": "user", "message": {"content": [{"type": "tool_result", "content": "t=" + token}]}})
         _detector._worker_init(self.enabled, "fast")
         _tag, rows, notes = at.worker_jsonl((("f", 0), "claude", [line + "\n", good + "\n"]))
@@ -317,7 +318,7 @@ class GateAFixTests(unittest.TestCase):
         self.assertEqual(notes.get("unread", 0), 0)
 
     def test_a_record_that_breaks_a_step_is_counted_and_the_rest_is_scanned(self):
-        token = "gh" + "p_" + _rnd(36)
+        token = _gh()
         recs = [{"type": "user", "message": {"content": "first"}},
                 {"type": "user", "message": {"content": [{"type": "tool_result", "content": "t=" + token}]}}]
         real = at.units
@@ -334,7 +335,7 @@ class GateAFixTests(unittest.TestCase):
     def test_an_uncompressed_pdf_in_a_tool_result_is_read_as_before(self):
         """0.9.13 found a token in an uncompressed PDF in a tool result: the decoder of the full scan reads the
         base64. Both modes keep that; an image is still left out."""
-        token = "gh" + "p_" + _rnd(36)
+        token = _gh()
         stream = b"BT /F1 12 Tf 10 10 Td (GITHUB_TOKEN=" + token.encode() + b") Tj ET"
         pdf = (b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n4 0 obj<</Length "
                + str(len(stream)).encode() + b">>stream\n" + stream + b"\nendstream endobj\n%%EOF\n")

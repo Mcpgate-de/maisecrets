@@ -147,6 +147,16 @@ def with_unchecked_names(payload: dict, result: dict, codex: bool | None = None,
     out = withheld(payload, _rl.withhold_text(why), codex) if withhold else dict(result or {})
     share = int(_rl.NER_DOWN.get("share") or 0)
     _rl.NER_DOWN["band"] = band_of(_rl.NER_DOWN.get("state"), share, cut_, withhold)
+    if _rl.NER_DOWN.get("state") == "unavailable":
+        # a source that cannot be asked is a state of the session, not of this result: the mod says it once, with
+        # its cause (#132), instead of a band per turn. A service that works under load (too slow, busy, its limit
+        # per minute) keeps the band of the result, until that cause lasts with no checked result between
+        from . import ner_health
+        cfg = load_config()
+        conf_ = ner_health._conf(cfg)
+        cause = ner_health.cause_of(conf_, why) if conf_ else None
+        if cause and (cause not in ner_health.UNDER_LOAD or ner_health.lasting(conf_, cause)):
+            _rl.NER_DOWN["band"] = (*_rl.NER_DOWN["band"], cause if cause in ner_health.CAUSES else "other")
     if not withhold:
         # Codex too: only additionalContext reaches its model, a systemMessage is a warning for the person
         # (docs/CLIENTS.md); next to a block's reason the output schema allows it

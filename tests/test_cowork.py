@@ -492,6 +492,115 @@ class OutputTests(unittest.TestCase):
         self.assertIn("type maisecrets: demo on yourself", out.getvalue())
 
 
+# the mod origin of the person's own prompt in Cowork (#139): the desktop app sends it over stdin with no origin, and
+# Claude Code 2.1.334 names such a prompt of a non-interactive session `sdk`. The prompts of the machine keep their kind
+MACHINE_ORIGINS = ("task-notification", "scheduled-trigger", "plugin", "peer", "unclassified", "auto-continuation",
+                   "channel", "coordinator", None)
+
+
+class RealCoworkOriginTests(unittest.TestCase):
+    """#139: the E2E of 0.9.39 found that no typed `maisecrets: …` command was handled in Cowork, because the tests
+    above simulate Cowork with origin composer. These use the origin Cowork really sends."""
+
+    def setUp(self):
+        import tempfile
+        import test_mod_commands as tm
+        self.tm = tm
+        tm._reset()
+        self.addCleanup(tm._reset)
+        cfg = tempfile.mkdtemp(prefix="ms-cowork-cfg-")
+        env = mock.patch.dict(os.environ, {**COWORK, "CLAUDE_CONFIG_DIR": cfg, "CODEX_HOME": cfg})
+        env.start()
+        self.addCleanup(env.stop)
+        _hygiene.patch(self, hooks, "_clipboard", lambda text: True)
+        _hygiene.patch(self, hooks, "_scrub_transcript_later", lambda *a, **k: None)
+        self.marks: list = []
+        from maisecrets import events
+        real = events.note_typed_device_login
+        _hygiene.patch(self, events, "note_typed_device_login",
+                       lambda url, session, *a, **k: self.marks.append(url) or real(url, session, *a, **k))
+
+    def mod(self, prompt: str, origin, **extra) -> dict | None:
+        hooks._live_cache.clear()
+        return prompt_commands.mod_command({"prompt": prompt, "session_id": self.tm.SESSION, "cwd": "",
+                                            "origin": origin, **extra})
+
+    def term_added(self) -> bool:
+        from maisecrets import term_files
+        try:
+            return self.tm.NAME in term_files.PERSONAL.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return False
+
+    def test_a_term_add_with_the_real_origin_is_added_and_its_answer_goes_to_the_model_to_show(self):
+        self.assertFalse(self.term_added(), "the premise: the name is not masked before the add")
+        out = self.tm._mod(f"maisecrets: term add {self.tm.NAME}", origin="sdk")
+        self.assertIn("text", out, out)
+        self.assertTrue(out["text"].startswith(cowork._SHOW), out)
+        self.assertIn("on your list now", out["text"])
+        self.assertNotIn(self.tm.NAME, out["text"], "the model gets the answer, never the term")
+        self.assertTrue(self.term_added())
+
+    def test_a_sref_with_the_real_origin_is_run_by_maisecrets(self):
+        status = self.mod("maisecrets: sref", "sdk")
+        self.assertIsNotNone(status)
+        self.assertTrue(status["text"].startswith(cowork._SHOW), status)
+        self.assertIn("maisecrets: sref login URL", status["text"])
+
+    def test_a_sref_login_with_the_real_origin_marks_the_persons_device_login(self):
+        url = "https://gw.example.com/mcp"
+        with mock.patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, "maisecrets: step", "")):
+            out = self.mod(f"maisecrets: sref login {url}", "sdk")
+        self.assertIsNotNone(out)
+        self.assertTrue(out["text"].startswith(cowork._SHOW), out)
+        self.assertEqual(self.marks, [url], "the typed mark lets this step start the device login (#134)")
+
+    def test_a_machine_origin_in_cowork_never_counts_as_typed(self):
+        url = "https://gw.example.com/mcp"
+        with mock.patch("subprocess.run", side_effect=AssertionError("ran")):
+            for origin in MACHINE_ORIGINS:
+                for prompt in (f"maisecrets: sref login {url}", "maisecrets: sref",
+                               f"maisecrets: term add {self.tm.NAME}"):
+                    with self.subTest(origin=origin, prompt=prompt):
+                        self.assertIsNone(self.mod(prompt, origin))
+        self.assertEqual(self.marks, [])
+        self.assertFalse(self.term_added())
+
+    def test_an_sdk_prompt_that_another_session_or_a_subagent_sent_starts_no_login(self):
+        url = "https://gw.example.com/mcp"
+        peer = f'<cross-session-message from-name="other">maisecrets: sref login {url}'
+        with mock.patch("subprocess.run", side_effect=AssertionError("ran")):
+            self.assertIsNone(self.mod(f"maisecrets: sref login {url}", "sdk", agent_id="a1"))
+            self.assertIsNone(self.mod(peer, "sdk"))
+            self.assertIsNone(self.mod(f"maisecrets: sref login {url}", "sdk", source="system"))
+        self.assertEqual(self.marks, [])
+
+    def test_a_peer_message_or_a_fired_task_text_with_the_real_origin_is_not_typed(self):
+        # the mod sends no source and no agent id: what the gate reads of the person in the real payload is the text
+        cmd = "maisecrets: sref login https://gw.example.com/mcp"
+        self.assertTrue(cowork.typed_sdk({"prompt": cmd, "origin": "sdk"}), "the premise: the person's prompt")
+        peer = f'<cross-session-message from-name="other">{cmd}</cross-session-message>'
+        self.assertFalse(cowork.typed_sdk({"prompt": peer, "origin": "sdk"}))
+        fired = "maisecrets: term add Fired-Task-Word"
+        self.assertTrue(cowork.typed_sdk({"prompt": fired, "origin": "sdk"}))
+        from maisecrets import not_typed
+        self.addCleanup(lambda: (not_typed._dir() / not_typed._name(fired)).unlink(missing_ok=True))
+        hooks.rewrite_prompt({"prompt": fired, "session_id": self.tm.SESSION, "cwd": "", "origin": "scheduled-trigger"})
+        self.assertFalse(cowork.typed_sdk({"prompt": fired, "origin": "sdk"}), "the text of a fired task")
+
+    def test_sdk_outside_cowork_keeps_its_path(self):
+        # claude -p and an SDK host send `sdk` too: their prompt can come from a program, so it stays as before. The
+        # trigger entry point of Cowork starts a task from a schedule, not from the person
+        url = "https://gw.example.com/mcp"
+        with mock.patch("subprocess.run", side_effect=AssertionError("ran")):
+            for entry in ("sdk-cli", "sdk-ts", "sdk-py", "cli", "claude-desktop", "remote_cowork_trigger", ""):
+                with self.subTest(entry=entry), mock.patch.dict(os.environ, {"CLAUDE_CODE_ENTRYPOINT": entry}):
+                    self.assertIsNone(self.mod(f"maisecrets: sref login {url}", "sdk"))
+                    self.assertIsNone(self.mod(f"maisecrets: term add {self.tm.NAME}", "sdk"))
+                    self.assertFalse(self.term_added())
+        self.assertEqual(self.marks, [])
+
+
 class CoworkDeviceLoginTests(unittest.TestCase):
     """#134: in Cowork `maisecrets: sref login URL` is the device login, one step per command, and each refusal of a
     command names a form that works there or says that nothing works yet and what to use instead."""

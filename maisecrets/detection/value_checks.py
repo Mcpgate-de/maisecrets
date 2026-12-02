@@ -1206,12 +1206,17 @@ _TEMPLATE_NAME = _LazyRx(r"^[A-Z]+(?:_[A-Z]+)+$")   # YOUR_PORTKEY_API_KEY: word
 # test token on windows-latest, 2026-09-27)
 _PARTS = "|".join(re.escape(p) for p in PLACEHOLDER_PARTS)
 _PLACEHOLDER_PART_RE = _LazyRx(f"(?<![a-z0-9])(?:{_PARTS})|(?:{_PARTS})(?:key)?$")
+# in a run of base64 of more than 150 characters, / and + are letters of the alphabet, so /fake or +dummy there is
+# chance: rare (about 1 in 10,000 runs of 3,164 characters), but a key that holds it stayed text (#125)
+_B64_RUN = _LazyRx(r"[A-Za-z0-9+/]{151,}={0,2}")
+_PLACEHOLDER_PART_B64_RE = _LazyRx(f"(?<![a-z0-9+/])(?:{_PARTS})|(?:{_PARTS})(?:key)?$")
 
 
 def looks_like_placeholder(value: str) -> bool:
     v = value.strip("\"'` ")
     low = v.lower()
-    return low in PLACEHOLDER_VALUES or bool(_PLACEHOLDER_PART_RE.search(low)) or bool(_TEMPLATE_NAME.match(v))
+    parts = _PLACEHOLDER_PART_B64_RE if _B64_RUN.fullmatch(v) else _PLACEHOLDER_PART_RE
+    return low in PLACEHOLDER_VALUES or bool(parts.search(low)) or bool(_TEMPLATE_NAME.match(v))
 
 
 # a reserved word of a language or of SQL that a person would not choose as a password, as the whole value:

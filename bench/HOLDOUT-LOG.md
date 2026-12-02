@@ -209,3 +209,27 @@ are not published: the numbers of record come from the release baseline (`script
 | 2026-12-01 | maisecrets 0.9.36+22a66580 22a665803b9723f196a4cdcf824af69bce924c03 | holdout-v2 | 872 | 0.6594 | 0.9972 | 2 |
 | 2026-12-01 | maisecrets 0.9.37+a0c42f1e a0c42f1e24442b36f37a7b248621fee4ce691f5d | holdout-v2 | 872 | 0.6594 | 0.9972 | 2 |
 | 2026-12-01 | maisecrets 0.9.38+728a9ac3 728a9ac3351d35e62fce09220435b1a1bba467c0 | holdout-v2 | 872 | 0.6594 | 0.9972 | 2 |
+| 2026-12-01 | maisecrets 0.9.36+5efc232e 5efc232ecbba06a8133a151c4ae9c0615c338d6c | nym | 31294 | 0.1955 | 0.995 | 111 |
+| 2026-12-01 | maisecrets 0.9.36+5efc232e 5efc232ecbba06a8133a151c4ae9c0615c338d6c | nym | 6211 | 0.1946 | 0.9959 | 18 |
+| 2026-12-01 | presidio 2.2.364  | nym | 6211 | 0.521 | 0.59 | 11649 |
+| 2026-12-01 | pii-anon 1.7.0rc1 2171ace5847a0d2add555419c02b41c47155cabe | nym | 6211 | 0.4158 | 0.8569 | 1439 |
+| 2026-12-01 | maisecrets 0.9.36+5efc232e 5efc232ecbba06a8133a151c4ae9c0615c338d6c | dialogpii | 638 | 0.0867 | 0.9986 | 1 |
+| 2026-12-01 | presidio 2.2.364  | dialogpii | 638 | 0.5995 | 0.1304 | 36994 |
+| 2026-12-01 | pii-anon 1.7.0rc1 2171ace5847a0d2add555419c02b41c47155cabe | dialogpii | 638 | 0.4235 | 0.6466 | 2010 |
+| 2026-12-01 | presidio 2.2.364  | structured-b | 2000 | 0.555 | 0.6991 | 2796 |
+| 2026-12-01 | preserve 0.6.1 01dbd7710de79e21bef851aaa8b6cbfb4b1188ad | structured-b | 2000 | 0.5307 | 0.7414 | 1783 |
+| 2026-12-01 | pii-anon 1.7.0rc1 2171ace5847a0d2add555419c02b41c47155cabe | structured-b | 2000 | 0.4787 | 0.5336 | 3003 |
+| 2026-12-01 | maisecrets 0.9.36+5efc232e 5efc232ecbba06a8133a151c4ae9c0615c338d6c | structured-b | 2000 | 0.5336 | 0.9797 | 93 |
+| 2026-12-01 | maisecrets 0.9.36+5efc232e 5efc232ecbba06a8133a151c4ae9c0615c338d6c | ghissues | 25401 | 0.72 | 0.6557 | 1441 |
+| 2026-12-01 | maisecrets 0.9.36+5efc232e 5efc232ecbba06a8133a151c4ae9c0615c338d6c | nym | 1239 | 0.1949 | 0.9977 | 2 |
+| 2026-12-01 | maisecrets 0.9.36+5efc232e 5efc232ecbba06a8133a151c4ae9c0615c338d6c | dialogpii | 124 | 0.1027 | 1.0 | 0 |
+| 2026-12-01 | preserve 0.6.1 01dbd7710de79e21bef851aaa8b6cbfb4b1188ad | nym | 1239 | 0.4615 | 0.4904 | 2329 |
+| 2026-12-01 | preserve 0.6.1 01dbd7710de79e21bef851aaa8b6cbfb4b1188ad | dialogpii | 124 | 0.5658 | 0.1072 | 7759 |
+| 2026-12-01 | detect-secrets 1.5.0  | ghissues | 25401 | 0.2943 | 0.4834 | 1528 |
+| 2026-12-01 | gitleaks 8.30.1  | ghissues | 25401 | 0.5323 | 0.8895 | 245 |
+| 2026-12-01 | betterleaks 1.9.0  | ghissues | 25401 | 0.5456 | 0.6321 | 1193 |
+| 2026-12-01 | trufflehog 3.99.2  | ghissues | 25401 | 0.1231 | 0.66 | 239 |
+| 2026-12-01 | kingfisher 2.11.1  | ghissues | 25401 | 0.2175 | 0.7891 | 212 |
+| 2026-12-01 | kingfisher 1.113.0  | ghissues | 25401 | 0.2965 | 0.7833 | 359 |
+| 2026-12-01 | noseyparker 0.24.0  | ghissues | 25401 | 0.3111 | 0.5905 | 867 |
+| 2026-12-02 | maisecrets 0.9.39+bd0d5fdc bd0d5fdca95907add02236c0134a7d43db84e151 | holdout-v2 | 872 | 0.6594 | 0.9972 | 2 |

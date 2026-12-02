@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _isolate  # noqa: E402,F401  first: a temp vault home, never the real one
+import _tokens  # noqa: E402
 Path(os.environ["MAISECRETS_HOME"]).mkdir(parents=True, exist_ok=True)
 Path(os.environ["MAISECRETS_HOME"], "config.json").write_text('{"backend": "jsonfile", "allow_plaintext_store": true}')
 
@@ -460,8 +461,6 @@ class HeartbeatTests(_Env):
 
     @unittest.skipIf(os.name == "nt" or os.geteuid() == 0, "root and Windows ignore the mode bits")
     def test_a_prompt_with_a_token_is_blocked_when_the_home_cannot_be_searched(self):
-        import random
-        import string
         import shutil
         base = Path(tempfile.mkdtemp(prefix="maisecrets-nosearch-"))
         home = base / "home"
@@ -469,7 +468,7 @@ class HeartbeatTests(_Env):
         (home / "config.json").write_text('{"backend": "jsonfile", "allow_plaintext_store": true}')
         os.chmod(home, 0o600)
         self.addCleanup(lambda: (os.chmod(home, 0o700), shutil.rmtree(base, ignore_errors=True)))
-        token = "glpat-" + "".join(random.choice(string.ascii_letters + string.digits) for _ in range(20))
+        token = _tokens.gitlab_pat()   # a token the detector finds whole (#138)
         env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "CODEX_"))}
         env.update(MAISECRETS_HOME=str(home), PYTHONUTF8="1", MS_TEST_CLIP=str(base / "clip"))
         payload = dict(PAYLOADS["UserPromptSubmit"], prompt=f"use {token}", cwd=str(base))

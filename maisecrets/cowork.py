@@ -19,6 +19,18 @@ def active() -> bool:
     return os.environ.get("CLAUDE_CODE_ENTRYPOINT") in ENTRYPOINTS
 
 
+def typed_sdk(payload: dict) -> bool:
+    """Whether a prompt of the mod's origin `sdk` is the person's own prompt in a Cowork task (#139). The desktop app
+    sends the person's message with no origin, and Claude Code 2.1.334 names such a prompt of a non-interactive session
+    `sdk`; a machine turn keeps its own kind (task-notification, scheduled-trigger, plugin, peer, unclassified). Only
+    the task entry point counts: the trigger entry point starts from a schedule, and `claude -p` or an SDK host has
+    another one. The prompt must pass the person's other checks too: the mod sends no source and no agent id (a
+    subagent's prompt raises no prompt.submit), so the text decides: no peer wrapper, no text of a fired task."""
+    from . import settings
+    return (payload.get("origin") == "sdk" and os.environ.get("CLAUDE_CODE_ENTRYPOINT") == ENTRYPOINT
+            and settings.typed_by_the_person(payload))
+
+
 def names_off(cfg) -> bool:
     """Whether names are off in this Cowork task: Cowork, and no name source set. Measured on 0.9.22: the name service
     on the person's computer (127.0.0.1) is not reachable from the VM, and a gateway in Cowork is a claude.ai

@@ -952,14 +952,12 @@ def user_prompt(payload: dict) -> dict:
     # 1. @file mentions inline the file OUTSIDE the hook pipeline. Force a Read.
     mention = _blocking_mention(prompt, payload.get("cwd", ""), cfg)
     if mention:
-        return {
-            "decision": "block",
-            "reason": (
-                f"maisecrets: @{mention} would send the whole file to the AI before maisecrets can check it. "
-                "Ask the AI to read the file instead; then maisecrets masks what is secret in it."
-            ),
-            "hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "suppressOriginalPrompt": True},
-        }
+        reason = (f"maisecrets: @{mention} would send the whole file to the AI before maisecrets can check it. "
+                  "Ask the AI to read the file instead; then maisecrets masks what is secret in it.")
+        if client_of(payload) != "codex" and _nt().recorded(prompt):
+            reason += "\n\n" + _nt().LATE_MENTION     # a fired task's text; the file came after it (#124)
+        return {"decision": "block", "reason": reason,
+                "hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "suppressOriginalPrompt": True}}
 
     # a subagent's report: before the references are admitted (a model wrote them, not the human) and
     # before anything is stored; the audit line counts it. A damaged demo state passes no report (demo.py)
@@ -1136,6 +1134,8 @@ def user_prompt(payload: dict) -> dict:
     codex = client_of(payload) == "codex"
     lines = peer_notice(entries, peer) if peer else block_notice(entries, rewritten, copied, codex, cfg, vault,
                                                                  stored["n"], report)
+    if not codex and _nt().recorded(prompt):
+        lines += ["", _nt().LATE_VALUE]                             # a fired task's text (#124)
     tip = None if codex or peer or report else _check_tip(cfg)      # Codex: the session start names it (dispatch.py)
     if tip:
         lines += ["", tip]

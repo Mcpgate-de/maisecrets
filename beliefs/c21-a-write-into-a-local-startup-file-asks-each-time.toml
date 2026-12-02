@@ -1,0 +1,11 @@
+# c21-a-write-into-a-local-startup-file-asks-each-time: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-a-write-into-a-local-startup-file-asks-each-time"
+control = "C21"
+serves = ["M3.4"]
+statement = "With ssh_consent on, a line with an ssh-family call that redirects or copies into a local startup file (ssh web1 uptime > ~/.bashrc, scp web1:/tmp/x ~/.bashrc), or that gives sftp its commands from stdin or -b (where !cmd runs a local shell), asks each time, also inside a window for the host (#130)."
+runner = ["tests/test_ssh_consent.py::LocalCodeOfIssue130Tests::test_a_write_into_a_local_startup_file_or_local_sftp_commands_ask_each_time"]
+
+[proof]
+file = "maisecrets/ssh_consent.py"
+find = "    if calls and any(_local_startup(t) for t in targets):"
+replace = "    if False:"

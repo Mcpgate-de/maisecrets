@@ -101,8 +101,13 @@ class ReceiptTests(unittest.TestCase):
         from maisecrets import remote_layer
         with mock.patch.dict(remote_layer.NER_DOWN, {"band": (70, "rules")}):
             self.assertEqual(second_net.make_receipt(KEY, self.payload(), {}, 1)["rest"], "70 rules")
-        with mock.patch.dict(remote_layer.NER_DOWN, {"band": None}):
+        with mock.patch.dict(remote_layer.NER_DOWN, {"band": None, "checked": False}):
             self.assertEqual(second_net.make_receipt(KEY, self.payload(), {}, 1)["rest"], "")
+        # #132: the cause of a source that cannot be asked, for the mod's state line; "ok" when the service checked
+        with mock.patch.dict(remote_layer.NER_DOWN, {"band": (0, "rules", "login_ended")}):
+            self.assertEqual(second_net.make_receipt(KEY, self.payload(), {}, 1)["rest"], "0 rules login_ended")
+        with mock.patch.dict(remote_layer.NER_DOWN, {"band": None, "checked": True}):
+            self.assertEqual(second_net.make_receipt(KEY, self.payload(), {}, 1)["rest"], "ok")
         raw = [{"type": "text", "text": "key: ⟦" + "sref:secret:abc" + "⟧"}]
         answer = {"hookSpecificOutput": {"updatedMCPToolOutput": [{"type": "text", "text": "key: [masked whole]"}]}}
         r = second_net.make_receipt(KEY, self.payload(raw, tool="mcp__claude_ai_GW__read"), answer, 1)
