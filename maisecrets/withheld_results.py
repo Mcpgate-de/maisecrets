@@ -14,6 +14,31 @@ MAX_NOTES = 8       # the blocked results of one session that the note names; th
 
 
 PENDING_RESULTS = 8     # blocked notifications of one session that wait for one /maisecrets send; the oldest goes first
+LOCK_WAIT = 1.0         # the longest wait for the lock of a list; each holder keeps it for one read and one write
+
+
+def held(folder, wait: float | None = None, code: str = "prompt.withheld"):
+    """The lock of the lists in `folder` (pending/ or withheld/) around one read-modify-write or one read-and-delete
+    (#155): without it a note taken while another was written reached the model twice, or was lost. When the wait
+    ends (a holder that hangs), the caller goes on without it: a late note is worse than one that comes twice."""
+    import contextlib
+    from .vault import LockTimeout, _lock_for
+
+    @contextlib.contextmanager
+    def ctx():
+        lock = _lock_for(folder / ".lock")
+        try:
+            lock.enter(LOCK_WAIT if wait is None else wait)
+            entered = True
+        except (LockTimeout, OSError) as exc:
+            incidents.note(code, exc)
+            entered = False
+        try:
+            yield entered
+        finally:
+            if entered:
+                lock.__exit__(None, None, None)
+    return ctx()
 
 
 def results_path(p):
@@ -40,7 +65,9 @@ def join(p, text: str) -> list:
     """Add a blocked notification to the list beside the pending prompt `p`: the newest PENDING_RESULTS of the last
     15 minutes, so that one send sends them all (#148). Returns their texts, oldest first. Raises OSError."""
     from .home import atomic_write
-    items = ((fresh(results_path(p), items=True) or []) + [{"at": time.time(), "text": text}])[-PENDING_RESULTS:]
+    old = fresh(results_path(p), items=True) or []
+    # the same notification again (two installed copies of the plugin run each hook) waits once (#155)
+    items = ([i for i in old if i["text"] != text] + [{"at": time.time(), "text": text}])[-PENDING_RESULTS:]
     atomic_write(results_path(p), json.dumps(items))
     return [i["text"] for i in items]
 
@@ -72,12 +99,13 @@ def note(session: str | None, tasks: list | None) -> None:
     now = time.time()
     p = path_of(session)
     try:
-        try:
-            old = _fresh_items(json.loads(p.read_text(encoding="utf-8")), now)
-        except (OSError, ValueError):
-            old = []
-        items = (old + [{"at": now, "tasks": tasks}])[-MAX_NOTES:]
-        atomic_write(p, json.dumps({"items": items}))
+        with held(p.parent):
+            try:
+                old = _fresh_items(json.loads(p.read_text(encoding="utf-8")), now)
+            except (OSError, ValueError):
+                old = []
+            items = (old + [{"at": now, "tasks": tasks}])[-MAX_NOTES:]
+            atomic_write(p, json.dumps({"items": items}))
     except OSError as exc:
         incidents.note("prompt.withheld", exc)
 
@@ -87,9 +115,12 @@ def take(session: str | None) -> str | None:
     if not session or not _SESSION_ID_RE.fullmatch(session):
         return None
     p = path_of(session)
+    if not p.exists():
+        return None                         # the common case, on every tool result: no lock to take
     try:
-        data = json.loads(p.read_text(encoding="utf-8"))
-        p.unlink()
+        with held(p.parent):
+            data = json.loads(p.read_text(encoding="utf-8"))
+            p.unlink()
     except (OSError, ValueError):
         return None
     named = []

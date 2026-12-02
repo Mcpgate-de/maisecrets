@@ -522,6 +522,8 @@ class FakePowerShell:
         self.fail_remove = False   # the Locker refuses PasswordVault.Remove (#153)
         self.fail_retrieve = False  # the Locker refuses Retrieve with an error other than "not found"
         self.fail_list = False     # the Locker refuses FindAllByResource with an error other than "not found"
+        self.refuse = set()        # keys whose Remove the Locker refuses (one item of a wipe, #155)
+        self.vanish = False        # another process removes the item between Retrieve and Remove (#155)
 
     def run(self, args, input=None, capture_output=False, text=False, timeout=None, **kw):
         import re
@@ -538,17 +540,25 @@ class FakePowerShell:
             svc, key = re.search(r"PasswordCredential\('([^']*)', '([^']*)', \$p\)", body).groups()
             self.items[(svc, key)] = base64.b64decode(input.strip()).decode("utf-8")
             return done(0)
+        not_found = str(0x80070490 - 2 ** 32)
         if body.startswith("foreach"):
             inner = re.search(r"@\((.*?)\)\) \{", body).group(1)
             svc = re.search(r"Retrieve\('([^']*)', \$k\)", body).group(1)
             keys = re.findall(r"'([^']*)'", inner)
-            lines = [k + " " + base64.b64encode(self.items[(svc, k)].encode()).decode()
-                     for k in keys if (svc, k) in self.items]
+            # the catch of one key: an empty one swallows any error; #155 skips "not found" (the HRESULT only in the
+            # inner exception, so only a walk of the chain finds it) and exits on any other error
+            walks = "$e = $e.InnerException" in body and f"-eq {not_found}) {{ $nf = $true }}" in body
+            stop = re.search(r"if \(-not \$nf\) \{ exit (\d+) \}", body)
+            lines = []
+            for k in keys:
+                if (svc, k) in self.items and not self.fail_retrieve:
+                    lines.append(k + " " + base64.b64encode(self.items[(svc, k)].encode()).decode())
+                elif stop and (self.fail_retrieve or not walks):
+                    return done(int(stop.group(1)), "".join(ln + "\r\n" for ln in lines))
             return done(0, "".join(ln + "\r\n" for ln in lines))
         # The exit code of an error is read from the script, as PowerShell runs it: an empty `catch {}` swallows the
         # error (exit 0); the script of #153 exits with the code its catch names for "Element not found" (HRESULT
         # 0x80070490, written signed) and with the code at the end of the catch for any other error.
-        not_found = str(0x80070490 - 2 ** 32)
 
         def caught(error: str) -> int:
             if body.startswith("try {") and "catch {}" in body:
@@ -560,9 +570,17 @@ class FakePowerShell:
                 m = re.search(r"\$e\.HResult -eq " + not_found + r"\) \{ exit (\d+) \}", body)
                 if m and walks:
                     return int(m.group(1))
-            if error == "remove":
-                return int(re.search(r"\$v\.Remove\(\$c\) \} catch \{ exit (\d+) \}", body).group(1))
-            return int(re.search(r"\}; exit (\d+) \}", body).group(1))
+            m = re.search(r"\}; exit (\d+) \}", body) or re.search(r"exit (\d+) \}\s*\Z", body)
+            return int(m.group(1))
+
+        def caught_remove(error: str) -> int:
+            """The exit code of the catch around $v.Remove alone."""
+            seg = body[body.index("$v.Remove($c)"):]
+            if error == "not found" and "$e = $e.InnerException" in seg:
+                m = re.search(r"\$e\.HResult -eq " + not_found + r"\) \{ exit (\d+) \}", seg)
+                if m:
+                    return int(m.group(1))
+            return int(re.search(r"exit (\d+) \}\s*\Z", seg).group(1))
         if "FindAllByResource" in body:
             svc = re.search(r"FindAllByResource\('([^']*)'\)", body).group(1)
             names = [k for s, k in self.items if s == svc]
@@ -577,14 +595,19 @@ class FakePowerShell:
                 return done(caught("not found"))
             if self.fail_retrieve:
                 return done(caught("other"))
-            if self.fail_remove:
-                return done(caught("remove"))
+            if self.fail_remove or key in self.refuse:
+                return done(caught_remove("other"))
+            if self.vanish:
+                self.items.pop((svc, key), None)        # gone before the Remove: "Element not found" there
+                return done(caught_remove("not found"))
             self.items.pop((svc, key), None)
             return done(0)
         if "RetrievePassword(); [Console]::Out.Write(" in body:
             svc, key = re.search(r"Retrieve\('([^']*)', '([^']*)'\)", body).groups()
             if (svc, key) not in self.items:
-                return done(3)
+                return done(caught("not found"))
+            if self.fail_retrieve:
+                return done(caught("other"))
             return done(0, base64.b64encode(self.items[(svc, key)].encode()).decode())
         raise AssertionError("unexpected PowerShell script")
 
@@ -733,6 +756,42 @@ class KeychainBackendTests(BackendContract, unittest.TestCase):
         self.addCleanup(self.sp.stop)
         return KeychainBackend()
 
+    def test_a_wipe_that_stops_halfway_counts_the_items_it_deleted(self):
+        # #155: the keychain's wipe raised after it deleted some items, and the count lost them
+        for i in (1, 2, 3):
+            self.backend.put(f"SECRET_c{i}", f"kc-fake-wipe-{i}")
+        real, wiped = self.fake._cmd, []
+
+        def locked_after_two(argv):
+            if argv[0] == "delete-generic-password" and "-a" not in argv:
+                if len(wiped) == 2:
+                    return 36, ""                        # the keychain locks after two items of the wipe
+                wiped.append(1)
+            return real(argv)
+        self.fake._cmd = locked_after_two
+        with mock.patch.object(vault, "make_backend", lambda cfg: self.backend):
+            n, problems = vault.wipe_everything({})
+        self.assertEqual(n, 3, "two in the wipe, one in the pass after it")
+        self.assertIn("store: RuntimeError", problems)
+        self.assertEqual(self.fake.items, {})
+
+    def test_a_wipe_that_times_out_halfway_counts_the_items_it_deleted(self):
+        for i in (1, 2, 3):
+            self.backend.put(f"SECRET_c{i}", f"kc-fake-wipe-{i}")
+        real, wiped = self.fake.run, []
+
+        def late_after_two(args, *a, **kw):
+            if list(args[1:]) == ["delete-generic-password", "-s", vault.SERVICE]:
+                if len(wiped) == 2:
+                    raise subprocess.TimeoutExpired(args, 5)
+                wiped.append(1)
+            return real(args, *a, **kw)
+        self.fake.run = late_after_two
+        with self.assertRaises(vault.CodedError) as cm:
+            self.backend.wipe()
+        self.assertTrue(vault.is_store_timeout(cm.exception))
+        self.assertEqual(cm.exception.deleted, 2)
+
     def test_a_short_value_goes_through_stdin_and_never_onto_the_command_line(self):
         self.backend.put("SECRET_c1", "short-fake-value-99")
         stored = "b64:" + base64.b64encode(b"short-fake-value-99").decode()
@@ -816,16 +875,101 @@ class WindowsVaultBackendTests(BackendContract, unittest.TestCase):
         self.assertNotIn("Remove-Item", self.fake.calls[0][0][4])
         self.assertEqual(self.backend.get_many([]), {})
 
-    def test_a_failed_add_raises_and_a_failed_read_is_none(self):
+    def test_get_many_reads_a_key_whose_type_has_a_digit(self):
+        # Gate B of #155: IPV6_c1 failed the key filter and read as absent, so its value was not hunted in the output
+        self.backend.put("IPV6_c1", "win-fake-ipv6-value")
+        self.assertEqual(self.backend.get_many(["IPV6_c1"]), {"IPV6_c1": "win-fake-ipv6-value"})
+
+    def test_a_failed_add_raises_and_a_failed_read_raises(self):
         with mock.patch.object(self.fake, "run", return_value=subprocess.CompletedProcess([], 1, "", "")):
             with self.assertRaises(RuntimeError):
                 self.backend.put("SECRET_c1", "win-fake-3")
             with self.assertRaisesRegex(RuntimeError, r"\(rc 1\)"):   # never an empty store (#153)
                 self.backend.keys()
-            self.assertEqual(self.backend.get_many(["SECRET_c1"]), {})
+            with self.assertRaisesRegex(RuntimeError, r"\(rc 1\)"):   # never "absent" (#155)
+                self.backend.get("SECRET_c1")
+            with self.assertRaisesRegex(RuntimeError, r"\(rc 1\)"):
+                self.backend.get_many(["SECRET_c1"])
         with mock.patch.object(self.fake, "run", return_value=subprocess.CompletedProcess([], 0, "SECRET_c1 a", "")):
             self.assertIsNone(self.backend.get("SECRET_c1"))
             self.assertEqual(self.backend.get_many(["SECRET_c1"]), {})
+
+    def test_a_read_the_locker_refuses_raises_and_a_missing_item_reads_as_absent(self):
+        # #155: get and get_many read any failed Retrieve as "absent", so the fingerprint key was made again over the
+        # old one and the output hook did not hunt a value this session resolved
+        self.backend.put("SECRET_c1", "win-fake-8")
+        self.assertIsNone(self.backend.get("SECRET_c4"))             # "Element not found": no such item
+        self.assertEqual(self.backend.get_many(["SECRET_c1", "SECRET_c4"]), {"SECRET_c1": "win-fake-8"})
+        self.fake.fail_retrieve = True
+        with self.assertRaisesRegex(vault.CodedError, r"\(rc 3\)") as cm:
+            self.backend.get("SECRET_c1")
+        self.assertEqual(cm.exception.incident_code, "store.locker-read")
+        with self.assertRaisesRegex(vault.CodedError, r"\(rc 3\)"):
+            self.backend.get_many(["SECRET_c4", "SECRET_c1"])
+
+    def test_a_failed_read_of_the_fingerprint_key_never_makes_a_new_one(self):
+        v = Vault(dict(JSONCFG))
+        v.backend = self.backend
+        v.put("win-fp-fake-value-82", "SECRET", "manual", session="S1")
+        old = self.fake.items[(vault.SERVICE, vault.FP_KEY_ENTRY)]
+        self.fake.fail_retrieve = True
+        fresh = Vault(dict(JSONCFG))
+        fresh.backend = self.backend
+        with self.assertRaises(RuntimeError):
+            fresh.fp_key()
+        self.assertEqual(self.fake.items[(vault.SERVICE, vault.FP_KEY_ENTRY)], old)
+
+    def test_an_item_another_process_removed_before_the_remove_is_a_successful_delete(self):
+        # #155: the item went between Retrieve and Remove; the wanted end state is true, so no refusal
+        self.backend.put("SECRET_c1", "win-fake-9")
+        self.fake.vanish = True
+        self.backend.delete("SECRET_c1")
+        self.assertNotIn((vault.SERVICE, "SECRET_c1"), self.fake.items)
+
+    def test_a_wipe_that_stops_halfway_counts_the_items_it_deleted(self):
+        # #155: the backend's wipe raised after it deleted some items, and the count stayed 0
+        for i in (1, 2, 3):
+            self.backend.put(f"SECRET_c{i}", f"win-fake-wipe-{i}")
+        self.fake.refuse = {"SECRET_c2"}
+        with mock.patch.object(vault, "make_backend", lambda cfg: self.backend):
+            n, problems = vault.wipe_everything({})
+        self.assertEqual(n, 2)
+        self.assertIn("store item SECRET_c2 not deleted", problems)
+        self.assertEqual(list(self.fake.items), [(vault.SERVICE, "SECRET_c2")])
+
+    def test_a_list_lock_that_another_hook_holds_is_no_problem_of_the_wipe(self):
+        # Gate B of #155: on Windows a held lock file cannot be deleted; it holds no value, so the wipe says nothing
+        pending = vault.HOME / "pending"
+        pending.mkdir(parents=True, exist_ok=True)
+        (pending / ".lock").write_text("")
+        (pending / "S1.txt").write_text("a prompt with a placeholder")
+        real = Path.unlink
+
+        def held_open(path, *a, **kw):
+            if path.name in (".lock", "S1.txt"):
+                raise PermissionError(13, "in use")
+            return real(path, *a, **kw)
+        with mock.patch.object(vault, "make_backend", lambda cfg: self.backend), \
+                mock.patch.object(Path, "unlink", held_open):
+            _n, problems = vault.wipe_everything({})
+        self.assertIn("S1.txt not deleted", problems)
+        self.assertNotIn(".lock not deleted", problems)
+        for f in (pending / ".lock", pending / "S1.txt"):
+            f.unlink()
+
+    def test_a_wipe_that_times_out_halfway_counts_the_items_it_deleted(self):
+        for i in (1, 2, 3):
+            self.backend.put(f"SECRET_c{i}", f"win-fake-wipe-{i}")
+        real = self.backend.delete
+
+        def late_on_the_second(key):
+            if key == "SECRET_c2":
+                raise vault.CodedError("Credential Locker timed out", "store.timeout-locker", "timeout")
+            return real(key)
+        with mock.patch.object(self.backend, "delete", side_effect=late_on_the_second):
+            with self.assertRaises(vault.CodedError) as cm:
+                self.backend.wipe()
+        self.assertEqual(cm.exception.deleted, 1, "the item before the timeout counts")
 
 
     def test_a_delete_the_locker_refuses_raises_and_a_missing_item_is_a_successful_delete(self):
