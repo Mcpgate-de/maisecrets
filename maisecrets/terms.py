@@ -1138,7 +1138,8 @@ def _add_typed(words: str, floor: bool = False) -> tuple[bool, str, list]:
                  "and \"Surname, First name\" are masked too; /maisecrets term shows them. Masked as well: the joined "
                  "forms first.last, first-last and first_last. The first name alone stays visible; to mask it, add "
                  "it as a term of its own.")
-    return True, (f"maisecrets: the term is on your list now as {label} (line {line} of {_shown_path()}). From now "
+    from .not_a_secret import DONE      # the client draws this answer as a yellow drop line: say that it worked
+    return True, (f"{DONE}The term is on your list now as {label} (line {line} of {_shown_path()}). From now "
                   f"on the AI sees a placeholder in place of it. This prompt was not sent to the AI.{note}"
                   ), [v.strip().strip("*").strip() for v in words.split("|")] + [words]
 

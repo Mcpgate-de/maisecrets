@@ -54,6 +54,10 @@ IN_A_COMMAND_RE = _LazyRx(_SLASH + r"(?:undo\s+)?not(?:-a-|\s+a\s+)secret\b|"
 # (prompt_commands._command_route) and shows no answer in Cowork
 TYPED = "maisecrets: not a secret"
 UNDO_TYPED = "maisecrets: undo not a secret"
+# the start of a success answer. Claude Code draws every prompt a mod keeps from the model as a yellow line ("Prompt
+# dropped by a hook: …"; an answer without next: "Prompt not submitted: …", measured on 2.1.334), which reads like a
+# failure; the first words say that it worked
+DONE = "maisecrets: ✓ Done. "
 IN_A_COMMAND = (f"maisecrets: this command carries {TYPED}, which makes detection weaker; only the person does that, "
                 "as their own prompt. The command did not run. Tell the user the prompt to send.")
 USAGE = (f"maisecrets: name one stored value by its key, as /maisecrets list shows it: {TYPED} NAME_c12. To take one "
@@ -216,7 +220,7 @@ def allow_typed(key: str, session: str | None, route: str, cfg: dict | None = No
         with _lock():
             if _already(value):
                 _reset()
-                return (f"maisecrets: {shown} is deleted from the store. Its exact value is a line you wrote in your "
+                return (f"{DONE}{shown} is deleted from the store. Its exact value is a line you wrote in your "
                         "allow list already, so maisecrets does not mask it; to mask it again, delete that line.")
             taken = records()
             rid = _new_id(key, taken)
@@ -230,7 +234,7 @@ def allow_typed(key: str, session: str | None, route: str, cfg: dict | None = No
                 "maisecrets masks the value again where it finds it.")
     events.record_weakening("allow", rid, route, typed=True)   # the person typed it: no start notice
     _reset()
-    return (f"maisecrets: {shown} is deleted from the store, and this exact value is on your allow list, so "
+    return (f"{DONE}{shown} is deleted from the store, and this exact value is on your allow list, so "
             "maisecrets does not mask it again. A longer value that contains it is still masked. To take it back: "
             f"{UNDO_TYPED} {rid}.")
 
@@ -295,9 +299,9 @@ def undo_typed(rid: str, cfg: dict | None = None) -> str:
         atomic_write(ALLOWED, json.dumps(taken, indent=1))
     _reset()
     if not gone:
-        return (f"maisecrets: the allowance {shown} is taken back; its line was no longer in your allow list. "
+        return (f"{DONE}the allowance {shown} is taken back; its line was no longer in your allow list. "
                 "maisecrets masks the value again where it finds it.")
-    return f"maisecrets: the allowance {shown} is taken back. maisecrets masks the value again where it finds it."
+    return f"{DONE}the allowance {shown} is taken back. maisecrets masks the value again where it finds it."
 
 
 def _reset() -> None:

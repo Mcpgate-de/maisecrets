@@ -209,7 +209,9 @@ Every command is the entry `/maisecrets NAME`, for example `/maisecrets status t
 
 With the mod (the terminal and the desktop app), maisecrets answers your own
 commands itself. Nothing goes to the AI, and the answer is one line under
-your prompt, not "operation blocked by hook". The mod then empties the input
+your prompt. Claude Code draws that line in yellow as "Prompt dropped by a
+hook: …" (it has no other way to show it); an answer that starts with
+"maisecrets: ✓ Done." means the change was made. The mod then empties the input
 box, so the command does not mix into your next prompt; if the client refuses
 that, the text stays in the box. This applies
 to `/maisecrets term add|remove`, `maisecrets: not a secret KEY` (and its `undo`),

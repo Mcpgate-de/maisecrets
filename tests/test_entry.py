@@ -141,6 +141,7 @@ class PersonOnlyThroughTheEntryTests(_HookBase):
                 out = self.hook(form.format("term add " + NAME))
                 self.assertEqual(out["decision"], "block")
                 self.assertIn("on your list now", out["reason"])
+                self.assertTrue(out["reason"].startswith("maisecrets: ✓ Done. "), out["reason"])
                 self.assertNotIn(NAME, out["reason"])
                 self.assertNotIn(NAME, self.mod(f"write to {NAME} today").get("text", NAME), "the term was added")
 
@@ -156,10 +157,15 @@ class PersonOnlyThroughTheEntryTests(_HookBase):
                 out = self.hook(prompt.format(key))
                 self.assertEqual(out["decision"], "block")
                 self.assertIn("is on your allow list", out["reason"])
+                # the client draws it as a yellow drop line: the first words say that it worked (measured, 2.1.334)
+                self.assertTrue(out["reason"].startswith("maisecrets: ✓ Done. "), out["reason"])
                 self.assertIn(key, not_a_secret.records())
                 out = self.hook(prompt.replace("not a secret", "undo not a secret")
                                 .replace("not-a-secret", "not-a-secret undo").format(key))
                 self.assertIn("is taken back", out["reason"])
+                self.assertTrue(out["reason"].startswith("maisecrets: ✓ Done. "), out["reason"])
+                out = self.hook(prompt.format(key))
+                self.assertFalse(out["reason"].startswith("maisecrets: ✓ Done."), "a refusal says no success")
                 self.assertNotIn(key, not_a_secret.records())
 
     def test_every_not_a_secret_text_names_the_one_text_form(self):
