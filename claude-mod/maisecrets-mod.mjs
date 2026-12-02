@@ -865,6 +865,7 @@ const firstWord = (args) => (typeof args === 'string' ? args.trim().split(/\s+/)
 const NAS_START = ['not', 'undo']
 const NAS_TYPED = 'maisecrets: not a secret'
 const NAS_UNDO_TYPED = 'maisecrets: undo not a secret'
+const NAS_SLASH = /^\s*\/maisecrets:not-a-secret(?![\w-])/i
 const unknownLine = (word) => `"${word.slice(0, 40)}" is no maisecrets command. ` +
   (NAS_START.includes(word.toLowerCase())
     ? `For a wrong hit, type ${NAS_TYPED} KEY (to take it back: ${NAS_UNDO_TYPED} KEY).`
@@ -1939,6 +1940,11 @@ function registerSettingsPane(on) {
     // `/maisecrets status`, typed by the person: it runs now, as its colon form (no second Enter)
     if (typed && RUN_ORIGINS.has(e?.origin?.kind)) return await runTyped($, typed)
     const meant = typed ?? nearCommand(spaced)
+    // not-a-secret never waits in the box from this route: an AI that starts the command could put it there for a
+    // reflex Enter (prompt_commands._command_route names it only); the person types the text form
+    if (meant && NAS_SLASH.test(meant)) {
+      return { text: `Type ${NAS_TYPED} KEY as your own prompt. Nothing was changed.`, isTextDisplayOnly: true }
+    }
     if (meant) {
       const a = await checkFill($, meant, e?.origin?.kind)
       if (!a) return { text: CHECK_FAILED }      // a command run: nothing was put into the box

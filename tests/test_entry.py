@@ -78,7 +78,8 @@ class CanonicalTests(unittest.TestCase):
                 with self.subTest(form=form, args=args):
                     self.assertEqual(prompt_commands.canonical(form.format(args)), colon)
         for prompt in ("/maisecrets not a secretive " + KEY, "/maisecrets undo not a secret undo " + KEY,
-                       "/maisecrets not secret " + KEY, "/maisecrets undo " + KEY):
+                       "/maisecrets not secret " + KEY, "/maisecrets undo " + KEY,
+                       "/ms not a ſecret " + KEY):           # ASCII case only, as the mod reads it (Gate B)
             with self.subTest(prompt=prompt):
                 self.assertIs(prompt_commands.canonical(prompt), prompt)
 
@@ -94,6 +95,20 @@ class CanonicalTests(unittest.TestCase):
             self.assertTrue(prompt_commands.entry_alone(prompt), prompt)
         for prompt in ("/ms list", "/msx", "/maisecrets:status"):
             self.assertFalse(prompt_commands.entry_alone(prompt), prompt)
+
+    def test_codex_names_its_form_of_not_a_secret_with_spaces(self):
+        for prompt, form in (("/maisecrets not a secret " + KEY, "maisecrets: not a secret " + KEY),
+                             ("/maisecrets undo not a secret " + KEY, "maisecrets: undo not a secret " + KEY),
+                             ("/maisecrets not-a-secret " + KEY, "maisecrets: not-a-secret " + KEY)):
+            with self.subTest(prompt=prompt):
+                out = prompt_commands.spaced_answer({"prompt": prompt, **CODEX})
+                self.assertEqual(out["decision"], "block")
+                self.assertIn(f"send {form}. ", out["reason"])
+                from maisecrets import not_a_secret
+                self.assertIsNotNone(not_a_secret.parse(form), "the named form is one the hook reads")
+        self.assertIsNone(prompt_commands.spaced_answer({"prompt": "/maisecrets not a secretive " + KEY, **CODEX}))
+        claude = {"prompt": "/maisecrets not a secret " + KEY, "prompt_id": "p"}
+        self.assertIsNone(prompt_commands.spaced_answer(claude))
 
     def test_codex_keeps_its_prompt(self):
         payload = {"prompt": "/ms list", **CODEX}
@@ -186,6 +201,22 @@ class PersonOnlyThroughTheEntryTests(_HookBase):
         self.assertIn("maisecrets: undo not a secret ID", texts["list"])
         self.assertIn("maisecrets: not a secret " + e.key, texts["hint"])
 
+    def test_a_term_added_to_a_broken_list_says_no_plain_success(self):
+        # Gate B: the term is written, but every tool result is withheld until the list is fixed
+        from maisecrets import terms
+        (Path(HOME) / "terms.txt").unlink(missing_ok=True)
+        real = terms.parse
+
+        def parse(text, *a, **k):
+            if NAME in text:            # the list with the new term: a line of it is broken
+                raise terms.TermsError("terms.txt: broken", 3)
+            return real(text, *a, **k)
+        with mock.patch.object(terms, "parse", side_effect=parse):
+            changed, text, _ = terms.add_typed(NAME)
+        self.assertTrue(changed)
+        self.assertIn("has an error at line 3", text)
+        self.assertFalse(text.startswith("maisecrets: ✓ Done."), text)
+
     def test_a_forget_through_the_entry_leaves_the_typed_note_the_cli_takes(self):
         Vault().put(PASSWORD, "SECRET", "manual", session=SESSION)
         out = self.hook("/ms forget " + KEY)
@@ -212,9 +243,9 @@ class PersonOnlyThroughTheEntryTests(_HookBase):
 
     def test_codex_keeps_its_answer_for_the_slash_form(self):
         # Codex has no slash commands: its prompt is not read as the entry, and it adds nothing
+        # (no assertion of a block: that came only from the term cache of an earlier test, and the test failed alone)
         out = self.hook("/ms term add " + NAME, source=None, **CODEX)
-        self.assertEqual(out.get("decision"), "block")
-        self.assertNotIn("on your list now", out["reason"])
+        self.assertNotIn("on your list now", out.get("reason", ""))
         self.assertFalse((Path(HOME) / "terms.txt").exists() and NAME in (Path(HOME) / "terms.txt").read_text())
 
 

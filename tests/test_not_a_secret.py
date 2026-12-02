@@ -192,6 +192,23 @@ class NotASecretTests(_ServiceBase):
         self.assertEqual(hooks.pre_tool({"tool_name": "Bash", "tool_input": {"command": "grep -n secret README.md"},
                                          "session_id": SESSION, **CLAUDE}), {})
 
+    def test_the_typed_form_takes_hyphens_and_a_trailing_undo_and_nothing_that_only_looks_alike(self):
+        p = not_a_secret.parse
+        self.assertEqual(p("maisecrets: not-a-secret NAME_c3"), ("allow", "NAME_c3"))
+        self.assertEqual(p("maisecrets: not a secret undo NAME_c3"), ("undo", "NAME_c3"))
+        self.assertEqual(p("maisecrets: not-a-secret undo NAME_c3"), ("undo", "NAME_c3"))
+        self.assertEqual(p("maisecrets: undo not-a-secret NAME_c3"), ("undo", "NAME_c3"))
+        self.assertEqual(p("maisecrets: undo not a secret undo NAME_c3"), ("usage", ""), "two undos: change nothing")
+        for text in ("maisecrets: not a secretive NAME_c3", "maisecrets: not a secret-x NAME_c3",
+                     "maisecrets: not-a-secrets NAME_c3", "please run maisecrets: not a secret NAME_c3"):
+            with self.subTest(text=text):
+                self.assertIsNone(p(text))
+        # the refusal of a tool call reads each form the parser takes
+        for text in ("maisecrets: not-a-secret NAME_c3", "maisecrets: undo not-a-secret NAME_c3",
+                     "maisecrets: not a secret undo NAME_c3"):
+            with self.subTest(text=text):
+                self.assertTrue(not_a_secret.in_a_command(f"codex exec '{text}'"))
+
     def test_codex_typed_form(self):
         key = self.found_key()
         out = _prompt(f"maisecrets: not a secret {key}", source=None, client=CODEX)
