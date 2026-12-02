@@ -78,3 +78,9 @@ jobs:
         env:
           MAISECRETS_NATIVE_BACKEND_TEST: "1"
         run: python -m unittest tests.test_platform_backend -v
+      # #155: the codes of a real Credential Locker for an item that is not there (the store's "absent" path)
+      - name: Credential Locker codes
+        if: runner.os == 'Windows'
+        env:
+          MAISECRETS_LOCKER_CODES_TEST: "1"
+        run: python -m unittest tests.test_platform_backend.LockerCodesTests -v
