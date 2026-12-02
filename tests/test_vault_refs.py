@@ -1092,7 +1092,7 @@ class ExpireCommand(Base):
             rc, out, err = self.expire()
         self.assertEqual(rc, 1)
         self.assertIn("the expired stored values were not checked: no answer", err)
-        self.assertNotIn("purged 0 expired value(s)", out, "no count for a sweep that did not run")
+        self.assertNotRegex(out, r"purged \S+ expired value\(s\)", "no count for a sweep that did not run")
         self.assertIn("purged 1 expired set(s) of values a server gave", out)
         self.assertEqual(self.server_names(), [])
 
