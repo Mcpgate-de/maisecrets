@@ -161,7 +161,9 @@ resume writes a start row with the same session id; the panel does not trust
 it, and claims nothing. With a
 prompt-hook row and no tool-call row it says `protects prompts; tool calls and
 results not checked yet`. When it cannot tell the session, or the hooks check
-itself fails, it says `protection not checked` (the status command too). After
+itself fails, it says `protection not checked` (the status command too). Each
+of these lines ends with `; names are not checked` when the names check gives
+a note, because the panel shows no notes count. After
 a tool call it shows the head lines of the status command for the tool-result
 hook. It is no tool
 call, so there a call counts only with two later calls; for a short time the

@@ -713,14 +713,15 @@ def head_line(version: str, checks: list, client: str | None) -> str:
         return f"maisecrets {version} · status outside a client session{tail}"
     if fails:
         return f"\u26a0\ufe0f maisecrets {version} is NOT protecting this session{tail}"
+    # the panel cuts the tail, so a line that claims less still names the names limit
+    names = "; names are not checked" if any(c.name == "names" and c.state == "warn" for c in checks) else ""
     if hooks_unknown(checks):
-        return f"maisecrets {version}: protection not checked{tail}"
+        return f"maisecrets {version}: protection not checked{names}{tail}"
     if prompts_unchecked(checks):
         # the panel opened before the first prompt of the session reached maisecrets: no claim yet
-        return f"maisecrets {version}: no prompt checked in this session yet{tail}"
+        return f"maisecrets {version}: no prompt checked in this session yet{names}{tail}"
     if any(c.name == "hooks" and c.state == "ok" and c.note == TOOLS_PENDING for c in checks):
         # the panel saw the prompt hook and no tool call yet
-        names = "; names are not checked" if any(c.name == "names" and c.state == "warn" for c in checks) else ""
         return (f"\U0001F512 maisecrets {version} protects prompts; tool calls and results not checked yet{names}"
                 f"{tail or ' · all checks ok'}")
     if results_incomplete(checks):

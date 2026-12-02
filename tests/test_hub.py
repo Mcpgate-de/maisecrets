@@ -293,6 +293,14 @@ class StatusTests(unittest.TestCase):
         self.assertNotIn("protects", out["line"])
         self.assertEqual(self._hooks_note(out),
                          [{"name": "hooks", "fact": "not seen in this session yet", "next": "/maisecrets status"}])
+        # the panel cuts the tail of the line: a line that claims nothing still names the names limit
+        off = sv.Check("warn", "names", "the gateway ended the login", None, None)
+        with mock.patch.object(sv, "names_verdict", return_value=off):
+            out = ask(action="status", session_id="no-row-yet")
+            self.assertRegex(out["line"],
+                             r"^maisecrets \S+: no prompt checked in this session yet; names are not checked$")
+            out = ask(action="status")
+            self.assertRegex(out["line"], r"^maisecrets \S+: protection not checked; names are not checked$")
 
     def test_a_session_whose_hook_ran_has_no_note_on_the_hooks(self):
         hooks._run_log("session-start", {"session_id": "ran-once"}, "answer", "pass", 0)
