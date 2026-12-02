@@ -13,7 +13,11 @@ from typing import Callable
 
 ALNUM = string.ascii_letters + string.digits
 
-GITLAB_PAT = ("glp" + "at-", 20, "gitlab-pat")
+# a random body is dropped about once in a million: three misses in a row (about 1e-18 by chance) mean that the
+# detector lost tokens of the rule, and the test must say so. A higher cap would hide a loss of most tokens
+DRAWS = 3
+
+GITLAB_PAT =("glp" + "at-", 20, "gitlab-pat")
 GITHUB_PAT = ("gh" + "p_", 36, "github-pat")
 
 
@@ -29,9 +33,9 @@ def found_whole(token: str, rule: str) -> bool:
 
 
 def provider_token(prefix: str, n: int, rule: str, body: Callable[[int], str] = random_body) -> str:
-    """prefix + body(n), drawn again until found_whole(); after 100 draws the detector lost the rule, and the test
+    """prefix + body(n), drawn again until found_whole(); after DRAWS draws the detector lost the rule, and the test
     fails with a sentence instead of a hang."""
-    for _ in range(100):
+    for _ in range(DRAWS):
         token = prefix + body(n)
         if found_whole(token, rule):
             return token
@@ -41,7 +45,7 @@ def provider_token(prefix: str, n: int, rule: str, body: Callable[[int], str] = 
 def split_github_pat(lengths: tuple, part: Callable[[int], str] = random_body) -> list:
     """The parts of a GitHub token: "ghp_" + part(lengths[0]), then part(n) for each further length. The parts joined
     are a token that found_whole() finds; a test splits it by a slash or a dot."""
-    for _ in range(100):
+    for _ in range(DRAWS):
         parts = [GITHUB_PAT[0] + part(lengths[0])] + [part(n) for n in lengths[1:]]
         if found_whole("".join(parts), GITHUB_PAT[2]):
             return parts

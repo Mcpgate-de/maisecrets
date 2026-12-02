@@ -29,6 +29,19 @@ class ProviderTokenTests(unittest.TestCase):
         self.assertNotIn(GL + part, [m.value for m in detect.scan(GL + part)], "premise")
         self.assertEqual(_tokens.provider_token(GL, 20, "gitlab-pat", _bodies(part, GOOD)), GL + GOOD)
 
+    def test_a_detector_that_drops_most_tokens_fails_the_draw(self):
+        # three draws, not a hundred: a cap of 100 passes a detector that loses nine tokens of ten
+        drawn = []
+
+        def dropped(n):
+            drawn.append(n)
+            return "Q7rT2vX9kM4nP8sWfake"
+        with self.assertRaisesRegex(AssertionError, "finds no bare"):
+            _tokens.provider_token(GL, 20, "gitlab-pat", dropped)
+        self.assertEqual(len(drawn), 3)
+        with self.assertRaisesRegex(AssertionError, "finds no bare"):
+            _tokens.split_github_pat((18, 18), lambda n: "Q7rT2vX9kM4nP8fake"[:n])
+
     def test_a_token_of_another_rule_is_no_token_of_this_rule(self):
         self.assertTrue(_tokens.found_whole(GL + GOOD, "gitlab-pat"), "premise")
         with self.assertRaisesRegex(AssertionError, "finds no bare"):

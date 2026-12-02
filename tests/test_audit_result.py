@@ -53,7 +53,9 @@ def _shape_found(token: str) -> bool:
 def _provider_token(prefix: str, n: int, rule: str) -> str:
     # #88: a random body can make a token that the detector drops by its body (a placeholder word at an end). Such a
     # token is no random real token, and the audit counted 11 of 12. The rules of _gl and _gh are shapes to the audit
-    return _tokens.provider_token(prefix, n, rule, body=_rnd)
+    token = _tokens.provider_token(prefix, n, rule, body=_rnd)
+    assert _shape_found(token), f"the audit does not count the rule {rule} as a real token shape"
+    return token
 
 
 def _gl() -> str:

@@ -370,7 +370,7 @@ def _files_full_of_secrets() -> dict:
     bearer = "ey" + "J" + _rnd(20) + "." + _rnd(30) + "." + _rnd(24)
     cookie, cookie2 = _rnd(32, "0123456789abcdef"), _rnd(26, "0123456789abcdef")
     token = _tokens.github_pat()
-    har =json.dumps({"log": {"version": "1.2", "entries": [{
+    har = json.dumps({"log": {"version": "1.2", "entries": [{
         "request": {"method": "GET", "url": "https://api.example.com/v1/me",
                     "headers": [{"name": "Authorization", "value": "Bearer " + bearer},
                                 {"name": "Cookie", "value": "session=" + cookie},

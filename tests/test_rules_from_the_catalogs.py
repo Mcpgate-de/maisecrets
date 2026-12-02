@@ -679,7 +679,7 @@ class BetterleaksPatchTests(unittest.TestCase):
         for word in ("true", "false", "null", "TRUE", "False", "Null"):
             with self.subTest(dropped=word):
                 self.assertTrue(drop({"secret": word, "match": word, "path": "", "line": word}))
-        for kept in ("trueQ7rT2vX9kM4n", "Q7rT2vfalseX9kM4n", "Q7rT2vX9kM4nnull", "truefalse", "nullable"):
+        for kept in ("trueQ7rT2vX9kM4n", "Q7rT2vfalseX9kM4n", "Q7rT2vX9kM4nnull", "truefalse", "FALSE_or_not"):
             with self.subTest(kept=kept):
                 self.assertFalse(drop({"secret": kept, "match": kept, "path": "", "line": kept}))
 
