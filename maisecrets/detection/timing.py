@@ -34,17 +34,16 @@ class ScanTiming:
     """The numbers of the scans that ran under one record. Times are milliseconds of time.monotonic().
 
     rules_ms: the rule pass (Detector.findings(), with the check of the fixtures after it). prepare_ms: the work of
-    findings_by_leaf() before its first scan (the JSON text, the records, the rules of the response). ner_ms: the name service,
-    from the start of each ask() to its return. ner_calls: the requests to the service (a proof and a retry each count).
-    ner_chunks: the pieces of text that went to the service. ner_wait_ms: the time a piece slept on a busy service's
-    Retry-After before it asked again. chars_total: the characters of the texts the scan was given (for a record, the
-    texts of its segments). chars_scanned: those that every stage of the scan checked to its end. stopped_in: the stage
-    where the deadline stopped the scan ("prepare", "rules", "ner_request", "ner_wait", "ner_merge"), None when nothing
-    stopped it.
-    slowest_rule: the step of the rule pass with the longest time on one text, its regex, its checks and its hits (a
-    slow References callback included): a rule id, or "export", "personal", "terms", "imports"; None before a rule
-    pass. slowest_rule_ms: its time. Scans of one record in several threads add their times: a sum, not the time on the
-    clock (slowest_rule is the longest single step of all of them)."""
+    findings_by_leaf() before its first scan (the JSON text, the records, the rules of the response). ner_ms: the name
+    service, from the start of each ask() to its return. ner_calls: the requests to the service (a proof and a retry
+    each count). ner_chunks: the pieces of text that went to the service. ner_wait_ms: the time a piece slept on a busy
+    service's Retry-After before it asked again. chars_total: the characters of the texts the scan was given (for a
+    record, the texts of its segments). chars_scanned: those that every stage of the scan checked to its end.
+    stopped_in: the stage where the deadline stopped the scan ("prepare", "rules", "ner_request", "ner_wait",
+    "ner_merge"), None when nothing stopped it. slowest_rule: the step of the rule pass with the longest time on one
+    text, its regex, its checks and its hits (a slow References callback included): a rule id, or "export", "personal",
+    "terms", "imports"; None before a rule pass. slowest_rule_ms: its time. Scans of one record in several threads add
+    their times: a sum, not the time on the clock (slowest_rule is the longest single step of all of them)."""
     rules_ms: float = 0.0
     ner_ms: float = 0.0
     ner_calls: int = 0

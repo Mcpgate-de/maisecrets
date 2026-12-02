@@ -215,8 +215,8 @@ class RulesTests(unittest.TestCase):
             self.assert_numbers_only(e.timing)
 
     def stopped_in_preparation(self, obj, layout: str, after: str, before: str):
-        """The deadline passes once leaves.<after> ran (on the clock of the preparation); leaves.<before> (or D.findings)
-        must not run, and the scan stops in "prepare"."""
+        """The deadline passes once leaves.<after> ran (on the clock of the preparation); leaves.<before> (or
+        D.findings) must not run, and the scan stops in "prepare"."""
         real, late = time.monotonic, []
         step = getattr(leaves, after)
 
