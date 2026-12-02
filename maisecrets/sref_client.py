@@ -552,17 +552,18 @@ def finish_login(cfg: dict, backend, found: dict, client_id: str, redirect: str,
 
 
 def _store_login(backend, found: dict, client_id: str, data: dict, wait: float | None = None,
-                 store_wait: float = STORE_WAIT) -> None:
+                 store_wait: float = STORE_WAIT, device_code: str | None = None) -> None:
     """The token pair of a login into the store. The pair and the end of the "login ended" mark in one section under
     the refresh lock: a renewal that ends a login marks it under the same lock, so a newer "ended" is never erased by
     an older login. `wait` and `store_wait`: the longest waits for the two locks (the device login in Cowork has a
-    few seconds only)."""
+    few seconds only). `device_code`: the code of a device login; the record names its digest (_spent_by_login)."""
+    rec = {"client_id": client_id, "access": data["access_token"], "refresh": data["refresh_token"],
+           "scope": _granted(data, found["scope"]), "account": _hint(data),
+           "expires": time.time() + float(data.get("expires_in") or 3600)}
+    if device_code is not None:
+        rec["device"] = _code_digest(device_code)
     with _refresh_lock_held(LOCK_WAIT if wait is None else wait):
-        _keep(backend, found["origin"], {"client_id": client_id, "access": data["access_token"],
-                                         "refresh": data["refresh_token"], "scope": _granted(data, found["scope"]),
-                                         "account": _hint(data),
-                                         "expires": time.time() + float(data.get("expires_in") or 3600)},
-              store_wait)
+        _keep(backend, found["origin"], rec, store_wait)
         _clear_ended(found["origin"])
 
 
@@ -1534,6 +1535,16 @@ def device_pending(backend, origin: str) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def _code_digest(code: str) -> str:
+    return hashlib.sha256(code.encode()).hexdigest()[:16]
+
+
+def _spent_by_login(backend, origin: str, code: str) -> bool:
+    """Whether the stored login of this origin came from this device code: the code is spent (#155)."""
+    login = _load(backend, origin)
+    return bool(login.get("refresh")) and login.get("device") == _code_digest(code)
+
+
 def waiting(rec: dict, now: float | None = None) -> bool:
     """Whether the record holds a code that still waits for the consent."""
     now = time.time() if now is None else now
@@ -1726,6 +1737,14 @@ def device_poll(cfg: dict, backend, found: dict, deadline: float) -> tuple:
     if not isinstance(code, str) or not isinstance(client_id, str) or not isinstance(scope, str) \
             or not scope.split() or not set(scope.split()) <= set(found["scope"].split()):
         return DEVICE_NONE, 0
+    if _spent_by_login(backend, origin, code):
+        # #155: the login of this code is stored, and the store kept the spent code (it refused to drop it). The login
+        # is the answer; the code is never asked again (invalid_grant) and never read as expired
+        try:
+            device_forget(backend, origin, wait=min(STEP_LOCK_WAIT, max(0.05, deadline - time.monotonic())))
+        except (RuntimeError, OSError):
+            pass
+        return DEVICE_DONE, 0
     now = time.time()
     if not waiting(rec, now):
         raise _device_end(backend, origin, "the code expired before the consent came", STEP_LOCK_WAIT, keep_client=True)
@@ -1765,7 +1784,8 @@ def device_poll(cfg: dict, backend, found: dict, deadline: float) -> tuple:
             raise _device_end(backend, origin, "the gateway gave no refresh token, which this login needs",
                               STEP_LOCK_WAIT, keep_client=True)
         try:
-            _store_login(backend, {**found, "scope": scope}, client_id, data, STEP_LOCK_WAIT, STEP_LOCK_WAIT)
+            _store_login(backend, {**found, "scope": scope}, client_id, data, STEP_LOCK_WAIT, STEP_LOCK_WAIT,
+                         device_code=code)
         except LockTimeout:
             # the gateway spent the code, so this pair is the only one: wait once more with the rest of the step (less
             # the time of the write), split over the two locks; else the next step ends the code (invalid_grant)
@@ -1773,7 +1793,7 @@ def device_poll(cfg: dict, backend, found: dict, deadline: float) -> tuple:
             try:
                 if rest < 0.1:
                     raise LockTimeout("no time left in this step")
-                _store_login(backend, {**found, "scope": scope}, client_id, data, rest, rest)
+                _store_login(backend, {**found, "scope": scope}, client_id, data, rest, rest, device_code=code)
             except LockTimeout:
                 raise Refused("the store of this computer was busy, so the login could not be kept") from None
         try:
