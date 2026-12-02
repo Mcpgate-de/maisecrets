@@ -769,6 +769,9 @@ class FieldMentionsOfIssue141Tests(unittest.TestCase):
                 # Gate B round 8: a pipe the parser loses at a line break
                 "for s in bash; do echo ssh lb1 touch /tmp/p |\n$s; done",
                 "for s in bash zsh dash; do printf '%s' 'ssh lb1 touch /tmp/p' | \n\n $s; done",
+                # Gate B round 9: a line continuation, then a blank line, after the pipe
+                "for s in bash; do echo 'ssh lb1 touch /tmp/p' |\\\n\n$s; done",
+                "for s in bash zsh dash; do printf '%s' 'ssh lb1 touch /tmp/p' | \\\n\n $s; done",
                 # an interpreter builds the name from one plain word (the proof run of round 13)
                 "for s in perl; do $s -e exec+lc+S.S.H; done; echo ssh",
                 # a shell that reads the data variable without naming it (env | cut …)
@@ -824,7 +827,11 @@ class FieldMentionsOfIssue141Tests(unittest.TestCase):
                         "LANG=ms-ssh grep a f",
                         # Gate B round 8: a path to the program itself, whose name a nested shell builds
                         "TZ=/usr/bin/ssh find . -maxdepth 0 -exec bash -c '\"${!1}\" lb1' x T\"Z\" \\;",
-                        "PYTHONPATH=/x:/usr/bin/ssh python3 -c 'import sys'"):
+                        "PYTHONPATH=/x:/usr/bin/ssh python3 -c 'import sys'",
+                        # Gate B round 9: a command that starts a shell, and sed (its e command runs text)
+                        "TZ=/opt/ms-ssh find . -maxdepth 0 -exec bash -c 'x=$(env|grep ms-|cut -d- -f2); $x lb1' \\;",
+                        "TZ=/opt/ms-ssh busybox sh -c 'x=$(env | grep ms- | cut -d- -f2); $x lb1'",
+                        "TZ=/opt/ms-ssh sed -n p f"):
             with self.subTest(command):
                 self.assertEqual(kind(command), "unknown", "it asks each time, and no window covers it")
 

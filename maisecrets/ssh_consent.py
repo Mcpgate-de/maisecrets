@@ -1095,10 +1095,10 @@ _PLAIN_PATH = re.compile(r"[A-Za-z0-9._/:@+,=-]*/[A-Za-z0-9._/:@+,=-]*")
 
 def _data_path(command: str, head: "re.Match", pos: int, cmd: str) -> bool:
     """The word at pos sits in a path, the value of one of _DATA_VARS before the command: a plain path with no $,
-    no backtick and no space (PYTHONPATH=/Users/u/ms-ssh python3 …, field ask of 2026-12-02). Not before a shell, eval
-    or a launcher, and not when the line names the variable again: there the value can become a command
-    (TZ=/usr/bin/ssh bash -c '$TZ …', perl's $ENV{TZ}; Gate B round 7)."""
-    if cmd in _SHELLS | _RUN_TEXT | _LAUNCHERS | {"xargs", "parallel"}:
+    no backtick and no space (PYTHONPATH=/Users/u/ms-ssh python3 …, field ask of 2026-12-02). Only before Python or a
+    command that prints or searches, and not when the line names the variable again: there the value can become a
+    command (TZ=/usr/bin/ssh bash -c '$TZ …', find -exec bash, busybox sh, perl's $ENV{TZ}; Gate B rounds 7 and 9)."""
+    if not (re.fullmatch(r"python3?(?:\.\d+)?", cmd) or cmd in _LOOP_DATA - {"sed"}):
         return False
     for a in _ONE_ASSIGN.finditer(command, head.start(), head.end()):
         if a.start(2) <= pos < a.end(2):
@@ -1449,9 +1449,9 @@ def _loop_passes(command: str, var: str, parse: Parser) -> "str | None":
         while toks and toks[0] in ("do", "then", "else", "{", "!"):
             toks = toks[1:]
         if re.match(r"\"?\$\{?" + re.escape(var) + r"(?!\w)", cmd):
-            if re.search(r"\|&?\s*\Z", plain[:sg["start"]]):
+            if re.search(r"\|&?(?:\s|\\\n)*\Z", plain[:sg["start"]]):
                 # the text piped into a pass is not shown to this reading. Read from the text: the parser drops the
-                # pipe flag of `… |⏎$s` (Gate B round 8)
+                # pipe flag of `… |⏎$s` and `… |\⏎⏎$s` (Gate B rounds 8 and 9)
                 return None
             args = _HARMLESS_REDIRECT.sub(" ", raw).split()
             while args and args[0] in ("do", "then", "else", "{", "!"):
