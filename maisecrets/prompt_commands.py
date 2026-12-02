@@ -276,9 +276,7 @@ def _cowork_sref(payload: dict, prompt: str) -> dict | None:
     maisecrets runs the command itself and shows its output (cowork.show_answer); a login is one step of the device
     login (#134). The slash form gets None, as every other command: the engine sends a slash line as typed (#44),
     so no answer of the mod reaches the model for it, and the hints in Cowork name the text form (forms.cowork)."""
-    import os
     import subprocess
-    import sys
     from . import cowork, remote_layer
     m = _TYPED_FORM_RE.match(prompt)
     if not m or m.group("name").lower() != "sref":
@@ -302,7 +300,6 @@ def _cowork_sref(payload: dict, prompt: str) -> dict | None:
     # browser login of the terminal ("long") never runs here
     plan = {"argv": plan["argv"], "stdin": plan.get("stdin", "")}
     import shlex
-    import time
     try:
         words = shlex.split(args)               # as the child reads them (cli._stdin_words)
     except ValueError:
@@ -316,18 +313,12 @@ def _cowork_sref(payload: dict, prompt: str) -> dict | None:
             # without the mark the step would read as the AI's run: say what it is
             return shown("maisecrets: the store of this Cowork task was busy for a moment. Send the same "
                          "maisecrets: sref login again.")
-    entry = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks", "dispatch.py")
     timeout = COWORK_SREF_LOGIN_RUN_S if login else COWORK_SREF_S - COWORK_SREF_MASK_S
-    env = {**os.environ, "PYTHONUTF8": "1", COWORK_SREF_ENV: "1", COWORK_SREF_END_ENV: f"{time.time() + timeout:.3f}"}
-    if isinstance(session, str):
-        env["CLAUDE_CODE_SESSION_ID"] = session
     try:
-        # subprocess.run kills the child when the time is up
-        r = subprocess.run([sys.executable, entry, *plan["argv"]], input=plan.get("stdin", ""), capture_output=True,
-                           text=True, env=env, timeout=timeout)
-        output = (r.stdout + r.stderr).strip() or "maisecrets: the sref command gave no output."
-    except subprocess.TimeoutExpired:
-        output = COWORK_SREF_LOGIN_SLOW if login else COWORK_SREF_SLOW
+        output = _cowork_child(plan, session, timeout, sref=True)
+        if output is None:
+            output = COWORK_SREF_LOGIN_SLOW if login else COWORK_SREF_SLOW
+        output = output or "maisecrets: the sref command gave no output."
     except (OSError, subprocess.SubprocessError):
         output = "maisecrets: the sref command could not run. Send it again."
     finally:
@@ -337,6 +328,54 @@ def _cowork_sref(payload: dict, prompt: str) -> dict | None:
             from .events import take_typed_device_login
             take_typed_device_login(words[1], [session], COWORK_SREF_MARK_WAIT)
     return shown(output)
+
+
+def _cowork_child(plan: dict, session, timeout: float, sref: bool = False) -> str | None:
+    """The output of the CLI entry of `plan`, run in a child that is ended after `timeout` seconds; None when the time
+    was up. An sref run gets the environment that ends its discovery early (COWORK_SREF_ENV)."""
+    import os
+    import subprocess
+    import sys
+    import time
+    entry = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks", "dispatch.py")
+    env = {**os.environ, "PYTHONUTF8": "1"}
+    if sref:
+        env.update({COWORK_SREF_ENV: "1", COWORK_SREF_END_ENV: f"{time.time() + timeout:.3f}"})
+    if isinstance(session, str):
+        env["CLAUDE_CODE_SESSION_ID"] = session
+    try:
+        # subprocess.run kills the child when the time is up
+        r = subprocess.run([sys.executable, entry, *plan["argv"]], input=plan.get("stdin", ""), capture_output=True,
+                           text=True, env=env, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return None
+    return (r.stdout + r.stderr).strip()
+
+
+COWORK_RUN_SLOW = "maisecrets: this command did not finish in time. Send it again."
+COWORK_RUN_FAILED = "maisecrets: this command could not run. Send it again."
+
+
+def _cowork_command(payload: dict, plan: dict) -> dict:
+    """#139: Cowork's answer to a command of the mod's command.run route (`/maisecrets status`, a hidden
+    `/maisecrets:list`). That route has no command file to fall back to: the mod's own `/maisecrets` takes the line, and
+    Cowork draws no panel, so maisecrets runs the CLI entry here, within the mod's budget, and the answer is the
+    output itself, masked as in show_answer. "whole" tells the mod to show every line as the command's output, for the
+    person only; Cowork draws no line above the prompt (showOwn)."""
+    import subprocess
+    from . import cowork, remote_layer
+    session = payload.get("session_id")
+    sref = plan["argv"][:1] == ["sref"]
+    try:
+        output = _cowork_child(plan, session, COWORK_SREF_S - COWORK_SREF_MASK_S, sref=sref)
+        if output is None:
+            output = COWORK_SREF_SLOW if sref else COWORK_RUN_SLOW
+        output = output or "maisecrets: the command gave no output."
+    except (OSError, subprocess.SubprocessError):
+        output = COWORK_RUN_FAILED
+    with remote_layer.capped_wait(COWORK_SREF_MASK_S * 1000):
+        shown = cowork.masked_output(payload, output)
+    return {"drop": shown, "whole": True}
 
 
 def run_plan(prompt) -> dict | None:
@@ -437,7 +476,9 @@ def mod_command(payload: dict) -> dict | None:
                 return cowork.show_answer(payload, incidents.cowork_line())
             return cowork.show_answer(payload, out["reason"]) if in_cowork else {"drop": out["reason"]}
         return {}
-    if in_cowork:
+    # the command.run route (_command_route) has no command file behind it in Cowork: it runs below (_cowork_command)
+    routed = payload.get("source") == _ROUTE_SOURCE
+    if in_cowork and not routed:
         return _cowork_sref(payload, prompt)
     plan = run_plan(prompt) if slash else None
     m = None if slash else _TYPED_FORM_RE.match(prompt)
@@ -470,6 +511,8 @@ def mod_command(payload: dict) -> dict | None:
         return {"drop": reason if isinstance(reason, str) and reason else "maisecrets: this command did not run."}
     if entry is not None:
         return {"entry": entry}
+    if in_cowork:
+        return _cowork_command(payload, plan)
     # a command file that only runs its CLI entry: the mod runs that entry itself, with no model turn
     context = (out.get("hookSpecificOutput") or {}).get("additionalContext")
     if isinstance(context, str) and context:
@@ -519,12 +562,17 @@ def _command_route(payload: dict) -> dict:
         m = _SLASH_FORM_RE.match(prompt)
         words = f"{m.group('name').lower()} {m.group('args') or ''}".strip() if m else ""
         name = words.split()[:1]
-        # sref keeps its slash form here: its text form runs only in Cowork (_cowork_sref)
+        # sref keeps its slash form here outside Cowork: its text form runs only in Cowork (_cowork_sref), and Cowork
+        # knows no /maisecrets:sref (#139)
+        from . import cowork
+        sref_text = name == ["sref"] and cowork.active()
         typed = f"/maisecrets {words}" if name == ["sref"] else forms.cowork(f"/maisecrets {words}")
+        if sref_text:
+            typed = f"maisecrets: {words}"
         if typed.startswith("/") and name in (["ner"], ["settings"]):
             # a ner or settings change has a text form that the prompt hook counts as typed (settings.parse_prompt)
             typed = "maisecrets: " + ("set " + words[len("settings"):].strip() if name == ["settings"] else words)
-        if typed.startswith("maisecrets: ") and not person_only(typed):
+        if typed.startswith("maisecrets: ") and not sref_text and not person_only(typed):
             # a form the prompt hook does not parse (`ner local --model x`) would change nothing: the slash form below
             typed = f"/maisecrets {words}"
         if typed.startswith("/"):

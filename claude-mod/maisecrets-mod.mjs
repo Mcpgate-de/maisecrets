@@ -1779,6 +1779,10 @@ async function runOwn($, own, kind, runnable, ownCmd, fill, viaMs = false, passO
     }
     return { drop: `maisecrets: /maisecrets ${name} needs the AI. Send ${form} to run it.`, entryBox: form }
   }
+  // Cowork (#139): Python ran the command, and every line is its output; Cowork draws no line above the prompt
+  if (ownAnswer !== null && typeof ownAnswer.drop === 'string' && ownAnswer.whole === true) {
+    return { drop: ownAnswer.drop }
+  }
   if (ownAnswer !== null && typeof ownAnswer.drop === 'string') {
     if (fill) fillSoon($, typeof ownAnswer.fill === 'string' ? ownAnswer.fill : '')
     return { drop: showOwn($, ownAnswer.drop, OWN_ABOVE), box: ownAnswer.box }
