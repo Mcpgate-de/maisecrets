@@ -346,7 +346,11 @@ class NewlineInTheRemoteCommandOfIssue141Tests(unittest.TestCase):
         # measured in bash, zsh, sh and dash: a backslash-newline is dropped, an escaped blank stays in the word
         for text, comment in (("x \\\n# c", True), ("x\\\n# c", False), ("x\\ # c", False), ("x\\\t# c", False),
                               ("x\\ \\\n# c", False), ("\\\n# c", True), ("x \\\n\\\n# c", True),
-                              ("x\\\\ # c", True), ("# c", True), ("x # c", True), ("x# c", False)):
+                              ("x\\\\ # c", True), ("# c", True), ("x # c", True), ("x# c", False),
+                              # Gate B round 4: a subshell's or case pattern's ) ends a word across the joined line,
+                              # the ) of $( ) and $(( )) does not; zsh reads { as a word end (the stricter reading)
+                              ("(true)\\\n# c", True), ("((1))\\\n# c", True), ("case a in a)\\\n# c", True),
+                              ("x $(true)\\\n# c", False), ("x $((1))\\\n# c", False), ("{\\\n# c", True)):
             with self.subTest(text):
                 ctxs = hooks._shell_contexts(text)
                 self.assertEqual(ctxs[text.index("#")] == "comment", comment)
@@ -382,6 +386,14 @@ class NewlineInTheRemoteCommandOfIssue141Tests(unittest.TestCase):
                                         f"{head}# ssh lb2 {q}\ntouch /tmp/p\n{q}"):
                             with self.subTest(command):
                                 self.assertIn(kind(command), ("write", "unknown"))
+        # Gate B round 4: all four shells run the ssh line after the comment
+        for command in ("(cd /srv/app && git pull)\\\n# don't restart yet\nssh web1 sudo systemctl restart app",
+                        "(true)\\\n#'\nssh lb1 rm -rf /srv/app\n#'", "(true)\\\n#\"\nssh lb1 reboot\n#\"",
+                        "case a in a)\\\n#\"\nssh lb1 reboot\n#\"\n;; esac",
+                        "ssh lb1 uptime\n((1))\\\n#\"\nssh lb1 reboot\n#\"",
+                        "{\\\n#\"\nssh lb1 reboot\n#\"\n}"):
+            with self.subTest(command):
+                self.assertIn(kind(command), ("write", "unknown"))
         # a quoted newline in another program beside the call (Gate A)
         self.assertEqual(kind('git commit -m "a\nb" && ssh lb1 rm -rf /srv'), "write")
         self.assertEqual(kind('git commit -m "a\nb" && ssh lb1 uptime'), "read")
