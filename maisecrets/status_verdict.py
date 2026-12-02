@@ -115,33 +115,47 @@ RESULT_TOOLS = re.compile(r"(?:Bash|PowerShell|mcp__.+)\Z")
 RESULT_EVENTS = ("post-tool", "post-tool-failure")
 EARLIER = RECENT     # seconds: a call whose tool-call hook ran this long before this command's no longer runs beside it
 FOLLOWED = 2         # later tool calls of the session, this command's included: the call did not wait for a person
+MIN_CALLS = 3        # such calls before "incomplete": one refused ask must not be enough, nor two
+MIN_TURNS = 2        # the prompts they came in: a turn the person ended at an ask, or a slow subagent, is one turn
+LET_THROUGH = ("pass", "context")   # a call let through unchanged; a maisecrets ask is logged "rewrite"
 RESULT_PENDING = "The tool-result hook runs first after this command; the next status shows it."
 INCOMPLETE_NOTE = "A tool result can reach the AI unmasked."
 
 
 def earlier_calls(log: Path, session: str, before: float) -> int:
-    """The tool calls of this session that the tool-call hook let through (not deny, not block) at or before `before`,
-    of a tool whose result hook every client raises (RESULT_TOOLS), and that FOLLOWED later tool calls of the session
-    came after (in a later second). A call the person refused at the client's ask, or stopped, has no result either;
-    this command's own call is one later call, so such a call counts only when one more call came after it. A slow call
-    beside this one (a subagent's) counts only once it is older than `before`."""
+    """The tool calls of this session that show a missing tool-result hook, or 0 while they are too few to show it.
+    A call counts when the tool-call hook let it through unchanged (LET_THROUGH: a maisecrets ask is logged as a
+    rewrite), at or before `before`, of a tool whose result hook every client raises (RESULT_TOOLS), and FOLLOWED later
+    tool calls of the session came after it (in a later second). A call the person refused at an ask, or stopped, has
+    no result either, and a slow call beside this one (a subagent's) has none yet; so the calls tell only when there are
+    MIN_CALLS of them, from MIN_TURNS prompts of the person (a user-prompt row before each)."""
+    import bisect
     try:
         with open(log, encoding="utf-8", errors="replace") as f:
             rows = f.read().splitlines()
     except OSError:
         return 0
-    calls = []                                   # (time, counts as a candidate)
+    calls, candidates, prompts = [], [], []
     for row in rows:
         cols = row.split("\t")
-        if len(cols) < 6 or cols[1] != "pre-tool" or cols[3] != session[:40]:
+        if len(cols) < 6 or cols[1] not in ("pre-tool", "user-prompt") or cols[3] != session[:40]:
             continue
         try:
             at = time.mktime(time.strptime(cols[0], "%Y-%m-%dT%H:%M:%S"))
         except (ValueError, OverflowError):
             continue
-        calls.append((at, cols[5] not in ("deny", "block") and bool(RESULT_TOOLS.match(cols[4]))))
-    return sum(1 for at, candidate in calls
-               if candidate and at <= before and sum(later > at for later, _c in calls) >= FOLLOWED)
+        if cols[1] == "user-prompt":
+            prompts.append(at)
+            continue
+        calls.append(at)
+        if cols[5] in LET_THROUGH and RESULT_TOOLS.match(cols[4]):
+            candidates.append(at)
+    calls.sort()
+    prompts.sort()
+    found = [at for at in candidates
+             if at <= before and len(calls) - bisect.bisect_right(calls, at) >= FOLLOWED]
+    turns = {bisect.bisect_right(prompts, at) for at in found} - {0}
+    return len(found) if len(found) >= MIN_CALLS and len(turns) >= MIN_TURNS else 0
 
 
 def hooks_verdict(log: Path, session, now: float | None = None, client: str | None = None) -> Check:
@@ -175,8 +189,8 @@ def hooks_verdict(log: Path, session, now: float | None = None, client: str | No
         earlier = earlier_calls(log, session, runs["pre-tool"] - EARLIER)
         if earlier:
             return Check("warn", "hooks", "no result hook", reload_next(client),
-                         f"{_plural(earlier, 'earlier tool call')} of this session ended, but the tool-result hook "
-                         f"never ran in it; in this session: {seen}", INCOMPLETE_NOTE)
+                         f"{earlier} earlier tool calls of this session, from more than one prompt, were let through, "
+                         f"but the tool-result hook never ran in it; in this session: {seen}", INCOMPLETE_NOTE)
         return Check("ok", "hooks", f"ran ({_hook_facts(runs, now)})", None, f"in this session: {seen}",
                      RESULT_PENDING)
     return Check("ok", "hooks", f"ran ({_hook_facts(runs, now)})", None, f"in this session: {seen}")

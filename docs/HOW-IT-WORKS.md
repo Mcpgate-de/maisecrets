@@ -137,13 +137,14 @@ run maisecrets: in Claude Code, run `/reload-plugins` or start a new session;
 in Codex, trust the maisecrets hooks in `/hooks`. The tool-result hook runs
 after a call, so the first status of a session has seen none: the head line
 then says `protects prompts and tool calls; tool results not checked yet`, and
-the next status shows the hook. If an earlier Bash, PowerShell or MCP call of
-the session started (one that the tool-call hook let through, at least 2
-minutes before this command, with one more tool call after it besides this
-command) and no tool-result hook ran in the session, the line warns `no result
-hook` and the head line says `protection incomplete`: a tool result can reach
-the AI unmasked. Calls of other tools never count, so the check can miss a
-hook that did not run for them.
+the next status shows the hook. The line warns `no result hook`, and the head
+line says `protection incomplete` (a tool result can reach the AI unmasked),
+when no tool-result hook ran in the session although at least 3 earlier Bash,
+PowerShell or MCP calls, from at least 2 of your prompts, started: each one let
+through unchanged by the tool-call hook, at least 2 minutes before this command,
+and with one more tool call after it besides this command. A call you refused
+at an ask has no result either, so fewer calls do not count. Calls of other
+tools never count, so the check can miss a hook that did not run for them.
 
 **version.** maisecrets compares its version with the marketplace copy that the
 client fetched itself. It makes no network request. So "the newest" is only as

@@ -423,7 +423,7 @@ def cmd_expire(_: list[str]) -> int:
     try:
         n = v.expire(limit=None)
     except (OSError, RuntimeError) as exc:
-        print(f"the expired stored values were not checked: {exc}. The next sweep tries again.", file=sys.stderr)
+        print(f"the sweep of the expired stored values stopped: {exc}. The next sweep tries again.", file=sys.stderr)
         rc, n = 1, None
     if n is not None:
         print(f"purged {n} expired value(s)")
@@ -434,7 +434,7 @@ def cmd_expire(_: list[str]) -> int:
     try:
         removed, refused = vault_refs.prune_released(v.backend)
     except (OSError, RuntimeError) as exc:
-        print(f"the expired values a server gave were not checked: {exc}. The next sweep tries again.",
+        print(f"the sweep of the expired values a server gave stopped: {exc}. The next sweep tries again.",
               file=sys.stderr)
         return 1
     if removed:

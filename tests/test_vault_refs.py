@@ -1083,7 +1083,7 @@ class ExpireCommand(Base):
         with mock.patch.object(backend_class, "delete", hang):
             rc, out, err = self.expire()
         self.assertEqual(rc, 1)
-        self.assertIn("the expired values a server gave were not checked: the store did not answer", err)
+        self.assertIn("the sweep of the expired values a server gave stopped: the store did not answer", err)
         self.assertNotIn("Traceback", out + err)
         self.assertEqual(len(self.server_names()), 1, "kept for the next sweep")
         # the sweep of the stored values does not answer: the sweep of the server values runs all the same
@@ -1091,7 +1091,7 @@ class ExpireCommand(Base):
                                                                        "timeout")):
             rc, out, err = self.expire()
         self.assertEqual(rc, 1)
-        self.assertIn("the expired stored values were not checked: no answer", err)
+        self.assertIn("the sweep of the expired stored values stopped: no answer", err)
         self.assertNotRegex(out, r"purged \S+ expired value\(s\)", "no count for a sweep that did not run")
         self.assertIn("purged 1 expired set(s) of values a server gave", out)
         self.assertEqual(self.server_names(), [])
