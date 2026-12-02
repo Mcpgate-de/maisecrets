@@ -134,7 +134,14 @@ minutes, because the command itself is a tool call. The prompt hook must have
 run at all, because each session starts with a prompt. The line names the
 hooks that ran and when (`hooks.log`). If no hook ran, the client does not
 run maisecrets: in Claude Code, run `/reload-plugins` or start a new session;
-in Codex, trust the maisecrets hooks in `/hooks`.
+in Codex, trust the maisecrets hooks in `/hooks`. The tool-result hook runs
+after a call, so the first status of a session has seen none: the head line
+then says `protects prompts and tool calls; tool results not checked yet`, and
+the next status shows the hook. If an earlier Bash, PowerShell or MCP call of
+the session ended (one that the tool-call hook let through, at least 10 seconds
+before this command) and no tool-result hook ran, the line warns `no result
+hook` and the head line says `protection incomplete`: a tool result can reach
+the AI unmasked.
 
 **version.** maisecrets compares its version with the marketplace copy that the
 client fetched itself. It makes no network request. So "the newest" is only as
