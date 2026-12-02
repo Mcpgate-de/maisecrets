@@ -214,26 +214,39 @@ class RulesTests(unittest.TestCase):
             self.assertIsNone(timing.current())
             self.assert_numbers_only(e.timing)
 
-    def test_a_deadline_that_passes_while_the_records_are_built_stops_before_the_rules_of_the_response(self):
-        obj = {"items": [{"note": line} for line in self.t.splitlines()]}
-        real, real_json, late = time.monotonic, leaves.json_text, []
+    def stopped_in_preparation(self, obj, layout: str, after: str, before: str):
+        """The deadline passes once leaves.<after> ran (on the clock of the preparation); leaves.<before> (or D.findings)
+        must not run, and the scan stops in "prepare"."""
+        real, late = time.monotonic, []
+        step = getattr(leaves, after)
 
-        def clock():   # the clock of the preparation: past the deadline once the JSON text is written
+        def clock():
             return real() + (3600 if late else 0)
 
-        def built(o):
+        def ran(*a):
             late.append(1)
-            return real_json(o)
+            return step(*a)
 
+        target = (D, "findings") if before == "findings" else (leaves, before)
         with mock.patch.object(timing, "time", mock.Mock(monotonic=clock)), \
-                mock.patch.object(leaves, "json_text", side_effect=built), \
-                mock.patch.object(leaves, "_response_order", side_effect=AssertionError("ordered")) as ordered:
+                mock.patch.object(leaves, after, side_effect=ran), \
+                mock.patch.object(*target, side_effect=AssertionError(before)) as never:
             with self.assertRaises(ScanIncomplete) as cm:
-                leaves.findings_by_leaf(D, obj, deadline=real() + 60)
-        self.assertEqual(ordered.call_count, 0)
+                leaves.findings_by_leaf(D, obj, layout=layout, deadline=real() + 60)
+        self.assertTrue(late, after)
+        self.assertEqual(never.call_count, 0, before)
         self.assertEqual((cm.exception.findings, cm.exception.read), ([], []))
         self.assertEqual(cm.exception.timing.stopped_in, "prepare")
         self.assertGreater(cm.exception.timing.prepare_ms, 0.0)
+
+    def test_a_deadline_that_passes_while_a_record_scan_is_prepared_stops_before_the_next_step(self):
+        many = {"items": [{"note": line} for line in self.t.splitlines()]}
+        one = {"note": self.t, "title": "build"}   # one record: no record after it
+        # after the JSON text, before the first record; after the last record, before the rules of the response
+        self.stopped_in_preparation(many, "lines", "json_text", "_inline_sentences")
+        self.stopped_in_preparation(one, "lines", "_segments", "_response_order")
+        # layout json: after the JSON text, before the rule pass
+        self.stopped_in_preparation(many, "json", "json_text", "findings")
 
     def test_a_deadline_that_does_not_pass_changes_no_finding_of_a_record_scan(self):
         obj = {"items": [{"note": line, "id": i} for i, line in enumerate(self.t.splitlines())], "n": 10 ** 15}
