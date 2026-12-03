@@ -1516,10 +1516,12 @@ class CoworkDeviceLoginTests(unittest.TestCase):
         self.assertFalse(sref_client.poller_alive(origin), "the child ended after the login")
 
     def slow_first_discovery(self):
-        """sref_client.discover as on the first request of a new Cowork task: the time ran out."""
+        """sref_client.discover as on a slow Cowork VM: the time ran out. self.parallel: how each call asked."""
         from maisecrets import sref_client
+        self.parallel = []
 
-        def slow(cfg, url, deadline=None, patient=False):
+        def slow(cfg, url, deadline=None, patient=False, parallel=False):
+            self.parallel.append(parallel)
             sref_client.DISCOVERY.update(why="timeout", status=None, named=False)
             return None
         return mock.patch.object(sref_client, "discover", slow)
@@ -1537,6 +1539,7 @@ class CoworkDeviceLoginTests(unittest.TestCase):
         self.assertNotIn("discovery of Sensitive References failed", text)
         self.assertEqual(started, [self.url])
         self.assertEqual(self.srv.device_starts, 0, "no code without a discovery")
+        self.assertTrue(self.parallel and all(self.parallel), "a Cowork step asks for both documents at once")
 
     def test_the_next_step_after_the_background_discovery_shows_a_code(self):
         import re

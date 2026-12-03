@@ -1302,8 +1302,9 @@ def cowork_slow_text(url: str, asks: bool) -> str:
     background. url is a typed address that _https_url accepted: no Markdown character in it."""
     from urllib.parse import urlsplit
     host = urlsplit(url).hostname
-    return (f"**maisecrets: {host} answered slowly.**\n\nThe first request to a gateway in a new Cowork task takes "
-            "longer. " + ("maisecrets asks it again in the background now. " if asks else "")
+    return (f"**maisecrets: {host} answered slowly.**\n\nA request from the Cowork VM goes through its proxy and "
+            "takes more than a second, and a Cowork step has a few seconds only. "
+            + ("maisecrets asks it again in the background now. " if asks else "")
             + f"Send this again in a few seconds:\n\n`maisecrets: sref login {url}`")
 
 
@@ -1320,7 +1321,7 @@ def background_discovery_main() -> int:
         return 1
     try:
         found, _note = sref_client.discover_typed(load_config(), url, budget=sref_client.DISCOVERY_BG_S / 2,
-                                                  end=time.monotonic() + sref_client.DISCOVERY_BG_S)
+                                                  end=time.monotonic() + sref_client.DISCOVERY_BG_S, parallel=True)
     except Exception:  # noqa: BLE001 - the next step asks again
         return 1
     return 0 if found else 1
@@ -1686,7 +1687,7 @@ def cmd_sref(args: list[str]) -> int:
     for i, (server, url) in enumerate(servers.items()):
         now = time.monotonic()
         share = max(0.0, phase_end - now) / (len(servers) - i)
-        f, note = sref_client.discover_typed(cfg, url, end=now + share)
+        f, note = sref_client.discover_typed(cfg, url, end=now + share, parallel=quick)
         if f:
             found[server] = f
             if not note:
@@ -1700,7 +1701,7 @@ def cmd_sref(args: list[str]) -> int:
                     and sref_client.DISCOVERY.get("why") == "timeout":
                 slow = url
     if slow is not None and not found:
-        # #134: the first request of a new Cowork task to a gateway is slow (a new connection in a fresh VM), and a
+        # #134: a request from the Cowork VM is slow (about 1.3 s through the VM's TLS proxy, measured), and a
         # login step has a few seconds only: a discovery in the background fills the cache the next step reads
         print(cowork_slow_text(slow, sref_client.start_background_discovery(slow)))
         return 1
