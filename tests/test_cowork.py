@@ -1515,7 +1515,7 @@ class CoworkDeviceLoginTests(unittest.TestCase):
             time.sleep(0.1)
         self.assertFalse(sref_client.poller_alive(origin), "the child ended after the login")
 
-    def slow_first_discovery(self):
+    def slow_discovery(self):
         """sref_client.discover as on a slow Cowork VM: the time ran out. self.parallel: how each call asked."""
         from maisecrets import sref_client
         self.parallel = []
@@ -1526,10 +1526,10 @@ class CoworkDeviceLoginTests(unittest.TestCase):
             return None
         return mock.patch.object(sref_client, "discover", slow)
 
-    def test_a_slow_first_discovery_starts_one_in_the_background_and_says_to_send_again(self):
+    def test_a_slow_discovery_starts_one_in_the_background_and_says_to_send_again(self):
         from maisecrets import sref_client
         started = []
-        with self.slow_first_discovery(), \
+        with self.slow_discovery(), \
                 mock.patch.object(sref_client, "start_background_discovery", lambda url: started.append(url) or True):
             code, text = self.sref("login", self.url)
         self.assertEqual(code, 1, text)
@@ -1544,14 +1544,14 @@ class CoworkDeviceLoginTests(unittest.TestCase):
     def test_the_next_step_after_the_background_discovery_shows_a_code(self):
         import re
         from maisecrets import cli, sref_client
-        with self.slow_first_discovery(), \
+        with self.slow_discovery(), \
                 mock.patch.object(sref_client, "start_background_discovery", lambda url: True):
             self.sref("login", self.url)
-        # the background discovery, as its child runs it (the first request was slow; this one is not)
+        # the background discovery, as its child runs it (the step ran out of time; this child has more)
         with mock.patch.object(sys, "stdin", io.StringIO(self.url)), \
                 mock.patch.object(cli, "load_config", return_value=self.cfg):
             self.assertEqual(cli.background_discovery_main(), 0)
-        with self.slow_first_discovery():                   # the step itself would be slow again: the cache serves it
+        with self.slow_discovery():                   # the step itself would be slow again: the cache serves it
             code, text = self.sref("login", self.url)
         self.assertEqual(code, 0, text)
         self.assertIsNotNone(re.search(r"code \*\*[A-Z]{4}-[A-Z]{4}\*\*", text), text)
@@ -1559,7 +1559,7 @@ class CoworkDeviceLoginTests(unittest.TestCase):
     def test_a_slow_discovery_outside_a_login_step_keeps_its_answer(self):
         from maisecrets import sref_client
         started = []
-        with self.slow_first_discovery(), \
+        with self.slow_discovery(), \
                 mock.patch.object(sref_client, "start_background_discovery", lambda url: started.append(url) or True):
             code, text = self.sref("status", self.url)
         self.assertIn("discovery of Sensitive References failed", text)
@@ -2198,7 +2198,9 @@ CONTINUE = "Continue with the task described in the conversation above."
 
 class CoworkFirstTurnTests(_RealCoworkBase):
     """BUG 1 of the live check of 0.9.46: a typed command as the first message of a Cowork task reached the model,
-    because the first turn runs with the entry point sdk-cli and cowork.active() was false there."""
+    because the first turn runs with the entry point sdk-cli and cowork.active() was false there. A nested claude -p
+    of the AI in the VM has the same environment, so the first turn runs no command (C22): it withholds the text and
+    asks the person to send it again."""
 
     def first_turn(self, without_entry: bool = False):
         env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_ENTRYPOINT"}
@@ -2207,31 +2209,44 @@ class CoworkFirstTurnTests(_RealCoworkBase):
             del env["CLAUDE_CODE_ENTRYPOINT"]
         return mock.patch.dict(os.environ, env, clear=True)
 
-    def test_a_term_add_as_the_first_message_of_a_task_is_added(self):
+    def test_a_term_add_in_the_first_turn_is_withheld_and_not_added(self):
+        # the first turn of a task and a nested claude -p of the AI look the same: neither adds a term
         for without_entry in (False, True):
-            with self.subTest(without_entry=without_entry), self.first_turn(without_entry):
-                self.tm._reset()
-                self.assertFalse(self.term_added(), "the premise: the name is not masked before the add")
-                out = self.mod(CLOUD_LEAD + f"maisecrets: term add {self.tm.NAME}", "sdk")
-                self.assertIsNotNone(out, "the first message's command reached the model")
-                self.assertTrue(out["text"].startswith(CLOUD_LEAD + cowork._SHOW), out)
-                self.assertNotIn(self.tm.NAME, out["text"])
-                self.assertTrue(self.term_added())
+            for origin in ("sdk", "composer"):
+                with self.subTest(without_entry=without_entry, origin=origin), self.first_turn(without_entry):
+                    self.tm._reset()
+                    out = self.mod(CLOUD_LEAD + f"maisecrets: term add {self.tm.NAME}", origin)
+                    self.assertIsNotNone(out, "the command's text reached the model")
+                    self.assertTrue(out["text"].startswith(CLOUD_LEAD + cowork._SHOW), out)
+                    self.assertIn("Send the same message again.", out["text"])
+                    self.assertNotIn(self.tm.NAME, out["text"])
+                    self.assertFalse(self.term_added(), "a prompt of the first turn counted as the person's")
 
-    def test_a_sref_login_as_the_first_message_marks_the_device_login(self):
+    def test_a_sref_login_in_the_first_turn_starts_no_login(self):
         url = "https://gw.example.com/mcp"
-        with self.first_turn(), \
-                mock.patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, "maisecrets: step", "")):
-            out = self.mod(CLOUD_LEAD + f"maisecrets: sref login {url}", "sdk")
-        self.assertIsNotNone(out)
-        self.assertTrue(out["text"].startswith(CLOUD_LEAD + cowork._SHOW), out)
-        self.assertEqual(self.marks, [url])
+        ran = []
+
+        def child(argv, **kw):
+            ran.append(argv)
+            return subprocess.CompletedProcess(argv, 0, "maisecrets: step", "")
+        for prompt in (CLOUD_LEAD + f"maisecrets: sref login {url}", f"/maisecrets sref login {url}"):
+            with self.subTest(prompt=prompt), self.first_turn(), mock.patch("subprocess.run", child):
+                out = self.mod(prompt, "sdk")
+            self.assertIsNotNone(out)
+            self.assertIn("Send the same message again.", out["text"])
+            self.assertNotIn("gw.example.com", out["text"])
+        self.assertEqual((self.marks, ran), ([], []))
+
+    def test_the_first_turn_shows_no_withhold_line_for_a_question(self):
+        with self.first_turn():
+            self.assertIsNone(self.mod(CLOUD_LEAD + "What does maisecrets do with my files?", "sdk"))
 
     def test_only_a_remote_worker_makes_sdk_cli_a_cowork_task(self):
-        # (environment, a Cowork task, a program's client: no prompt without a source is the person's)
-        cases = ((FIRST_TURN, True, False),
+        # (environment, a Cowork task, a program's client: no prompt without a source is the person's). The first turn
+        # stays a program's client: a nested claude -p in the VM has the same environment (C22)
+        cases = ((FIRST_TURN, True, True),
                  ({**FIRST_TURN, "CLAUDE_CODE_ENTRYPOINT": ""}, True, False),
-                 ({**FIRST_TURN, "CLAUDE_CODE_REMOTE": "1"}, True, False),
+                 ({**FIRST_TURN, "CLAUDE_CODE_REMOTE": "1"}, True, True),
                  ({**FIRST_TURN, "CLAUDE_CODE_REMOTE": "false"}, False, True),
                  ({**FIRST_TURN, "CLAUDE_CODE_REMOTE": ""}, False, True),
                  ({**FIRST_TURN, "CLAUDE_CODE_REMOTE_ENVIRONMENT_TYPE": ""}, False, True),

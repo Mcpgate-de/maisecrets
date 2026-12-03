@@ -501,6 +501,11 @@ def mod_command(payload: dict) -> dict | None:
         return _command_route(payload)
     from . import cowork
     parts = cowork.person_parts(payload)
+    first = cowork.first_turn_command(payload.get("prompt"))
+    if first is not None:
+        # the first turn of a Cowork task, or a nested claude -p that looks the same: the command does not run, and the
+        # AI gets a fixed line instead of the text (a term add carries a name)
+        return cowork.show_answer(payload, cowork.FIRST_TURN_TEXT, first)
     if parts is None:
         return None
     # in a Cowork task the command is read from the person's text only: the blocks the desktop app and the server added

@@ -1,0 +1,14 @@
+# c22-the-first-turn-of-a-cowork-task-runs-no-command: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c22-the-first-turn-of-a-cowork-task-runs-no-command"
+control = "C22"
+serves = ["M4.2"]
+statement = "In the first turn of a Cowork task (a remote worker whose entry point is sdk-cli or none) a typed maisecrets command does not run, and the AI gets a fixed line instead of its text: a nested claude -p of the AI in the VM has the same environment (#139)."
+runner = ["tests/test_cowork.py::CoworkFirstTurnTests::test_a_term_add_in_the_first_turn_is_withheld_and_not_added", "tests/test_cowork.py::CoworkFirstTurnTests::test_only_a_remote_worker_makes_sdk_cli_a_cowork_task"]
+
+[proof]
+file = "maisecrets/settings.py"
+find = '''    entry = os.environ.get("CLAUDE_CODE_ENTRYPOINT", "")
+    return entry if payload'''
+replace = '''    from .cowork import entrypoint
+    entry = entrypoint()
+    return entry if payload'''

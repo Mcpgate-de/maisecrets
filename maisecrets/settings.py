@@ -170,8 +170,9 @@ _LOCK = HOME / ".settings.lock"
 
 def nested_program(payload: dict) -> str | None:
     """The entry point when this prompt, with no `source`, came from a client that a program started; else None."""
-    from .cowork import entrypoint
-    entry = entrypoint()            # the first turn of a Cowork task names itself sdk-cli: it is the person's task
+    # the variable itself, not cowork.entrypoint(): a nested claude -p in the Cowork VM looks like the task's first
+    # turn, and only the person's prompt may count (C22)
+    entry = os.environ.get("CLAUDE_CODE_ENTRYPOINT", "")
     return entry if payload.get("source") is None and entry.startswith(NESTED_ENTRYPOINTS) else None
 
 
@@ -883,8 +884,7 @@ _META_MAX = 4 << 20        # session_meta carries the base instructions: one lin
 
 def person_sees_hook_lines(payload: dict, codex: bool) -> bool:
     if not codex:
-        from .cowork import entrypoint
-        return not entrypoint().startswith(NESTED_ENTRYPOINTS)
+        return not os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").startswith(NESTED_ENTRYPOINTS)
     return codex_session_source(payload.get("transcript_path")) in _SHOWN_SOURCES
 
 

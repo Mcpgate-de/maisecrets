@@ -21,7 +21,11 @@ ENTRYPOINTS = frozenset({ENTRYPOINT, "remote_cowork_trigger"})
 # marks the spare with CLAUDE_CODE_REMOTE=true and a remote environment type (cloud_default), measured live with
 # 0.9.46. Claude Code on the web runs in such a remote worker too, and its first turn may match the same way: no
 # variable of the spare's environment names Cowork alone (CLAUDE_CODE_IS_COWORK exists in the binary, but it was not
-# in the measured environment)
+# in the measured environment). A nested `claude -p` that the AI starts in the VM inherits the same variables and
+# names itself sdk-cli too, so the two cannot be told apart (Gate review of !815): this guess only shows texts and
+# refuses more (the Cowork answers, the connector and deposit refusals). It never makes a prompt the person's (C22):
+# typed_parts and settings.nested_program read the variable itself, and a command in the first turn is not run
+# (FIRST_TURN_TEXT)
 _FIRST_TURN_ENTRIES = ("", "sdk-cli")
 _ON = ("1", "true", "yes", "on")
 
@@ -33,6 +37,31 @@ def entrypoint() -> str:
             and os.environ.get("CLAUDE_CODE_REMOTE_ENVIRONMENT_TYPE", "").strip():
         return ENTRYPOINT
     return entry
+
+
+def first_turn() -> bool:
+    """The guess of entrypoint(): a remote worker whose own entry point is sdk-cli or none (the first turn of a Cowork
+    task, or a nested `claude -p` there)."""
+    return entrypoint() != os.environ.get("CLAUDE_CODE_ENTRYPOINT", "")
+
+
+# the answer to a maisecrets command in the first turn: it did not run, and the AI gets this line, not the text
+FIRST_TURN_TEXT = ("maisecrets: the first message of a Cowork task cannot run a maisecrets command, because maisecrets "
+                   "cannot tell that turn from a program that the AI starts. Nothing ran, and the AI did not get the "
+                   "text of the message. Send the same message again.")
+_COMMAND_RE = re.compile(r"\s*(?:/(?:maisecrets|ms)\b|maisecrets\s*:)", re.I)
+
+
+def first_turn_command(prompt: object) -> tuple | None:
+    """(lead, tail) of a maisecrets command in the first turn (first_turn), with the blocks the desktop app added
+    around it (split_added); None for any other prompt. A text the cut cannot split counts when it names maisecrets:
+    it is withheld too."""
+    if not first_turn() or not isinstance(prompt, str):
+        return None
+    parts = split_added(prompt)
+    if parts is None:
+        return ("", "") if "maisecrets" in prompt.lower() else None
+    return (parts[0], parts[2]) if _COMMAND_RE.match(parts[1]) else None
 
 
 def active() -> bool:
@@ -113,7 +142,7 @@ def typed_parts(payload: dict) -> tuple | None:
     subagent's prompt raises no prompt.submit), so the text decides: no peer wrapper, no text of a fired task."""
     from . import settings
     prompt = payload.get("prompt")
-    if payload.get("origin") != "sdk" or entrypoint() != ENTRYPOINT \
+    if payload.get("origin") != "sdk" or os.environ.get("CLAUDE_CODE_ENTRYPOINT") != ENTRYPOINT \
             or not isinstance(prompt, str):
         return None
     parts = split_added(prompt)

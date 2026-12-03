@@ -2,10 +2,10 @@
 belief = "c22-an-sdk-prompt-is-the-persons-only-in-a-cowork-task"
 control = "C22"
 serves = ["M4.2"]
-statement = "A prompt of the mod's origin sdk runs a typed maisecrets command only in a Cowork task (entry point remote_cowork, or sdk-cli or none in its first turn on a remote worker: CLAUDE_CODE_REMOTE and CLAUDE_CODE_REMOTE_ENVIRONMENT_TYPE). From claude -p, an SDK host or a Cowork trigger it starts no login and adds no term (#139)."
+statement = "A prompt of the mod's origin sdk runs a typed maisecrets command only in a Cowork task (entry point remote_cowork). From claude -p, an SDK host or a Cowork trigger it starts no login and adds no term (#139)."
 runner = ["tests/test_cowork.py::RealCoworkOriginTests::test_sdk_outside_cowork_keeps_its_path"]
 
 [proof]
 file = "maisecrets/cowork.py"
-find = '''or entrypoint() != ENTRYPOINT'''
-replace = '''or entrypoint() not in ENTRYPOINTS'''
+find = '''os.environ.get("CLAUDE_CODE_ENTRYPOINT") != ENTRYPOINT'''
+replace = '''os.environ.get("CLAUDE_CODE_ENTRYPOINT") not in ENTRYPOINTS'''
