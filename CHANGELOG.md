@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changes
+
+- Cowork: a typed maisecrets command is read in the second and later messages of a task too. Claude Code gives such a message the person's origin (composer) with the server's reminders before the text, and maisecrets cut the reminders only for the first one (#139)
+
 ## [0.9.44] - 2026-12-03
 
 ### Changes

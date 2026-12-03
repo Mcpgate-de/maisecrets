@@ -105,10 +105,16 @@ def typed_parts(payload: dict) -> tuple | None:
 
 
 def person_parts(payload: dict) -> tuple | None:
-    """(lead, text, tail) of a prompt the person typed: the whole prompt for the origin composer or bridge, the cut
-    parts of the person's prompt in a Cowork task (typed_parts); None for any other prompt."""
-    if payload.get("origin") in ("composer", "bridge") and isinstance(payload.get("prompt"), str):
-        return "", payload["prompt"], ""
+    """(lead, text, tail) of a prompt the person typed: for the origin composer or bridge the whole prompt, or in a
+    Cowork task its cut parts (split_added); the cut parts of the person's prompt of the origin sdk in a Cowork task
+    (typed_parts); None for any other prompt. In a Cowork task a later message has the origin human in the
+    transcript, and Claude Code 2.1.335 gives the mod the kind composer for it, with the server's blocks before the
+    text (#139, measured with claude -p)."""
+    prompt = payload.get("prompt")
+    if payload.get("origin") in ("composer", "bridge") and isinstance(prompt, str):
+        parts = split_added(prompt) if os.environ.get("CLAUDE_CODE_ENTRYPOINT") == ENTRYPOINT else None
+        # a block that is not in its place, or blocks alone: the whole prompt, as outside Cowork
+        return parts if parts is not None and parts[1].strip() else ("", prompt, "")
     return typed_parts(payload)
 
 

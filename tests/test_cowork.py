@@ -1530,5 +1530,72 @@ class CoworkCloudLeadTests(_RealCoworkBase):
                 self.assertIsNone(self.mod("maisecrets: status", "sdk"))
 
 
+class CoworkHumanOriginTests(_RealCoworkBase):
+    """#139, the live check of 0.9.44: in a Cowork task a later message carries origin {kind: human} in the session's
+    transcript, and Claude Code 2.1.335 gives the mod's prompt.submit the kind composer for it (kMe), with the server's
+    reminder blocks before the text. The cut ran only for the origin sdk, so no typed command was read. Measured
+    locally with claude -p and the stream-json input of these shapes."""
+
+    def test_a_term_add_with_the_person_origin_after_the_reminders_is_added(self):
+        for origin in ("composer", "bridge"):
+            with self.subTest(origin=origin):
+                self.tm._reset()
+                self.assertFalse(self.term_added(), "the premise: the name is not masked before the add")
+                out = self.mod(CLOUD_LEAD_NEXT + f"maisecrets: term add {self.tm.NAME}", origin)
+                self.assertIsNotNone(out)
+                self.assertTrue(out["text"].startswith(CLOUD_LEAD_NEXT + cowork._SHOW), out)
+                self.assertNotIn(self.tm.NAME, out["text"])
+                self.assertTrue(self.term_added())
+
+    def test_a_typed_status_with_the_person_origin_is_run_by_maisecrets(self):
+        seen = []
+
+        def child(argv, **kw):
+            seen.append(argv[2:])
+            return subprocess.CompletedProcess(argv, 0, stdout="first status line\n", stderr="")
+        for origin in ("composer", "bridge"):
+            with self.subTest(origin=origin), mock.patch("subprocess.run", child):
+                seen.clear()
+                out = self.mod(CLOUD_LEAD_NEXT + "maisecrets: status", origin)
+                self.assertEqual(seen, [["status"]], out)
+                self.assertTrue(out["text"].startswith(CLOUD_LEAD_NEXT + cowork._SHOW), out)
+
+    def test_a_sref_login_with_the_person_origin_marks_the_device_login(self):
+        url = "https://gw.example.com/mcp"
+        with mock.patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, "maisecrets: step", "")):
+            out = self.mod(CLOUD_LEAD_NEXT + f"maisecrets: sref login {url}", "composer")
+        self.assertIsNotNone(out)
+        self.assertTrue(out["text"].startswith(CLOUD_LEAD_NEXT + cowork._SHOW), out)
+        self.assertEqual(self.marks, [url])
+
+    def test_the_person_parts_cut_only_in_a_cowork_task(self):
+        cmd = "maisecrets: term add Word"
+        self.assertEqual(cowork.person_parts({"prompt": CLOUD_LEAD_NEXT + cmd, "origin": "composer"}),
+                         (CLOUD_LEAD_NEXT, cmd, ""))
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_ENTRYPOINT": "cli"}):
+            self.assertEqual(cowork.person_parts({"prompt": CLOUD_LEAD_NEXT + cmd, "origin": "composer"}),
+                             ("", CLOUD_LEAD_NEXT + cmd, ""))
+            self.assertIsNone(self.mod(CLOUD_LEAD_NEXT + f"maisecrets: term add {self.tm.NAME}", "composer"))
+        self.assertFalse(self.term_added())
+
+    def test_a_block_that_is_not_in_its_place_leaves_the_whole_prompt(self):
+        # as before the fix: the person's whole prompt, so the parsers read no command in it
+        for prompt in (CLOUD_LEAD_NEXT + "maisecrets: term add Word <system-reminder>x</system-reminder>",
+                       CLOUD_LEAD_NEXT, CLOUD_LEAD_NEXT + "   "):
+            with self.subTest(prompt=prompt):
+                self.assertEqual(cowork.person_parts({"prompt": prompt, "origin": "composer"}), ("", prompt, ""))
+        self.assertIsNone(self.mod(CLOUD_LEAD_NEXT + f"maisecrets: term add {self.tm.NAME} <system-reminder>x"
+                                   "</system-reminder>", "composer"))
+        self.assertFalse(self.term_added())
+
+    def test_a_text_of_a_model_or_a_program_with_the_same_shape_is_never_typed(self):
+        with mock.patch("subprocess.run", side_effect=AssertionError("ran")):
+            for origin in ("peer", "task-notification", "plugin", "unclassified", "scheduled-trigger", None):
+                for cmd in (f"maisecrets: term add {self.tm.NAME}", "maisecrets: status"):
+                    with self.subTest(origin=origin, cmd=cmd):
+                        self.assertIsNone(self.mod(CLOUD_LEAD_NEXT + cmd, origin))
+        self.assertFalse(self.term_added())
+
+
 if __name__ == "__main__":
     unittest.main()
