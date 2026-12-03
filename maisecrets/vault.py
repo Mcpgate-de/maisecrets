@@ -323,6 +323,13 @@ class JsonFileBackend:
             d[key] = value
             self._save(d)
 
+    def put_many(self, rows: list) -> None:
+        """put() for (key, value, label, comment) rows, in one hold of the store lock and one file write (#147)."""
+        with _file_store_lock():
+            d = self._load(for_write=True)
+            d.update({row[0]: row[1] for row in rows})
+            self._save(d)
+
     def get(self, key: str) -> str | None:
         return self._load().get(key)
 
@@ -403,9 +410,20 @@ def is_store_timeout(exc: BaseException) -> bool:
     return isinstance(exc, CodedError) and exc.incident_cause == "timeout"
 
 
+def stops_a_hook(exc: BaseException) -> bool:
+    """A store that did not answer, or a busy store lock (#147): the hook names it (timeout_reason)."""
+    return is_store_timeout(exc) or isinstance(exc, LockTimeout)
+
+
 def timeout_reason(exc: BaseException) -> str:
     """The fail-closed reason of a hook whose store did not answer in its time; it names no value."""
     code = getattr(exc, "incident_code", "")
+    if isinstance(exc, LockTimeout):
+        # "an internal error (LockTimeout)" left 16 parallel Codex runs without a cause (#147). No path: the
+        # exception's text names the lock file
+        return ("the store was busy: another maisecrets process held one of its locks longer than this hook may "
+                "wait. That happens when many sessions or agents run in parallel on one computer. Run fewer at "
+                "once, then try again.")
     store = {"store.timeout-keychain": "the macOS keychain", "store.timeout-openssl": "the encrypted store",
              "store.timeout-locker": "the Windows Credential Locker"}.get(code, "the store")
     return (f"{store} did not answer within the hook's time limit, so maisecrets could not read or store a value. "
@@ -841,6 +859,18 @@ class EncryptedFileBackend:
             d[key] = {"c": base64.b64encode(blob).decode(), "t": self._tag(blob)}
             self._save(d)
 
+    def put_many(self, rows: list) -> None:
+        """put() for (key, value, label, comment) rows: each openssl run before the store lock, then one hold of the
+        lock and one file write (#147)."""
+        import base64
+        self._key()
+        blobs = [(row[0], self._openssl([], row[1].encode())) for row in rows]
+        with _file_store_lock():
+            d = self._load(for_write=True)
+            for key, blob in blobs:
+                d[key] = {"c": base64.b64encode(blob).decode(), "t": self._tag(blob)}
+            self._save(d)
+
     def get(self, key: str) -> str | None:
         import base64
         import hmac
@@ -1078,9 +1108,15 @@ class Vault:
         if self._fpkey_cache is None:
             raw = self.backend.get(FP_KEY_ENTRY)
             if not raw:
-                raw = os.urandom(32).hex()
-                self.backend.put(FP_KEY_ENTRY, raw, label="maisecrets fingerprint key",
-                                 comment="maisecrets: key for the fingerprints in index.json; not a placeholder value.")
+                # made under the lock and read again there: two first runs of a new store each made a key, and the
+                # fingerprints of one matched nothing in the other (Gate A of #147: put_many reads it before the lock)
+                with self._lock:
+                    raw = self.backend.get(FP_KEY_ENTRY)
+                    if not raw:
+                        raw = os.urandom(32).hex()
+                        self.backend.put(FP_KEY_ENTRY, raw, label="maisecrets fingerprint key",
+                                         comment="maisecrets: key for the fingerprints in index.json; not a "
+                                                 "placeholder value.")
             self._fpkey_cache = bytes.fromhex(raw.strip())
         return self._fpkey_cache
 
@@ -1115,7 +1151,7 @@ class Vault:
         the encrypted store is missing, and no key or file is made (the encrypted store's _tag would make its key
         file). For the session audit of the secret-hygiene skill (THREAT-MODEL C17)."""
         held = {m["fingerprint"] for m in self._index["entries"].values()
-                if m.get("fingerprint") and not m.get("weak")}
+                if m.get("fingerprint") and not m.get("weak") and not m.get("forgotten")}
         if not held:
             return set()
         key_file = getattr(self.backend, "key_file", None)
@@ -1225,8 +1261,10 @@ class Vault:
         self._save_index()
         return e
 
-    def _put_new(self, value: str, type_: str, kind: str, session: str | None, ttl: int | None,
-                 tool: bool = False, found: tuple[str, str | None] | None = None) -> "Entry":
+    def _new_entry(self, value: str, type_: str, kind: str, session: str | None, ttl: int | None,
+                   tool: bool = False, found: tuple[str, str | None] | None = None) -> tuple["Entry", tuple]:
+        """A new entry with the next key of its type, and the row for its store write (key, value, label, comment).
+        The counter moves here; the entry is not in the index yet."""
         fp = self.fingerprint(value)
         n = self._index["counters"].get(type_, 0) + 1
         self._index["counters"][type_] = n
@@ -1242,68 +1280,182 @@ class Vault:
                   weak=is_weak(kind, value, tool), quiet=is_quiet(kind, value, tool), fold=self.fold_of(value, type_),
                   wordcheck=True, found_in=found[0] if found else None, found_at=found[1] if found else None)
         created = time.strftime("%Y-%m-%d %H:%M", time.localtime(now))
-        self.backend.put(
-            key, value,
-            label=f"maisecrets {key} ({kind})",
-            comment=f"maisecrets placeholder {e.ref}. type={type_} kind={kind} created={created} "
-                    f"ttl={ttl}s fingerprint={fp}. Value is inserted only into the real call.",
-        )
-        self._index["entries"][key] = asdict(e)
-        self._index["by_fingerprint"][fp] = key
+        return e, (key, value, f"maisecrets {key} ({kind})",
+                   f"maisecrets placeholder {e.ref}. type={type_} kind={kind} created={created} "
+                   f"ttl={ttl}s fingerprint={fp}. Value is inserted only into the real call.")
+
+    def _put_new(self, value: str, type_: str, kind: str, session: str | None, ttl: int | None,
+                 tool: bool = False, found: tuple[str, str | None] | None = None) -> "Entry":
+        e, row = self._new_entry(value, type_, kind, session, ttl, tool, found)
+        self.backend.put(row[0], row[1], label=row[2], comment=row[3])
+        self._index["entries"][e.key] = asdict(e)
+        self._index["by_fingerprint"][e.fingerprint] = e.key
         return e
 
-    @_mutating
+    def _seen_again(self, key: str, value: str, kind: str, session: str | None, tool: bool) -> "Entry":
+        """A live entry that a text holds again: the session may use it, and its marks follow the new finding."""
+        e = Entry.from_meta(self._index["entries"][key])
+        self._merge_marks(e, value, kind, session, tool)
+        # a tool result keeps the mark of an existing entry. An entry without one (stored by an older version,
+        # or a mark an older process dropped) reads as quiet=False and stays hunted: its origin is unknown,
+        # and only a new entry from a tool result is known to come from one (final codex review of 0.6.17)
+        self._touch(e, save=False)
+        return e
+
+    def _merge_marks(self, e: "Entry", value: str, kind: str, session: str | None, tool: bool) -> None:
+        """The marks of a new finding of the value of `e`: an existing entry, or a value twice in one text."""
+        e.fold = e.fold or self.fold_of(value, e.type)
+        if session and session not in e.sessions:
+            e.sessions.append(session)
+        if e.weak and e.kind.startswith("remote:") and not is_weak(kind, value, tool):
+            e.weak = False      # a rule found the model's name too: evidence enough to hunt it
+        e.strict = e.strict or kind.startswith(_marks_strict())
+        if not tool:
+            e.found_in = e.found_at = None
+            e.quiet = False     # a value the person gives in a prompt is hunted in prompts again
+            # a word a tool result stored weak is a chosen password once the person gives it (field report,
+            # 2026-10-25: the weak words of the list grew from base words to words with endings)
+            e.weak = e.weak and is_weak(kind, value)
+
     def put_many(self, items: list[tuple[str, str, str]], session: str | None = None,
                  tool: bool = False, found: list | None = None) -> list["Entry | None"]:
-        """Store many values in one lock, one sweep and one index save; a tool result with
+        """Store many values with one sweep and two holds of the store lock; a tool result with
         hundreds of addresses called put() per value and rewrote the growing index each time
         (measured: 1000 e-mails 8.7 s, above the watchdog; review, 2026-09-26). Above
         `max_new_entries_per_result` new values, the rest is not stored: None in the result,
-        the caller masks the value without a key. `found`: (tool, key) per item, for a tool result (value_origin)."""
+        the caller masks the value without a key. `found`: (tool, key) per item, for a tool result (value_origin).
+
+        The store writes run between the two holds, not under the lock (#147): one `security` call per value on a
+        Mac, one openssl per value in the encrypted file, one PowerShell per value on Windows held the lock for
+        seconds, and 16 parallel Codex runs met LockTimeout. Neither hold writes a new value; the first one still runs
+        the sweep, whose deletes are store calls (expire). The first hold names each new entry in the index as
+        pending (purged, so nothing hunts or resolves it) before its value is written; the second makes it live. A
+        process stopped between them leaves pending entries, which the sweep deletes from the store after
+        PENDING_FRESH. A value another process stored meanwhile keeps that process's key."""
+        if items:
+            self.fp_key()            # the fingerprint key's store read, before the lock
+        # a caller that holds the lock would keep it through the writes (the lock is re-entrant): none does
+        out, new, kinds = self._reserve_many(items, session, tool, found)
+        if not new:
+            return out
+        written: set = set()
+        failed: Exception | None = None
+        rows = [row for _i, _e, row in new if row is not None]
+        try:
+            put_rows = getattr(self.backend, "put_many", None)
+            if callable(put_rows):
+                put_rows(rows)
+                written = {row[0] for row in rows}
+            else:
+                for row in rows:
+                    self.backend.put(row[0], row[1], label=row[2], comment=row[3])
+                    written.add(row[0])
+        except Exception as exc:  # noqa: BLE001 - raised again below, once the written entries are live
+            failed = exc
+        out = self._finish_many(out, new, written, session, tool, kinds)
+        if failed is not None:
+            raise failed
+        return out
+
+    @_mutating
+    def _reserve_many(self, items: list, session: str | None, tool: bool,
+                      found: list | None) -> tuple[list, list, dict]:
+        """put_many under the lock, part one: the sweep, the known values, and a pending index entry per new value.
+        Returns the result so far (None in the place of a new value), (place, entry, store row) per new value, and
+        the kinds that found each new value."""
         self.expire()
         cap = int(self.cfg.get("max_new_entries_per_result", 100))
         out: list[Entry | None] = []
-        new = 0
+        mine: dict = {}             # fingerprint -> (entry, store row) of each new value of this call
+        kinds: dict = {}            # key -> the kinds of every place of its value
+        new: list = []
         dirty = False
         from .detection.remote import is_never_stored_name
         for i, (value, type_, kind) in enumerate(items):
+            out.append(None)            # a new value's place is filled when its write is done (_finish_many)
             if type_ == "NAME" and kind.startswith("remote:") and is_never_stored_name(value):
-                out.append(None)        # masked where it stands, never stored: a stored word is masked everywhere
-                continue
+                continue                # masked where it stands, never stored: a stored word is masked everywhere
             fp = self.fingerprint(value)
             existing = self._index["by_fingerprint"].get(fp)
             if existing and not self._index["entries"][existing].get("purged"):
-                e = Entry.from_meta(self._index["entries"][existing])
-                e.fold = e.fold or self.fold_of(value, e.type)
-                if session and session not in e.sessions:
-                    e.sessions.append(session)
-                if e.weak and e.kind.startswith("remote:") and not is_weak(kind, value, tool):
-                    e.weak = False      # a rule found the model's name too: evidence enough to hunt it
-                e.strict = e.strict or kind.startswith(_marks_strict())
-                if not tool:
-                    e.found_in = e.found_at = None
-                    e.quiet = False     # a value the person gives in a prompt is hunted in prompts again
-                    # a word a tool result stored weak is a chosen password once the person gives it (field report,
-                    # 2026-10-25: the weak words of the list grew from base words to words with endings)
-                    e.weak = e.weak and is_weak(kind, value)
-                # a tool result keeps the mark of an existing entry. An entry without one (stored by an older version,
-                # or a mark an older process dropped) reads as quiet=False and stays hunted: its origin is unknown,
-                # and only a new entry from a tool result is known to come from one (final codex review of 0.6.17)
-                self._touch(e, save=False)
+                out[i] = self._seen_again(existing, value, kind, session, tool)
                 dirty = True
-                out.append(e)
                 continue
-            if new >= cap:
-                out.append(None)
+            if fp in mine:              # the same value twice in one text: one entry, one write, the marks of both
+                self._merge_marks(mine[fp][0], value, kind, session, tool)
+                kinds[mine[fp][0].key].append(kind)
+                new.append((i, mine[fp][0], None))
                 continue
-            out.append(self._put_new(value, type_, kind, session, None, tool, found[i] if found else None))
-            new += 1
+            if len(mine) >= cap:
+                continue
+            e, row = self._new_entry(value, type_, kind, session, None, tool, found[i] if found else None)
+            # named before its value is written: a process stopped before the write ends leaves no store item that no
+            # entry names. Purged until then, so nothing hunts or resolves it
+            self._index["entries"][e.key] = dict(asdict(e), purged=True, pending=time.time())
+            mine[fp] = (e, row)
+            kinds[e.key] = [kind]
+            new.append((i, e, row))
             dirty = True
-            if new % 10 == 0:
-                self._save_index()   # a watchdog exit mid-way leaves at most ten unnamed store items
         if dirty:
             self._save_index()
+        return out, new, kinds
+
+    @_mutating
+    def _finish_many(self, out: list, new: list, written: set, session: str | None, tool: bool,
+                     kinds: dict) -> list:
+        """put_many under the lock, part two: each pending entry whose value is written becomes live. One that a
+        forget, a wipe or a repair marked forgotten meanwhile, or whose entry is gone or holds another value, loses
+        its store item again and gets no key; one whose value another process stored meanwhile gives way to that
+        entry."""
+        done: dict = {}
+        for _i, e, row in new:
+            if row is None:
+                continue
+            meta = self._index["entries"].get(e.key)
+            if e.key not in written:
+                done[e.key] = None      # not written: it stays pending, and the sweep deletes it later
+                continue
+            if meta is not None and meta.get("pending") and meta.get("forgotten") \
+                    and meta.get("fingerprint") == e.fingerprint:
+                # forgotten while it was written (forget or wipe left a tombstone): the item goes, then the entry
+                done[e.key] = None
+                if self._drop_item(e.key):
+                    del self._index["entries"][e.key]
+                continue
+            if meta is None or not meta.get("pending") or meta.get("fingerprint") != e.fingerprint:
+                # a forget or a wipe ran meanwhile, and after a wipe another value may hold this key: the item goes,
+                # whoever wrote it last, so the key never resolves to the other value (Gate A of #147)
+                done[e.key] = None
+                self._drop_item(e.key)
+                continue
+            other = self._index["by_fingerprint"].get(e.fingerprint)
+            if other and other != e.key and other in self._index["entries"] \
+                    and not self._index["entries"][other].get("purged"):
+                if self._drop_item(e.key):
+                    del self._index["entries"][e.key]
+                for kind in kinds.get(e.key) or [e.kind]:     # the marks of every place of the value
+                    done[e.key] = self._seen_again(other, row[1], kind, session, tool)
+                continue
+            self._index["entries"][e.key] = asdict(e)
+            self._index["by_fingerprint"][e.fingerprint] = e.key
+            done[e.key] = e
+        out = list(out)
+        for i, e, _row in new:
+            out[i] = done.get(e.key)
+        self._save_index()
         return out
+
+    def _drop_item(self, key: str) -> bool:
+        """Delete a store item that no live entry will name; False when the store refused (the sweep tries again)."""
+        try:
+            self.backend.delete(key)
+            return True
+        except RuntimeError as exc:
+            if is_store_timeout(exc):
+                raise
+            from . import incidents
+            incidents.note("store.expire", exc)
+            return False
 
     def origin(self, key: str) -> dict:
         """The index record of `key` (its found_in and found_at, #108), or an empty one; reads no value."""
@@ -1545,8 +1697,8 @@ class Vault:
             self._save_index()
 
     def list(self) -> list[Entry]:
-        self.expire()
-        return [Entry.from_meta(m) for m in self._index["entries"].values()]
+        self.expire()       # a forgotten tombstone (#147) is no value: it shows nowhere
+        return [Entry.from_meta(m) for m in self._index["entries"].values() if not m.get("forgotten")]
 
     @_mutating
     def forget(self, key: str, route: str = "cli", typed: bool = False) -> str:
@@ -1559,6 +1711,20 @@ class Vault:
             from . import destinations
             self.destinations_kept = not destinations.forget([key])   # a record a failed forget left behind
             return "unknown"
+        if meta.get("forgotten"):
+            return "unknown" if self._drop_item(key) else "store"   # forgotten already; its writer may still run
+        if meta.get("pending"):
+            # its writer may still write the value (#147): the entry stays as a forgotten tombstone, so the writer
+            # drops the item, or the sweep does after PENDING_FRESH when the writer stopped (Gate B)
+            if not self._drop_item(key):
+                return "store"
+            self._index["entries"][key] = _tombstone(meta)
+            self._save_index()
+            from . import events
+            events.record_weakening("forget", key, route, typed)
+            from . import destinations
+            self.destinations_kept = not destinations.forget([key])
+            return "ok"
         if not meta.get("purged"):
             try:
                 self.backend.delete(key)
@@ -1590,9 +1756,21 @@ class Vault:
         n = tried = 0
         self.last_refused = 0
         purged_now: list[str] = []
+        gone: list[str] = []
         for key, meta in self._index["entries"].items():
             if limit is not None and tried >= limit:
                 break
+            if meta.get("pending") and now - float(meta["pending"]) > PENDING_FRESH:
+                # a put_many that stopped between its store write and its second hold of the lock (#147)
+                tried += 1
+                if self._drop_item(key):
+                    del meta["pending"]
+                    meta["purged_at"] = now
+                    purged_now.append(key)
+                    n += 1
+                    if meta.get("forgotten"):
+                        gone.append(key)        # a forgotten entry keeps no metadata once its item is gone
+                continue
             if not meta.get("purged") and meta["expires"] < now:
                 tried += 1       # a refused delete costs time too, so it counts against the cap
                 try:
@@ -1614,8 +1792,11 @@ class Vault:
         # metadata of a purged entry (masked display, session ids) is retention too: gone after
         # keep_purged_days; the fingerprint map goes with it (operator review, 2026-09-26)
         keep = int(self.cfg.get("keep_purged_days", 30)) * 86400
+        for k in gone:
+            del self._index["entries"][k]
         old = [k for k, m in self._index["entries"].items()
-               if m.get("purged") and now - float(m.get("purged_at") or m.get("expires") or now) > keep]
+               if m.get("purged") and not m.get("pending")
+               and now - float(m.get("purged_at") or m.get("expires") or now) > keep]
         for k in old:
             fp = self._index["entries"][k].get("fingerprint")
             del self._index["entries"][k]
@@ -1736,7 +1917,7 @@ class Vault:
                     deleted += 1
                 except RuntimeError:
                     pass
-        idx = {"entries": {}, "counters": counters, "by_fingerprint": {}}
+        idx = {"entries": _pending_tombstones().get("entries", {}), "counters": counters, "by_fingerprint": {}}
         atomic_write(INDEX, json.dumps(idx, indent=1))
         return {"keys_seen": len(keys), "deleted": deleted, "counters": counters}
 
@@ -1761,6 +1942,30 @@ def _outside_copies() -> list:
         names = []
     out += [folder / n for n in sorted(names) if _re.fullmatch(r"settings\.json\.bak-maisecrets-\d{8}-\d{6}", n)]
     return out
+
+
+def _tombstone(meta: dict) -> dict:
+    """A pending entry that a forget, a wipe or a repair took (#147): only what its writer and the sweep need to
+    drop the item, nothing that says where or for whom the value was found."""
+    return dict(meta, forgotten=True, display=None, kind="", session=None, sessions=[], fold=None, found_in=None,
+                found_at=None, uses=0)
+
+
+def _pending_tombstones() -> dict:
+    """An index of only the entries whose value a put_many may still write (#147, pending for less than
+    PENDING_FRESH), each a forgotten tombstone, and the counters: after a wipe or a repair its writer drops the item,
+    or the sweep does when the writer stopped, and no new value gets a key that a writer still writes. Empty when
+    nothing is written (or the index is unreadable)."""
+    now = time.time()
+    try:
+        data = json.loads(read_text_retry(INDEX))
+        entries = {k: _tombstone(m) for k, m in data["entries"].items()
+                   if isinstance(m, dict) and m.get("pending") and now - float(m["pending"]) <= PENDING_FRESH}
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return {}
+    if not entries:
+        return {}
+    return {"entries": entries, "counters": dict(data.get("counters") or {}), "by_fingerprint": {}}
 
 
 def wipe_everything(cfg: dict, run_dir: str | None = None) -> tuple[int, list[str]]:
@@ -1815,7 +2020,16 @@ def wipe_everything(cfg: dict, run_dir: str | None = None) -> tuple[int, list[st
                 except OSError:
                     problems.append(f"{name} not deleted")
         # the index of the imports (values.py) is built again from them; the imports are the person's, as terms.txt
+        in_flight = _pending_tombstones()
         unlink(("index.json", "audit.log", "events.log", "hooks.log", ".announced", ".values-cache"))
+        if in_flight:
+            # a tombstone keeps a key, a fingerprint and the counters: say so, never "wiped" (Gate B of #147)
+            try:
+                atomic_write(INDEX, json.dumps(in_flight, indent=1))
+                problems.append(f"index.json: {len(in_flight['entries'])} value(s) were being written; their index "
+                                "marks stay until the writer ends (at most 10 minutes). Run the wipe again then")
+            except OSError:
+                problems.append("index.json: the values still being written are not marked")
         term_files = ("terms.marked.json", ".terms-cache", "terms.suggested.txt")
         try:
             with _lock_for(HOME / ".terms.lock"):
