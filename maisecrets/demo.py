@@ -476,8 +476,11 @@ def mod_answer(payload: dict, cfg: dict) -> dict | None:
     # desktop app added; only a command that changes nothing runs (a message of the Dispatch agent has the origin sdk
     # too, and forget or put would change the store)
     from . import cowork
-    parts = None if typed else cowork.typed_parts(payload)
-    if parts is not None and own_command(parts[1]) and _changes_nothing(parts[1]):
+    parts = cowork.person_parts(payload)
+    if typed and parts is not None and own_command(parts[1]):
+        # a later message of a Cowork task: the origin composer, the server's blocks before the text (#139)
+        return cowork_own(payload, own_answer(parts[1], session))
+    if not typed and parts is not None and own_command(parts[1]) and _changes_nothing(parts[1]):
         return cowork_own(payload, own_answer(parts[1], session))
     if damaged():
         return {"drop": DAMAGED.format(off="/maisecrets demo off")}     # before the report pass: none passes

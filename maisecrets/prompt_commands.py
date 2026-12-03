@@ -508,7 +508,8 @@ def mod_command(payload: dict) -> dict | None:
     payload, added = {**payload, "prompt": parts[1]}, (parts[0], parts[2])
     # Cowork draws no panel and no dropped-prompt line, so an answer the mod drops is not seen there
     # (maisecrets/cowork.py): a command the hook answers goes to the model as a request to show the answer, and every
-    # other command runs through its command file. In Cowork the person's prompt has the origin sdk (#139)
+    # other command runs through its command file. In Cowork the first message of a task has the origin sdk, a later one
+    # composer or bridge (#139)
     in_cowork = cowork.active()
     prompt = payload.get("prompt")
     if not isinstance(prompt, str) or "maisecrets" not in prompt.lower():

@@ -1588,6 +1588,23 @@ class CoworkHumanOriginTests(_RealCoworkBase):
                                    "</system-reminder>", "composer"))
         self.assertFalse(self.term_added())
 
+    def test_a_name_marker_after_the_reminders_is_masked_and_the_reminders_stay(self):
+        # Gate A: the rewrite reads the person's text without the blocks (hooks.rewrite_prompt, person_parts)
+        from maisecrets import term_files
+        out = self.tm._mod(CLOUD_LEAD_NEXT + f"draft a letter to {{{{{self.tm.NAME}}}}}", origin="composer")
+        self.assertIn("text", out, out)
+        self.assertTrue(out["text"].startswith(CLOUD_LEAD_NEXT + "draft a letter to " + OPEN + "NAME_c"), out)
+        self.assertNotIn(self.tm.NAME, out["text"])
+        self.assertTrue(term_files.MARKED.exists())
+
+    def test_a_marker_inside_a_block_before_the_text_is_not_taken(self):
+        # the block is not the person's text: without the cut the whole prompt counted, and the marker was taken
+        from maisecrets import term_files
+        lead = "<system-reminder>{{" + self.tm.NAME + "}}</system-reminder>\n\n"
+        self.assertEqual(cowork.person_parts({"prompt": lead + "hello", "origin": "composer"}), (lead, "hello", ""))
+        self.tm._mod(lead + "hello", origin="composer")
+        self.assertFalse(term_files.MARKED.exists())
+
     def test_a_text_of_a_model_or_a_program_with_the_same_shape_is_never_typed(self):
         with mock.patch("subprocess.run", side_effect=AssertionError("ran")):
             for origin in ("peer", "task-notification", "plugin", "unclassified", "scheduled-trigger", None):

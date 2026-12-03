@@ -925,6 +925,16 @@ class CoworkDemoTests(_Base):
                 self.assertEqual(out["text"], demo.COWORK_ROW)
                 self.assertIn("Nothing is stored.", out["show"])
 
+    def test_an_own_command_of_a_later_message_shows_its_output_in_the_demo_answer(self):
+        # #139: a later message of a Cowork task has the origin composer, with the server's time zone block before it
+        session = UUID.format(52)
+        self.on(session=session)
+        zone = ("<system-reminder>The user's timezone is Europe/Berlin (UTC+01:00). Message sent at Thu 2026-12-03 "
+                "08:02 local time.</system-reminder>\n")
+        out = _mod(zone + "maisecrets: list", session, origin="composer")
+        self.assertEqual(out["text"], demo.COWORK_ROW)
+        self.assertIn("Nothing is stored.", out["show"])
+
     def test_an_own_command_that_changes_the_store_does_not_run_for_the_real_origin(self):
         # a message of the Dispatch agent has the origin sdk too: forget would delete a stored value
         session = UUID.format(50)
