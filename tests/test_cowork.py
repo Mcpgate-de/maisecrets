@@ -1478,9 +1478,16 @@ class CoworkCloudLeadTests(_RealCoworkBase):
     def test_a_tag_inside_a_tail_block_refuses_the_cut(self):
         # Gate B, round 2: the check of the tail block's inside had no test that could fail
         for prompt in ("hello\n\n<system-reminder>a</system-reminder>b</system-reminder>",
-                       "hello\n\n<widget_context_hint>a<widget_context_hint>b</widget_context_hint>"):
+                       "hello\n\n<widget_context_hint>a<widget_context_hint>b</widget_context_hint>",
+                       # a tag at the very start of the block's text (Gate B, round 3)
+                       "hello\n\n<system-reminder></system-reminder>b</system-reminder>"):
             with self.subTest(prompt=prompt):
                 self.assertIsNone(cowork.split_added(prompt))
+
+    def test_a_time_zone_block_without_the_send_time_is_read(self):
+        # Claude Code 2.1.335 knows the block without "Message sent at" too (Gate B, round 3)
+        zone = "<system-reminder>The user's timezone is Europe/Berlin (UTC+01:00).</system-reminder>\n"
+        self.assertEqual(cowork.split_added(zone + "maisecrets: status"), (zone, "maisecrets: status", ""))
 
     def test_the_cut_after_the_time_zone_block_takes_linear_time(self):
         zone = CLOUD_LEAD_NEXT
