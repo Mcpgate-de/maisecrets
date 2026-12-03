@@ -13,6 +13,7 @@ if len(sys.argv) == 2 and sys.argv[1] == "mod-result" and sys.version_info < (3,
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 HOOK_EVENTS = ("user-prompt", "pre-tool", "post-tool", "post-tool-failure", "session-start", "session-end")
+START_KINDS = ("startup", "resume", "clear", "compact")     # the SessionStart `source` of Claude Code and Codex
 
 
 def _marker(code: str) -> None:
@@ -548,7 +549,9 @@ if len(sys.argv) == 2 and sys.argv[1] == "session-start":
     try:
         # a row in hooks.log: the hub's status (settings.pane_status) sees that a hook of this session ran
         from maisecrets.hooks import _run_log  # noqa: E402
-        _run_log("session" + "-start", payload, "answer", "pass", 0)
+        # the start kind in the last column: the panel trusts only a "startup" row as the session's first (#151)
+        source = payload.get("source")
+        _run_log("session" + "-start", payload, source if source in START_KINDS else "answer", "pass", 0)
     except Exception:  # noqa: BLE001 - a log row never stops a session start
         pass
     if not codex:
