@@ -1,10 +1,10 @@
 {
-  "version": "0.9.42",
-  "commit": "c0df981bacf44298cdc5c164392990547ab4b4d9",
+  "version": "0.9.45",
+  "commit": "2a61e27e31f3e370667e5449912a1a57bfc2ca60",
   "trees": [
     {
       "dir": "maisecrets",
-      "tree": "5da6e7286d2861b425b921a5304820a87e234a8a"
+      "tree": "9db5835ab0dc8ec38381e384006009e2e645cb7f"
     },
     {
       "dir": "hooks",
