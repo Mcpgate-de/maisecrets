@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## [0.9.46] - 2026-12-03
+
+### Fixes
+
+- a sref login without the name service stays logged in, and a gateway error keeps the login (d8c94e2)
+- the sref login promises no wait unless a poller really asks, and a revoked login gets a new code (6a6b0c5)
+- the sref login finishes by itself after the consent, with a clickable link (cabbef9)
+
 ## [0.9.45] - 2026-12-03
 
 ### Changes

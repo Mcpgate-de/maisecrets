@@ -1357,6 +1357,11 @@ def _device_step(cfg: dict, backend, server: str, f: dict, end: float, host: str
     ner_scope = ner.get("scope") if isinstance(ner, dict) else None
     try:
         state, n = sref_client.device_poll(cfg, backend, f, end)
+        if state == sref_client.DEVICE_WAIT and (sref_client.poller_alive(f["origin"])
+                                                 or sref_client.start_device_poller(f, _ack_wait(end))):
+            # a live poller asks for this code: the person waits for nothing and sends nothing again
+            print(device_wait_text(host, rec.get("verify"), rec.get("user_code")))
+            return 0
         if state == sref_client.DEVICE_WAIT and n == 0:
             print(f"maisecrets: no time was left in this step to ask {host}; the code {rec.get('user_code')} still "
                   f"waits. Send {again} again.")
@@ -1370,12 +1375,21 @@ def _device_step(cfg: dict, backend, server: str, f: dict, end: float, host: str
                   f"it says whether the code {rec.get('user_code')} still waits for your consent.")
             return 1
         if state == sref_client.DEVICE_DONE:
-            granted = str(sref_client._load(backend, f["origin"]).get("scope") or "").split()
-            names = ("" if not (ner_scope and ner_scope in granted) else
-                     " To check names through the gateway, send maisecrets: ner gateway " + shlex.quote(server) + ".")
-            print(f"maisecrets: logged in to {host}"
-                  + ". This login lasts for this Cowork task only." + names)
+            print(_device_logged_in(backend, f, server, host, ner_scope))
             return 0
+        if state == sref_client.DEVICE_NONE and _device_login_whole(backend, f):
+            # a login the background poller finished, or an earlier one that allows all it could: the gateway must
+            # still accept it, else a revoked login would never get a new code
+            checked = _device_login_checked(cfg, backend, f, end)
+            if checked == "yes":
+                print(_device_logged_in(backend, f, server, host, ner_scope))
+                return 0
+            if checked == "unknown":
+                # no answer about the token (5xx, a refused client, no time): the login stays, and no new code starts
+                print(f"**maisecrets: logged in to {host}, but {host} did not confirm the login now.**\n\n"
+                      f"maisecrets keeps the login. To check it again, send `{again}` in a minute.")
+                return 0
+            # "gone": the gateway refused the login and it is forgotten; a new code follows
         # a new code: only for the person's own typed prompt, and the mark is taken only here
         typed = events.take_typed_device_login(server, sessions_of_this_command(), sref_client.STEP_LOCK_WAIT)
         if typed is None:
@@ -1427,9 +1441,141 @@ def _device_step(cfg: dict, backend, server: str, f: dict, end: float, host: str
               + (f"The code still waits; send {again} again." if still else f"Send {again} for a new code."))
         return 1
     minutes = max(1, got["expires"] // 60)
-    print(f"maisecrets: open {got['verify']} in any browser, on any device, and enter the code {got['user_code']}. "
-          f"Check that the page names {host}, then give the consent. Then send {again} again. The code works for "
-          f"{minutes} minutes.")
+    polls = sref_client.start_device_poller(found, _ack_wait(end))
+    print(device_code_text(host, got["verify"], got["user_code"], minutes, None if polls else again))
+    return 0
+
+
+def _code_link(verify: str, user_code: str) -> str:
+    """The page with the user code in its query (RFC 8628 3.3.1), joined with & when the page has a query already."""
+    return f"{verify}{'&' if '?' in verify else '?'}user_code={user_code}"
+
+
+def device_code_text(host: str, verify: str, user_code: str, minutes: int, again: str | None) -> str:
+    """The Markdown answer of a new device code in Cowork (cowork._SHOW_MD shows it as Markdown): a link to the page
+    with the code in its query (RFC 8628 3.3.1; a gateway that does not read it shows an empty field), the code, and
+    the next step. `again`: the command to send after the consent, None when the background poller asks by itself.
+    verify and user_code are checked by sref_client (shown_page, _USER_CODE_RE): no Markdown character in them."""
+    shown = verify.split("://", 1)[-1]
+    expires = f"The code works for {minutes} minutes."
+    end = (f"maisecrets notices the consent by itself. You do not need to send anything again. {expires}"
+           if again is None else f"{expires} After the consent, send this again:\n\n`{again}`")
+    return (f"**maisecrets: log in to {host}**\n\n"
+            f"1. Open [{shown}]({_code_link(verify, user_code)}).\n"
+            f"2. Check that the page names {host} and shows the code **{user_code}**. If the field is empty, type the "
+            "code.\n"
+            "3. Click **Allow**.\n\n" + end)
+
+
+def device_wait_text(host: str, verify, user_code) -> str:
+    """The Markdown answer of a typed step while a live poller asks for the code that waits."""
+    code = f" with the code **{user_code}**" if isinstance(user_code, str) else ""
+    page = f" on [{verify.split('://', 1)[-1]}]({_code_link(verify, user_code)})" \
+        if isinstance(verify, str) and isinstance(user_code, str) else ""
+    return (f"**maisecrets: the login to {host} waits for your consent.**\n\n"
+            f"Give the consent{page}{code}. maisecrets notices it by itself. You do not need to send anything again.")
+
+
+def _ack_wait(end: float) -> float:
+    """The time the step gives the poller to say that it runs: POLLER_ACK_S, less only when the step ends sooner (a
+    wait past the end of the step's run would lose the whole answer)."""
+    from . import sref_client
+    return min(sref_client.POLLER_ACK_S, max(0.2, end - time.monotonic() - 0.3))
+
+
+def _device_login_whole(backend, f: dict) -> bool:
+    """Whether this Cowork task holds a login to the origin of `f` that allows all that a new login could allow."""
+    from . import sref_client
+    if not sref_client.logged_in(backend, f["origin"]):
+        return False
+    now = sref_client.allows(backend, f)
+    return all(w in now for w in sref_client.could_allow(f))
+
+
+def _device_login_checked(cfg: dict, backend, f: dict, end: float) -> str:
+    """sref_client.login_check: "yes", "unknown", or "gone" when the gateway refused the login (it is forgotten then;
+    "unknown" when the store refused to forget it)."""
+    from . import sref_client
+    origin = f["origin"]
+    checked = sref_client.login_check(cfg, backend, f, end - sref_client.AFTER_ANSWER)
+    if checked != "gone":
+        return checked
+    try:
+        sref_client.forget(backend, origin, sref_client.STEP_LOCK_WAIT, sref_client.STEP_LOCK_WAIT)
+    except (RuntimeError, OSError):
+        pass
+    return "gone" if not sref_client.logged_in(backend, origin) else "unknown"
+
+
+def _device_logged_in(backend, f: dict, server: str, host: str, ner_scope) -> str:
+    """The Markdown answer of a device login that is done."""
+    import shlex
+
+    from . import sref_client
+    granted = str(sref_client._load(backend, f["origin"]).get("scope") or "").split()
+    names = ("" if not (ner_scope and ner_scope in granted) else
+             "\n\nTo check names through the gateway, send:\n\n`maisecrets: ner gateway " + shlex.quote(server) + "`")
+    return (f"**maisecrets: logged in to {host}.**\n\nThis login lasts until this Cowork task ends. A new Cowork task "
+            "starts without it." + names)
+
+
+def device_poller_main(ack=None) -> int:
+    """The background poller of a device code in a Cowork task: the discovery record of the gateway on stdin, then
+    sref_client.device_wait until the consent came or the code ended. It takes the poller lock of the gateway, opens
+    the config and the store, and only then says "ok" on stdout; when a live poller holds the lock, it says "held"
+    and ends, as that poller asks for the code in the store. `ack` takes the word in a test. It starts no code (C22:
+    only the person's typed step starts one) and prints nothing else. It refuses a record whose token endpoint is not
+    on its origin."""
+    import json
+
+    from . import sref_client, vault_refs
+    from .vault import make_backend
+
+    def say(word: str) -> None:
+        try:
+            if ack is not None:
+                ack(word)
+                return
+            sys.stdout.write(word)
+            sys.stdout.flush()
+            null = os.open(os.devnull, os.O_WRONLY)       # no pipe of the step stays open
+            os.dup2(null, 1)
+            os.close(null)
+        except (OSError, ValueError):
+            pass
+    try:
+        found = json.loads(sys.stdin.read() or "{}")
+    except (ValueError, OSError):
+        return 1
+    if not isinstance(found, dict) or not isinstance(found.get("origin"), str) \
+            or not isinstance(found.get("token"), str) or not isinstance(found.get("scope"), str) \
+            or vault_refs.origin_of(found["token"]) != found["origin"]:
+        return 1
+    fd = None
+    for _ in range(3):
+        try:
+            fd = sref_client.poller_lock(found["origin"])
+        except (OSError, ImportError):
+            return 1
+        if fd is not None:
+            break
+        time.sleep(0.1)                     # a step that only looked (poller_alive) frees it at once
+    if fd is None:
+        say("held")
+        return 0
+    try:
+        try:
+            cfg = load_config()
+            backend = make_backend(cfg)
+        except Exception:  # noqa: BLE001 - no "ok": the step names the command to send again
+            return 1
+        say("ok")
+        try:
+            sref_client.device_wait(cfg, backend, found)
+        except Exception:  # noqa: BLE001 - a poller that fails leaves the code to the typed step
+            return 1
+    finally:
+        os.close(fd)
     return 0
 
 
