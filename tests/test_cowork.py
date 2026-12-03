@@ -1578,15 +1578,30 @@ class CoworkHumanOriginTests(_RealCoworkBase):
             self.assertIsNone(self.mod(CLOUD_LEAD_NEXT + f"maisecrets: term add {self.tm.NAME}", "composer"))
         self.assertFalse(self.term_added())
 
-    def test_a_block_that_is_not_in_its_place_leaves_the_whole_prompt(self):
-        # as before the fix: the person's whole prompt, so the parsers read no command in it
+    def test_a_block_that_is_not_in_its_place_makes_no_text_the_persons(self):
+        # Gate B: as for sdk, nothing of such a prompt counts as typed (a note after the text can come from a model)
         for prompt in (CLOUD_LEAD_NEXT + "maisecrets: term add Word <system-reminder>x</system-reminder>",
                        CLOUD_LEAD_NEXT, CLOUD_LEAD_NEXT + "   "):
             with self.subTest(prompt=prompt):
-                self.assertEqual(cowork.person_parts({"prompt": prompt, "origin": "composer"}), ("", prompt, ""))
+                self.assertIsNone(cowork.person_parts({"prompt": prompt, "origin": "composer"}))
         self.assertIsNone(self.mod(CLOUD_LEAD_NEXT + f"maisecrets: term add {self.tm.NAME} <system-reminder>x"
                                    "</system-reminder>", "composer"))
         self.assertFalse(self.term_added())
+
+    def test_a_marker_in_a_note_after_the_text_whose_cut_fails_is_not_taken(self):
+        # Gate B: the note holds a stray tag, so the cut fails; its marker must not count as the person's
+        from maisecrets import term_files
+        note = "\n\n<system-reminder>a <system-reminder> {{" + self.tm.NAME + "}}</system-reminder>"
+        self.assertIsNone(cowork.split_added(CLOUD_LEAD_NEXT + "hello" + note), "the premise: the cut fails")
+        self.tm._mod(CLOUD_LEAD_NEXT + "hello" + note, origin="composer")
+        self.assertFalse(term_files.MARKED.exists())
+
+    def test_the_trigger_entry_point_cuts_nothing(self):
+        # Gate B: only the task entry point counts, as for sdk (typed_parts)
+        cmd = "maisecrets: term add Word"
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_ENTRYPOINT": "remote_cowork_trigger"}):
+            self.assertEqual(cowork.person_parts({"prompt": CLOUD_LEAD_NEXT + cmd, "origin": "composer"}),
+                             ("", CLOUD_LEAD_NEXT + cmd, ""))
 
     def test_a_name_marker_after_the_reminders_is_masked_and_the_reminders_stay(self):
         # Gate A: the rewrite reads the person's text without the blocks (hooks.rewrite_prompt, person_parts)
