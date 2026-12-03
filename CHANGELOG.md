@@ -2,9 +2,18 @@
 
 ## Unreleased
 
+## [0.9.44] - 2026-12-03
+
 ### Changes
 
 - Cowork: a typed maisecrets command is read again in every message of a task. The Cowork server puts the time zone and other reminders before each message, and maisecrets read no command after them. A typed command that only reads (maisecrets: status, list, rules, term, audit, settings, ner, guard status) now runs in maisecrets, and the AI gets its output to show, so it needs no tool for it (#139)
+
+### Fixes
+
+- only the server's time zone block may stand before a typed command (c80c286)
+- a reminder after the text and a first note with a line break are cut (9161a53)
+- a question after a command name in Cowork goes to the AI (f33e410)
+- typed maisecrets commands work in a Cowork task again (32d4abd)
 
 ## [0.9.43] - 2026-12-03
 
