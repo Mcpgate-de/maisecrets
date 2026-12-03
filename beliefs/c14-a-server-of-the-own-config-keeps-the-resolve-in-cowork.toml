@@ -9,10 +9,10 @@ runner = ["tests/test_connector_proxy.py::ConnectorProxyTests::test_in_cowork_a_
 file = "maisecrets/connector_proxy.py"
 find = '''    if source in _CONFIG_SOURCES:
         return False
-    if os.environ.get("CLAUDE_CODE_ENTRYPOINT") in FAIL_CLOSED_ENTRYPOINTS:
+    if cowork.entrypoint() in FAIL_CLOSED_ENTRYPOINTS:
         return True
 '''
-replace = '''    if os.environ.get("CLAUDE_CODE_ENTRYPOINT") in FAIL_CLOSED_ENTRYPOINTS:
+replace = '''    if cowork.entrypoint() in FAIL_CLOSED_ENTRYPOINTS:
         return True
     if source in _CONFIG_SOURCES:
         return False

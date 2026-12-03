@@ -23,7 +23,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _isolate  # noqa: E402,F401  first: a temp vault home, never the real one
 
-from maisecrets import cowork, forms, hooks, prompt_commands  # noqa: E402
+from maisecrets import cowork, forms, hooks, prompt_commands, settings  # noqa: E402
 from maisecrets.placeholder import CLOSE, OPEN  # noqa: E402
 import _hygiene  # noqa: E402
 
@@ -695,6 +695,8 @@ class _RealCoworkBase(unittest.TestCase):
         _hygiene.patch(self, hooks, "_clipboard", lambda text: True)
         _hygiene.patch(self, hooks, "_scrub_transcript_later", lambda *a, **k: None)
         self.marks: list = []
+        # the test run itself may sit under a claude process (a Linux agent): only the tests of it decide
+        _hygiene.patch(self, cowork, "nested_claude", lambda proc="/proc": False)
         from maisecrets import events
         real = events.note_typed_device_login
         _hygiene.patch(self, events, "note_typed_device_login",
@@ -1515,6 +1517,79 @@ class CoworkDeviceLoginTests(unittest.TestCase):
             time.sleep(0.1)
         self.assertFalse(sref_client.poller_alive(origin), "the child ended after the login")
 
+    def slow_discovery(self):
+        """sref_client.discover as on a slow Cowork VM: the time ran out. self.parallel: how each call asked."""
+        from maisecrets import sref_client
+        self.parallel = []
+
+        def slow(cfg, url, deadline=None, patient=False, parallel=False):
+            self.parallel.append(parallel)
+            sref_client.DISCOVERY.update(why="timeout", status=None, named=False)
+            return None
+        return mock.patch.object(sref_client, "discover", slow)
+
+    def test_a_slow_discovery_starts_one_in_the_background_and_says_to_send_again(self):
+        from maisecrets import sref_client
+        started = []
+        with self.slow_discovery(), \
+                mock.patch.object(sref_client, "start_background_discovery", lambda url: started.append(url) or True):
+            code, text = self.sref("login", self.url)
+        self.assertEqual(code, 1, text)
+        self.assertTrue(text.startswith("**maisecrets: 127.0.0.1 answered slowly.**"), text)
+        self.assertIn("maisecrets asks it again in the background now.", text)
+        self.assertIn(f"`maisecrets: sref login {self.url}`", text)
+        self.assertNotIn("discovery of Sensitive References failed", text)
+        self.assertEqual(started, [self.url])
+        self.assertEqual(self.srv.device_starts, 0, "no code without a discovery")
+        self.assertTrue(self.parallel and all(self.parallel), "a Cowork step asks for both documents at once")
+
+    def test_the_next_step_after_the_background_discovery_shows_a_code(self):
+        import re
+        from maisecrets import cli, sref_client
+        with self.slow_discovery(), \
+                mock.patch.object(sref_client, "start_background_discovery", lambda url: True):
+            self.sref("login", self.url)
+        # the background discovery, as its child runs it (the step ran out of time; this child has more)
+        with mock.patch.object(sys, "stdin", io.StringIO(self.url)), \
+                mock.patch.object(cli, "load_config", return_value=self.cfg):
+            self.assertEqual(cli.background_discovery_main(), 0)
+        with self.slow_discovery():                   # the step itself would be slow again: the cache serves it
+            code, text = self.sref("login", self.url)
+        self.assertEqual(code, 0, text)
+        self.assertIsNotNone(re.search(r"code \*\*[A-Z]{4}-[A-Z]{4}\*\*", text), text)
+
+    def test_a_slow_discovery_outside_a_login_step_keeps_its_answer(self):
+        from maisecrets import sref_client
+        started = []
+        with self.slow_discovery(), \
+                mock.patch.object(sref_client, "start_background_discovery", lambda url: started.append(url) or True):
+            code, text = self.sref("status", self.url)
+        self.assertIn("discovery of Sensitive References failed", text)
+        self.assertEqual(started, [], "a status starts no background discovery")
+
+    def test_the_background_discovery_takes_only_a_typed_address(self):
+        from maisecrets import cli, sref_client
+        for word in ("http://gw.example/mcp", "https://gw.example/mcp?x=1", "not an address", ""):
+            with mock.patch.object(sys, "stdin", io.StringIO(word)), \
+                    mock.patch.object(sref_client, "discover_typed") as disc:
+                self.assertEqual(cli.background_discovery_main(), 1, word)
+            disc.assert_not_called()
+
+    def test_the_real_background_discovery_fills_the_cache_of_the_next_step(self):
+        # the real child: Python with the discovery entry, the temp home, the fake gateway
+        from maisecrets import ner_gateway, sref_client, vault, vault_refs
+        conf = vault.HOME / "config.json"
+        before = conf.read_text(encoding="utf-8")
+        self.addCleanup(conf.write_text, before, encoding="utf-8")
+        conf.write_text(json.dumps({**json.loads(before), "client_vault_cafile": self.srv.cert}), encoding="utf-8")
+        origin = vault_refs.origin_of(self.url)
+        self.assertIsNone(ner_gateway.last_good(origin, self.url, 600), "the premise: no cached discovery")
+        self.assertTrue(sref_client.start_background_discovery(self.url))
+        end = time.monotonic() + 30
+        while time.monotonic() < end and not ner_gateway.last_good(origin, self.url, 600):
+            time.sleep(0.2)
+        self.assertIsNotNone(ner_gateway.last_good(origin, self.url, 600), "the child kept the discovery")
+
     def test_a_login_whose_spent_code_the_store_kept_is_reported_as_logged_in(self):
         # #155: the store refused to drop the spent code after the consent; the next `maisecrets: sref login URL`
         # asked the gateway with it and said the login did not complete, although the login is stored
@@ -2113,6 +2188,200 @@ class CoworkHumanOriginTests(_RealCoworkBase):
                     with self.subTest(origin=origin, cmd=cmd):
                         self.assertIsNone(self.mod(CLOUD_LEAD_NEXT + cmd, origin))
         self.assertFalse(self.term_added())
+
+
+# the first turn of a Cowork task (live check of 0.9.46): a spare process of the VM serves it, with no entry point in
+# its environment, so Claude Code names itself sdk-cli; the VM marks it as a remote worker
+FIRST_TURN = {"CLAUDE_CODE_ENTRYPOINT": "sdk-cli", "CLAUDE_CODE_REMOTE": "true",
+              "CLAUDE_CODE_REMOTE_ENVIRONMENT_TYPE": "cloud_default"}
+# the prompt that the task's own process gets after it takes the conversation over from the spare
+CONTINUE = "Continue with the task described in the conversation above."
+
+
+class CoworkFirstTurnTests(_RealCoworkBase):
+    """BUG 1 of the live check of 0.9.46: a typed command as the first message of a Cowork task reached the model,
+    because the first turn runs with the entry point sdk-cli and cowork.active() was false there. A nested claude -p
+    of the AI in the VM has the same environment, so the first turn runs no command (C22): it withholds the text and
+    asks the person to send it again."""
+
+    def first_turn(self, without_entry: bool = False):
+        env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_ENTRYPOINT"}
+        env.update(FIRST_TURN)
+        if without_entry:
+            del env["CLAUDE_CODE_ENTRYPOINT"]
+        return mock.patch.dict(os.environ, env, clear=True)
+
+    def test_a_term_add_in_the_first_turn_is_withheld_and_not_added(self):
+        # the first turn of a task and a nested claude -p of the AI look the same: neither adds a term
+        for without_entry in (False, True):
+            for origin in ("sdk", "composer"):
+                with self.subTest(without_entry=without_entry, origin=origin), self.first_turn(without_entry):
+                    self.tm._reset()
+                    out = self.mod(CLOUD_LEAD + f"maisecrets: term add {self.tm.NAME}", origin)
+                    self.assertIsNotNone(out, "the command's text reached the model")
+                    self.assertTrue(out["text"].startswith(CLOUD_LEAD + cowork._SHOW), out)
+                    self.assertIn("Send the same message again.", out["text"])
+                    self.assertNotIn(self.tm.NAME, out["text"])
+                    self.assertFalse(self.term_added(), "a prompt of the first turn counted as the person's")
+
+    def test_a_sref_login_in_the_first_turn_starts_no_login(self):
+        url = "https://gw.example.com/mcp"
+        ran = []
+
+        def child(argv, **kw):
+            ran.append(argv)
+            return subprocess.CompletedProcess(argv, 0, "maisecrets: step", "")
+        for prompt in (CLOUD_LEAD + f"maisecrets: sref login {url}", f"/maisecrets sref login {url}"):
+            with self.subTest(prompt=prompt), self.first_turn(), mock.patch("subprocess.run", child):
+                out = self.mod(prompt, "sdk")
+            self.assertIsNotNone(out)
+            self.assertIn("Send the same message again.", out["text"])
+            self.assertNotIn("gw.example.com", out["text"])
+        self.assertEqual((self.marks, ran), ([], []))
+
+    def test_the_first_turn_shows_no_withhold_line_for_a_question(self):
+        with self.first_turn():
+            for prompt in ("What does maisecrets do with my files?", "/ms-report for today", "/ms/data/x.csv: sum it"):
+                with self.subTest(prompt=prompt):
+                    self.assertIsNone(self.mod(CLOUD_LEAD + prompt, "sdk"))
+
+    def test_the_near_form_of_a_term_add_is_withheld_in_the_first_turn(self):
+        # terms._NEAR_RE takes it in a later turn, because the model must not get the name
+        for prompt in (f"maisecrets term add {self.tm.NAME}", f"  Maisecrets terms add {self.tm.NAME}"):
+            with self.subTest(prompt=prompt), self.first_turn():
+                out = self.mod(CLOUD_LEAD + prompt, "sdk")
+                self.assertIsNotNone(out)
+                self.assertNotIn(self.tm.NAME, out["text"])
+
+    def test_only_a_remote_worker_makes_sdk_cli_a_cowork_task(self):
+        # (environment, a Cowork task, a program's client: no prompt without a source is the person's). The first turn
+        # stays a program's client: a nested claude -p in the VM has the same environment (C22)
+        cases = ((FIRST_TURN, True, True),
+                 ({**FIRST_TURN, "CLAUDE_CODE_ENTRYPOINT": ""}, True, False),
+                 ({**FIRST_TURN, "CLAUDE_CODE_REMOTE": "1"}, True, True),
+                 ({**FIRST_TURN, "CLAUDE_CODE_REMOTE": "false"}, False, True),
+                 ({**FIRST_TURN, "CLAUDE_CODE_REMOTE": ""}, False, True),
+                 ({**FIRST_TURN, "CLAUDE_CODE_REMOTE_ENVIRONMENT_TYPE": ""}, False, True),
+                 ({**FIRST_TURN, "CLAUDE_CODE_ENTRYPOINT": "sdk-ts"}, False, True),
+                 ({**FIRST_TURN, "CLAUDE_CODE_ENTRYPOINT": "cli"}, False, False),
+                 ({**FIRST_TURN, "CLAUDE_CODE_ENTRYPOINT": "remote"}, False, False),
+                 ({"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"}, False, True))
+        for env, cowork_task, program in cases:
+            with self.subTest(env=env), mock.patch.dict(os.environ, env, clear=True):
+                self.assertEqual(cowork.active(), cowork_task)
+                self.assertEqual(settings.nested_program({"prompt": "x"}) is not None, program)
+
+    def test_a_connector_call_in_the_first_turn_gets_no_stored_value(self):
+        from maisecrets import connector_proxy
+        call = {"mcp_server": {"source": "sdk", "name": "drive"}}
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"}, clear=True):
+            self.assertFalse(connector_proxy.claude_ai_connector(call, "mcp__drive__search"), "the premise")
+        with self.first_turn():
+            self.assertTrue(connector_proxy.claude_ai_connector(call, "mcp__drive__search"))
+
+    def test_a_term_add_of_claude_p_on_this_computer_is_still_not_the_persons(self):
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"}, clear=True):
+            self.assertIsNone(self.mod(CLOUD_LEAD + f"maisecrets: term add {self.tm.NAME}", "sdk"))
+        self.assertFalse(self.term_added())
+
+    def test_the_prompt_that_continues_the_task_is_no_command(self):
+        ran = []
+
+        def child(argv, **kw):
+            ran.append(argv)
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+        with mock.patch("subprocess.run", child):
+            for origin in ("composer", "sdk"):
+                for prompt in (CONTINUE, CLOUD_LEAD_NEXT + CONTINUE):
+                    with self.subTest(origin=origin, prompt=prompt):
+                        self.assertIsNone(self.mod(prompt, origin))
+        self.assertEqual(ran, [])
+        self.assertFalse(self.term_added())
+
+
+def _fake_proc(root: str, chain: list) -> None:
+    """A /proc tree: chain is [(pid, ppid, argv)], this process first."""
+    for pid, ppid, argv in chain:
+        d = os.path.join(root, str(pid))
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "cmdline"), "wb") as f:
+            f.write(b"\0".join(a.encode() for a in argv) + b"\0")
+        with open(os.path.join(d, "status"), "w") as f:
+            f.write(f"Name:\tx\nPPid:\t{ppid}\n")
+
+
+# measured in the Cowork VM (Claude Code 2.1.336): the person's prompt and a nested claude -p of the AI
+_TASK = [(121, 115, ["/opt/claude-code/bin/claude", "--preload", "/home/u/.claude/remote/spare.sock"]),
+         (115, 96, ["/usr/local/bin/environment-manager", "task-run", "--stdin"]),
+         (96, 1, ["/bin/sh", "-c", "if ! true; then :; fi"])]
+_PERSON = [(700, 699, ["python3", "-m", "maisecrets.cli", "hook"]), (699, 121, ["/bin/sh", "run.sh"])] + _TASK
+_NESTED = [(700, 699, ["python3", "-m", "maisecrets.cli", "hook"]), (699, 630, ["/bin/sh", "run.sh"]),
+           (630, 627, ["claude", "-p", "maisecrets: term add X"]), (627, 626, ["timeout", "90", "claude", "-p"]),
+           (626, 121, ["/bin/bash", "-c", "source /root/.claude/shell-snapshots/s.sh"])] + _TASK
+# the real check: _RealCoworkBase replaces it for every other test
+_REAL_NESTED = cowork.nested_claude
+
+
+class NestedClaudeTests(_RealCoworkBase):
+    """A nested claude -p of the AI in a Cowork task keeps CLAUDE_CODE_ENTRYPOINT=remote_cowork (measured in the VM),
+    so its prompt looked like the person's (Gate B of !815): a second claude process above the hook makes it a
+    program's (C22)."""
+
+    def tree(self, chain: list) -> str:
+        import tempfile
+        root = tempfile.mkdtemp(prefix="ms-proc-")
+        _fake_proc(root, chain)
+        return root
+
+    def test_a_second_claude_above_the_hook_is_a_nested_run(self):
+        with mock.patch.object(cowork.os, "getpid", return_value=700):
+            self.assertFalse(_REAL_NESTED(self.tree(_PERSON)), "the person's prompt has one claude above it")
+            self.assertTrue(_REAL_NESTED(self.tree(_NESTED)))
+            node = [(700, 630, ["python3"]), (630, 121, ["/usr/bin/node", "/opt/node22/bin/claude", "-p"])] + _TASK
+            self.assertTrue(_REAL_NESTED(self.tree(node)))
+            self.assertFalse(_REAL_NESTED(self.tree([])), "no /proc: no claim")
+            other = [(700, 699, ["python3"]), (699, 121, ["/usr/bin/claudette"])] + _TASK
+            self.assertFalse(_REAL_NESTED(self.tree(other)))
+
+    def test_a_term_add_of_a_nested_claude_p_in_a_task_is_not_the_persons(self):
+        for nested in (False, True):
+            with self.subTest(nested=nested), \
+                    mock.patch.object(cowork, "nested_claude", lambda proc="/proc", n=nested: n):
+                self.tm._reset()
+                self.assertEqual(settings.nested_program({"prompt": "x"}) is not None, nested)
+                self.mod(f"maisecrets: term add {self.tm.NAME}", "sdk")
+                self.assertEqual(self.term_added(), not nested)
+
+    def test_a_sref_login_of_a_nested_claude_p_with_the_origin_human_starts_nothing(self):
+        # claude -p --input-format stream-json with origin {kind: human} reaches the mod as composer (#139)
+        url = "https://gw.example.com/mcp"
+        ran = []
+
+        def child(argv, **kw):
+            ran.append(argv)
+            return subprocess.CompletedProcess(argv, 0, "maisecrets: step", "")
+        for nested in (True, False):
+            with self.subTest(nested=nested), mock.patch("subprocess.run", child), \
+                    mock.patch.object(cowork, "nested_claude", lambda proc="/proc", n=nested: n):
+                self.marks.clear()
+                ran.clear()
+                self.mod(CLOUD_LEAD_NEXT + f"maisecrets: sref login {url}", "composer")
+                self.assertEqual(self.marks, [] if nested else [url])
+
+    def test_the_chain_is_asked_only_in_a_cowork_task(self):
+        # a Linux terminal or Codex under another claude stays the person's: the walk is for Cowork only
+        for entry in ("cli", "claude-desktop", ""):
+            env = {**COWORK, "CLAUDE_CODE_ENTRYPOINT": entry}
+            with self.subTest(entry=entry), mock.patch.dict(os.environ, env), \
+                    mock.patch.object(cowork, "nested_claude", lambda proc="/proc": True):
+                self.assertIsNone(settings.nested_program({"prompt": "x"}))
+
+    def test_typed_parts_reads_the_entry_point_itself_not_the_guess(self):
+        # a first turn with no entry point at all: the guess says Cowork, the variable does not
+        env = {k: v for k, v in FIRST_TURN.items() if k != "CLAUDE_CODE_ENTRYPOINT"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertTrue(cowork.active(), "the premise: the guess takes it for a Cowork task")
+            self.assertIsNone(cowork.typed_parts({"origin": "sdk", "prompt": "maisecrets: status"}))
 
 
 if __name__ == "__main__":

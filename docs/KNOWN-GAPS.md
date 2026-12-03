@@ -63,6 +63,11 @@ a to-do.
   line about it. See the threat model, "What is knowingly not defended".
 - **No hook, no protection.** Claude Chat, ChatGPT Chat, the claude.ai chat on the web and the
   mobile apps run no plugin hooks. Cowork does, Claude Code does, Codex does.
+- **In Cowork a `claude -p` that the AI starts keeps the task's entry point.** maisecrets tells it from
+  your prompt by the processes above its hook: a second `claude` there makes it a program's, so it changes
+  no setting and starts no login. A run whose parent process ended (`nohup claude -p … &` in a Bash call
+  that returned) hangs under another process and is not seen. The first message of a task runs no
+  command at all, because its process looks like such a run.
 - **In Cowork and in a cloud session, the prompt you type reaches Anthropic in clear text before maisecrets
   sees it.** The desktop app or the browser sends the text to Anthropic's session service, which passes it to
   Claude Code in the cloud VM. Anthropic stores the session transcript; whether it keeps your original text is not

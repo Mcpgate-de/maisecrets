@@ -1,0 +1,11 @@
+# c22-a-nested-claude-p-with-the-origin-human-starts-no-login: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c22-a-nested-claude-p-with-the-origin-human-starts-no-login"
+control = "C22"
+serves = ["M4.2"]
+statement = "In a Cowork task a claude -p of the AI that sends its message with the origin human (composer for the mod) is not the person: cowork.person_parts gives none of its text, so it marks and starts no device login."
+runner = ["tests/test_cowork.py::NestedClaudeTests::test_a_sref_login_of_a_nested_claude_p_with_the_origin_human_starts_nothing"]
+
+[proof]
+file = "maisecrets/cowork.py"
+find = '''        if settings.nested_program(payload) is not None:'''
+replace = '''        if False:'''

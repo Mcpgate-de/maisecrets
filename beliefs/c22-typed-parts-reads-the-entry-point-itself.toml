@@ -1,0 +1,11 @@
+# c22-typed-parts-reads-the-entry-point-itself: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c22-typed-parts-reads-the-entry-point-itself"
+control = "C22"
+serves = ["M4.2"]
+statement = "Only the entry point variable itself makes a prompt of the origin sdk the person's in Cowork, never the guess of the first turn (cowork.entrypoint()), which a nested claude -p shares."
+runner = ["tests/test_cowork.py::NestedClaudeTests::test_typed_parts_reads_the_entry_point_itself_not_the_guess"]
+
+[proof]
+file = "maisecrets/cowork.py"
+find = '''    if payload.get("origin") != "sdk" or os.environ.get("CLAUDE_CODE_ENTRYPOINT") != ENTRYPOINT \'''
+replace = '''    if payload.get("origin") != "sdk" or entrypoint() != ENTRYPOINT \'''

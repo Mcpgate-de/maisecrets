@@ -7,5 +7,5 @@ runner = ["tests/test_deposit.py::DepositHookTests::test_cowork_keeps_the_refusa
 
 [proof]
 file = "maisecrets/deposit.py"
-find = '''    if os.environ.get("CLAUDE_CODE_ENTRYPOINT") in connector_proxy.FAIL_CLOSED_ENTRYPOINTS:'''
+find = '''    if cowork.entrypoint() in connector_proxy.FAIL_CLOSED_ENTRYPOINTS:'''
 replace = '''    if False:'''

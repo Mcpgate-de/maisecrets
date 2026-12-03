@@ -15,9 +15,95 @@ ENTRYPOINT = "remote_cowork"
 ENTRYPOINTS = frozenset({ENTRYPOINT, "remote_cowork_trigger"})
 
 
+# the first turn of a Cowork task runs in a spare Claude Code process that the VM started ahead (`--preload`, its
+# spare socket): no CLAUDE_CODE_ENTRYPOINT in its environment, so Claude Code names itself sdk-cli there (2.1.335);
+# the task's own process (remote_cowork) takes the conversation over after that turn (upgrade_relay_marker). The VM
+# marks the spare with CLAUDE_CODE_REMOTE=true and a remote environment type (cloud_default), measured live with
+# 0.9.46. Claude Code on the web runs in such a remote worker too, and its first turn may match the same way: no
+# variable of the spare's environment names Cowork alone (CLAUDE_CODE_IS_COWORK exists in the binary, but it was not
+# in the measured environment). A nested `claude -p` that the AI starts from that turn inherits the same variables and
+# names itself sdk-cli too (from a later turn it keeps remote_cowork: nested_claude), so the two cannot be told
+# apart (Gate review of !815): this guess only shows texts and refuses more (the Cowork answers, the connector and
+# deposit refusals). It never makes a prompt the person's (C22): typed_parts and settings.nested_program read the
+# variable itself, and a command in the first turn is not run (FIRST_TURN_TEXT)
+_FIRST_TURN_ENTRIES = ("", "sdk-cli")
+_ON = ("1", "true", "yes", "on")
+
+
+def entrypoint() -> str:
+    """CLAUDE_CODE_ENTRYPOINT, or ENTRYPOINT in the first turn of a Cowork task (the spare process, see above)."""
+    entry = os.environ.get("CLAUDE_CODE_ENTRYPOINT", "")
+    if entry in _FIRST_TURN_ENTRIES and os.environ.get("CLAUDE_CODE_REMOTE", "").strip().lower() in _ON \
+            and os.environ.get("CLAUDE_CODE_REMOTE_ENVIRONMENT_TYPE", "").strip():
+        return ENTRYPOINT
+    return entry
+
+
+def first_turn() -> bool:
+    """The guess of entrypoint(): a remote worker whose own entry point is sdk-cli or none (the first turn of a Cowork
+    task, or a nested `claude -p` there)."""
+    return entrypoint() != os.environ.get("CLAUDE_CODE_ENTRYPOINT", "")
+
+
+# the answer to a maisecrets command in the first turn: it did not run, and the AI gets this line, not the text
+FIRST_TURN_TEXT = ("maisecrets: the first message of a Cowork task cannot run a maisecrets command, because maisecrets "
+                   "cannot tell that turn from a program that the AI starts. Nothing ran, and the AI did not get the "
+                   "text of the message. Send the same message again.")
+# the head of a command and the near forms that carry a name (terms._NEAR_RE: `maisecrets term add NAME`)
+_COMMAND_RE = re.compile(r"\s*(?:/(?:maisecrets|ms)(?![\w/-])|maisecrets\s*:|maisecrets\s+terms?\s+(?:add|remove)\b)",
+                         re.I)
+
+
+def first_turn_command(prompt: object) -> tuple | None:
+    """(lead, tail) of a maisecrets command in the first turn (first_turn), with the blocks the desktop app added
+    around it (split_added); None for any other prompt. A text the cut cannot split counts when it names maisecrets:
+    it is withheld too."""
+    if not first_turn() or not isinstance(prompt, str):
+        return None
+    parts = split_added(prompt)
+    if parts is None:
+        return ("", "") if "maisecrets" in prompt.lower() else None
+    return (parts[0], parts[2]) if _COMMAND_RE.match(parts[1]) else None
+
+
+# a nested `claude -p` that the AI starts from its Bash in a Cowork task keeps CLAUDE_CODE_ENTRYPOINT=remote_cowork
+# (Claude Code changes only `cli` to sdk-cli under -p), so its prompt looked like the person's. Measured in the VM
+# (Claude Code 2.1.336): its hooks run under a second claude process, `claude -p …` ← timeout ← bash ← the task's
+# own /opt/claude-code/bin/claude, all in one PID namespace; the person's prompt has one claude above it. A nested
+# run whose parent exits (`nohup claude -p … &` in a Bash call that ends) is reparented and not seen
+# (docs/KNOWN-GAPS.md)
+_ANCESTORS_MAX = 64
+
+
+def _is_claude(argv: list) -> bool:
+    names = [a.rsplit("/", 1)[-1] for a in argv[:2]]
+    return bool(names) and (names[0] == "claude" or (names[0].startswith("node") and names[1:] == ["claude"]))
+
+
+def nested_claude(proc: str = "/proc") -> bool:
+    """Whether a second claude process stands above this one: the client runs inside the Bash of another claude
+    (Linux; False where there is no /proc, or when the chain cannot be read)."""
+    count, pid = 0, os.getpid()
+    for _ in range(_ANCESTORS_MAX):
+        try:
+            with open(f"{proc}/{pid}/cmdline", "rb") as f:
+                argv = f.read(4096).decode("utf-8", "replace").split("\0")
+            with open(f"{proc}/{pid}/status", encoding="utf-8", errors="replace") as f:
+                ppid = next((int(line.split()[1]) for line in f if line.startswith("PPid:")), 0)
+        except (OSError, ValueError, IndexError):
+            return False
+        count += _is_claude(argv)
+        if count >= 2:
+            return True
+        if ppid <= 1:
+            return False
+        pid = ppid
+    return False
+
+
 def active() -> bool:
     """Whether this process serves a Cowork session."""
-    return os.environ.get("CLAUDE_CODE_ENTRYPOINT") in ENTRYPOINTS
+    return entrypoint() in ENTRYPOINTS
 
 
 def typed_sdk(payload: dict) -> bool:
@@ -112,9 +198,14 @@ def person_parts(payload: dict) -> tuple | None:
     composer for it, with the server's blocks before the text (#139, measured with claude -p)."""
     prompt = payload.get("prompt")
     if payload.get("origin") in ("composer", "bridge") and isinstance(prompt, str):
-        entry = os.environ.get("CLAUDE_CODE_ENTRYPOINT")
+        entry = entrypoint()
         if entry not in ENTRYPOINTS:
             return "", prompt, ""
+        from . import settings
+        if settings.nested_program(payload) is not None:
+            # a claude -p of the AI in the task (nested_claude) can send its message with the origin human, which the
+            # mod gets as composer: its sref login and its read commands are not the person's (C22)
+            return None
         if entry != ENTRYPOINT:
             # a scheduled task's session (remote_cowork_trigger, not measured): no block is cut there, so a prompt with
             # a block has no text of the person's (as for sdk, Gate B); one with none (the routed /maisecrets NAME) is
