@@ -134,11 +134,12 @@ a to-do.
   values is masked without storing the rest.
 - **Many parallel sessions share one store lock.** Each hook waits at most
   6 s for the lock of the maisecrets store. Since #147 a tool result writes
-  its new values to the store outside that lock, so a hook holds the lock
-  only to read and write the list of stored values. In a test with 16
-  parallel runs and 300 KB tool results, no hook met a busy lock. More runs,
-  a large list of stored values or a slow disk can still make a hook wait
-  longer. The hook then blocks the prompt, refuses the call or withholds the
+  its new values to the store outside that lock. A hook still holds the lock
+  to read and write the list of stored values, and for the sweep of expired
+  values (up to 25 store deletes per call). In a local reproduction with 16
+  parallel runs and 300 KB tool results (#147), no hook met a busy lock. More
+  runs, many expired values, a large list of stored values or a slow disk can
+  still make a hook wait longer. The hook then blocks the prompt, refuses the call or withholds the
   result, and says "the store was busy". Run fewer sessions at once, then
   try again. Each new value still costs one keychain call, one openssl run
   or one PowerShell start, so 100 new values in one result take seconds of

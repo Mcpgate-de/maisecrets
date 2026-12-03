@@ -23,6 +23,7 @@ import time
 import types
 import unittest
 from pathlib import Path
+from dataclasses import asdict
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -2015,6 +2016,76 @@ class ParallelPutTests(unittest.TestCase):
         self.assertEqual([e.key for e in out], ["SECRET_c1", "SECRET_c2", "SECRET_c1"])
         self.assertEqual(sorted(JsonFileBackend().keys()), sorted([FP_KEY_ENTRY, "SECRET_c1", "SECRET_c2"]))
         self.assertEqual(self.v()._index["counters"], {"SECRET": 2})
+
+    def test_a_value_twice_in_one_result_keeps_the_marks_of_both_findings(self):
+        # Gate A of #147: the second place of a value took no marks; a later own-rule finding must mark it strict
+        (e, again) = self.v().put_many([("strict-fake-value", "SECRET", "m"),
+                                        ("strict-fake-value", "SECRET", "user:my-values")], session="A")
+        self.assertEqual(e.key, again.key)
+        self.assertTrue(self.v()._index["entries"][e.key]["strict"], "the own rule's mark was lost")
+
+    def test_two_processes_that_start_a_new_store_make_one_fingerprint_key(self):
+        # Gate A of #147: fp_key ran before the lock, so two first runs could each make a key of their own
+        vault.INDEX.unlink() if vault.INDEX.exists() else None
+        JsonFileBackend().delete(FP_KEY_ENTRY)
+        other = {}
+        real_get = JsonFileBackend.get
+
+        def get(be, key):
+            got = real_get(be, key)
+            if key == FP_KEY_ENTRY and not other:
+                other["busy"] = True
+                other["key"] = Vault(self.cfg).fp_key()     # the other process makes its key in between
+            return got
+        with mock.patch.object(JsonFileBackend, "get", get):
+            mine = Vault(self.cfg).fp_key()
+        self.assertEqual(mine, other["key"], "two fingerprint keys: the fingerprints of one process match nothing")
+        self.assertEqual(bytes.fromhex(JsonFileBackend().get(FP_KEY_ENTRY).strip()), mine)
+
+    def test_a_key_that_a_wipe_gave_to_another_value_resolves_to_neither(self):
+        # Gate A of #147: a wipe during the write restarts the counters, and another value may take the same key; the
+        # store then holds one of the two under it. Neither may resolve to the other's value
+        took = {}
+
+        def wipe_and_put():
+            vault.wipe_everything(dict(self.cfg))
+            took["e"] = Vault(self.cfg).put("taker-fake-value", "SECRET", "manual", session="B")
+        rec = _Recorder(during=wipe_and_put)
+        (e,) = self.v(rec).put_many([("first-fake-value", "SECRET", "m")], session="A")
+        self.assertEqual(took["e"].key, "SECRET_c1")
+        self.assertIsNone(e, "a key that another value took")
+        self.assertEqual(self.v().get("SECRET_c1", "B")[1], "expired", "the key may resolve to the wrong value")
+        self.assertIsNone(JsonFileBackend().get("SECRET_c1"))
+
+    def test_a_pending_key_that_another_value_reserved_after_a_wipe_is_not_taken_over(self):
+        def wipe_and_reserve():
+            vault.wipe_everything(dict(self.cfg))
+            v = Vault(self.cfg)
+            with v._exclusive():               # another process reserves the same key for its own value
+                e, _row = v._new_entry("taker-fake-value", "SECRET", "manual", "B", None)
+                v._index["entries"][e.key] = dict(asdict(e), purged=True, pending=vault.time.time())
+        rec = _Recorder(during=wipe_and_reserve)
+        (e,) = self.v(rec).put_many([("first-fake-value", "SECRET", "m")], session="A")
+        self.assertIsNone(e, "a key that another value reserved")
+        meta = self.v()._index["entries"]["SECRET_c1"]
+        self.assertTrue(meta.get("purged"), "the other value's key became live with this value")
+        self.assertEqual(self.v().get("SECRET_c1", "A")[1], "expired")
+
+    def test_a_store_without_a_batch_that_fails_halfway_keeps_the_rest_pending(self):
+        class Halfway(JsonFileBackend):
+            put_many = None
+
+            def put(self, key, value, label=None, comment=None):
+                if value == "second-fake-value":
+                    raise RuntimeError("refused")
+                return super().put(key, value, label, comment)
+        with self.assertRaises(RuntimeError):
+            self.v(Halfway()).put_many([("first-fake-value", "SECRET", "m"), ("second-fake-value", "SECRET", "m")],
+                                       session="A")
+        entries = self.v()._index["entries"]
+        self.assertFalse(entries["SECRET_c1"].get("purged"), "the written value is live")
+        self.assertTrue(entries["SECRET_c2"].get("pending"), "the unwritten one waits for the sweep")
+        self.assertEqual(self.v().get("SECRET_c1", "A"), ("first-fake-value", "ok"))
 
     def test_the_encrypted_file_writes_a_result_in_one_hold_of_its_lock(self):
         self.cfg = dict(self.cfg, backend="encrypted-file")

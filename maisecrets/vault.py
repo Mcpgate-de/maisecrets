@@ -1103,9 +1103,15 @@ class Vault:
         if self._fpkey_cache is None:
             raw = self.backend.get(FP_KEY_ENTRY)
             if not raw:
-                raw = os.urandom(32).hex()
-                self.backend.put(FP_KEY_ENTRY, raw, label="maisecrets fingerprint key",
-                                 comment="maisecrets: key for the fingerprints in index.json; not a placeholder value.")
+                # made under the lock and read again there: two first runs of a new store each made a key, and the
+                # fingerprints of one matched nothing in the other (Gate A of #147: put_many reads it before the lock)
+                with self._lock:
+                    raw = self.backend.get(FP_KEY_ENTRY)
+                    if not raw:
+                        raw = os.urandom(32).hex()
+                        self.backend.put(FP_KEY_ENTRY, raw, label="maisecrets fingerprint key",
+                                         comment="maisecrets: key for the fingerprints in index.json; not a "
+                                                 "placeholder value.")
             self._fpkey_cache = bytes.fromhex(raw.strip())
         return self._fpkey_cache
 
@@ -1284,6 +1290,15 @@ class Vault:
     def _seen_again(self, key: str, value: str, kind: str, session: str | None, tool: bool) -> "Entry":
         """A live entry that a text holds again: the session may use it, and its marks follow the new finding."""
         e = Entry.from_meta(self._index["entries"][key])
+        self._merge_marks(e, value, kind, session, tool)
+        # a tool result keeps the mark of an existing entry. An entry without one (stored by an older version,
+        # or a mark an older process dropped) reads as quiet=False and stays hunted: its origin is unknown,
+        # and only a new entry from a tool result is known to come from one (final codex review of 0.6.17)
+        self._touch(e, save=False)
+        return e
+
+    def _merge_marks(self, e: "Entry", value: str, kind: str, session: str | None, tool: bool) -> None:
+        """The marks of a new finding of the value of `e`: an existing entry, or a value twice in one text."""
         e.fold = e.fold or self.fold_of(value, e.type)
         if session and session not in e.sessions:
             e.sessions.append(session)
@@ -1296,15 +1311,10 @@ class Vault:
             # a word a tool result stored weak is a chosen password once the person gives it (field report,
             # 2026-10-25: the weak words of the list grew from base words to words with endings)
             e.weak = e.weak and is_weak(kind, value)
-        # a tool result keeps the mark of an existing entry. An entry without one (stored by an older version,
-        # or a mark an older process dropped) reads as quiet=False and stays hunted: its origin is unknown,
-        # and only a new entry from a tool result is known to come from one (final codex review of 0.6.17)
-        self._touch(e, save=False)
-        return e
 
     def put_many(self, items: list[tuple[str, str, str]], session: str | None = None,
                  tool: bool = False, found: list | None = None) -> list["Entry | None"]:
-        """Store many values with one sweep and two short holds of the store lock; a tool result with
+        """Store many values with one sweep and two holds of the store lock; a tool result with
         hundreds of addresses called put() per value and rewrote the growing index each time
         (measured: 1000 e-mails 8.7 s, above the watchdog; review, 2026-09-26). Above
         `max_new_entries_per_result` new values, the rest is not stored: None in the result,
@@ -1312,12 +1322,14 @@ class Vault:
 
         The store writes run between the two holds, not under the lock (#147): one `security` call per value on a
         Mac, one openssl per value in the encrypted file, one PowerShell per value on Windows held the lock for
-        seconds, and 16 parallel Codex runs met LockTimeout. The first hold names each new entry in the index as
+        seconds, and 16 parallel Codex runs met LockTimeout. Neither hold writes a new value; the first one still runs
+        the sweep, whose deletes are store calls (expire). The first hold names each new entry in the index as
         pending (purged, so nothing hunts or resolves it) before its value is written; the second makes it live. A
         process stopped between them leaves pending entries, which the sweep deletes from the store after
         PENDING_FRESH. A value another process stored meanwhile keeps that process's key."""
         if items:
             self.fp_key()            # the fingerprint key's store read, before the lock
+        # a caller that holds the lock would keep it through the writes (the lock is re-entrant): none does
         out, new = self._reserve_many(items, session, tool, found)
         if not new:
             return out
@@ -1361,7 +1373,8 @@ class Vault:
                 out[i] = self._seen_again(existing, value, kind, session, tool)
                 dirty = True
                 continue
-            if fp in mine:              # the same value twice in one text: one entry, one write
+            if fp in mine:              # the same value twice in one text: one entry, one write, the marks of both
+                self._merge_marks(mine[fp][0], value, kind, session, tool)
                 new.append((i, mine[fp][0], None))
                 continue
             if len(mine) >= cap:
@@ -1390,7 +1403,9 @@ class Vault:
             if e.key not in written:
                 done[e.key] = None      # not written: it stays pending, and the sweep deletes it later
                 continue
-            if meta is None or not meta.get("pending"):
+            if meta is None or not meta.get("pending") or meta.get("fingerprint") != e.fingerprint:
+                # a forget or a wipe ran meanwhile, and after a wipe another value may hold this key: the item goes,
+                # whoever wrote it last, so the key never resolves to the other value (Gate A of #147)
                 done[e.key] = None
                 self._drop_item(e.key)
                 continue
