@@ -6,6 +6,6 @@ statement = "Every byte form of a value in the transcript is masked in place and
 runner = ["tests/test_gates.py::FailClosedTests::test_transcript_scrub_keeps_every_record_valid_json"]
 
 [proof]
-file = "maisecrets/hooks.py"
+file = "maisecrets/transcript_scrub.py"
 find = "                        data = data.replace(b, b\"*\" * len(b))\n"
 replace = "                        pass\n"

@@ -64,8 +64,10 @@ MAY_START = {
     "maisecrets/codex_helper.py": (5, "ps, for the parent process"),
     "maisecrets/codex_trust.py": (2, "codex --version, for the hash form the status checks (#145)"),
     "maisecrets/file_reads.py": (27, "a text extractor for a PDF, ps and ldd"),
-    "maisecrets/hooks.py": (37, "the clipboard tool (read, write), and Python children: a later transcript scrub, "
-                               "the server of a value through a FIFO, the scrub of a failed prompt"),
+    "maisecrets/clipboard.py": (2, "the clipboard tool (read, write)"),
+    "maisecrets/hooks.py": (17, "Python children: the server of a value through a FIFO, the scrub of a failed prompt "
+                               "(the clipboard and the later transcript scrub through clipboard.py and "
+                               "transcript_scrub.py)"),
     "maisecrets/ner_setup.py": (36, "the container tool of the name service the person set up, its keeper, and its "
                                     "typed start"),
     "maisecrets/prompt_commands.py": (7, "hooks/dispatch.py sref, for a gateway status the person typed in Cowork, "
@@ -73,6 +75,7 @@ MAY_START = {
                                          "(_cowork_command, #139)"),
     "maisecrets/sref_client.py": (7, "a Python child that serves a gateway value through a FIFO, and the child that "
                                      "renews a login (_access, through _post for a resolve and a pairing proof)"),
+    "maisecrets/transcript_scrub.py": (1, "a Python child: the later scrub of the transcript"),
     "maisecrets/user_rules.py": (6, "a Python child that checks a rule of the person"),
     "maisecrets/vault.py": (35, "the tool of the operating system's store"),
     "skills/secret-hygiene/scripts/_detector.py": (2, "worker processes of the scan, and git log for the history"),

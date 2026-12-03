@@ -13,43 +13,43 @@ runner = [
 
 [[proof]]
 path = "the mask itself"
-file = "maisecrets/hooks.py"
+file = "maisecrets/transcript_scrub.py"
 find = "                        data = data.replace(b, b\"*\" * len(b))\n"
 replace = "                        pass\n"
 
 [[proof]]
 path = "the mask keeps the byte length (in place)"
-file = "maisecrets/hooks.py"
+file = "maisecrets/transcript_scrub.py"
 find = "                        data = data.replace(b, b\"*\" * len(b))\n"
 replace = "                        data = data.replace(b, b\"*\")\n"
 
 [[proof]]
 path = "a value escaped twice (the hook's stdout, a function-call argument)"
-file = "maisecrets/hooks.py"
+file = "maisecrets/transcript_scrub.py"
 find = "        cands = [json.dumps(esc_a)[1:-1], json.dumps(esc_u, ensure_ascii=False)[1:-1], esc_a, esc_u, v]"
 replace = "        cands = [esc_a, esc_u, v]"
 
 [[proof]]
 path = "a value outside ASCII from an ASCII writer"
-file = "maisecrets/hooks.py"
+file = "maisecrets/transcript_scrub.py"
 find = "        cands = [json.dumps(esc_a)[1:-1], json.dumps(esc_u, ensure_ascii=False)[1:-1], esc_a, esc_u, v]"
 replace = "        cands = [json.dumps(esc_u, ensure_ascii=False)[1:-1], esc_u, v]"
 
 [[proof]]
 path = "the escaped forms before the plain one"
-file = "maisecrets/hooks.py"
+file = "maisecrets/transcript_scrub.py"
 find = "    forms.sort(key=len, reverse=True)\n"
 replace = "    forms.sort(key=len)\n"
 
 [[proof]]
 path = "a value of digits only"
-file = "maisecrets/hooks.py"
+file = "maisecrets/transcript_scrub.py"
 find = "        digits = sorted({v.encode() for v in values if v and v.isdigit() and len(v) >= 6}, key=len, reverse=True)"
 replace = "        digits = []"
 
 [[proof]]
 path = "the read window ends at a record boundary"
-file = "maisecrets/hooks.py"
+file = "maisecrets/transcript_scrub.py"
 find = "                if cut > 0:\n"
 replace = "                if False:\n"
 
