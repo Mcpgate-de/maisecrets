@@ -43,6 +43,7 @@
 "maisecrets/check_value.py" = { controls = ["C29"] }
 "maisecrets/checksums.py" = { none = "an old module name: the same module object as maisecrets/detection/checksums.py, whose entry declares its controls" }
 "maisecrets/cli.py" = { controls = ["C13", "C22", "C24", "C31"] }
+"maisecrets/clipboard.py" = { none = "copies the cleaned prompt (placeholders only) into the clipboard and reads a value for /maisecrets:put; what goes there is decided in hooks.py" }
 "maisecrets/codex_helper.py" = { controls = ["C27"] }
 "maisecrets/codex_trust.py" = { controls = ["C13"] }
 "maisecrets/codex_vault.py" = { controls = ["C27"] }
@@ -123,6 +124,7 @@
 "maisecrets/not_a_secret.py" = { controls = ["C22"] }
 "maisecrets/notices.py" = { none = "the words of a block notice for the person; what reaches the model is decided in hooks.py" }
 "maisecrets/older_versions.py" = { none = "names an older version that still runs in another session, at a session start and in /maisecrets:status; it decides nothing" }
+"maisecrets/pending_prompts.py" = { none = "keeps the cleaned prompt (placeholders only) of a block for /maisecrets send, one file per session; the prompt hook checks a sent prompt again" }
 "maisecrets/personal.py" = { none = "an old module name: the same module object as maisecrets/detection/personal.py" }
 "maisecrets/pii_display.py" = { controls = ["C1"] }
 "maisecrets/placeholder.py" = { controls = ["C26", "C31"] }
@@ -155,11 +157,12 @@
 "maisecrets/tips.py" = { none = "the welcome and the tip of the day at a session start" }
 "maisecrets/tool_output.py" = { controls = ["C2", "C4", "C20", "C27", "C31", "I1"] }
 "maisecrets/tool_withhold.py" = { controls = ["C30", "C30a"] }
+"maisecrets/transcript_scrub.py" = { controls = ["C3", "C33", "I4"] }
 "maisecrets/user_rules.py" = { controls = ["C25"] }
 "maisecrets/value_files.py" = { controls = ["C26"] }
 "maisecrets/value_origin.py" = { none = "builds the text of the permission prompt for a call that gets stored values and names the fields that hold them; the decision stays in hooks.py and rehydration.py" }
 "maisecrets/values.py" = { controls = ["C26"] }
-"maisecrets/vault.py" = { controls = ["C1", "C2", "C4", "C7", "C9", "C10", "C11", "C12", "C14", "C22", "C30", "C31", "I5"] }
+"maisecrets/vault.py" = { controls = ["C1", "C2", "C4", "C7", "C9", "C10", "C11", "C12", "C13", "C14", "C22", "C30", "C31", "I5"] }
 "maisecrets/vault_refs.py" = { controls = ["C27", "C31"] }
 "maisecrets/verdict.py" = { controls = ["C29"] }
 "skills/secret-hygiene/scripts/_detector.py" = { none = "finds the detector for the skill scripts and runs it; what each script prints is the script's own rule (C17)" }

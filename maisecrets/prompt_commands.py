@@ -270,7 +270,7 @@ COWORK_SREF_LOGIN_SLOW = ("maisecrets: the gateway did not answer in time; send 
                           "again, or log in in Claude Code in the terminal.")
 
 
-def _cowork_sref(payload: dict, prompt: str) -> dict | None:
+def _cowork_sref(payload: dict, prompt: str, added: tuple = ("", "")) -> dict | None:
     """Cowork's answer to the person's typed `maisecrets: sref`: the AI may not start it (commands/sref.md), and in
     Cowork a typed command reaches only the AI, which then ran the command file by hand (measured 2026-11-21).
     maisecrets runs the command itself and shows its output (cowork.show_answer); a login is one step of the device
@@ -289,7 +289,7 @@ def _cowork_sref(payload: dict, prompt: str) -> dict | None:
         # in a demo session a request to show it would get the demo line: the demo answer carries it. The name service
         # waits at most COWORK_SREF_MASK_S, so the run and the mask end inside COWORK_SREF_S
         with remote_layer.capped_wait(COWORK_SREF_MASK_S * 1000):
-            return demo.cowork_own(payload, text) if in_demo else cowork.show_answer(payload, text)
+            return demo.cowork_own(payload, text) if in_demo else cowork.show_answer(payload, text, added)
     if in_demo and demo.own_argv(f"maisecrets: sref {args}") is None:
         # the demo runs only the sref forms it permits (a login or a logout goes to the network)
         return shown(demo.own_answer(f"maisecrets: sref {args}", session))
@@ -466,8 +466,14 @@ def mod_command(payload: dict) -> dict | None:
     if payload.get("origin") == COMMAND_ROUTE:
         return _command_route(payload)
     from . import cowork
-    if payload.get("origin") not in ("composer", "bridge") and not cowork.typed_sdk(payload):
+    parts = None if payload.get("origin") in ("composer", "bridge") else cowork.typed_parts(payload)
+    if payload.get("origin") not in ("composer", "bridge") and parts is None:
         return None
+    # in a Cowork task the command is read from the person's text only: the blocks the desktop app added before and
+    # after it go on to the model around the answer (#140, cowork.split_added)
+    added = ("", "")
+    if parts is not None:
+        payload, added = {**payload, "prompt": parts[1]}, (parts[0], parts[2])
     # Cowork draws no panel and no dropped-prompt line, so an answer the mod drops is not seen there
     # (maisecrets/cowork.py): a command the hook answers goes to the model as a request to show the answer, and every
     # other command runs through its command file. In Cowork the person's prompt has the origin sdk (#139)
@@ -499,13 +505,13 @@ def mod_command(payload: dict) -> dict | None:
                 return demo.cowork_own(payload, line)
             if in_cowork and incidents.recognize(prompt, "claude"):
                 # the AI never reads the incident report (docs/DIAGNOSTICS.md), and Cowork shows only what it writes
-                return cowork.show_answer(payload, incidents.cowork_line())
-            return cowork.show_answer(payload, out["reason"]) if in_cowork else {"drop": out["reason"]}
+                return cowork.show_answer(payload, incidents.cowork_line(), added)
+            return cowork.show_answer(payload, out["reason"], added) if in_cowork else {"drop": out["reason"]}
         return {}
     # the command.run route (_command_route) has no command file behind it in Cowork: it runs below (_cowork_command)
     routed = payload.get("source") == _ROUTE_SOURCE
     if in_cowork and not routed:
-        return _cowork_sref(payload, prompt)
+        return _cowork_sref(payload, prompt, added)
     plan = run_plan(prompt) if slash else None
     m = None if slash else _TYPED_FORM_RE.match(prompt)
     name = m.group("name").lower() if m else ""

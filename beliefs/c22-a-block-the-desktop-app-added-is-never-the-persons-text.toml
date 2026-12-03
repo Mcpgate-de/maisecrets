@@ -1,0 +1,14 @@
+# c22-a-block-the-desktop-app-added-is-never-the-persons-text: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c22-a-block-the-desktop-app-added-is-never-the-persons-text"
+control = "C22"
+serves = ["M4.2"]
+statement = "In a Cowork task maisecrets cuts only the blocks the desktop app adds before and after the person's message (system-reminder, widget_context_hint) before it reads a typed command. A tag of these blocks that stays in the text, or text in or between the blocks, makes no typed command and no typed check (#140)."
+runner = ["tests/test_cowork.py::CoworkAddedTextTests::test_text_in_or_between_the_blocks_is_never_a_command",
+          "tests/test_cowork.py::CoworkAddedTextTests::test_a_tag_that_stays_in_the_text_refuses_the_cut"]
+
+[proof]
+file = "maisecrets/cowork.py"
+find = '''    if _TAG_RE.search(prompt, begin, end):
+        return None
+'''
+replace = ''''''

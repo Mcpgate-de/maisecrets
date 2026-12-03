@@ -1416,18 +1416,6 @@ class LifeCycleTests(unittest.TestCase):
         self.assertEqual(out[:len(words)], [None] * len(words))
         self.assertTrue(all(out[len(words):]), "a name, another type, another rule, or more than one word is stored")
 
-    def test_put_many_saves_every_ten_new_values(self):
-        saves = []
-        real = Vault._save_index
-
-        def count(self):
-            saves.append(len(self._index["entries"]))
-            return real(self)
-        with mock.patch.object(Vault, "_save_index", count):
-            self.v().put_many([(f"batch-fake-{i:02d}", "SECRET", "m") for i in range(25)], session="A")
-        self.assertIn(10, saves)
-        self.assertIn(20, saves)
-
 
 class GrantAndLimiterTests(unittest.TestCase):
     def setUp(self):
@@ -1896,6 +1884,413 @@ class RaceAgainstPutTests(unittest.TestCase):
         self.assertLessEqual(len(kept), self.N - 8, "the wipe ran after the eighth write")
         for key in index["entries"]:
             self.assertEqual(store[key], f"race-fake-w-{last[key]:03d}")
+
+
+class _Recorder(JsonFileBackend):
+    """The file store, and at each write: the depth of the store lock in this process, and the index on disk."""
+
+    def __init__(self, during=None, after=None, stop=False) -> None:
+        super().__init__()
+        self.depths: list = []
+        self.named: list = []
+        self.during = during
+        self.after = after          # runs after the write: between the write and the second hold of the lock
+        self.stop = stop            # the writer stops after the write (a watchdog exit)
+
+    def _seen(self, keys) -> None:
+        self.depths.append(vault._lock_for(HOME / ".lock").depth)
+        index = json.loads(vault.INDEX.read_text(encoding="utf-8")) if vault.INDEX.exists() else {"entries": {}}
+        self.named += [k in index["entries"] for k in keys]
+        if self.during:
+            during, self.during = self.during, None
+            during()
+
+    def put(self, key, value, label=None, comment=None):
+        if key != FP_KEY_ENTRY:
+            self._seen([key])
+        return super().put(key, value, label, comment)
+
+    def put_many(self, rows):
+        self._seen([r[0] for r in rows])
+        super().put_many(rows)
+        if self.after:
+            after, self.after = self.after, None
+            after()
+        if self.stop:
+            raise RuntimeError("stopped")
+
+
+class ParallelPutTests(unittest.TestCase):
+    """#147: 16 parallel Codex runs met a LockTimeout, and maisecrets withheld their results. put_many held the store
+    lock across every store write of a tool result: one `security` call per value on a Mac, one openssl per value in
+    the encrypted file, one PowerShell per value on Windows. With 100 new values that is seconds under the lock, and
+    every other hook waited for it. The writes now run outside the lock; the index names each item first."""
+
+    def setUp(self):
+        _reset()
+        self.clock = Clock()
+        self.p = self.clock.patch()
+        self.p.start()
+        self.addCleanup(self.p.stop)
+        self.cfg = dict(JSONCFG, ttl_seconds={"default": 3600})
+        Vault(self.cfg).fp_key()            # the fingerprint key exists, as in any store in use
+
+    def v(self, backend=None) -> Vault:
+        v = Vault(self.cfg)
+        if backend is not None:
+            v.backend = backend
+        return v
+
+    def test_put_many_writes_the_store_items_without_the_store_lock(self):
+        rec = _Recorder()
+        out = self.v(rec).put_many([(f"parallel-fake-{i:02d}", "SECRET", "m") for i in range(5)], session="A")
+        self.assertEqual(len([e for e in out if e]), 5)
+        self.assertTrue(rec.depths, "no store write was seen")
+        self.assertEqual(set(rec.depths), {0}, "a store write ran while this process held the store lock")
+        for e in out:
+            self.assertEqual(self.v().get(e.key, "A")[1], "ok")
+
+    def test_every_new_item_is_named_in_the_index_before_its_store_write(self):
+        # a hook stopped by its watchdog in the middle of the writes must leave no store item that no index entry
+        # names: such an item is never swept, and its value stays in the keychain for good
+        rec = _Recorder()
+        self.v(rec).put_many([(f"named-fake-{i:02d}", "SECRET", "m") for i in range(25)], session="A")
+        self.assertEqual(len(rec.named), 25)
+        self.assertTrue(all(rec.named), "a store item was written before the index named it")
+
+    def test_an_entry_whose_write_did_not_finish_is_not_live_and_is_swept(self):
+        class Breaks(JsonFileBackend):
+            def put_many(self, rows):
+                super().put_many(rows)          # the items are written, then the process stops (a watchdog)
+                raise RuntimeError("stopped")
+        with self.assertRaises(RuntimeError):
+            self.v(Breaks()).put_many([("half-fake-value-1", "SECRET", "m")], session="A")
+        v = self.v()
+        (key,) = [k for k, m in v._index["entries"].items() if m.get("pending")]
+        self.assertEqual(JsonFileBackend().get(key), "half-fake-value-1")
+        self.assertNotIn(key, v.live_fingerprints().values(), "an unfinished entry is hunted")
+        self.assertEqual(v.get(key, "A"), (None, "expired"))
+        v.expire(limit=None)
+        self.assertEqual(JsonFileBackend().get(key), "half-fake-value-1", "a young entry may still be written")
+        self.clock.advance(vault.PENDING_FRESH + 1)
+        self.v().expire(limit=None)
+        self.assertIsNone(JsonFileBackend().get(key), "the value of an unfinished entry stayed in the store")
+        self.assertNotIn("pending", self.v()._index["entries"][key])
+        # and later it ages out as any purged entry
+        self.clock.advance(31 * 86400)
+        self.v().expire(limit=None)
+        self.assertNotIn(key, self.v()._index["entries"])
+
+    def test_a_value_another_process_stored_meanwhile_keeps_that_key(self):
+        other = {}
+
+        def meanwhile():
+            other["e"] = Vault(self.cfg).put("raced-fake-value", "SECRET", "manual", session="B")
+        rec = _Recorder(during=meanwhile)
+        (e,) = self.v(rec).put_many([("raced-fake-value", "SECRET", "m")], session="A")
+        self.assertEqual(e.key, other["e"].key, "one value, two keys")
+        index = self.v()._index
+        self.assertEqual(sorted(index["entries"]), [other["e"].key], "the second item stayed")
+        self.assertEqual(sorted(JsonFileBackend().keys()), sorted([FP_KEY_ENTRY, other["e"].key]))
+        self.assertEqual(self.v().status(e.key, "A"), "ok", "the session of the result may use the key")
+
+    def test_forget_of_an_unfinished_entry_deletes_its_store_item(self):
+        def forget_it():
+            v = Vault(self.cfg)
+            (key,) = [k for k, m in v._index["entries"].items() if m.get("pending")]
+            self.assertEqual(v.forget(key), "ok")
+        rec = _Recorder(during=forget_it)
+        (e,) = self.v(rec).put_many([("forgot-fake-value", "SECRET", "m")], session="A")
+        self.assertIsNone(e, "a value forgotten while it was written must not get a key")
+        self.assertEqual(JsonFileBackend().keys(), [FP_KEY_ENTRY], "the forgotten value stayed in the store")
+        self.assertEqual(self.v()._index["entries"], {})
+
+    def test_forget_of_an_entry_whose_writer_stopped_deletes_its_store_item(self):
+        class Breaks(JsonFileBackend):
+            def put_many(self, rows):
+                super().put_many(rows)
+                raise RuntimeError("stopped")
+        with self.assertRaises(RuntimeError):
+            self.v(Breaks()).put_many([("stopped-fake-value", "SECRET", "m")], session="A")
+        (key,) = [k for k, m in self.v()._index["entries"].items() if m.get("pending")]
+        self.assertEqual(self.v().forget(key), "ok")
+        self.assertIsNone(JsonFileBackend().get(key), "the item of a forgotten entry stayed in the store")
+
+    def test_a_value_twice_in_one_result_gets_one_key_and_one_store_item(self):
+        out = self.v().put_many([("twice-fake-value", "SECRET", "m"), ("other-fake-value", "SECRET", "m"),
+                                 ("twice-fake-value", "SECRET", "m")], session="A")
+        self.assertEqual([e.key for e in out], ["SECRET_c1", "SECRET_c2", "SECRET_c1"])
+        self.assertEqual(sorted(JsonFileBackend().keys()), sorted([FP_KEY_ENTRY, "SECRET_c1", "SECRET_c2"]))
+        self.assertEqual(self.v()._index["counters"], {"SECRET": 2})
+
+    def test_a_value_twice_in_one_result_keeps_the_marks_of_both_findings(self):
+        # Gate A of #147: the second place of a value took no marks; a later own-rule finding must mark it strict
+        (e, again) = self.v().put_many([("strict-fake-value", "SECRET", "m"),
+                                        ("strict-fake-value", "SECRET", "user:my-values")], session="A")
+        self.assertEqual(e.key, again.key)
+        self.assertTrue(self.v()._index["entries"][e.key]["strict"], "the own rule's mark was lost")
+
+    def test_two_processes_that_start_a_new_store_make_one_fingerprint_key(self):
+        # Gate A of #147: fp_key ran before the lock, so two first runs could each make a key of their own
+        vault.INDEX.unlink() if vault.INDEX.exists() else None
+        JsonFileBackend().delete(FP_KEY_ENTRY)
+        other = {}
+        real_get = JsonFileBackend.get
+
+        def get(be, key):
+            got = real_get(be, key)
+            if key == FP_KEY_ENTRY and not other:
+                other["busy"] = True
+                other["key"] = Vault(self.cfg).fp_key()     # the other process makes its key in between
+            return got
+        with mock.patch.object(JsonFileBackend, "get", get):
+            mine = Vault(self.cfg).fp_key()
+        self.assertEqual(mine, other["key"], "two fingerprint keys: the fingerprints of one process match nothing")
+        self.assertEqual(bytes.fromhex(JsonFileBackend().get(FP_KEY_ENTRY).strip()), mine)
+
+    def test_a_wipe_between_the_write_and_the_second_hold_gives_no_key_twice(self):
+        # Gate B of #147: the wipe restarted the counters, another value took SECRET_c1 and the late write of this
+        # process put its value under that live key. The wipe now keeps the counters while a value is written
+        took = {}
+
+        def wipe_and_put():
+            vault.wipe_everything(dict(self.cfg))
+            took["e"] = Vault(self.cfg).put("taker-fake-value", "SECRET", "manual", session="B")
+        rec = _Recorder(after=wipe_and_put)
+        (e,) = self.v(rec).put_many([("first-fake-value", "SECRET", "m")], session="A")
+        self.assertIsNone(e, "a value the wipe deleted got a key")
+        self.assertNotEqual(took["e"].key, "SECRET_c1", "a key that a writer still wrote was given again")
+        self.assertEqual(self.v().get(took["e"].key, "B"), ("taker-fake-value", "ok"))
+        self.assertIsNone(JsonFileBackend().get("SECRET_c1"))
+        self.assertNotIn("SECRET_c1", self.v()._index["entries"])
+
+    def test_a_wipe_while_the_writer_stops_leaves_no_item_that_no_entry_names(self):
+        rec = _Recorder(during=lambda: vault.wipe_everything(dict(self.cfg)), stop=True)
+        with self.assertRaises(RuntimeError):
+            self.v(rec).put_many([("wiped-fake-value", "SECRET", "m")], session="A")
+        self.assertEqual(JsonFileBackend().get("SECRET_c1"), "wiped-fake-value", "premise: the late write landed")
+        self.assertTrue(self.v()._index["entries"]["SECRET_c1"].get("forgotten"))
+        self.clock.advance(vault.PENDING_FRESH + 1)
+        self.v().expire(limit=None)
+        self.assertIsNone(JsonFileBackend().get("SECRET_c1"), "an item that no entry names stayed in the store")
+        self.assertNotIn("SECRET_c1", self.v()._index["entries"])
+
+    def test_a_forget_while_the_writer_stops_leaves_no_item_that_no_entry_names(self):
+        def forget_it():
+            self.assertEqual(Vault(self.cfg).forget("SECRET_c1"), "ok")
+        rec = _Recorder(during=forget_it, stop=True)
+        with self.assertRaises(RuntimeError):
+            self.v(rec).put_many([("late-fake-value", "SECRET", "m")], session="A")
+        self.assertEqual(JsonFileBackend().get("SECRET_c1"), "late-fake-value", "premise: the late write landed")
+        self.assertEqual(self.v().get("SECRET_c1", "A")[1], "expired")
+        self.clock.advance(vault.PENDING_FRESH + 1)
+        self.v().expire(limit=None)
+        self.assertIsNone(JsonFileBackend().get("SECRET_c1"), "the forgotten value stayed in the store")
+        self.assertNotIn("SECRET_c1", self.v()._index["entries"], "a forgotten entry kept its metadata")
+
+    def test_a_repair_while_the_writer_stops_leaves_no_item_that_no_entry_names(self):
+        rec = _Recorder(during=lambda: Vault(self.cfg).repair(), stop=True)
+        with self.assertRaises(RuntimeError):
+            self.v(rec).put_many([("repaired-fake-value", "SECRET", "m")], session="A")
+        self.assertEqual(JsonFileBackend().get("SECRET_c1"), "repaired-fake-value", "premise: the late write landed")
+        self.assertTrue(self.v()._index["entries"]["SECRET_c1"].get("forgotten"))
+        self.clock.advance(vault.PENDING_FRESH + 1)
+        self.v().expire(limit=None)
+        self.assertIsNone(JsonFileBackend().get("SECRET_c1"), "an item that no entry names stayed in the store")
+
+    def test_a_value_another_process_stored_meanwhile_takes_the_marks_of_every_place(self):
+        # Gate B of #147: the entry of the other process took the marks of the first place only
+        other = {}
+
+        def meanwhile():
+            other["e"] = Vault(self.cfg).put("raced-strict-value", "SECRET", "manual", session="B")
+        rec = _Recorder(during=meanwhile)
+        (e, again) = self.v(rec).put_many([("raced-strict-value", "SECRET", "m"),
+                                           ("raced-strict-value", "SECRET", "user:my-values")], session="A")
+        self.assertEqual(e.key, other["e"].key)
+        self.assertFalse(other["e"].strict, "premise: the other process stored it without the own rule's mark")
+        self.assertTrue(self.v()._index["entries"][e.key]["strict"], "the own rule's mark was lost")
+
+    def _stopped_writer(self, value: str) -> str:
+        class Breaks(JsonFileBackend):
+            def put_many(self, rows):
+                super().put_many(rows)
+                raise RuntimeError("stopped")
+        before = set(self.v()._index["entries"])
+        with self.assertRaises(RuntimeError):
+            self.v(Breaks()).put_many([(value, "SECRET", "m")], session="A", found=[("Bash", "SECRET_c0")])
+        (key,) = [k for k, m in self.v()._index["entries"].items() if m.get("pending") and k not in before]
+        return key
+
+    def test_a_tombstone_says_nothing_of_where_or_for_whom_its_value_was_found(self):
+        # Gate B round 2 of #147: a tombstone kept the sessions, the tool and the display of the value
+        key = self._stopped_writer("tomb-fake-value")
+        self.assertEqual(self.v()._index["entries"][key]["sessions"], ["A"], "premise: the entry names its session")
+        self.assertEqual(self.v().forget(key), "ok")
+        meta = self.v()._index["entries"][key]
+        self.assertTrue(meta["forgotten"])
+        for name in ("display", "session", "found_in", "found_at", "fold"):
+            self.assertIsNone(meta.get(name), name)
+        self.assertEqual(meta["sessions"], [])
+        self.assertEqual(meta["kind"], "")
+        self.assertNotIn(key, [e.key for e in self.v().list()], "a forgotten value is still listed")
+
+    def test_a_forgotten_value_is_not_held_and_a_second_forget_finds_nothing(self):
+        key = self._stopped_writer("held-fake-7Q2x9")
+        self.assertEqual(self.v().held_among(["held-fake-7Q2x9"]), {"held-fake-7Q2x9"}, "premise")
+        self.assertEqual(self.v().forget(key), "ok")
+        self.assertEqual(self.v().held_among(["held-fake-7Q2x9"]), set(), "a forgotten value counts as held")
+        self.assertEqual(self.v().forget(key), "unknown", "a second forget counts the value again")
+
+    def test_a_forget_that_the_store_refuses_keeps_the_pending_entry_and_says_so(self):
+        key = self._stopped_writer("refused-fake-value")
+
+        class Refuses(JsonFileBackend):
+            def delete(self, key):
+                raise RuntimeError("refused")
+        self.assertEqual(self.v(Refuses()).forget(key), "store")
+        self.assertFalse(self.v()._index["entries"][key].get("forgotten"), "a refused forget looks done")
+
+    def test_a_wipe_keeps_only_young_tombstones_and_says_that_they_stay(self):
+        old = self._stopped_writer("old-fake-value")
+        young = self._stopped_writer("young-fake-value")
+        v = self.v()
+        with v._exclusive():        # the writer of `old` stopped long ago, and no sweep ran since
+            v._index["entries"][old]["pending"] -= vault.PENDING_FRESH + 1
+        _n, problems = vault.wipe_everything(dict(self.cfg))
+        self.assertEqual(sorted(self.v()._index["entries"]), [young], "a stale entry stayed after the wipe")
+        self.assertNotEqual(old, young)
+        self.assertTrue(any("being written" in p for p in problems), problems)
+        self.clock.advance(vault.PENDING_FRESH + 1)
+        self.v().expire(limit=None)
+        _n, problems = vault.wipe_everything(dict(self.cfg))
+        self.assertEqual(problems, [], "a wipe with nothing in flight is complete")
+        self.assertFalse(vault.INDEX.exists() and self.v()._index["entries"])
+
+    def test_a_pending_key_whose_index_record_names_another_value_is_not_taken_over(self):
+        # an index that another writer replaced (an older version's wipe or repair) holds another value's pending
+        # record under this key: the late write must not make that key live with this value
+        def other_record():
+            v = Vault(self.cfg)
+            with v._exclusive():
+                v._index["entries"]["SECRET_c1"]["fingerprint"] = "another-value-fingerprint"
+        rec = _Recorder(after=other_record)
+        (e,) = self.v(rec).put_many([("first-fake-value", "SECRET", "m")], session="A")
+        self.assertIsNone(e, "a key that another value's record holds")
+        self.assertTrue(self.v()._index["entries"]["SECRET_c1"].get("purged"), "the key became live")
+        self.assertIsNone(JsonFileBackend().get("SECRET_c1"))
+
+    def test_a_store_without_a_batch_that_fails_halfway_keeps_the_rest_pending(self):
+        class Halfway(JsonFileBackend):
+            put_many = None
+
+            def put(self, key, value, label=None, comment=None):
+                if value == "second-fake-value":
+                    raise RuntimeError("refused")
+                return super().put(key, value, label, comment)
+        with self.assertRaises(RuntimeError):
+            self.v(Halfway()).put_many([("first-fake-value", "SECRET", "m"), ("second-fake-value", "SECRET", "m")],
+                                       session="A")
+        entries = self.v()._index["entries"]
+        self.assertFalse(entries["SECRET_c1"].get("purged"), "the written value is live")
+        self.assertTrue(entries["SECRET_c2"].get("pending"), "the unwritten one waits for the sweep")
+        self.assertEqual(self.v().get("SECRET_c1", "A"), ("first-fake-value", "ok"))
+
+    def test_the_encrypted_file_writes_a_result_in_one_hold_of_its_lock(self):
+        self.cfg = dict(self.cfg, backend="encrypted-file")
+        depths, saves = [], []
+        real_ssl, real_save = EncryptedFileBackend._openssl, EncryptedFileBackend._save
+
+        def ssl(be, args, data):
+            depths.append(vault._lock_for(HOME / ".lock").depth)
+            return real_ssl(be, args, data)
+
+        def save(be, data):
+            saves.append(len(data))
+            return real_save(be, data)
+        with mock.patch.object(EncryptedFileBackend, "_openssl", ssl), \
+                mock.patch.object(EncryptedFileBackend, "_save", save):
+            v = Vault(self.cfg)
+            v.fp_key()
+            del saves[:]
+            depths.clear()
+            out = v.put_many([(f"enc-fake-value-{i}", "SECRET", "m") for i in range(4)], session="A")
+        self.assertEqual(len(depths), 4)
+        self.assertEqual(set(depths), {0}, "an openssl run held the store lock")
+        self.assertEqual(len(saves), 1, "one file write per result")
+        self.assertEqual(Vault(self.cfg).get(out[2].key, "A"), ("enc-fake-value-2", "ok"))
+
+    def test_retention_never_drops_a_pending_entry_before_its_item_is_gone(self):
+        self.cfg = dict(self.cfg, ttl_seconds={"default": 60}, keep_purged_days=0)
+
+        class Breaks(JsonFileBackend):
+            def put_many(self, rows):
+                super().put_many(rows)
+                raise RuntimeError("stopped")
+        with self.assertRaises(RuntimeError):
+            self.v(Breaks()).put_many([("kept-fake-value", "SECRET", "m")], session="A")
+        (key,) = [k for k, m in self.v()._index["entries"].items() if m.get("pending")]
+        self.clock.advance(120)             # past the expiry, before PENDING_FRESH
+        self.v().expire(limit=None)
+        self.assertIn(key, self.v()._index["entries"], "the entry went, its store item stayed")
+        self.clock.advance(vault.PENDING_FRESH)
+        self.v().expire(limit=None)
+        self.assertIsNone(JsonFileBackend().get(key))
+
+    def test_a_put_waits_for_no_store_write_of_another_process(self):
+        """Process A writes its values slowly, one call per value as the keychain does. Process B, whose lock waits
+        at most 1 s, stores a value at the same time. Before #147, A held the lock for all its writes."""
+        home = Path(tempfile.mkdtemp(prefix="slow-", dir=HOME))
+        self.addCleanup(shutil.rmtree, home, True)
+        (home / "config.json").write_text(BASE_CONFIG, encoding="utf-8")
+        env = _child_env(home)
+        started = home / "a-writes"
+        slow = (
+            "import sys, time\n"
+            "from pathlib import Path\n"
+            "from maisecrets import vault\n"
+            "from maisecrets.vault import JsonFileBackend, Vault\n"
+            "class Slow(JsonFileBackend):\n"
+            "    put_many = None\n"            # the keychain's shape: one call per value
+            "    def put(self, *a, **k):\n"
+            "        Path(sys.argv[1]).touch()\n"
+            "        time.sleep(0.8)\n"
+            "        return JsonFileBackend.put(self, *a, **k)\n"
+            "Vault({'backend': 'jsonfile'}).fp_key()\n"
+            "vault.make_backend = lambda cfg: Slow()\n"
+            "out = Vault().put_many([(f'slow-fake-{i}', 'SECRET', 'm') for i in range(4)], session='A')\n"
+            "print(sum(1 for e in out if e))\n")
+        quick = (
+            "import sys, time\n"
+            "from pathlib import Path\n"
+            "from maisecrets.home import _Lock\n"
+            "from maisecrets.vault import Vault\n"
+            "_Lock.LOCK_DEADLINE = 1.0\n"
+            "while not Path(sys.argv[1]).exists():\n"
+            "    time.sleep(0.01)\n"
+            "time.sleep(0.2)\n"
+            "print(len(Vault().put_many([('quick-fake-value', 'SECRET', 'm')], session='B')))\n")
+        a = subprocess.Popen([sys.executable, "-c", slow, str(started)], env=env, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True)
+        b = subprocess.run([sys.executable, "-c", quick, str(started)], env=env, capture_output=True, text=True,
+                           timeout=60)
+        a_out, a_err = a.communicate(timeout=60)
+        self.assertEqual((a.returncode, a_out.strip()), (0, "4"), a_err[-800:])
+        self.assertEqual((b.returncode, b.stdout.strip()), (0, "1"), b.stderr[-800:])
+        self.assertFalse(NATIVE_MARK.exists(), "a child ran a native store binary")
+
+    def test_a_busy_store_lock_names_the_cause_in_the_hook_answer(self):
+        from maisecrets import hooks
+        exc = LockTimeout("vault lock busy for 6s (/x/.lock)")
+        for event, payload in (("post-tool", {"turn_id": "t", "tool_name": "Bash"}),
+                               ("pre-tool", {"turn_id": "t", "tool_name": "Bash"}),
+                               ("user-prompt", {"turn_id": "t"})):
+            with self.subTest(event):
+                text = json.dumps(hooks._failure(event, payload, exc))
+                self.assertIn("the store was busy", text)
+                self.assertIn("parallel", text)
+                self.assertNotIn("internal error", text)
+                self.assertNotIn("/x/.lock", text)
 
 
 if __name__ == "__main__":

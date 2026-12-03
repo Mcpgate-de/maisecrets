@@ -472,6 +472,13 @@ def mod_answer(payload: dict, cfg: dict) -> dict | None:
         if _in_cowork():
             return cowork_own(payload, own_answer(prompt, session))
         return {"drop": own_answer(prompt, session)}
+    # the person's own command in a Cowork task (origin sdk, #140): read from the person's text without the blocks the
+    # desktop app added; only a command that changes nothing runs (a message of the Dispatch agent has the origin sdk
+    # too, and forget or put would change the store)
+    from . import cowork
+    parts = None if typed else cowork.typed_parts(payload)
+    if parts is not None and own_command(parts[1]) and _changes_nothing(parts[1]):
+        return cowork_own(payload, own_answer(parts[1], session))
     if damaged():
         return {"drop": DAMAGED.format(off="/maisecrets demo off")}     # before the report pass: none passes
     if _only_reports(prompt):
@@ -495,6 +502,16 @@ def mod_answer(payload: dict, cfg: dict) -> dict | None:
     if _in_cowork():
         answer["show"] = cowork_show(text, answer["masked"], answer["namesUnchecked"])
     return answer
+
+
+def _changes_nothing(prompt: str) -> bool:
+    """Whether the own command `prompt` runs only a read in the demo (prompt_commands._cowork_reads_only), or nothing
+    at all (it needs the AI: own_answer gives the line that says so)."""
+    argv = own_argv(prompt)
+    if argv is None:
+        return True
+    from .prompt_commands import _cowork_reads_only
+    return _cowork_reads_only({"argv": argv[:1], "stdin": " ".join(argv[1:])})
 
 
 def _in_cowork() -> bool:
@@ -651,7 +668,8 @@ def _took_pass(session, prompt: str) -> bool:
 def mod_demo(payload: dict) -> dict:
     """The mod's question at a model step (dispatch.py mod-demo): is this session in the demo? A damaged state says
     yes (fail closed). With `prompt`, the person's typed own maisecrets command of a session in the demo: `drop` holds
-    what it printed (own_answer), as the mod shows it in place of a model turn."""
+    what it printed (own_answer), as the mod shows it in place of a model turn. Not for the origin sdk of a Cowork task
+    (#140): Cowork shows no dropped prompt, so mod_answer answers that command in the demo answer (cowork_own)."""
     session = payload.get("session_id")
     on = bool(active(session))
     if damaged():

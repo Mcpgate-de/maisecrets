@@ -1,0 +1,11 @@
+# c13-a-busy-store-lock-names-its-cause: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c13-a-busy-store-lock-names-its-cause"
+control = "C13"
+serves = ["M5.2"]
+statement = "A hook that cannot take the store lock in its time blocks the prompt, refuses the call or withholds the result, and says that the store was busy with parallel sessions (#147); before, it said \"an internal error (LockTimeout)\", and 16 parallel Codex runs ended without a cause."
+runner = ["tests/test_vault.py::ParallelPutTests::test_a_busy_store_lock_names_the_cause_in_the_hook_answer"]
+
+[proof]
+file = "maisecrets/vault.py"
+find = "    return is_store_timeout(exc) or isinstance(exc, LockTimeout)\n"
+replace = "    return is_store_timeout(exc)\n"

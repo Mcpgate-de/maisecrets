@@ -1,0 +1,14 @@
+# c2-a-store-write-runs-outside-the-store-lock: the tests own the rule; this file names them and the mutation that must turn them red.
+belief = "c2-a-store-write-runs-outside-the-store-lock"
+control = "C2"
+serves = ["M1.2"]
+statement = "A tool result with new values writes them to the store without the store lock (#147): one keychain call, openssl run or PowerShell per value held the lock for seconds, and 16 parallel Codex runs met LockTimeout, so their results were withheld. A hook of another session waits only for the two short holds that read and write the index."
+runner = [
+  "tests/test_vault.py::ParallelPutTests::test_put_many_writes_the_store_items_without_the_store_lock",
+  "tests/test_vault.py::ParallelPutTests::test_a_put_waits_for_no_store_write_of_another_process",
+]
+
+[proof]
+file = "maisecrets/vault.py"
+find = "    def put_many(self, items: list[tuple[str, str, str]], session: str | None = None,\n"
+replace = "    @_mutating\n    def put_many(self, items: list[tuple[str, str, str]], session: str | None = None,\n"

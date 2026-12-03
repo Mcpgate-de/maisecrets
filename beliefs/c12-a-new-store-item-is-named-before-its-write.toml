@@ -1,0 +1,164 @@
+# c12-a-new-store-item-is-named-before-its-write: an invariant belief. Each mutation removes one path and must turn at least one owning test red, and each owning test must be red under at least one mutation.
+belief = "c12-a-new-store-item-is-named-before-its-write"
+kind = "invariant"
+control = "C12"
+serves = ["M4.3"]
+statement = "Since the store writes of a tool result run outside the lock (#147), each new value gets its index entry first, as pending: nothing hunts or resolves it until its write is done. A process stopped between the write and the entry's second hold leaves a pending entry, and the sweep deletes its store item after PENDING_FRESH. A forget, a wipe or a repair during the write keeps the entry as a forgotten tombstone with the counters: the writer drops the item, or the sweep does when the writer stopped, and no other value gets that key meanwhile. A tombstone keeps no display, session or tool, is not held, and a wipe keeps one only while its writer may still run and says so. So no store item stays that no entry names, and no key resolves to a value other than the one it was made for. A value another process stored meanwhile keeps that process's key and takes the marks of every place, two first runs of a new store make one fingerprint key, and a value twice in one result keeps the marks of both findings."
+runner = [
+  "tests/test_vault.py::ParallelPutTests::test_every_new_item_is_named_in_the_index_before_its_store_write",
+  "tests/test_vault.py::ParallelPutTests::test_an_entry_whose_write_did_not_finish_is_not_live_and_is_swept",
+  "tests/test_vault.py::ParallelPutTests::test_forget_of_an_unfinished_entry_deletes_its_store_item",
+  "tests/test_vault.py::ParallelPutTests::test_forget_of_an_entry_whose_writer_stopped_deletes_its_store_item",
+  "tests/test_vault.py::ParallelPutTests::test_a_forget_while_the_writer_stops_leaves_no_item_that_no_entry_names",
+  "tests/test_vault.py::ParallelPutTests::test_a_wipe_while_the_writer_stops_leaves_no_item_that_no_entry_names",
+  "tests/test_vault.py::ParallelPutTests::test_a_repair_while_the_writer_stops_leaves_no_item_that_no_entry_names",
+  "tests/test_vault.py::ParallelPutTests::test_a_wipe_between_the_write_and_the_second_hold_gives_no_key_twice",
+  "tests/test_vault.py::ParallelPutTests::test_a_value_another_process_stored_meanwhile_keeps_that_key",
+  "tests/test_vault.py::ParallelPutTests::test_a_value_another_process_stored_meanwhile_takes_the_marks_of_every_place",
+  "tests/test_vault.py::ParallelPutTests::test_retention_never_drops_a_pending_entry_before_its_item_is_gone",
+  "tests/test_vault.py::ParallelPutTests::test_a_pending_key_whose_index_record_names_another_value_is_not_taken_over",
+  "tests/test_vault.py::ParallelPutTests::test_two_processes_that_start_a_new_store_make_one_fingerprint_key",
+  "tests/test_vault.py::ParallelPutTests::test_a_value_twice_in_one_result_keeps_the_marks_of_both_findings",
+  "tests/test_vault.py::ParallelPutTests::test_a_tombstone_says_nothing_of_where_or_for_whom_its_value_was_found",
+  "tests/test_vault.py::ParallelPutTests::test_a_forgotten_value_is_not_held_and_a_second_forget_finds_nothing",
+  "tests/test_vault.py::ParallelPutTests::test_a_forget_that_the_store_refuses_keeps_the_pending_entry_and_says_so",
+  "tests/test_vault.py::ParallelPutTests::test_a_wipe_keeps_only_young_tombstones_and_says_that_they_stay",
+]
+
+[[proof]]
+path = "the entry is named only after the write, as before #147"
+file = "maisecrets/vault.py"
+find = "            self._index[\"entries\"][e.key] = dict(asdict(e), purged=True, pending=time.time())\n"
+replace = ""
+
+[[proof]]
+path = "the sweep leaves the store item of a pending entry"
+file = "maisecrets/vault.py"
+find = "            if meta.get(\"pending\") and now - float(meta[\"pending\"]) > PENDING_FRESH:\n"
+replace = "            if False:\n"
+
+[[proof]]
+path = "forget of a pending entry leaves its store item"
+file = "maisecrets/vault.py"
+find = "            if not self._drop_item(key):\n                return \"store\"\n            self._index[\"entries\"][key] = _tombstone(meta)\n"
+replace = "            if False:\n                return \"store\"\n            self._index[\"entries\"][key] = _tombstone(meta)\n"
+
+[[proof]]
+path = "forget of a pending entry keeps no tombstone"
+file = "maisecrets/vault.py"
+find = "            self._index[\"entries\"][key] = _tombstone(meta)\n            self._save_index()\n"
+replace = "            del self._index[\"entries\"][key]\n            self._save_index()\n"
+
+[[proof]]
+path = "a write that a forget or a wipe marked forgotten becomes live"
+file = "maisecrets/vault.py"
+find = "            if meta is not None and meta.get(\"pending\") and meta.get(\"forgotten\") \\\n"
+replace = "            if False and meta is not None and meta.get(\"pending\") and meta.get(\"forgotten\") \\\n"
+
+[[proof]]
+path = "the sweep keeps the metadata of a forgotten entry"
+file = "maisecrets/vault.py"
+find = "                        gone.append(key)        # a forgotten entry keeps no metadata once its item is gone\n"
+replace = "                        pass\n"
+
+[[proof]]
+path = "a wipe drops the entries still being written and their counters"
+file = "maisecrets/vault.py"
+find = "        in_flight = _pending_tombstones()\n"
+replace = "        in_flight = {}\n"
+
+[[proof]]
+path = "a repair drops the entries still being written"
+file = "maisecrets/vault.py"
+find = "        idx = {\"entries\": _pending_tombstones().get(\"entries\", {}), \"counters\": counters, \"by_fingerprint\": {}}\n"
+replace = "        idx = {\"entries\": {}, \"counters\": counters, \"by_fingerprint\": {}}\n"
+
+[[proof]]
+path = "a value another process stored meanwhile takes the marks of its first place only"
+file = "maisecrets/vault.py"
+find = "                for kind in kinds.get(e.key) or [e.kind]:     # the marks of every place of the value\n"
+replace = "                for kind in [e.kind]:\n"
+
+[[proof]]
+path = "a pending entry is live at once"
+file = "maisecrets/vault.py"
+find = "dict(asdict(e), purged=True, pending=time.time())"
+replace = "dict(asdict(e), pending=time.time())"
+
+[[proof]]
+path = "a value another process stored meanwhile gets a second key"
+file = "maisecrets/vault.py"
+find = "            if other and other != e.key and other in self._index[\"entries\"] \\\n"
+replace = "            if False and other and other != e.key and other in self._index[\"entries\"] \\\n"
+
+[[proof]]
+path = "a write that a forget overtook keeps its store item"
+file = "maisecrets/vault.py"
+find = "                done[e.key] = None\n                self._drop_item(e.key)\n"
+replace = "                done[e.key] = None\n"
+
+[[proof]]
+path = "retention drops a pending entry and leaves its store item"
+file = "maisecrets/vault.py"
+find = "               if m.get(\"purged\") and not m.get(\"pending\")\n"
+replace = "               if m.get(\"purged\")\n"
+
+[[proof]]
+path = "a pending key whose record names another value is taken over"
+file = "maisecrets/vault.py"
+find = "            if meta is None or not meta.get(\"pending\") or meta.get(\"fingerprint\") != e.fingerprint:\n"
+replace = "            if meta is None or not meta.get(\"pending\"):\n"
+
+[[proof]]
+path = "two first runs of a new store each make a fingerprint key"
+file = "maisecrets/vault.py"
+find = "                with self._lock:\n                    raw = self.backend.get(FP_KEY_ENTRY)\n"
+replace = "                with self._lock:\n                    raw = None\n"
+
+[[proof]]
+path = "the second place of a value in one result takes no marks"
+file = "maisecrets/vault.py"
+find = "                self._merge_marks(mine[fp][0], value, kind, session, tool)\n"
+replace = ""
+
+[[proof]]
+path = "a forgotten value counts as held"
+file = "maisecrets/vault.py"
+find = "                if m.get(\"fingerprint\") and not m.get(\"weak\") and not m.get(\"forgotten\")}\n"
+replace = "                if m.get(\"fingerprint\") and not m.get(\"weak\")}\n"
+
+[[proof]]
+path = "a second forget of a tombstone counts the value again"
+file = "maisecrets/vault.py"
+find = "            return \"unknown\" if self._drop_item(key) else \"store\"   # forgotten already; its writer may still run\n"
+replace = "            pass\n"
+
+[[proof]]
+path = "a forget that the store refused marks the entry forgotten"
+file = "maisecrets/vault.py"
+find = "            if not self._drop_item(key):\n                return \"store\"\n            self._index[\"entries\"][key] = _tombstone(meta)\n"
+replace = "            self._drop_item(key)\n            self._index[\"entries\"][key] = _tombstone(meta)\n"
+
+[[proof]]
+path = "a tombstone keeps the sessions and the tool of its value"
+file = "maisecrets/vault.py"
+find = "    return dict(meta, forgotten=True, display=None, kind=\"\", session=None, sessions=[], fold=None, found_in=None,\n                found_at=None, uses=0)\n"
+replace = "    return dict(meta, forgotten=True, display=None)\n"
+
+[[proof]]
+path = "a wipe keeps a tombstone whose writer stopped long ago"
+file = "maisecrets/vault.py"
+find = " and m.get(\"pending\") and now - float(m[\"pending\"]) <= PENDING_FRESH}\n"
+replace = " and m.get(\"pending\")}\n"
+
+[[proof]]
+path = "a wipe that keeps tombstones says it is complete"
+file = "maisecrets/vault.py"
+find = "                problems.append(f\"index.json: {len(in_flight['entries'])} value(s) were being written; their index \"\n                                \"marks stay until the writer ends (at most 10 minutes). Run the wipe again then\")\n"
+replace = "                pass\n"
+
+[[proof]]
+path = "a forgotten tombstone is listed as a value"
+file = "maisecrets/vault.py"
+find = "        return [Entry.from_meta(m) for m in self._index[\"entries\"].values() if not m.get(\"forgotten\")]"
+replace = "        return [Entry.from_meta(m) for m in self._index[\"entries\"].values()]"
