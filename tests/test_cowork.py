@@ -1344,9 +1344,9 @@ STDIN_FLAG = "--args-" + "stdin"
 
 
 class CoworkCloudLeadTests(_RealCoworkBase):
-    """#139, the live check of 0.9.43: a typed `maisecrets: status` and `maisecrets: sref login URL` reached the model in
-    a new Cowork task, as the first message and later. Each message started with reminder blocks and one line break,
-    and the cut of #140 took a lead only before an empty line, so no command was read."""
+    """#139, the live check of 0.9.43: a typed `maisecrets: status` and `maisecrets: sref login URL` reached the model
+    in a new Cowork task, as the first message and later. Each message started with reminder blocks and one line
+    break, and the cut of #140 took a lead only before an empty line, so no command was read."""
 
     def test_the_cut_takes_the_reminders_before_each_message_of_a_task(self):
         cmd = "maisecrets: term add Word"
