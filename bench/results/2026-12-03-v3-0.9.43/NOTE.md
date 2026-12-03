@@ -1,0 +1,1 @@
+The detection did not change since v0.9.42, so the release gate did not measure it again. The results here are those of 2026-12-03-v3-0.9.42, unchanged. measured.json names the runtime trees of 0.9.43 (commit 5bdbbf33), which --verify-tag compares with the tag.
