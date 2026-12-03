@@ -1425,6 +1425,21 @@ class CoworkDeviceLoginTests(unittest.TestCase):
             self.assertIn("**maisecrets: logged in to 127.0.0.1.**", text)
         self.assertEqual(self.srv.device_starts, starts, "no new code for a login that has all it can get")
 
+    def test_a_token_the_gateway_refuses_after_a_renewal_ends_the_login(self):
+        # _post renews once after a 401; a second 401 is the gateway's word that the login is no longer valid
+        from maisecrets import sref_client, vault, vault_refs
+        self.sref("login", self.url)
+        self.srv.approve()
+        self.due()
+        self.assertIn("logged in to 127.0.0.1", self.sref("login", self.url)[1])
+        starts = self.srv.device_starts
+        with mock.patch.object(sref_client, "_post", return_value=(401, {"error": "invalid_token"})):
+            code, text = self.sref("login", self.url)
+        self.assertEqual(code, 0, text)
+        self.assertIn("**maisecrets: log in to 127.0.0.1**", text)
+        self.assertFalse(sref_client.logged_in(vault.make_backend(self.cfg), vault_refs.origin_of(self.url)))
+        self.assertEqual(self.srv.device_starts, starts + 1)
+
     def test_a_typed_check_of_a_valid_login_renews_nothing(self):
         self.sref("login", self.url)
         self.srv.approve()
