@@ -414,14 +414,36 @@ def _report_out(events, title: str, body: str, label: str) -> int:
 
 
 def cmd_expire(_: list[str]) -> int:
+    """Both sweeps: the stored values past their expiry, and the values a server gave past their hour
+    (vault_refs.prune_released). A delete the store refused, or a sweep that could not run (a store that does not
+    answer, a busy lock: both RuntimeError), ends with 1; the other sweep runs all the same."""
+    from . import vault_refs
     v = Vault()
-    n = v.expire(limit=None)
-    print(f"purged {n} expired value(s)")
-    if v.last_refused:
+    rc = 0
+    try:
+        n = v.expire(limit=None)
+    except (OSError, RuntimeError) as exc:
+        print(f"the sweep of the expired stored values stopped: {exc}. The next sweep tries again.", file=sys.stderr)
+        rc, n = 1, None
+    if n is not None:
+        print(f"purged {n} expired value(s)")
+    if n is not None and v.last_refused:
         print(f"{v.last_refused} expired value(s) are still in the store: the store refused the delete. "
               "The next sweep tries again.", file=sys.stderr)
+        rc = 1
+    try:
+        removed, refused = vault_refs.prune_released(v.backend)
+    except (OSError, RuntimeError) as exc:
+        print(f"the sweep of the expired values a server gave stopped: {exc}. The next sweep tries again.",
+              file=sys.stderr)
         return 1
-    return 0
+    if removed:
+        print(f"purged {removed} expired set(s) of values a server gave")
+    if refused:
+        print(f"{refused} expired set(s) of values a server gave are still in the store: the store refused the "
+              "delete. The next sweep tries again.", file=sys.stderr)
+        rc = 1
+    return rc
 
 
 def cmd_scan(args: list[str]) -> int:
@@ -1376,8 +1398,18 @@ def _device_step(cfg: dict, backend, server: str, f: dict, end: float, host: str
             # the name scope is the one a person may lack: the next code asks without it, once. Any other refused
             # scope (or a second refusal) is the gateway's decision for this account, and a new code does not help
             if ner_scope and ner_scope in f["scope"].split() and not rec.get("drop_ner"):
-                sref_client.device_forget(backend, f["origin"], keep_client=True,
-                                          wait=sref_client.STEP_LOCK_WAIT, drop_ner=True)
+                from .vault import LockTimeout, is_store_timeout
+                try:
+                    sref_client.device_forget(backend, f["origin"], keep_client=True,
+                                              wait=sref_client.STEP_LOCK_WAIT, drop_ner=True)
+                except (RuntimeError, OSError) as err:
+                    if isinstance(err, LockTimeout) or is_store_timeout(err):
+                        raise
+                    # #155: the mark is not kept, so the next code would ask for the same scope again
+                    print(f"maisecrets: {host} did not grant one of the scopes of this login, and the store of this "
+                          "computer refused to note that, so the next code asks for it again. Send "
+                          f"{again} again later.")
+                    return 1
                 print(f"maisecrets: {host} did not grant one of the scopes of this login (most likely its name "
                       f"service). Send {again} again: the next code asks without it.")
                 return 1
