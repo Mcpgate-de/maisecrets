@@ -275,14 +275,16 @@ VM that the browser cannot reach. So in Cowork the login is a device login
 (RFC 8628), and you name the gateway by the address of its MCP server (the VM
 knows no MCP server of the gateway; a gateway there is a claude.ai connector):
 
-1. Send `maisecrets: sref login URL` as text. The answer shows a code such as
-   `BCDF-GHJK` and the gateway's page, for example `https://GATEWAY/device`.
-2. Open the page in any browser, on any device. Sign in, enter the code, check
-   that the page names your gateway, and give the consent. The code works for
-   10 minutes.
-3. Send `maisecrets: sref login URL` again. It asks the gateway once whether
-   the consent came, and ends the login (`logged in to HOST`). Before the
-   consent it says that the code still waits; send it again a little later.
+1. Send `maisecrets: sref login URL` as text. The answer shows the code, such
+   as `BCDF-GHJK`, and a link to the gateway's page with the code in it, for
+   example `https://GATEWAY/device?user_code=BCDF-GHJK`.
+2. Open the link in any browser, on any device. Sign in, check that the page
+   names your gateway and shows the code (type it if the field is empty), and
+   give the consent. The code works for 10 minutes.
+3. maisecrets notices the consent by itself: a background process asks the
+   gateway at its interval and keeps the login. You send nothing again. If
+   that process cannot start, the answer says so; then send
+   `maisecrets: sref login URL` again after the consent.
 4. For the gateway's name service, send `maisecrets: ner gateway URL`.
 
 Only you start a code: a login that the AI sends starts nothing. Give the

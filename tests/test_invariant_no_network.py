@@ -74,8 +74,10 @@ MAY_START = {
                                          "and the CLI entry of a command of the mod's command.run route in Cowork "
                                          "(_cowork_command, #139) or of a reading command typed in Cowork "
                                          "(_cowork_read, #139)"),
-    "maisecrets/sref_client.py": (7, "a Python child that serves a gateway value through a FIFO, and the child that "
-                                     "renews a login (_access, through _post for a resolve and a pairing proof)"),
+    "maisecrets/sref_client.py": (9, "a Python child that serves a gateway value through a FIFO, the child that "
+                                     "renews a login (_access, through _post for a resolve, a pairing proof and the "
+                                     "login check of a typed Cowork step), and "
+                                     "the background poller of a device code in Cowork (start_device_poller)"),
     "maisecrets/transcript_scrub.py": (1, "a Python child: the later scrub of the transcript"),
     "maisecrets/user_rules.py": (6, "a Python child that checks a rule of the person"),
     "maisecrets/vault.py": (35, "the tool of the operating system's store"),
