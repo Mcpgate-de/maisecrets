@@ -7,5 +7,5 @@ runner = ["tests/test_cowork.py::HookAnswerTests::test_a_placeholder_in_the_answ
 
 [proof]
 file = "maisecrets/cowork.py"
-find = '''    text = (lead + _SHOW + forms.cowork(answer) + tail).replace(OPEN, "[").replace(CLOSE, "]")'''
-replace = '''    text = lead + _SHOW + forms.cowork(answer) + tail'''
+find = '''    text = (lead + show + forms.cowork(answer) + tail).replace(OPEN, "[").replace(CLOSE, "]")'''
+replace = '''    text = lead + show + forms.cowork(answer) + tail'''

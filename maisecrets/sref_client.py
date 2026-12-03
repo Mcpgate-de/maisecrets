@@ -1486,11 +1486,11 @@ def _login_once(cfg: dict, backend, found: dict, open_browser, wait: float = 300
 # ---------------------------------------------------------------- the device login (#134, RFC 8628) --
 # A client with no browser and no loopback the browser can reach (the Cowork VM) logs in with a code: maisecrets asks
 # the gateway for a device code, shows the person a short user code and the gateway's page, and the person gives the
-# consent there, in any browser on any device. The next `sref login` asks the token endpoint once whether the consent
-# came. Each step is one or two requests, so it ends inside the short time of a command in Cowork (no wait, no
-# background process). The pending grant lives in the store, under its own entry per gateway origin. In Cowork the
-# answer goes to the model (cowork.show_answer), so of the gateway's strings only the user code and the page's origin
-# and path are shown, each of a narrow shape.
+# consent there, in any browser on any device. A background poller (start_device_poller, device_wait) asks the token
+# endpoint at the gateway's interval until the consent came; a typed `sref login` asks once too. Each step is one or
+# two requests, so it ends inside the short time of a command in Cowork. The pending grant lives in the store, under
+# its own entry per gateway origin. In Cowork the answer goes to the model (cowork.show_answer), so of the gateway's
+# strings only the user code and the page's origin and path are shown, each of a narrow shape.
 _DEVICE_PREFIX = "_maisecrets_sref_device_"
 # what the person types on the gateway's page: letters, digits and dashes only (RFC 8628 6.1 suggests 8 characters)
 _USER_CODE_RE = re.compile(r"[A-Za-z0-9-]{4,12}")
@@ -1831,3 +1831,65 @@ def device_poll(cfg: dict, backend, found: dict, deadline: float) -> tuple:
         raise _device_end(backend, origin, f"the gateway gave no token (HTTP {status}, {error})", STEP_LOCK_WAIT,
                           keep_client=error not in ("invalid_client", "unauthorized_client"))
     return DEVICE_RETRY, status
+
+
+# the time of one ask of the background poller (device_wait): a request and its store writes, with room to spare
+DEVICE_WAIT_STEP_S = 20.0
+
+
+def device_wait(cfg: dict, backend, found: dict, sleep=time.sleep, clock=time.time) -> str:
+    """Ask at the gateway's interval whether the person gave the consent for the code that waits (device_poll), for
+    the background poller of a Cowork task (cli.device_poller_main). DEVICE_DONE with the login stored; DEVICE_NONE
+    when no code waits any more (a typed step took it, or a new code replaced it and the next ask reads that one);
+    "ended" when the code ended (declined, expired, refused). An unreachable gateway or a busy store waits one
+    interval and asks again. It never starts a code, and it stops at the longest life of a code."""
+    from .vault import LockTimeout
+    origin = found["origin"]
+    stop = clock() + DEVICE_EXPIRES_MAX + DEVICE_INTERVAL_CAP
+    while clock() < stop:
+        try:
+            state, n = device_poll(cfg, backend, found, time.monotonic() + DEVICE_WAIT_STEP_S)
+        except LockTimeout:
+            state, n = DEVICE_WAIT, 0
+        except Refused:
+            try:
+                still = waiting(device_pending(backend, origin))
+            except (RuntimeError, OSError):
+                still = False
+            if not still:
+                return "ended"
+            state, n = DEVICE_RETRY, 0              # the gateway could not be reached: the code still waits
+        if state in (DEVICE_DONE, DEVICE_NONE):
+            return state
+        if state == DEVICE_WAIT and n > 0:
+            sleep(n)
+        elif state == DEVICE_RETRY:
+            sleep(DEVICE_INTERVAL)
+        else:
+            sleep(1)
+    return "ended"
+
+
+# the background poller of a device code in Cowork (cli.device_poller_main): it runs in its own session, so the end of
+# the step's run does not end it, and it holds none of the run's pipes, so the run does not wait for it
+_POLLER = ("import sys; sys.path.insert(0, sys.argv[1]); from maisecrets import cli; "
+           "sys.exit(cli.device_poller_main())")
+
+
+def start_device_poller(found: dict) -> bool:
+    """Start the background poller for the code that waits at the origin of `found` (a Python child that runs
+    device_wait). The record goes on stdin, never on the command line. False when it could not start: the answer then
+    names the command to send again."""
+    import os
+    import subprocess
+    import sys
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    try:
+        child = subprocess.Popen([sys.executable, "-c", _POLLER, root], stdin=subprocess.PIPE,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True,
+                                 start_new_session=True, env={**os.environ, "PYTHONUTF8": "1"})
+        child.stdin.write(json.dumps(found).encode("utf-8"))
+        child.stdin.close()
+    except (OSError, ValueError, TypeError):
+        return False
+    return True
