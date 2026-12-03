@@ -500,17 +500,16 @@ def mod_command(payload: dict) -> dict | None:
     if payload.get("origin") == COMMAND_ROUTE:
         return _command_route(payload)
     from . import cowork
-    parts = None if payload.get("origin") in ("composer", "bridge") else cowork.typed_parts(payload)
-    if payload.get("origin") not in ("composer", "bridge") and parts is None:
+    parts = cowork.person_parts(payload)
+    if parts is None:
         return None
-    # in a Cowork task the command is read from the person's text only: the blocks the desktop app added before and
-    # after it go on to the model around the answer (#140, cowork.split_added)
-    added = ("", "")
-    if parts is not None:
-        payload, added = {**payload, "prompt": parts[1]}, (parts[0], parts[2])
+    # in a Cowork task the command is read from the person's text only: the blocks the desktop app and the server added
+    # before and after it go on to the model around the answer (#140, #139, cowork.split_added)
+    payload, added = {**payload, "prompt": parts[1]}, (parts[0], parts[2])
     # Cowork draws no panel and no dropped-prompt line, so an answer the mod drops is not seen there
     # (maisecrets/cowork.py): a command the hook answers goes to the model as a request to show the answer, and every
-    # other command runs through its command file. In Cowork the person's prompt has the origin sdk (#139)
+    # other command runs through its command file. In Cowork the first message of a task has the origin sdk, a later one
+    # composer or bridge (#139)
     in_cowork = cowork.active()
     prompt = payload.get("prompt")
     if not isinstance(prompt, str) or "maisecrets" not in prompt.lower():
