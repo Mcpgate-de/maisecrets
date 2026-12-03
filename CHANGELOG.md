@@ -2,10 +2,35 @@
 
 ## Unreleased
 
+## [0.9.42] - 2026-12-03
+
 ### API
 
 - findings_by_leaf() with a deadline that has passed at the call raises ScanIncomplete before it builds any text; in layout lines this holds also for an object with no string, which returned [] before (changed, #152)
 - ScanTiming.prepare_ms and ScanIncomplete.timing.stopped_in "prepare" (new, provisional as deadline=, #152)
+
+### Fixes
+
+- a login in Cowork whose used code the store could not drop is reported as logged in (43ee202)
+- a line that claims nothing still names the names limit (dc9cc3f)
+- the panel trusts only the start row of a new session (555934c)
+- the panel decides from the session's start row whether its prompt row was cut (86d35b5)
+- the panel shows the prompt-hook failure also in a log that was cut (3a70d48)
+- the panel keeps the prompt-hook failure and the names limit (467c46e)
+- the panel claims each protection only after its hook ran (411df6a)
+- the panel claims no protection before the first prompt of a session (d136f03)
+- a Windows read of a value whose type has a digit (IPV6) no longer reads as absent (28988af)
+- a prompt the watchdog blocked keeps its hooks.log row (7874013)
+- the watchdog writes its row after the steps that protect (1462855)
+- a device login whose file store cannot write still ends in the login, and the list lock waits at most 1 s (f7cf1f2)
+- the panel claims prompt protection only after the prompt hook ran (3f4f050)
+- a Windows store read that fails is reported instead of read as absent, and four store follow-ups of #155 (c3f8f91)
+- a record scan whose deadline has passed stops before it builds the JSON text and the rules of the response (c9b6884)
+- the panel shows the same result-hook state as /maisecrets status (551247a)
+- "protection incomplete" needs three calls let through unchanged, from two prompts, so refused asks never raise it (9e9c5a8)
+- "protection incomplete" needs an older call that two later calls followed, and every head line keeps the result caveat (8d10377)
+- status says "protection incomplete" when a tool result passed no result hook, and claims no result protection before the first one (1ba6910)
+- maisecrets expire also removes the expired values a server gave, and names a delete the store refuses (3214315)
 
 ## [0.9.41] - 2026-12-02
 
