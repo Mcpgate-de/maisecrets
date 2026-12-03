@@ -148,6 +148,20 @@ class ResultHookTests(_Tmp):
                 (now - 500, "user-prompt", "-", "pass"), (now - 400, "pre-tool", "Bash", "context"),
                 (now - 300, "pre-tool", "Read", "pass")]
 
+    def test_a_hooks_check_that_raises_claims_nothing(self):
+        # the status command's own hooks check: _guarded gives it UNKNOWN_NOTE only under the name "hooks"
+        with mock.patch.object(sv, "hooks_verdict", side_effect=RuntimeError("boom")):
+            out = sv.report(ROOT)
+        hooks = [c for c in out["checks"] if c.name == "hooks"]
+        self.assertEqual([(c.state, c.note) for c in hooks], [("warn", sv.UNKNOWN_NOTE)])
+        self.assertNotIn("protects", sv.head_line("9.9.9", out["checks"], "claude"))
+
+    def test_a_prompt_row_alone_with_names_off_keeps_the_names_limit(self):
+        hooks = sv.Check("ok", "hooks", "ran", None, None, sv.TOOLS_PENDING)
+        names = sv.Check("warn", "names", "off", None, None)
+        head = sv.head_line("9.9.9", [hooks, names], "claude")
+        self.assertIn("protects prompts; tool calls and results not checked yet; names are not checked", head)
+
     def test_the_first_status_of_a_session_is_ok_and_claims_no_protection_of_results(self):
         check = self.verdict()
         self.assertEqual(check.state, "ok", "a working session must not look broken before its first result")

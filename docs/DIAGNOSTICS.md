@@ -293,7 +293,7 @@ answer(obj, how):                                    # as today, plus a bounded 
 on_timeout():
     won = answer(fail_closed("took longer than …"), "watchdog")
     if won: one daemon thread: the marker (first: a stalled heartbeat or the start of the scrub child under load
-            used the 1.5 s and no marker came, #120), heartbeat(done), scrub_failed_prompt; join it for at most 1.5 s
+            used the 1.5 s and no marker came, #120), heartbeat(done), quarantine_running_rule, run_log("watchdog"), scrub_failed_prompt; join it for at most 1.5 s
     os._exit(0)                                      # always: a hook that answered must still end in time
 ```
 
