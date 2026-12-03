@@ -1306,6 +1306,30 @@ def pairing_proof(cfg: dict, backend, found: dict, nonce: str, deadline: float |
     raise Refused(f"{host} gave no usable answer (HTTP {status})")
 
 
+# the body of the login check: no reference, so the gateway resolves nothing; it checks the token before the body
+_CHECK_BODY = json.dumps({"references": [], "sink_type": "local_file",
+                          "destination": "maisecrets-login-check"}).encode()
+
+
+def login_check(cfg: dict, backend, found: dict, deadline: float) -> str:
+    """Whether the gateway still accepts the stored login: one resolve request without a reference, with the access
+    token as _post gives it (a renewal only when it expired, or after a 401). "yes" for an answer past the token check
+    (200, 400, 403, 409, 413); "gone" when the gateway refused the refresh token (invalid_grant) or the token after a
+    renewal (401); "unknown" for any other answer (5xx, a refused client, no answer in time). It forgets nothing."""
+    url = found.get("resolve")
+    if not isinstance(url, str) or origin_of(url) != found["origin"]:
+        return "unknown"
+    try:
+        status, _answer = _post(cfg, backend, found, url, _CHECK_BODY, deadline)
+    except _Revoked:
+        return "gone"
+    except (Refused, RuntimeError, OSError):
+        return "unknown"
+    if status == 401:
+        return "gone"
+    return "yes" if status in (200, 400, 403, 409, 413) else "unknown"
+
+
 def resolve(cfg: dict, backend, found: dict, refs: list, sink_type: str, destination: str,
             deadline: float | None = None) -> dict:
     """canonical reference -> value for every reference, or Refused (with counts, never a value or an id). All or
@@ -1486,11 +1510,11 @@ def _login_once(cfg: dict, backend, found: dict, open_browser, wait: float = 300
 # ---------------------------------------------------------------- the device login (#134, RFC 8628) --
 # A client with no browser and no loopback the browser can reach (the Cowork VM) logs in with a code: maisecrets asks
 # the gateway for a device code, shows the person a short user code and the gateway's page, and the person gives the
-# consent there, in any browser on any device. The next `sref login` asks the token endpoint once whether the consent
-# came. Each step is one or two requests, so it ends inside the short time of a command in Cowork (no wait, no
-# background process). The pending grant lives in the store, under its own entry per gateway origin. In Cowork the
-# answer goes to the model (cowork.show_answer), so of the gateway's strings only the user code and the page's origin
-# and path are shown, each of a narrow shape.
+# consent there, in any browser on any device. A background poller (start_device_poller, device_wait) asks the token
+# endpoint at the gateway's interval until the consent came; a typed `sref login` asks once too. Each step is one or
+# two requests, so it ends inside the short time of a command in Cowork. The pending grant lives in the store, under
+# its own entry per gateway origin. In Cowork the answer goes to the model (cowork.show_answer), so of the gateway's
+# strings only the user code and the page's origin and path are shown, each of a narrow shape.
 _DEVICE_PREFIX = "_maisecrets_sref_device_"
 # what the person types on the gateway's page: letters, digits and dashes only (RFC 8628 6.1 suggests 8 characters)
 _USER_CODE_RE = re.compile(r"[A-Za-z0-9-]{4,12}")
@@ -1573,13 +1597,17 @@ def _device_update(backend, origin: str, code: str, changes: dict, wait: float =
         return True
 
 
-def device_forget(backend, origin: str, keep_client: bool = False, wait: float = STORE_WAIT, **marks) -> None:
+def device_forget(backend, origin: str, keep_client: bool = False, wait: float = STORE_WAIT, code: str | None = None,
+                  **marks) -> None:
     """Drop the code that waits at this origin. `keep_client`: the registration stays (a declined or an expired code:
     the next code needs no new client at the gateway), with `marks` added (drop_ner). Else the whole record goes.
+    `code`: only while the record still holds this device code (a later step may have stored a new one).
     Raises the store's RuntimeError when it refuses the change (#155): the code may still be there."""
-    rec = device_pending(backend, origin) if keep_client else {}
-    rest = {k: v for k, v in rec.items() if k not in _CODE_FIELDS}
     with _store_lock(wait):
+        rec = device_pending(backend, origin) if keep_client or code is not None else {}
+        if code is not None and rec.get("device_code") != code:
+            return
+        rest = {k: v for k, v in rec.items() if k not in _CODE_FIELDS} if keep_client else {}
         try:
             if rest.get("client_id") or marks:
                 backend.put(_device_entry(origin), json.dumps({**rest, **marks}),
@@ -1741,13 +1769,15 @@ def device_poll(cfg: dict, backend, found: dict, deadline: float) -> tuple:
         # #155: the login of this code is stored, and the store kept the spent code (it refused to drop it). The login
         # is the answer; the code is never asked again (invalid_grant) and never read as expired
         try:
-            device_forget(backend, origin, wait=min(STEP_LOCK_WAIT, max(0.05, deadline - time.monotonic())))
+            device_forget(backend, origin, wait=min(STEP_LOCK_WAIT, max(0.05, deadline - time.monotonic())),
+                          code=code)
         except (RuntimeError, OSError):
             pass
         return DEVICE_DONE, 0
     now = time.time()
     if not waiting(rec, now):
-        raise _device_end(backend, origin, "the code expired before the consent came", STEP_LOCK_WAIT, keep_client=True)
+        raise _device_end(backend, origin, "the code expired before the consent came", STEP_LOCK_WAIT,
+                          keep_client=True, code=code)
     nxt = rec.get("next") if isinstance(rec.get("next"), (int, float)) else 0
     if now < nxt:
         return DEVICE_WAIT, int(nxt - now) + 1
@@ -1782,7 +1812,7 @@ def device_poll(cfg: dict, backend, found: dict, deadline: float) -> tuple:
         # the gateway spent the code: whatever comes next, it is gone
         if not (isinstance(data.get("access_token"), str) and isinstance(data.get("refresh_token"), str)):
             raise _device_end(backend, origin, "the gateway gave no refresh token, which this login needs",
-                              STEP_LOCK_WAIT, keep_client=True)
+                              STEP_LOCK_WAIT, keep_client=True, code=code)
         try:
             _store_login(backend, {**found, "scope": scope}, client_id, data, STEP_LOCK_WAIT, STEP_LOCK_WAIT,
                          device_code=code)
@@ -1798,7 +1828,8 @@ def device_poll(cfg: dict, backend, found: dict, deadline: float) -> tuple:
                 raise Refused("the store of this computer was busy, so the login could not be kept") from None
         try:
             # only the time left in the step: the parent ends the run soon after the deadline
-            device_forget(backend, origin, wait=min(STEP_LOCK_WAIT, max(0.05, deadline - time.monotonic())))
+            device_forget(backend, origin, wait=min(STEP_LOCK_WAIT, max(0.05, deadline - time.monotonic())),
+                          code=code)
         except (RuntimeError, OSError):
             # a busy lock, a refused delete or no answer (#155): the login is kept, and only the spent code stays,
             # which the next ask ends (invalid_grant); never an error in place of a login that worked
@@ -1815,19 +1846,157 @@ def device_poll(cfg: dict, backend, found: dict, deadline: float) -> tuple:
         _device_update(backend, origin, code, {"interval": interval, "next": time.time() + interval}, STEP_LOCK_WAIT)
         return DEVICE_WAIT, interval
     if error == "access_denied":
-        raise _device_end(backend, origin, "you declined the consent", STEP_LOCK_WAIT, keep_client=True)
+        raise _device_end(backend, origin, "you declined the consent", STEP_LOCK_WAIT, keep_client=True, code=code)
     if error == "expired_token":
         raise _device_end(backend, origin, "the code expired before the consent came", STEP_LOCK_WAIT,
-                          keep_client=True)
+                          keep_client=True, code=code)
     if error == "invalid_scope":
         # the person may not use a scope (the name service): the next code asks without it, as login() does
         err = _device_end(backend, origin, "the gateway refused a scope of this login (invalid_scope)", STEP_LOCK_WAIT,
-                          keep_client=True, drop_ner=True)
+                          keep_client=True, drop_ner=True, code=code)
         err.scope_refused = True
         raise err
     if error in _TOKEN_ERRORS:
         # only a refused client needs a new registration; after any other error (a spent or unknown code,
         # invalid_grant) the next code is asked with the same client
         raise _device_end(backend, origin, f"the gateway gave no token (HTTP {status}, {error})", STEP_LOCK_WAIT,
-                          keep_client=error not in ("invalid_client", "unauthorized_client"))
+                          keep_client=error not in ("invalid_client", "unauthorized_client"), code=code)
     return DEVICE_RETRY, status
+
+
+# the time of one ask of the background poller (device_wait): a request and its store writes, with room to spare
+DEVICE_WAIT_STEP_S = 20.0
+# how long the step waits for the poller's word that it holds the lock or that a live poller holds it, when the step
+# has that time left (a slow start of Python in the VM)
+POLLER_ACK_S = 2.0
+
+
+def _code_waits(backend, found: dict, now: float) -> bool | None:
+    """Whether the store holds a code for this gateway that still waits for the consent and that device_poll asks for
+    (its scope is part of the scope of `found`). None when the store cannot be read now."""
+    try:
+        rec = device_pending(backend, found["origin"])
+    except (RuntimeError, OSError):
+        return None
+    scope = rec.get("scope")
+    return waiting(rec, now) and isinstance(scope, str) and bool(scope.split()) \
+        and set(scope.split()) <= set(found["scope"].split())
+
+
+def _code_end(backend, found: dict, seen: dict, now: float) -> float:
+    """The time until which the poller asks for the code in the store: its expiry plus one interval, and never more
+    than DEVICE_EXPIRES_MAX after the poller first saw that code. 0 for no code or a store that cannot be read."""
+    try:
+        rec = device_pending(backend, found["origin"])
+    except (RuntimeError, OSError):
+        return 0.0
+    code, exp = rec.get("device_code"), rec.get("expires")
+    if not isinstance(code, str) or isinstance(exp, bool) or not isinstance(exp, (int, float)):
+        return 0.0
+    first = seen.setdefault(_code_digest(code), now)
+    return min(exp, first + DEVICE_EXPIRES_MAX) + min(_whole(rec.get("interval"), DEVICE_INTERVAL), DEVICE_INTERVAL_CAP)
+
+
+def device_wait(cfg: dict, backend, found: dict, sleep=time.sleep, clock=time.time) -> str:
+    """Ask at the gateway's interval whether the person gave the consent for the code that waits (device_poll), for
+    the background poller of a Cowork task (cli.device_poller_main). Each round reads the code in the store again, so
+    the poller adopts a code that a later typed step stored, and it asks until the end of the newest code (_code_end).
+    DEVICE_DONE with the login stored; DEVICE_NONE when no code waits; "ended" when the code ended (declined, expired,
+    refused) and no other code waits, or at the end of the code. An unreachable gateway, a busy store or a store
+    error of a moment waits one interval and asks again. It never starts a code."""
+    from .vault import LockTimeout
+    seen: dict = {}
+    stop = clock() + DEVICE_INTERVAL            # a store that cannot be read at the start: one more ask, no more
+    while True:
+        try:
+            state, n = device_poll(cfg, backend, found, time.monotonic() + DEVICE_WAIT_STEP_S)
+        except LockTimeout:
+            state, n = DEVICE_WAIT, 0
+        except Refused:
+            state, n = "ended", 0
+        except (RuntimeError, OSError):
+            state, n = DEVICE_RETRY, 0          # the store refused a read or a write now: ask again
+        if state == DEVICE_DONE:
+            return state
+        if state in ("ended", DEVICE_NONE):
+            # the code in the store decides: an unreachable gateway leaves it, and a typed step may store a new one
+            if _code_waits(backend, found, clock()) is False:
+                return state
+            state, n = DEVICE_RETRY, 0
+        stop = max(stop, _code_end(backend, found, seen, clock()))
+        if clock() >= stop:
+            return "ended"
+        if state == DEVICE_WAIT and n > 0:
+            sleep(n)
+        elif state == DEVICE_RETRY:
+            sleep(DEVICE_INTERVAL)
+        else:
+            sleep(1)
+
+
+def _poller_lock_path(origin: str):
+    from .vault import HOME
+    return HOME / f"sref-poller-{hashlib.sha256(origin.encode()).hexdigest()[:16]}.lock"
+
+
+def poller_lock(origin: str):
+    """The lock of the poller of this origin: an flock on a file in the maisecrets home, which the kernel frees when
+    the process ends. The open file descriptor while this process holds it, None while another one holds it. Raises
+    OSError or ImportError where no such lock is possible (no fcntl, no home)."""
+    import fcntl
+    import os
+    fd = os.open(_poller_lock_path(origin), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        return None
+    except OSError:
+        os.close(fd)
+        raise
+    return fd
+
+
+def poller_alive(origin: str) -> bool:
+    """Whether a live poller holds the lock of this origin."""
+    import os
+    try:
+        fd = poller_lock(origin)
+    except (OSError, ImportError):
+        return False
+    if fd is None:
+        return True
+    os.close(fd)
+    return False
+
+
+# the background poller of a device code in Cowork (cli.device_poller_main): it runs in its own session, so the end of
+# the step's run does not end it; after its word on stdout it holds no pipe of the step
+_POLLER = ("import sys; sys.path.insert(0, sys.argv[1]); from maisecrets import cli; "
+           "sys.exit(cli.device_poller_main())")
+
+
+def start_device_poller(found: dict, wait: float = POLLER_ACK_S) -> bool:
+    """Start the background poller for the code that waits at the origin of `found` (a Python child that runs
+    device_wait). The record goes on stdin, never on the command line. True only when the child says within `wait`
+    seconds that it holds the poller lock ("ok") or that a live poller holds it and asks for the code in the store
+    ("held"); False otherwise: the answer then names the command to send again."""
+    import os
+    import select
+    import subprocess
+    import sys
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    try:
+        child = subprocess.Popen([sys.executable, "-c", _POLLER, root], stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, close_fds=True,
+                                 start_new_session=True, env={**os.environ, "PYTHONUTF8": "1"})
+        child.stdin.write(json.dumps(found).encode("utf-8"))
+        child.stdin.close()
+        try:
+            ready, _, _ = select.select([child.stdout], [], [], max(0.0, wait))
+            word = os.read(child.stdout.fileno(), 8) if ready else b""
+        finally:
+            child.stdout.close()
+    except (OSError, ValueError, TypeError):
+        return False
+    return word in (b"ok", b"held")
