@@ -99,9 +99,11 @@ def _prefetch(cfg: dict, url: str, deadline: float, patient: bool):
             return None
         if box[0][1] is not None:
             raise box[0][1]
-        for k in ("why", "status", "cert", "error"):
+        for k in ("why", "cert", "error"):
             if k in rec:
                 DISCOVERY[k] = rec[k]
+        if rec.get("status") is not None:     # no answer: the status of the first document stays, as in a row
+            DISCOVERY["status"] = rec["status"]
         return box[0][0]
     return result
 
