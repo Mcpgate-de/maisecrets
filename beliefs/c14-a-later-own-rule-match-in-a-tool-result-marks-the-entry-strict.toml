@@ -7,5 +7,6 @@ runner = ["tests/test_deposit.py::AnyFieldTests::test_a_later_own_rule_match_mar
 
 [proof]
 file = "maisecrets/vault.py"
-find = '''                e.strict = e.strict or kind.startswith(_marks_strict())'''
-replace = '''                pass'''
+find = '''        e.strict = e.strict or kind.startswith(_marks_strict())
+        if not tool:'''
+replace = '''        if not tool:'''

@@ -1,0 +1,49 @@
+# c12-a-new-store-item-is-named-before-its-write: an invariant belief. Each mutation removes one path and must turn at least one owning test red, and each owning test must be red under at least one mutation.
+belief = "c12-a-new-store-item-is-named-before-its-write"
+kind = "invariant"
+control = "C12"
+serves = ["M4.3"]
+statement = "Since the store writes of a tool result run outside the lock (#147), each new value gets its index entry first, as pending: nothing hunts or resolves it until its write is done. A process stopped between the write and the entry's second hold leaves a pending entry, and the sweep deletes its store item after PENDING_FRESH, so no store item stays that no entry names and that never expires. A forget during the write deletes the item too, and a value another process stored meanwhile keeps that process's key."
+runner = [
+  "tests/test_vault.py::ParallelPutTests::test_every_new_item_is_named_in_the_index_before_its_store_write",
+  "tests/test_vault.py::ParallelPutTests::test_an_entry_whose_write_did_not_finish_is_not_live_and_is_swept",
+  "tests/test_vault.py::ParallelPutTests::test_forget_of_an_unfinished_entry_deletes_its_store_item",
+  "tests/test_vault.py::ParallelPutTests::test_forget_of_an_entry_whose_writer_stopped_deletes_its_store_item",
+  "tests/test_vault.py::ParallelPutTests::test_a_value_another_process_stored_meanwhile_keeps_that_key",
+]
+
+[[proof]]
+path = "the entry is named only after the write, as before #147"
+file = "maisecrets/vault.py"
+find = "            self._index[\"entries\"][e.key] = dict(asdict(e), purged=True, pending=time.time())\n"
+replace = ""
+
+[[proof]]
+path = "the sweep leaves the store item of a pending entry"
+file = "maisecrets/vault.py"
+find = "            if meta.get(\"pending\") and now - float(meta[\"pending\"]) > PENDING_FRESH:\n"
+replace = "            if False:\n"
+
+[[proof]]
+path = "forget drops a pending entry and leaves its store item"
+file = "maisecrets/vault.py"
+find = "        if not meta.get(\"purged\") or meta.get(\"pending\"):\n"
+replace = "        if not meta.get(\"purged\"):\n"
+
+[[proof]]
+path = "a pending entry is live at once"
+file = "maisecrets/vault.py"
+find = "dict(asdict(e), purged=True, pending=time.time())"
+replace = "dict(asdict(e), pending=time.time())"
+
+[[proof]]
+path = "a value another process stored meanwhile gets a second key"
+file = "maisecrets/vault.py"
+find = "            if other and other != e.key and other in self._index[\"entries\"] \\\n"
+replace = "            if False and other and other != e.key and other in self._index[\"entries\"] \\\n"
+
+[[proof]]
+path = "a write that a forget overtook keeps its store item"
+file = "maisecrets/vault.py"
+find = "                done[e.key] = None\n                self._drop_item(e.key)\n"
+replace = "                done[e.key] = None\n"

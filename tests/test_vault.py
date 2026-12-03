@@ -1416,18 +1416,6 @@ class LifeCycleTests(unittest.TestCase):
         self.assertEqual(out[:len(words)], [None] * len(words))
         self.assertTrue(all(out[len(words):]), "a name, another type, another rule, or more than one word is stored")
 
-    def test_put_many_saves_every_ten_new_values(self):
-        saves = []
-        real = Vault._save_index
-
-        def count(self):
-            saves.append(len(self._index["entries"]))
-            return real(self)
-        with mock.patch.object(Vault, "_save_index", count):
-            self.v().put_many([(f"batch-fake-{i:02d}", "SECRET", "m") for i in range(25)], session="A")
-        self.assertIn(10, saves)
-        self.assertIn(20, saves)
-
 
 class GrantAndLimiterTests(unittest.TestCase):
     def setUp(self):
@@ -1896,6 +1884,185 @@ class RaceAgainstPutTests(unittest.TestCase):
         self.assertLessEqual(len(kept), self.N - 8, "the wipe ran after the eighth write")
         for key in index["entries"]:
             self.assertEqual(store[key], f"race-fake-w-{last[key]:03d}")
+
+
+class _Recorder(JsonFileBackend):
+    """The file store, and at each write: the depth of the store lock in this process, and the index on disk."""
+
+    def __init__(self, during=None) -> None:
+        super().__init__()
+        self.depths: list = []
+        self.named: list = []
+        self.during = during
+
+    def _seen(self, keys) -> None:
+        self.depths.append(vault._lock_for(HOME / ".lock").depth)
+        index = json.loads(vault.INDEX.read_text(encoding="utf-8")) if vault.INDEX.exists() else {"entries": {}}
+        self.named += [k in index["entries"] for k in keys]
+        if self.during:
+            during, self.during = self.during, None
+            during()
+
+    def put(self, key, value, label=None, comment=None):
+        if key != FP_KEY_ENTRY:
+            self._seen([key])
+        return super().put(key, value, label, comment)
+
+    def put_many(self, rows):
+        self._seen([r[0] for r in rows])
+        return super().put_many(rows)
+
+
+class ParallelPutTests(unittest.TestCase):
+    """#147: 16 parallel Codex runs met a LockTimeout, and maisecrets withheld their results. put_many held the store
+    lock across every store write of a tool result: one `security` call per value on a Mac, one openssl per value in
+    the encrypted file, one PowerShell per value on Windows. With 100 new values that is seconds under the lock, and
+    every other hook waited for it. The writes now run outside the lock; the index names each item first."""
+
+    def setUp(self):
+        _reset()
+        self.clock = Clock()
+        self.p = self.clock.patch()
+        self.p.start()
+        self.addCleanup(self.p.stop)
+        self.cfg = dict(JSONCFG, ttl_seconds={"default": 3600})
+        Vault(self.cfg).fp_key()            # the fingerprint key exists, as in any store in use
+
+    def v(self, backend=None) -> Vault:
+        v = Vault(self.cfg)
+        if backend is not None:
+            v.backend = backend
+        return v
+
+    def test_put_many_writes_the_store_items_without_the_store_lock(self):
+        rec = _Recorder()
+        out = self.v(rec).put_many([(f"parallel-fake-{i:02d}", "SECRET", "m") for i in range(5)], session="A")
+        self.assertEqual(len([e for e in out if e]), 5)
+        self.assertTrue(rec.depths, "no store write was seen")
+        self.assertEqual(set(rec.depths), {0}, "a store write ran while this process held the store lock")
+        for e in out:
+            self.assertEqual(self.v().get(e.key, "A")[1], "ok")
+
+    def test_every_new_item_is_named_in_the_index_before_its_store_write(self):
+        # a hook stopped by its watchdog in the middle of the writes must leave no store item that no index entry
+        # names: such an item is never swept, and its value stays in the keychain for good
+        rec = _Recorder()
+        self.v(rec).put_many([(f"named-fake-{i:02d}", "SECRET", "m") for i in range(25)], session="A")
+        self.assertEqual(len(rec.named), 25)
+        self.assertTrue(all(rec.named), "a store item was written before the index named it")
+
+    def test_an_entry_whose_write_did_not_finish_is_not_live_and_is_swept(self):
+        class Breaks(JsonFileBackend):
+            def put_many(self, rows):
+                super().put_many(rows)          # the items are written, then the process stops (a watchdog)
+                raise RuntimeError("stopped")
+        with self.assertRaises(RuntimeError):
+            self.v(Breaks()).put_many([("half-fake-value-1", "SECRET", "m")], session="A")
+        v = self.v()
+        (key,) = [k for k, m in v._index["entries"].items() if m.get("pending")]
+        self.assertEqual(JsonFileBackend().get(key), "half-fake-value-1")
+        self.assertNotIn(key, v.live_fingerprints().values(), "an unfinished entry is hunted")
+        self.assertEqual(v.get(key, "A"), (None, "expired"))
+        v.expire(limit=None)
+        self.assertEqual(JsonFileBackend().get(key), "half-fake-value-1", "a young entry may still be written")
+        self.clock.advance(vault.PENDING_FRESH + 1)
+        self.v().expire(limit=None)
+        self.assertIsNone(JsonFileBackend().get(key), "the value of an unfinished entry stayed in the store")
+        self.assertNotIn("pending", self.v()._index["entries"][key])
+        # and later it ages out as any purged entry
+        self.clock.advance(31 * 86400)
+        self.v().expire(limit=None)
+        self.assertNotIn(key, self.v()._index["entries"])
+
+    def test_a_value_another_process_stored_meanwhile_keeps_that_key(self):
+        other = {}
+
+        def meanwhile():
+            other["e"] = Vault(self.cfg).put("raced-fake-value", "SECRET", "manual", session="B")
+        rec = _Recorder(during=meanwhile)
+        (e,) = self.v(rec).put_many([("raced-fake-value", "SECRET", "m")], session="A")
+        self.assertEqual(e.key, other["e"].key, "one value, two keys")
+        index = self.v()._index
+        self.assertEqual(sorted(index["entries"]), [other["e"].key], "the second item stayed")
+        self.assertEqual(sorted(JsonFileBackend().keys()), sorted([FP_KEY_ENTRY, other["e"].key]))
+        self.assertEqual(self.v().status(e.key, "A"), "ok", "the session of the result may use the key")
+
+    def test_forget_of_an_unfinished_entry_deletes_its_store_item(self):
+        def forget_it():
+            v = Vault(self.cfg)
+            (key,) = [k for k, m in v._index["entries"].items() if m.get("pending")]
+            self.assertEqual(v.forget(key), "ok")
+        rec = _Recorder(during=forget_it)
+        (e,) = self.v(rec).put_many([("forgot-fake-value", "SECRET", "m")], session="A")
+        self.assertIsNone(e, "a value forgotten while it was written must not get a key")
+        self.assertEqual(JsonFileBackend().keys(), [FP_KEY_ENTRY], "the forgotten value stayed in the store")
+        self.assertEqual(self.v()._index["entries"], {})
+
+    def test_forget_of_an_entry_whose_writer_stopped_deletes_its_store_item(self):
+        class Breaks(JsonFileBackend):
+            def put_many(self, rows):
+                super().put_many(rows)
+                raise RuntimeError("stopped")
+        with self.assertRaises(RuntimeError):
+            self.v(Breaks()).put_many([("stopped-fake-value", "SECRET", "m")], session="A")
+        (key,) = [k for k, m in self.v()._index["entries"].items() if m.get("pending")]
+        self.assertEqual(self.v().forget(key), "ok")
+        self.assertIsNone(JsonFileBackend().get(key), "the item of a forgotten entry stayed in the store")
+
+    def test_a_put_waits_for_no_store_write_of_another_process(self):
+        """Process A writes its values slowly, one call per value as the keychain does. Process B, whose lock waits
+        at most 1 s, stores a value at the same time. Before #147, A held the lock for all its writes."""
+        home = Path(tempfile.mkdtemp(prefix="slow-", dir=HOME))
+        self.addCleanup(shutil.rmtree, home, True)
+        (home / "config.json").write_text(BASE_CONFIG, encoding="utf-8")
+        env = _child_env(home)
+        started = home / "a-writes"
+        slow = (
+            "import sys, time\n"
+            "from pathlib import Path\n"
+            "from maisecrets import vault\n"
+            "from maisecrets.vault import JsonFileBackend, Vault\n"
+            "class Slow(JsonFileBackend):\n"
+            "    put_many = None\n"            # the keychain's shape: one call per value
+            "    def put(self, *a, **k):\n"
+            "        Path(sys.argv[1]).touch()\n"
+            "        time.sleep(0.8)\n"
+            "        return JsonFileBackend.put(self, *a, **k)\n"
+            "Vault({'backend': 'jsonfile'}).fp_key()\n"
+            "vault.make_backend = lambda cfg: Slow()\n"
+            "out = Vault().put_many([(f'slow-fake-{i}', 'SECRET', 'm') for i in range(4)], session='A')\n"
+            "print(sum(1 for e in out if e))\n")
+        quick = (
+            "import sys, time\n"
+            "from pathlib import Path\n"
+            "from maisecrets.home import _Lock\n"
+            "from maisecrets.vault import Vault\n"
+            "_Lock.LOCK_DEADLINE = 1.0\n"
+            "while not Path(sys.argv[1]).exists():\n"
+            "    time.sleep(0.01)\n"
+            "time.sleep(0.2)\n"
+            "print(len(Vault().put_many([('quick-fake-value', 'SECRET', 'm')], session='B')))\n")
+        a = subprocess.Popen([sys.executable, "-c", slow, str(started)], env=env, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True)
+        b = subprocess.run([sys.executable, "-c", quick, str(started)], env=env, capture_output=True, text=True,
+                           timeout=60)
+        a_out, a_err = a.communicate(timeout=60)
+        self.assertEqual((a.returncode, a_out.strip()), (0, "4"), a_err[-800:])
+        self.assertEqual((b.returncode, b.stdout.strip()), (0, "1"), b.stderr[-800:])
+        self.assertFalse(NATIVE_MARK.exists(), "a child ran a native store binary")
+
+    def test_a_busy_store_lock_names_the_cause_in_the_hook_answer(self):
+        from maisecrets import hooks
+        exc = LockTimeout("vault lock busy for 6s (/x/.lock)")
+        for event, payload in (("post-tool", {"turn_id": "t", "tool_name": "Bash"}),
+                               ("pre-tool", {"turn_id": "t", "tool_name": "Bash"}),
+                               ("user-prompt", {"turn_id": "t"})):
+            with self.subTest(event):
+                text = json.dumps(hooks._failure(event, payload, exc))
+                self.assertIn("the store was busy", text)
+                self.assertIn("parallel", text)
+                self.assertNotIn("internal error", text)
+                self.assertNotIn("/x/.lock", text)
 
 
 if __name__ == "__main__":
