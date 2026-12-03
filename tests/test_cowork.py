@@ -1596,12 +1596,13 @@ class CoworkHumanOriginTests(_RealCoworkBase):
         self.tm._mod(CLOUD_LEAD_NEXT + "hello" + note, origin="composer")
         self.assertFalse(term_files.MARKED.exists())
 
-    def test_the_trigger_entry_point_cuts_nothing(self):
-        # Gate B: only the task entry point counts, as for sdk (typed_parts)
+    def test_the_trigger_entry_point_has_no_persons_text(self):
+        # Gate B, rounds 1 and 2: only the task entry point counts, as for sdk (typed_parts); the trigger's session
+        # neither cuts nor takes the whole prompt with its notes
         cmd = "maisecrets: term add Word"
         with mock.patch.dict(os.environ, {"CLAUDE_CODE_ENTRYPOINT": "remote_cowork_trigger"}):
-            self.assertEqual(cowork.person_parts({"prompt": CLOUD_LEAD_NEXT + cmd, "origin": "composer"}),
-                             ("", CLOUD_LEAD_NEXT + cmd, ""))
+            self.assertIsNone(cowork.person_parts({"prompt": CLOUD_LEAD_NEXT + cmd, "origin": "composer"}))
+            self.assertIsNone(cowork.typed_parts({"prompt": CLOUD_LEAD_NEXT + cmd, "origin": "sdk"}))
 
     def test_a_name_marker_after_the_reminders_is_masked_and_the_reminders_stay(self):
         # Gate A: the rewrite reads the person's text without the blocks (hooks.rewrite_prompt, person_parts)

@@ -112,9 +112,11 @@ def person_parts(payload: dict) -> tuple | None:
     composer for it, with the server's blocks before the text (#139, measured with claude -p)."""
     prompt = payload.get("prompt")
     if payload.get("origin") in ("composer", "bridge") and isinstance(prompt, str):
-        if os.environ.get("CLAUDE_CODE_ENTRYPOINT") != ENTRYPOINT:
+        entry = os.environ.get("CLAUDE_CODE_ENTRYPOINT")
+        if entry not in ENTRYPOINTS:
             return "", prompt, ""
-        parts = split_added(prompt)
+        # a scheduled task's session (remote_cowork_trigger) has no person's text, as for sdk (typed_parts, Gate B)
+        parts = split_added(prompt) if entry == ENTRYPOINT else None
         # a block that is not in its place, or blocks alone: nothing of it is the person's text, as for sdk (a note
         # after the text can come from a model, Gate B)
         return parts if parts is not None and parts[1].strip() else None
