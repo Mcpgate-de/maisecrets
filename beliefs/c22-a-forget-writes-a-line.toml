@@ -7,5 +7,5 @@ runner = ["tests/test_weakenings.py::Forget::test_forget_writes_one_line_with_th
 
 [proof]
 file = "maisecrets/vault.py"
-find = "        events.record_weakening(\"forget\", key, route, typed)"
-replace = "        pass"
+find = "        events.record_weakening(\"forget\", key, route, typed)   # the value is gone"
+replace = "        pass   # the value is gone"

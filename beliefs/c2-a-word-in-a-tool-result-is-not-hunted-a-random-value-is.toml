@@ -44,8 +44,8 @@ replace = "    return is_label(kind) and reads_as_word(value.strip())"
 [[proof]]
 path = "a word first seen in a tool result stays quiet when the person gives it as a password"
 file = "maisecrets/vault.py"
-find = "                    e.quiet = False     # a value the person gives in a prompt is hunted in prompts again"
-replace = "                    pass"
+find = "            e.quiet = False     # a value the person gives in a prompt is hunted in prompts again"
+replace = "            pass"
 
 [[proof]]
 path = "a quiet value is not hunted in tool results either"
@@ -62,14 +62,14 @@ replace = "        resolved = [(v, r) for v, r in _resolved_values(vault, sessio
 [[proof]]
 path = "a later tool result infers the quiet mark of an existing entry from the rule of this hit"
 file = "maisecrets/vault.py"
-find = "                # and only a new entry from a tool result is known to come from one (final codex review of 0.6.17)"
-replace = "                e.quiet = e.quiet or bool(tool and is_quiet(kind, value, True))"
+find = "        # and only a new entry from a tool result is known to come from one (final codex review of 0.6.17)"
+replace = "        e.quiet = e.quiet or bool(tool and is_quiet(kind, value, True))"
 
 [[proof]]
 path = "an entry without a mark is judged from the rule that stored it"
 file = "maisecrets/vault.py"
-find = "                # and only a new entry from a tool result is known to come from one (final codex review of 0.6.17)"
-replace = "                e.quiet = e.quiet or bool(tool and \"quiet\" not in self._index[\"entries\"][existing] and is_quiet(str(self._index[\"entries\"][existing].get(\"kind\", \"\")), value, True))"
+find = "        # and only a new entry from a tool result is known to come from one (final codex review of 0.6.17)"
+replace = "        e.quiet = e.quiet or bool(tool and \"quiet\" not in self._index[\"entries\"][key] and is_quiet(str(self._index[\"entries\"][key].get(\"kind\", \"\")), value, True))"
 
 [[proof]]
 path = "an English word from a tool result is hunted in every later tool result, as in 0.6.37"
@@ -122,5 +122,5 @@ replace = ""
 [[proof]]
 path = "a weak word the person gives after a label in a prompt stays weak"
 file = "maisecrets/vault.py"
-find = "                    e.weak = e.weak and is_weak(kind, value)\n"
+find = "            e.weak = e.weak and is_weak(kind, value)\n"
 replace = ""

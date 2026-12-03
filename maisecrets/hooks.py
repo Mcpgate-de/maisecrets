@@ -2863,7 +2863,7 @@ def _failure(event: str, payload: dict, exc: BaseException) -> dict:
             f"no write access to {where}. Another program may hold it open (an antivirus scan, a second copy of "
             "maisecrets), or it belongs to another user. maisecrets blocks until it can write; to work without its "
             "protection meanwhile, switch its hooks off in the client's hook settings."), hint=False)
-    if vault_mod.is_store_timeout(exc):
+    if vault_mod.stops_a_hook(exc):
         return _fail_closed(event, payload, vault_mod.timeout_reason(exc))
     return _fail_closed(event, payload, f"an internal error ({type(exc).__name__}).")
 

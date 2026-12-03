@@ -132,6 +132,27 @@ a to-do.
   holds the interpreter until it ends, so a hook past the client's timeout
   fails open. A tool result with more than 100 new
   values is masked without storing the rest.
+- **Many parallel sessions share one store lock.** Each hook waits at most
+  6 s for the lock of the maisecrets store. Since #147 a tool result writes
+  its new values to the store outside that lock. A hook still holds the lock
+  to read and write the list of stored values, and for the sweep of expired
+  values (up to 25 store deletes per call). In a local reproduction with 16
+  parallel runs and 300 KB tool results (#147), no hook met a busy lock. More
+  runs, many expired values, a large list of stored values or a slow disk can
+  still make a hook wait longer. The hook then blocks the prompt, refuses the call or withholds the
+  result, and says "the store was busy". Run fewer sessions at once, then
+  try again. Each new value still costs one keychain call, one openssl run
+  or one PowerShell start, so 100 new values in one result take seconds of
+  computer time.
+  A maisecrets version before this change does not know a value that is
+  still being written. If such a version runs a wipe, a forget or a repair on
+  the same store at that moment, the late write can stay in the store with no
+  index entry. After such a wipe, a new key can resolve to the other value
+  until the first writer ends; then that key's value is deleted, and its
+  placeholder no longer works. If the first writer stopped, the wrong value
+  stays until the key expires. That needs an open session on the old version
+  and the command inside the second of the write. Update all sessions, then
+  run the wipe.
 - **Every prompt is `Blocked` without a reason after a Codex update: trust the
   hooks again.** Start `codex` in a terminal, open `/hooks` and trust the
   maisecrets entries. Codex 0.173 puts `onFailure` into the hook's trust hash,

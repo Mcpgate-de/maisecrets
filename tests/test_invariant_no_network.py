@@ -74,7 +74,7 @@ MAY_START = {
     "maisecrets/sref_client.py": (7, "a Python child that serves a gateway value through a FIFO, and the child that "
                                      "renews a login (_access, through _post for a resolve and a pairing proof)"),
     "maisecrets/user_rules.py": (6, "a Python child that checks a rule of the person"),
-    "maisecrets/vault.py": (34, "the tool of the operating system's store"),
+    "maisecrets/vault.py": (35, "the tool of the operating system's store"),
     "skills/secret-hygiene/scripts/_detector.py": (2, "worker processes of the scan, and git log for the history"),
     "skills/secret-hygiene/scripts/protection_status.py": (6, "Python and claude plugin list, for the status"),
     "skills/secret-hygiene/scripts/redact_copy.py": (3, "git rev-parse"),
