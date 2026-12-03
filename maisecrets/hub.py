@@ -151,10 +151,10 @@ def pane_forget_all() -> str:
     from .vault import Vault
     v = Vault()
     keys = [e.key for e in v.list()]
-    status = [v.forget(k, route=PANE_ROUTE, typed=True) for k in keys]
-    refused, gone = status.count("store"), status.count("ok")
+    refused = [k for k in keys if v.forget(k, route=PANE_ROUTE, typed=True) == "store"]
+    gone = len(keys) - len(refused)
     return (f"Forgot {gone} stored value(s). The logs and records stay."
-            + (f" The store refused {refused}; they are still stored." if refused else ""))
+            + (f" The store refused {len(refused)}; they are still stored." if refused else ""))
 
 
 def _pane_session(session: str) -> str:

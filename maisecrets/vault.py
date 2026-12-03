@@ -410,6 +410,11 @@ def is_store_timeout(exc: BaseException) -> bool:
     return isinstance(exc, CodedError) and exc.incident_cause == "timeout"
 
 
+def stops_a_hook(exc: BaseException) -> bool:
+    """A store that did not answer, or a busy store lock (#147): the hook names it (timeout_reason)."""
+    return is_store_timeout(exc) or isinstance(exc, LockTimeout)
+
+
 def timeout_reason(exc: BaseException) -> str:
     """The fail-closed reason of a hook whose store did not answer in its time; it names no value."""
     code = getattr(exc, "incident_code", "")
@@ -1692,8 +1697,8 @@ class Vault:
             self._save_index()
 
     def list(self) -> list[Entry]:
-        self.expire()
-        return [Entry.from_meta(m) for m in self._index["entries"].values()]
+        self.expire()       # a forgotten tombstone (#147) is no value: it shows nowhere
+        return [Entry.from_meta(m) for m in self._index["entries"].values() if not m.get("forgotten")]
 
     @_mutating
     def forget(self, key: str, route: str = "cli", typed: bool = False) -> str:

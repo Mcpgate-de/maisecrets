@@ -156,3 +156,9 @@ path = "a wipe that keeps tombstones says it is complete"
 file = "maisecrets/vault.py"
 find = "                problems.append(f\"index.json: {len(in_flight['entries'])} value(s) were being written; their index \"\n                                \"marks stay until the writer ends (at most 10 minutes). Run the wipe again then\")\n"
 replace = "                pass\n"
+
+[[proof]]
+path = "a forgotten tombstone is listed as a value"
+file = "maisecrets/vault.py"
+find = "        return [Entry.from_meta(m) for m in self._index[\"entries\"].values() if not m.get(\"forgotten\")]"
+replace = "        return [Entry.from_meta(m) for m in self._index[\"entries\"].values()]"

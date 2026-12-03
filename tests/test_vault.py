@@ -2133,6 +2133,7 @@ class ParallelPutTests(unittest.TestCase):
             self.assertIsNone(meta.get(name), name)
         self.assertEqual(meta["sessions"], [])
         self.assertEqual(meta["kind"], "")
+        self.assertNotIn(key, [e.key for e in self.v().list()], "a forgotten value is still listed")
 
     def test_a_forgotten_value_is_not_held_and_a_second_forget_finds_nothing(self):
         key = self._stopped_writer("held-fake-7Q2x9")
