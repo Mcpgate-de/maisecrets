@@ -58,8 +58,8 @@ def _lead_end(prompt: str) -> int:
     """Where the person's text starts: after the reminder blocks before it, or 0 when the prompt does not start with
     one. The desktop app puts the pending reminders of a first message there, then an empty line; the Cowork server
     puts reminders before every message (the time zone and time of the message, #139), as text blocks that Claude Code
-    joins with one line break. So one line break may follow each block, and an empty line ends the lead. Text must
-    follow the last block."""
+    joins with one line break. So one line break may follow each block, and an empty line ends the lead. Blocks
+    with no text after them are no typed prompt (typed_parts)."""
     pos = 0
     while prompt.startswith(_OPEN, pos):
         close = prompt.find(_CLOSE, pos + len(_OPEN))
@@ -67,8 +67,8 @@ def _lead_end(prompt: str) -> int:
             return 0
         pos = close + len(_CLOSE)
         if prompt.startswith("\n\n", pos):
-            return pos + 2 if pos + 2 < len(prompt) else 0
-        if not prompt.startswith("\n", pos) or pos + 1 == len(prompt):
+            return pos + 2
+        if not prompt.startswith("\n", pos):
             return 0
         pos += 1
     return pos
