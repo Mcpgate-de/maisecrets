@@ -55,20 +55,20 @@ _OPEN, _CLOSE = "<system-reminder>", "</system-reminder>"
 
 
 def _lead_end(prompt: str) -> int:
-    """Where the person's text starts: after the pending reminders of a first message (one or more blocks, one per
-    line, then an empty line), or 0 when the prompt does not start with them exactly."""
+    """Where the person's text starts: after the reminder blocks before it, or 0 when the prompt does not start with
+    one. The desktop app puts the pending reminders of a first message there, then an empty line; the Cowork server
+    puts reminders before every message (the time zone and time of the message, #139), as text blocks that Claude Code
+    joins with one line break. So up to two line breaks may follow each block. Text must follow the last one."""
     pos = 0
     while prompt.startswith(_OPEN, pos):
         close = prompt.find(_CLOSE, pos + len(_OPEN))
         if close < 0 or _TAG_RE.search(prompt, pos + len(_OPEN), close):
             return 0
         pos = close + len(_CLOSE)
-        if prompt.startswith("\n\n", pos):
-            return pos + 2
-        if not prompt.startswith("\n" + _OPEN, pos):
+        pos += 2 if prompt.startswith("\n\n", pos) else 1 if prompt.startswith("\n", pos) else 0
+        if pos == len(prompt):
             return 0
-        pos += 1
-    return 0
+    return pos
 
 
 def typed_parts(payload: dict) -> tuple | None:
