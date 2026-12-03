@@ -28,7 +28,8 @@ def typed_sdk(payload: dict) -> bool:
 # the blocks the desktop app adds to the person's message in a Cowork task (#140, read in app.asar): after the text a
 # note that waited (drainPendingNotifications), the widget hint (appendWidgetContextHint) and a file left out of the
 # upload list (leftOutNote), each after an empty line; before the text of a first message the pending reminders, one
-# per line, and an empty line (consumePendingSystemReminder)
+# per line, and an empty line (consumePendingSystemReminder). The Cowork server puts reminders before each message too,
+# joined with one line break (#139)
 _TAG_RE = re.compile(r"</?(?:system-reminder|widget_context_hint)\b", re.I)
 _TAILS = ("system-reminder", "widget_context_hint")
 
@@ -42,10 +43,11 @@ def split_added(prompt: str) -> tuple | None:
     end = len(prompt)
     while True:
         tag = next((t for t in _TAILS if prompt.endswith(f"</{t}>", begin, end)), None)
-        start = prompt.rfind(f"\n\n<{tag}>", begin, end) if tag else -1
-        if start < 0 or _TAG_RE.search(prompt, start + len(tag) + 4, end - len(tag) - 3):
+        # after an empty line (the desktop app) or one line break (a text block that Claude Code joins, #139)
+        at = prompt.rfind(f"<{tag}>", begin, end) if tag else -1
+        if at - 1 < begin or prompt[at - 1] != "\n" or _TAG_RE.search(prompt, at + len(tag) + 2, end - len(tag) - 3):
             break
-        end = start
+        end = at - 2 if at - 2 >= begin and prompt[at - 2] == "\n" else at - 1
     if _TAG_RE.search(prompt, begin, end):
         return None
     return prompt[:begin], prompt[begin:end], prompt[end:]
@@ -58,20 +60,21 @@ def _lead_end(prompt: str) -> int:
     """Where the person's text starts: after the reminder blocks before it, or 0 when the prompt does not start with
     one. The desktop app puts the pending reminders of a first message there, then an empty line; the Cowork server
     puts reminders before every message (the time zone and time of the message, #139), as text blocks that Claude Code
-    joins with one line break. So one line break may follow each block, and an empty line ends the lead. Blocks
-    with no text after them are no typed prompt (typed_parts)."""
+    joins with one line break. So one line break or an empty line follows each block. Blocks with no text after them
+    are no typed prompt (typed_parts)."""
     pos = 0
     while prompt.startswith(_OPEN, pos):
         close = prompt.find(_CLOSE, pos + len(_OPEN))
         if close < 0 or _TAG_RE.search(prompt, pos + len(_OPEN), close):
             return 0
         pos = close + len(_CLOSE)
-        if prompt.startswith("\n\n", pos):
-            return pos + 2
-        if not prompt.startswith("\n", pos):
+        sep = 2 if prompt.startswith("\n\n", pos) else 1 if prompt.startswith("\n", pos) else 0
+        if not sep:
             return 0
-        pos += 1
-    return pos
+        pos += sep
+        if not prompt.startswith(_OPEN, pos):
+            return pos
+    return 0
 
 
 def typed_parts(payload: dict) -> tuple | None:

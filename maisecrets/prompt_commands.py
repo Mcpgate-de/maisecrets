@@ -406,7 +406,7 @@ def _cowork_command(payload: dict, plan: dict) -> dict:
 
 # the typed text forms that _cowork_read runs: each one only reads, with exactly the words its CLI entry takes
 _COWORK_TYPED_READ_RE = LazyRx(r"status(?: all)?|rules|term|list(?: uses(?: [0-9]{1,4})?)?|audit(?: [0-9]{1,4})?"
-                               r"|settings|ner(?: all)?|guard(?: status)?", re.I)
+                               r"|settings|ner(?: all)?|guard(?: status)?")
 
 
 def _cowork_read(payload: dict, prompt: str, added: tuple) -> dict | None:
@@ -420,11 +420,13 @@ def _cowork_read(payload: dict, prompt: str, added: tuple) -> dict | None:
     m = _TYPED_FORM_RE.match(prompt)
     if not m or m.group("name").lower() == "sref" or demo.active(payload.get("session_id")):
         return None
-    name, args = m.group("name").lower(), (m.group("args") or "").strip()
+    # the words as run_plan reads them: lower case, one space (Gate B)
+    name, args = m.group("name").lower(), " ".join((m.group("args") or "").lower().split())
     if not _COWORK_TYPED_READ_RE.fullmatch(f"{name} {args}".strip()):
         # another word after the name is a question for the AI (`maisecrets: list the rules you have`), Gate A
         return None
     plan = run_plan(f"/maisecrets:{name}" + (f" {args}" if args else ""))
+    # a second line behind the words above: the regex already takes only reading forms
     if plan is None or not _cowork_reads_only(plan):
         return None
     try:
