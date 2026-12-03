@@ -2111,6 +2111,61 @@ class ParallelPutTests(unittest.TestCase):
         self.assertFalse(other["e"].strict, "premise: the other process stored it without the own rule's mark")
         self.assertTrue(self.v()._index["entries"][e.key]["strict"], "the own rule's mark was lost")
 
+    def _stopped_writer(self, value: str) -> str:
+        class Breaks(JsonFileBackend):
+            def put_many(self, rows):
+                super().put_many(rows)
+                raise RuntimeError("stopped")
+        before = set(self.v()._index["entries"])
+        with self.assertRaises(RuntimeError):
+            self.v(Breaks()).put_many([(value, "SECRET", "m")], session="A", found=[("Bash", "SECRET_c0")])
+        (key,) = [k for k, m in self.v()._index["entries"].items() if m.get("pending") and k not in before]
+        return key
+
+    def test_a_tombstone_says_nothing_of_where_or_for_whom_its_value_was_found(self):
+        # Gate B round 2 of #147: a tombstone kept the sessions, the tool and the display of the value
+        key = self._stopped_writer("tomb-fake-value")
+        self.assertEqual(self.v()._index["entries"][key]["sessions"], ["A"], "premise: the entry names its session")
+        self.assertEqual(self.v().forget(key), "ok")
+        meta = self.v()._index["entries"][key]
+        self.assertTrue(meta["forgotten"])
+        for name in ("display", "session", "found_in", "found_at", "fold"):
+            self.assertIsNone(meta.get(name), name)
+        self.assertEqual(meta["sessions"], [])
+        self.assertEqual(meta["kind"], "")
+
+    def test_a_forgotten_value_is_not_held_and_a_second_forget_finds_nothing(self):
+        key = self._stopped_writer("held-fake-7Q2x9")
+        self.assertEqual(self.v().held_among(["held-fake-7Q2x9"]), {"held-fake-7Q2x9"}, "premise")
+        self.assertEqual(self.v().forget(key), "ok")
+        self.assertEqual(self.v().held_among(["held-fake-7Q2x9"]), set(), "a forgotten value counts as held")
+        self.assertEqual(self.v().forget(key), "unknown", "a second forget counts the value again")
+
+    def test_a_forget_that_the_store_refuses_keeps_the_pending_entry_and_says_so(self):
+        key = self._stopped_writer("refused-fake-value")
+
+        class Refuses(JsonFileBackend):
+            def delete(self, key):
+                raise RuntimeError("refused")
+        self.assertEqual(self.v(Refuses()).forget(key), "store")
+        self.assertFalse(self.v()._index["entries"][key].get("forgotten"), "a refused forget looks done")
+
+    def test_a_wipe_keeps_only_young_tombstones_and_says_that_they_stay(self):
+        old = self._stopped_writer("old-fake-value")
+        young = self._stopped_writer("young-fake-value")
+        v = self.v()
+        with v._exclusive():        # the writer of `old` stopped long ago, and no sweep ran since
+            v._index["entries"][old]["pending"] -= vault.PENDING_FRESH + 1
+        _n, problems = vault.wipe_everything(dict(self.cfg))
+        self.assertEqual(sorted(self.v()._index["entries"]), [young], "a stale entry stayed after the wipe")
+        self.assertNotEqual(old, young)
+        self.assertTrue(any("being written" in p for p in problems), problems)
+        self.clock.advance(vault.PENDING_FRESH + 1)
+        self.v().expire(limit=None)
+        _n, problems = vault.wipe_everything(dict(self.cfg))
+        self.assertEqual(problems, [], "a wipe with nothing in flight is complete")
+        self.assertFalse(vault.INDEX.exists() and self.v()._index["entries"])
+
     def test_a_pending_key_whose_index_record_names_another_value_is_not_taken_over(self):
         # an index that another writer replaced (an older version's wipe or repair) holds another value's pending
         # record under this key: the late write must not make that key live with this value

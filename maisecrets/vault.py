@@ -1146,7 +1146,7 @@ class Vault:
         the encrypted store is missing, and no key or file is made (the encrypted store's _tag would make its key
         file). For the session audit of the secret-hygiene skill (THREAT-MODEL C17)."""
         held = {m["fingerprint"] for m in self._index["entries"].values()
-                if m.get("fingerprint") and not m.get("weak")}
+                if m.get("fingerprint") and not m.get("weak") and not m.get("forgotten")}
         if not held:
             return set()
         key_file = getattr(self.backend, "key_file", None)
@@ -1706,11 +1706,14 @@ class Vault:
             from . import destinations
             self.destinations_kept = not destinations.forget([key])   # a record a failed forget left behind
             return "unknown"
+        if meta.get("forgotten"):
+            return "unknown" if self._drop_item(key) else "store"   # forgotten already; its writer may still run
         if meta.get("pending"):
             # its writer may still write the value (#147): the entry stays as a forgotten tombstone, so the writer
             # drops the item, or the sweep does after PENDING_FRESH when the writer stopped (Gate B)
-            self._drop_item(key)
-            meta.update(forgotten=True, display=None)
+            if not self._drop_item(key):
+                return "store"
+            self._index["entries"][key] = _tombstone(meta)
             self._save_index()
             from . import events
             events.record_weakening("forget", key, route, typed)
@@ -1936,14 +1939,23 @@ def _outside_copies() -> list:
     return out
 
 
+def _tombstone(meta: dict) -> dict:
+    """A pending entry that a forget, a wipe or a repair took (#147): only what its writer and the sweep need to
+    drop the item, nothing that says where or for whom the value was found."""
+    return dict(meta, forgotten=True, display=None, kind="", session=None, sessions=[], fold=None, found_in=None,
+                found_at=None, uses=0)
+
+
 def _pending_tombstones() -> dict:
-    """An index of only the entries whose value a put_many writes at this moment (#147), each marked forgotten, and
-    the counters: after a wipe or a repair its writer drops the item, or the sweep does when the writer stopped, and
-    no new value gets a key that a writer still writes. Empty when nothing is written (or the index is unreadable)."""
+    """An index of only the entries whose value a put_many may still write (#147, pending for less than
+    PENDING_FRESH), each a forgotten tombstone, and the counters: after a wipe or a repair its writer drops the item,
+    or the sweep does when the writer stopped, and no new value gets a key that a writer still writes. Empty when
+    nothing is written (or the index is unreadable)."""
+    now = time.time()
     try:
         data = json.loads(read_text_retry(INDEX))
-        entries = {k: dict(m, forgotten=True, display=None) for k, m in data["entries"].items()
-                   if isinstance(m, dict) and m.get("pending")}
+        entries = {k: _tombstone(m) for k, m in data["entries"].items()
+                   if isinstance(m, dict) and m.get("pending") and now - float(m["pending"]) <= PENDING_FRESH}
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return {}
     if not entries:
@@ -2006,8 +2018,11 @@ def wipe_everything(cfg: dict, run_dir: str | None = None) -> tuple[int, list[st
         in_flight = _pending_tombstones()
         unlink(("index.json", "audit.log", "events.log", "hooks.log", ".announced", ".values-cache"))
         if in_flight:
+            # a tombstone keeps a key, a fingerprint and the counters: say so, never "wiped" (Gate B of #147)
             try:
                 atomic_write(INDEX, json.dumps(in_flight, indent=1))
+                problems.append(f"index.json: {len(in_flight['entries'])} value(s) were being written; their index "
+                                "marks stay until the writer ends (at most 10 minutes). Run the wipe again then")
             except OSError:
                 problems.append("index.json: the values still being written are not marked")
         term_files = ("terms.marked.json", ".terms-cache", "terms.suggested.txt")

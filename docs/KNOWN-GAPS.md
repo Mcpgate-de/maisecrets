@@ -144,6 +144,12 @@ a to-do.
   try again. Each new value still costs one keychain call, one openssl run
   or one PowerShell start, so 100 new values in one result take seconds of
   computer time.
+  A maisecrets version before this change does not know a value that is
+  still being written. If such a version runs a wipe, a forget or a repair on
+  the same store at that moment, the late write can stay in the store with no
+  index entry, or, after a wipe, replace the value of a new key until that
+  key expires. That needs an open session on the old version and the command
+  inside the second of the write. Update all sessions, then run the wipe.
 - **Every prompt is `Blocked` without a reason after a Codex update: trust the
   hooks again.** Start `codex` in a terminal, open `/hooks` and trust the
   maisecrets entries. Codex 0.173 puts `onFailure` into the hook's trust hash,
