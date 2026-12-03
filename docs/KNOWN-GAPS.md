@@ -352,13 +352,14 @@ a to-do.
   proven in the GitHub Actions Windows job in the exact form Codex uses
   (`cmd.exe /C`, block and pass with a UTF-8 payload), not yet in a live
   Codex session.
-- **The Credential Locker's "not found" is not measured on Windows (#155).** maisecrets reads a missing item by
-  the error code 0x80070490 ("Element not found"), also inside the error that Windows PowerShell 5.1 wraps around
-  it. The tests prove this contract against a fake PowerShell; no run against a real Credential Locker proves the
-  code yet. If Windows gives another code, a read of a missing item fails closed (the hook withholds or refuses)
-  and a delete of a missing item is reported as refused: nothing leaks, but the step fails.
-  Also, one stored item that the Locker cannot read for another reason makes each output that needs the values of
-  the session withheld, until the item can be read or is deleted (`maisecrets forget`): fail closed, by design.
+- **One Credential Locker item that cannot be read withholds outputs (#155).** maisecrets reads only the error code
+  0x80070490 ("Element not found") as a missing item. Measured on the GitHub Windows runner (2026-12-02, the step
+  "Credential Locker codes" of each run): `Retrieve` of a missing item, `FindAllByResource` of an empty resource and
+  `Remove` of an item that is not there each give 0x80131501 with 0x80070490 inside, and the store reads all three
+  as absent. Any other error fails closed: one stored item that the Locker cannot read for another reason makes
+  each output that needs the values of the session withheld, until the item can be read or is deleted
+  (`maisecrets forget`). By design. The runner is not a desktop with a signed-in person; a Locker there is not
+  measured.
 - **A downgrade leaves the list of waiting background results on disk (#155).** From 0.9.41 a blocked MCP result
   waits in `pending/<session>.results.json` beside the blocked prompt. A version before it does not read the list
   and its session start does not delete it, so after a downgrade the file stays until the next upgrade's session

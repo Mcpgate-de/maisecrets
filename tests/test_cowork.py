@@ -825,6 +825,39 @@ class CoworkDeviceLoginTests(unittest.TestCase):
         with mock.patch.dict(os.environ, COWORK), mock.patch.object(vault, "load_config", return_value=self.cfg):
             self.assertEqual(ner_setup.typed_word("gateway:" + self.url), ("gateway:" + self.url, ""))
 
+    def test_a_login_whose_spent_code_the_store_kept_is_reported_as_logged_in(self):
+        # #155: the store refused to drop the spent code after the consent; the next `maisecrets: sref login URL`
+        # asked the gateway with it and said the login did not complete, although the login is stored
+        from maisecrets import sref_client
+        from maisecrets.vault import JsonFileBackend
+        real_put, real_delete = JsonFileBackend.put, JsonFileBackend.delete
+
+        def put(self_, key, value, *a, **kw):
+            if key.startswith(sref_client._DEVICE_PREFIX) and '"device_code"' not in value:
+                raise RuntimeError("the store refused the change")
+            return real_put(self_, key, value, *a, **kw)
+
+        def delete(self_, key):
+            if key.startswith(sref_client._DEVICE_PREFIX):
+                raise RuntimeError("the store refused the delete")
+            return real_delete(self_, key)
+        self.sref("login", self.url)
+        self.srv.approve()
+        self.due()
+        with mock.patch.object(JsonFileBackend, "put", put), mock.patch.object(JsonFileBackend, "delete", delete):
+            code, text = self.sref("login", self.url)
+            self.assertIn("logged in to 127.0.0.1", text)
+            asks = self.srv.device_polls
+            self.due()
+            code, text = self.sref("login", self.url)
+        self.assertEqual(code, 0, text)
+        self.assertIn("logged in to 127.0.0.1", text)
+        self.assertNotIn("did not complete", text)
+        self.assertEqual(self.srv.device_polls, asks, "the spent code was not sent again")
+        code, text = self.sref("status", self.url)
+        self.assertIn("logged in", text)
+        self.assertNotIn("waits for your consent", text)
+
     def test_the_status_names_a_login_that_waits_for_the_consent(self):
         self.sref("login", self.url)
         code, text = self.sref("status", self.url)

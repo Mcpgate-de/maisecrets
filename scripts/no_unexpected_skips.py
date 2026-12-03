@@ -15,6 +15,8 @@ import re
 import sys
 
 ALLOWED = ("MAISECRETS_NATIVE_BACKEND_TEST", "MAISECRETS_NATIVE_CLIPBOARD_TEST",
+           # the codes of a real Credential Locker (#155): its own step on the GitHub Windows runner
+           "MAISECRETS_LOCKER_CODES_TEST",
            # the PowerShell part of hooks.json: the GitHub Windows and macOS runners have pwsh, the Linux
            # images of GitLab do not
            "pwsh is not installed",
