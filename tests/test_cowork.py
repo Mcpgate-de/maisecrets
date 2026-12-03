@@ -1603,6 +1603,9 @@ class CoworkHumanOriginTests(_RealCoworkBase):
         with mock.patch.dict(os.environ, {"CLAUDE_CODE_ENTRYPOINT": "remote_cowork_trigger"}):
             self.assertIsNone(cowork.person_parts({"prompt": CLOUD_LEAD_NEXT + cmd, "origin": "composer"}))
             self.assertIsNone(cowork.typed_parts({"prompt": CLOUD_LEAD_NEXT + cmd, "origin": "sdk"}))
+            # Gate B round 3: a prompt with no block (the mod's routed command) stays the person's
+            self.assertEqual(cowork.person_parts({"prompt": "/maisecrets:status", "origin": "composer"}),
+                             ("", "/maisecrets:status", ""))
 
     def test_a_name_marker_after_the_reminders_is_masked_and_the_reminders_stay(self):
         # Gate A: the rewrite reads the person's text without the blocks (hooks.rewrite_prompt, person_parts)

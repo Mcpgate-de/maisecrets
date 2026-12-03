@@ -115,8 +115,11 @@ def person_parts(payload: dict) -> tuple | None:
         entry = os.environ.get("CLAUDE_CODE_ENTRYPOINT")
         if entry not in ENTRYPOINTS:
             return "", prompt, ""
-        # a scheduled task's session (remote_cowork_trigger) has no person's text, as for sdk (typed_parts, Gate B)
-        parts = split_added(prompt) if entry == ENTRYPOINT else None
+        if entry != ENTRYPOINT:
+            # a scheduled task's session (remote_cowork_trigger, not measured): no block is cut there, so a prompt with
+            # a block has no text of the person's (as for sdk, Gate B); one with none (the routed /maisecrets NAME) is
+            return None if _TAG_RE.search(prompt) else ("", prompt, "")
+        parts = split_added(prompt)
         # a block that is not in its place, or blocks alone: nothing of it is the person's text, as for sdk (a note
         # after the text can come from a model, Gate B)
         return parts if parts is not None and parts[1].strip() else None
