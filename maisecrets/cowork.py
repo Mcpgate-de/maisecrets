@@ -21,11 +21,11 @@ ENTRYPOINTS = frozenset({ENTRYPOINT, "remote_cowork_trigger"})
 # marks the spare with CLAUDE_CODE_REMOTE=true and a remote environment type (cloud_default), measured live with
 # 0.9.46. Claude Code on the web runs in such a remote worker too, and its first turn may match the same way: no
 # variable of the spare's environment names Cowork alone (CLAUDE_CODE_IS_COWORK exists in the binary, but it was not
-# in the measured environment). A nested `claude -p` that the AI starts in the VM inherits the same variables and
-# names itself sdk-cli too, so the two cannot be told apart (Gate review of !815): this guess only shows texts and
-# refuses more (the Cowork answers, the connector and deposit refusals). It never makes a prompt the person's (C22):
-# typed_parts and settings.nested_program read the variable itself, and a command in the first turn is not run
-# (FIRST_TURN_TEXT)
+# in the measured environment). A nested `claude -p` that the AI starts from that turn inherits the same variables and
+# names itself sdk-cli too (from a later turn it keeps remote_cowork: nested_claude), so the two cannot be told
+# apart (Gate review of !815): this guess only shows texts and refuses more (the Cowork answers, the connector and
+# deposit refusals). It never makes a prompt the person's (C22): typed_parts and settings.nested_program read the
+# variable itself, and a command in the first turn is not run (FIRST_TURN_TEXT)
 _FIRST_TURN_ENTRIES = ("", "sdk-cli")
 _ON = ("1", "true", "yes", "on")
 
@@ -69,8 +69,9 @@ def first_turn_command(prompt: object) -> tuple | None:
 # a nested `claude -p` that the AI starts from its Bash in a Cowork task keeps CLAUDE_CODE_ENTRYPOINT=remote_cowork
 # (Claude Code changes only `cli` to sdk-cli under -p), so its prompt looked like the person's. Measured in the VM
 # (Claude Code 2.1.336): its hooks run under a second claude process, `claude -p …` ← timeout ← bash ← the task's
-# own /opt/claude-code/bin/claude, all in one PID namespace; the person's prompt has one claude above it. An AI that
-# detaches its child from the chain on purpose evades this: that is out of the scope of C22
+# own /opt/claude-code/bin/claude, all in one PID namespace; the person's prompt has one claude above it. A nested
+# run whose parent exits (`nohup claude -p … &` in a Bash call that ends) is reparented and not seen
+# (docs/KNOWN-GAPS.md)
 _ANCESTORS_MAX = 64
 
 
@@ -200,6 +201,11 @@ def person_parts(payload: dict) -> tuple | None:
         entry = entrypoint()
         if entry not in ENTRYPOINTS:
             return "", prompt, ""
+        from . import settings
+        if settings.nested_program(payload) is not None:
+            # a claude -p of the AI in the task (nested_claude) can send its message with the origin human, which the
+            # mod gets as composer: its sref login and its read commands are not the person's (C22)
+            return None
         if entry != ENTRYPOINT:
             # a scheduled task's session (remote_cowork_trigger, not measured): no block is cut there, so a prompt with
             # a block has no text of the person's (as for sdk, Gate B); one with none (the routed /maisecrets NAME) is

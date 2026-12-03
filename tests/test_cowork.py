@@ -2352,6 +2352,30 @@ class NestedClaudeTests(_RealCoworkBase):
                 self.mod(f"maisecrets: term add {self.tm.NAME}", "sdk")
                 self.assertEqual(self.term_added(), not nested)
 
+    def test_a_sref_login_of_a_nested_claude_p_with_the_origin_human_starts_nothing(self):
+        # claude -p --input-format stream-json with origin {kind: human} reaches the mod as composer (#139)
+        url = "https://gw.example.com/mcp"
+        ran = []
+
+        def child(argv, **kw):
+            ran.append(argv)
+            return subprocess.CompletedProcess(argv, 0, "maisecrets: step", "")
+        for nested in (True, False):
+            with self.subTest(nested=nested), mock.patch("subprocess.run", child), \
+                    mock.patch.object(cowork, "nested_claude", lambda proc="/proc", n=nested: n):
+                self.marks.clear()
+                ran.clear()
+                self.mod(CLOUD_LEAD_NEXT + f"maisecrets: sref login {url}", "composer")
+                self.assertEqual(self.marks, [] if nested else [url])
+
+    def test_the_chain_is_asked_only_in_a_cowork_task(self):
+        # a Linux terminal or Codex under another claude stays the person's: the walk is for Cowork only
+        for entry in ("cli", "claude-desktop", ""):
+            env = {**COWORK, "CLAUDE_CODE_ENTRYPOINT": entry}
+            with self.subTest(entry=entry), mock.patch.dict(os.environ, env), \
+                    mock.patch.object(cowork, "nested_claude", lambda proc="/proc": True):
+                self.assertIsNone(settings.nested_program({"prompt": "x"}))
+
     def test_typed_parts_reads_the_entry_point_itself_not_the_guess(self):
         # a first turn with no entry point at all: the guess says Cowork, the variable does not
         env = {k: v for k, v in FIRST_TURN.items() if k != "CLAUDE_CODE_ENTRYPOINT"}
