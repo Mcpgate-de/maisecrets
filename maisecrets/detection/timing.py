@@ -33,16 +33,17 @@ _LOCK = threading.Lock()
 class ScanTiming:
     """The numbers of the scans that ran under one record. Times are milliseconds of time.monotonic().
 
-    rules_ms: the rule pass (Detector.findings(), with the check of the fixtures after it). ner_ms: the name service,
-    from the start of each ask() to its return. ner_calls: the requests to the service (a proof and a retry each count).
-    ner_chunks: the pieces of text that went to the service. ner_wait_ms: the time a piece slept on a busy service's
-    Retry-After before it asked again. chars_total: the characters of the texts the scan was given (for a record, the
-    texts of its segments). chars_scanned: those that every stage of the scan checked to its end. stopped_in: the stage
-    where the deadline stopped the scan ("rules", "ner_request", "ner_wait", "ner_merge"), None when nothing stopped it.
-    slowest_rule: the step of the rule pass with the longest time on one text, its regex, its checks and its hits (a
-    slow References callback included): a rule id, or "export", "personal", "terms", "imports"; None before a rule
-    pass. slowest_rule_ms: its time. Scans of one record in several threads add their times: a sum, not the time on the
-    clock (slowest_rule is the longest single step of all of them)."""
+    rules_ms: the rule pass (Detector.findings(), with the check of the fixtures after it). prepare_ms: the work of
+    findings_by_leaf() before its first scan (the JSON text, the records, the rules of the response). ner_ms: the name
+    service, from the start of each ask() to its return. ner_calls: the requests to the service (a proof and a retry
+    each count). ner_chunks: the pieces of text that went to the service. ner_wait_ms: the time a piece slept on a busy
+    service's Retry-After before it asked again. chars_total: the characters of the texts the scan was given (for a
+    record, the texts of its segments). chars_scanned: those that every stage of the scan checked to its end.
+    stopped_in: the stage where the deadline stopped the scan ("prepare", "rules", "ner_request", "ner_wait",
+    "ner_merge"), None when nothing stopped it. slowest_rule: the step of the rule pass with the longest time on one
+    text, its regex, its checks and its hits (a slow References callback included): a rule id, or "export", "personal",
+    "terms", "imports"; None before a rule pass. slowest_rule_ms: its time. Scans of one record in several threads add
+    their times: a sum, not the time on the clock (slowest_rule is the longest single step of all of them)."""
     rules_ms: float = 0.0
     ner_ms: float = 0.0
     ner_calls: int = 0
@@ -53,6 +54,7 @@ class ScanTiming:
     stopped_in: str | None = None
     slowest_rule: str | None = None
     slowest_rule_ms: float = 0.0
+    prepare_ms: float = 0.0
 
     def add(self, **counts) -> None:
         """Add to the counters, under the lock: scans in several threads can share one record."""
@@ -199,6 +201,30 @@ class _Lap:
                     if ms > rec.slowest_rule_ms or rec.slowest_rule is None:
                         rec.slowest_rule, rec.slowest_rule_ms = name, ms
         self.step, self.t0, self.inner = step, now, 0.0
+
+
+class Preparation:
+    """findings_by_leaf(): the work before its first scan. check() raises ScanIncomplete with no finding and no leaf
+    read when the deadline has passed (#152: an expired deadline built the JSON text, the records and the rules of the
+    response before the rule pass stopped). done() adds the time to the record as prepare_ms, once."""
+    __slots__ = ("rec", "deadline", "t0")
+
+    def __init__(self, rec, deadline):
+        self.rec, self.deadline = rec, deadline
+        self.t0 = time.monotonic() if rec is not None else None   # no record: no clock
+
+    def check(self) -> None:
+        if self.deadline is not None and time.monotonic() > self.deadline:
+            self.done()
+            stop("prepare", self.rec)
+            e = ScanIncomplete([], "deadline", [])
+            e.timing = self.rec
+            raise e
+
+    def done(self) -> None:
+        if self.t0 is not None:
+            self.rec.add(prepare_ms=(time.monotonic() - self.t0) * 1000)
+            self.t0 = None
 
 
 def stop(stage: str, rec=None) -> None:

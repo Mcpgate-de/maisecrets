@@ -1719,8 +1719,9 @@ def _expired(item: object, now: float) -> bool:
         return True
 
 
-def _prune(backend, data: dict, now: float) -> dict:
-    """data without the entries older than RELEASE_WINDOW; their values leave the store."""
+def _prune(backend, data: dict, now: float, tally: dict | None = None) -> dict:
+    """data without the entries older than RELEASE_WINDOW; their values leave the store. `tally` counts the entries
+    whose delete went ("removed") and those the store refused ("refused")."""
     out: dict = {}
     for sess, items in data.items():
         keep = []
@@ -1734,21 +1735,28 @@ def _prune(backend, data: dict, now: float) -> dict:
                     if is_store_timeout(exc):
                         raise                    # a store that does not answer fails the hook, never a skip (C12)
                     keep.append(item)            # tried again at the next prune
+                    if tally is not None:
+                        tally["refused"] = tally.get("refused", 0) + 1
+                    continue
+                if tally is not None:
+                    tally["removed"] = tally.get("removed", 0) + 1
         if keep:
             out[sess] = keep
     return out
 
 
-def prune_released(backend) -> None:
-    """At session start and when an expired entry is seen: the values older than their hour leave the store."""
+def prune_released(backend) -> tuple[int, int]:
+    """At session start, when an expired entry is seen, and in `maisecrets expire`: the values older than their hour
+    leave the store. Returns (entries removed, entries whose delete the store refused); a refused one stays indexed."""
     data = _read_json(RELEASED)
     if not data:
-        return
+        return 0, 0
     now = time.time()
     if not any(_expired(i, now) for items in data.values() for i in (items if isinstance(items, list) else [None])):
-        return
+        return 0, 0
+    tally: dict = {}
     with _lock_for(DIR / ".lock"):
-        data = _prune(backend, _read_json(RELEASED) or {}, now)
+        data = _prune(backend, _read_json(RELEASED) or {}, now, tally)
         if data:
             atomic_write(RELEASED, json.dumps(data, indent=1))
         else:
@@ -1756,6 +1764,7 @@ def prune_released(backend) -> None:
                 RELEASED.unlink()
             except OSError:
                 pass
+    return tally.get("removed", 0), tally.get("refused", 0)
 
 
 TOUCH_EVERY = 60                      # seconds: a tool output of the session renews its values at most this often

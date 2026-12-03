@@ -410,10 +410,11 @@ def _save_pending(rewritten: str, session: str | None, result: bool = False) -> 
     from .home import atomic_write
     try:
         p = _pending_path(session)
-        texts = _wr().join(p, rewritten) if result else [rewritten]
-        if not result:
-            _wr().results_path(p).unlink(missing_ok=True)
-        atomic_write(p, "\n\n".join(texts))
+        with _wr().held(p.parent, code="prompt.pending"):    # one list: never two writers, or a send in between (#155)
+            texts = _wr().join(p, rewritten) if result else [rewritten]
+            if not result:
+                _wr().results_path(p).unlink(missing_ok=True)
+            atomic_write(p, "\n\n".join(texts))
     except OSError as exc:
         incidents.note("prompt.pending", exc)
 
@@ -459,15 +460,19 @@ def take_pending(session: str | None = None) -> str | None:
     cands = [c for c in cands if time.time() - c.stat().st_mtime < 15 * 60]   # a stale prompt is not sent
     if not cands:
         return None
-    text = cands[0].read_text(encoding="utf-8")
-    texts = _wr().fresh(_wr().results_path(cands[0]))
-    if texts is not None:               # an older result in the joined text is sent only within its 15 minutes
-        text = "\n\n".join(texts) if texts else None
-    for f in (cands[0], _wr().results_path(cands[0])):    # the results it joined go with it (#148)
+    with _wr().held(d, code="prompt.pending"):   # a result that joins now waits for the next send (#155)
         try:
-            f.unlink()
+            text = cands[0].read_text(encoding="utf-8")
         except OSError:
-            pass
+            return None                     # another send took it meanwhile
+        texts = _wr().fresh(_wr().results_path(cands[0]))
+        if texts is not None:               # an older result in the joined text is sent only within its 15 minutes
+            text = "\n\n".join(texts) if texts else None
+        for f in (cands[0], _wr().results_path(cands[0])):    # the results it joined go with it (#148)
+            try:
+                f.unlink()
+            except OSError:
+                pass
     return text
 
 
@@ -3177,11 +3182,13 @@ def _decision_of(event: str, obj: dict) -> str:
     return "answer"
 
 
-def _run_log(event: str, payload: dict, how: str, decision: str, ms: int) -> None:
+def _run_log(event: str, payload: dict, how: str, decision: str, ms: int, cap: bool = True) -> None:
     """One line per hook run in ~/.maisecrets/hooks.log: time, event, client, session, tool,
     decision, duration, how it ended. Never a value, never a command. Without it a silent pass
     cannot be told from a hook that did not run (field report, 2026-09-26: a placeholder went
-    unchanged into a file and no record said whether the hook ran). Capped at 2000 lines."""
+    unchanged into a file and no record said whether the hook ran). Capped at 2000 lines; the watchdog cuts only
+    at four times the size (`cap` False), so its row costs one write, and a host where every run times out still
+    has a bound."""
     try:
         from .vault import HOME, atomic_write
         HOME.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -3193,7 +3200,7 @@ def _run_log(event: str, payload: dict, how: str, decision: str, ms: int) -> Non
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         with os.fdopen(fd, "a", encoding="utf-8") as f:
             f.write(line)
-        if path.stat().st_size > 2000 * 100:
+        if path.stat().st_size > 2000 * 100 * (1 if cap else 4):
             lines = path.read_text(encoding="utf-8").splitlines()
             if len(lines) > 2000:
                 atomic_write(path, "\n".join(lines[-2000:]) + "\n")
@@ -3399,7 +3406,7 @@ def main(argv: list[str]) -> int:
         ms = int((time.time() - started) * 1000)
         decision = _decision_of(event, obj)
         _debug(f"{event}: {how} {client_of(payload)} {ms}ms {decision}")
-        if how != "watchdog":                        # the watchdog does no file work before its exit
+        if how != "watchdog":                        # the watchdog writes its row in its bounded thread (last)
             _run_log(event, payload, how, decision, ms)
         return True
 
@@ -3410,13 +3417,21 @@ def main(argv: list[str]) -> int:
             return                                   # the other watchdog runs it already, to its end
         stage = _hs.slowest()                        # before any other work: the time up to this moment
         # a notification the mod vouched for, clean under the rules, passes with a note (#120, notification_pass)
-        if answer(_np.timeout_answer(event) or _fail_closed(event, payload, _hs.timeout_why(seconds, *stage)),
-                  "watchdog"):
+        obj = _np.timeout_answer(event) or _fail_closed(event, payload, _hs.timeout_why(seconds, *stage))
+        if answer(obj, "watchdog"):
+            ms = int((time.time() - started) * 1000)
+
             def last() -> None:
                 # the marker first: under load the scrub child's start used the 1.5 s, and no marker came (#120)
                 incidents.write_marker(f"hook.{event}.watchdog", stage, _hs.version())
                 _heartbeat(event, payload, done=True)
                 _quarantine_running_rule(time.perf_counter() - clock)
+                # the row of this run, one append, before the scrub child whose start can use the 1.5 s (#120):
+                # the hook ran and answered, so the status and the mod's hooks watch do not say it did not (#151)
+                try:
+                    _run_log(event, payload, "watchdog", _decision_of(event, obj), ms, cap=False)
+                except Exception:  # noqa: BLE001 - the scrub below must still run
+                    pass
                 _scrub_failed_prompt(event, payload)
             t = threading.Thread(target=last, daemon=True)
             t.start()
