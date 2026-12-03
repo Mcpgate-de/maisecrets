@@ -695,6 +695,8 @@ class _RealCoworkBase(unittest.TestCase):
         _hygiene.patch(self, hooks, "_clipboard", lambda text: True)
         _hygiene.patch(self, hooks, "_scrub_transcript_later", lambda *a, **k: None)
         self.marks: list = []
+        # the test run itself may sit under a claude process (a Linux agent): only the tests of it decide
+        _hygiene.patch(self, cowork, "nested_claude", lambda proc="/proc": False)
         from maisecrets import events
         real = events.note_typed_device_login
         _hygiene.patch(self, events, "note_typed_device_login",
@@ -2239,7 +2241,17 @@ class CoworkFirstTurnTests(_RealCoworkBase):
 
     def test_the_first_turn_shows_no_withhold_line_for_a_question(self):
         with self.first_turn():
-            self.assertIsNone(self.mod(CLOUD_LEAD + "What does maisecrets do with my files?", "sdk"))
+            for prompt in ("What does maisecrets do with my files?", "/ms-report for today", "/ms/data/x.csv: sum it"):
+                with self.subTest(prompt=prompt):
+                    self.assertIsNone(self.mod(CLOUD_LEAD + prompt, "sdk"))
+
+    def test_the_near_form_of_a_term_add_is_withheld_in_the_first_turn(self):
+        # terms._NEAR_RE takes it in a later turn, because the model must not get the name
+        for prompt in (f"maisecrets term add {self.tm.NAME}", f"  Maisecrets terms add {self.tm.NAME}"):
+            with self.subTest(prompt=prompt), self.first_turn():
+                out = self.mod(CLOUD_LEAD + prompt, "sdk")
+                self.assertIsNotNone(out)
+                self.assertNotIn(self.tm.NAME, out["text"])
 
     def test_only_a_remote_worker_makes_sdk_cli_a_cowork_task(self):
         # (environment, a Cowork task, a program's client: no prompt without a source is the person's). The first turn
@@ -2285,6 +2297,67 @@ class CoworkFirstTurnTests(_RealCoworkBase):
                         self.assertIsNone(self.mod(prompt, origin))
         self.assertEqual(ran, [])
         self.assertFalse(self.term_added())
+
+
+def _fake_proc(root: str, chain: list) -> None:
+    """A /proc tree: chain is [(pid, ppid, argv)], this process first."""
+    for pid, ppid, argv in chain:
+        d = os.path.join(root, str(pid))
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "cmdline"), "wb") as f:
+            f.write(b"\0".join(a.encode() for a in argv) + b"\0")
+        with open(os.path.join(d, "status"), "w") as f:
+            f.write(f"Name:\tx\nPPid:\t{ppid}\n")
+
+
+# measured in the Cowork VM (Claude Code 2.1.336): the person's prompt and a nested claude -p of the AI
+_TASK = [(121, 115, ["/opt/claude-code/bin/claude", "--preload", "/home/u/.claude/remote/spare.sock"]),
+         (115, 96, ["/usr/local/bin/environment-manager", "task-run", "--stdin"]),
+         (96, 1, ["/bin/sh", "-c", "if ! true; then :; fi"])]
+_PERSON = [(700, 699, ["python3", "-m", "maisecrets.cli", "hook"]), (699, 121, ["/bin/sh", "run.sh"])] + _TASK
+_NESTED = [(700, 699, ["python3", "-m", "maisecrets.cli", "hook"]), (699, 630, ["/bin/sh", "run.sh"]),
+           (630, 627, ["claude", "-p", "maisecrets: term add X"]), (627, 626, ["timeout", "90", "claude", "-p"]),
+           (626, 121, ["/bin/bash", "-c", "source /root/.claude/shell-snapshots/s.sh"])] + _TASK
+# the real check: _RealCoworkBase replaces it for every other test
+_REAL_NESTED = cowork.nested_claude
+
+
+class NestedClaudeTests(_RealCoworkBase):
+    """A nested claude -p of the AI in a Cowork task keeps CLAUDE_CODE_ENTRYPOINT=remote_cowork (measured in the VM),
+    so its prompt looked like the person's (Gate B of !815): a second claude process above the hook makes it a
+    program's (C22)."""
+
+    def tree(self, chain: list) -> str:
+        import tempfile
+        root = tempfile.mkdtemp(prefix="ms-proc-")
+        _fake_proc(root, chain)
+        return root
+
+    def test_a_second_claude_above_the_hook_is_a_nested_run(self):
+        with mock.patch.object(cowork.os, "getpid", return_value=700):
+            self.assertFalse(_REAL_NESTED(self.tree(_PERSON)), "the person's prompt has one claude above it")
+            self.assertTrue(_REAL_NESTED(self.tree(_NESTED)))
+            node = [(700, 630, ["python3"]), (630, 121, ["/usr/bin/node", "/opt/node22/bin/claude", "-p"])] + _TASK
+            self.assertTrue(_REAL_NESTED(self.tree(node)))
+            self.assertFalse(_REAL_NESTED(self.tree([])), "no /proc: no claim")
+            other = [(700, 699, ["python3"]), (699, 121, ["/usr/bin/claudette"])] + _TASK
+            self.assertFalse(_REAL_NESTED(self.tree(other)))
+
+    def test_a_term_add_of_a_nested_claude_p_in_a_task_is_not_the_persons(self):
+        for nested in (False, True):
+            with self.subTest(nested=nested), \
+                    mock.patch.object(cowork, "nested_claude", lambda proc="/proc", n=nested: n):
+                self.tm._reset()
+                self.assertEqual(settings.nested_program({"prompt": "x"}) is not None, nested)
+                self.mod(f"maisecrets: term add {self.tm.NAME}", "sdk")
+                self.assertEqual(self.term_added(), not nested)
+
+    def test_typed_parts_reads_the_entry_point_itself_not_the_guess(self):
+        # a first turn with no entry point at all: the guess says Cowork, the variable does not
+        env = {k: v for k, v in FIRST_TURN.items() if k != "CLAUDE_CODE_ENTRYPOINT"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertTrue(cowork.active(), "the premise: the guess takes it for a Cowork task")
+            self.assertIsNone(cowork.typed_parts({"origin": "sdk", "prompt": "maisecrets: status"}))
 
 
 if __name__ == "__main__":

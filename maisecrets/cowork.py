@@ -49,7 +49,9 @@ def first_turn() -> bool:
 FIRST_TURN_TEXT = ("maisecrets: the first message of a Cowork task cannot run a maisecrets command, because maisecrets "
                    "cannot tell that turn from a program that the AI starts. Nothing ran, and the AI did not get the "
                    "text of the message. Send the same message again.")
-_COMMAND_RE = re.compile(r"\s*(?:/(?:maisecrets|ms)\b|maisecrets\s*:)", re.I)
+# the head of a command and the near forms that carry a name (terms._NEAR_RE: `maisecrets term add NAME`)
+_COMMAND_RE = re.compile(r"\s*(?:/(?:maisecrets|ms)(?![\w/-])|maisecrets\s*:|maisecrets\s+terms?\s+(?:add|remove)\b)",
+                         re.I)
 
 
 def first_turn_command(prompt: object) -> tuple | None:
@@ -62,6 +64,40 @@ def first_turn_command(prompt: object) -> tuple | None:
     if parts is None:
         return ("", "") if "maisecrets" in prompt.lower() else None
     return (parts[0], parts[2]) if _COMMAND_RE.match(parts[1]) else None
+
+
+# a nested `claude -p` that the AI starts from its Bash in a Cowork task keeps CLAUDE_CODE_ENTRYPOINT=remote_cowork
+# (Claude Code changes only `cli` to sdk-cli under -p), so its prompt looked like the person's. Measured in the VM
+# (Claude Code 2.1.336): its hooks run under a second claude process, `claude -p …` ← timeout ← bash ← the task's
+# own /opt/claude-code/bin/claude, all in one PID namespace; the person's prompt has one claude above it. An AI that
+# detaches its child from the chain on purpose evades this: that is out of the scope of C22
+_ANCESTORS_MAX = 64
+
+
+def _is_claude(argv: list) -> bool:
+    names = [a.rsplit("/", 1)[-1] for a in argv[:2]]
+    return bool(names) and (names[0] == "claude" or (names[0].startswith("node") and names[1:] == ["claude"]))
+
+
+def nested_claude(proc: str = "/proc") -> bool:
+    """Whether a second claude process stands above this one: the client runs inside the Bash of another claude
+    (Linux; False where there is no /proc, or when the chain cannot be read)."""
+    count, pid = 0, os.getpid()
+    for _ in range(_ANCESTORS_MAX):
+        try:
+            with open(f"{proc}/{pid}/cmdline", "rb") as f:
+                argv = f.read(4096).decode("utf-8", "replace").split("\0")
+            with open(f"{proc}/{pid}/status", encoding="utf-8", errors="replace") as f:
+                ppid = next((int(line.split()[1]) for line in f if line.startswith("PPid:")), 0)
+        except (OSError, ValueError, IndexError):
+            return False
+        count += _is_claude(argv)
+        if count >= 2:
+            return True
+        if ppid <= 1:
+            return False
+        pid = ppid
+    return False
 
 
 def active() -> bool:
