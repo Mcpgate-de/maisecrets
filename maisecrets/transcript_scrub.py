@@ -1,0 +1,213 @@
+"""The scrub of the client's transcript: every form of a value is masked in place, now and by a detached child
+that waits for the record. Moved from hooks.py (release file size limit); hooks.<name> stays the same object."""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+
+from . import incidents
+from .debug_log import _debug
+from .json_lines import _mask_digits_in_strings
+from .lazy_regex import LazyRx as _LazyRx
+
+_SESSION_ID_RE = _LazyRx(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
+
+
+def _scrub_transcript_later(path: str, values: list[str], refs: list[str], seconds: float = 15.0,
+                            session: str | None = None, hidden: bool = False):
+    """Claude Code 2.1.283 writes the blocked prompt's transcript record AFTER the hook returned
+    (measured 2026-09-26: at hook time the transcript file did not exist yet), so a scrub inside
+    the hook finds nothing. A detached child polls the file for up to ``seconds`` and scrubs
+    it as soon as the raw value appears. Values reach the child on stdin, never as arguments.
+    Without a path (the mod gets none), the child looks for ``projects/*/<session>.jsonl`` under
+    the client's config directory on each poll, as the harness finds a transcript."""
+    bases: list[str] = []
+    if not path:
+        if not session or not _SESSION_ID_RE.fullmatch(session):
+            return None
+        bases = [os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")]
+    code = (
+        "import glob,json,os,sys,time\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "from maisecrets.hooks import _scrub_transcript, _mask_hidden_in_transcript, _debug\n"
+        "spec = json.load(sys.stdin)\n"
+        "def paths():\n"
+        "    if spec['path']: return [spec['path']]\n"
+        "    name = spec['session'] + '.jsonl'\n"
+        "    return [p for b in spec['bases'] for p in glob.glob(os.path.join(b, 'projects', '*', name))]\n"
+        "deadline = time.time() + spec['seconds']\n"
+        "if spec.get('hidden'):\n"
+        "    # invisible characters: mask again whenever the file changed, until the window closes. The file is\n"
+        "    # stable only when it did not change during the pass; a grown file is read from where it grew\n"
+        "    def sig():\n"
+        "        try:\n"
+        "            st = os.stat(spec['path'])\n"
+        "            return (st.st_ino, st.st_size, st.st_mtime_ns)\n"
+        "        except OSError:\n"
+        "            return None\n"
+        "    seen, done = None, None\n"
+        "    while time.time() < deadline:\n"
+        "        now = sig()\n"
+        "        if now is not None and now != seen:\n"
+        "            grown = done is not None and now[0] == done[0] and now[1] >= done[1]\n"
+        "            masked = _mask_hidden_in_transcript(spec['path'], done[1] if grown else 0)\n"
+        "            after = sig()\n"
+        "            if after is not None and after[0] == now[0]:\n"
+        "                # every byte up to the size at the start of this pass is clean now, also when the file grew\n"
+        "                # during the pass (it did all the time: every pass read the whole file; Opus review)\n"
+        "                done = now\n"
+        "                seen = after if after[:2] == now[:2] and not masked else None\n"
+        "            else:\n"
+        "                seen, done = None, None      # replaced or gone: read it all again\n"
+        "        time.sleep(0.2)\n"
+        "elif spec['path']:\n"
+        "    while time.time() < deadline:\n"
+        "        if _scrub_transcript(spec['path'], spec['values'], spec['refs']):\n"
+        "            _debug('scrub-later: done'); break\n"
+        "        time.sleep(0.2)\n"
+        "    else:\n"
+        "        _debug('scrub-later: gave up')\n"
+        "else:\n"
+        "    # by session id (the mod): an older record of the value may come first, and the client may write\n"
+        "    # the typed text more than once, so the child watches the whole window and reads a file again\n"
+        "    # only when it grew\n"
+        "    seen = {}\n"
+        "    while time.time() < deadline:\n"
+        "        for p in paths():\n"
+        "            try:\n"
+        "                st = os.stat(p)\n"
+        "            except OSError:\n"
+        "                continue\n"
+        "            # inode, size and mtime before the pass: a write during the pass, a same-size overwrite or a\n"
+        "            # replaced file all differ next time; a pass that masked something changes mtime once more\n"
+        "            sig = (st.st_ino, st.st_size, st.st_mtime_ns)\n"
+        "            if seen.get(p) != sig:\n"
+        "                _scrub_transcript(p, spec['values'], spec['refs'])\n"
+        "                seen[p] = sig\n"
+        "        time.sleep(0.2)\n"
+        "    _debug('scrub-later: window closed')\n"
+    )
+    try:
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        child = subprocess.Popen([sys.executable, "-I", "-c", code, root], stdin=subprocess.PIPE,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        child.stdin.write(json.dumps({"path": path, "values": values, "refs": refs, "seconds": seconds,
+                                      "bases": bases, "session": session or "", "hidden": hidden}).encode())
+        child.stdin.close()
+        return child          # the tests wait for it; the hooks never do
+    except (OSError, ValueError) as exc:
+        _debug("scrub-later: could not start")
+        incidents.note("scrub.start", exc)
+    return None
+
+
+def _scrub_forms(values: list[str]) -> list[bytes]:
+    """Every byte form a value takes in a JSONL transcript: JSON-escaped (with and without
+    ASCII escapes for non-ASCII), doubly escaped, and plain; longest first, and the escaped
+    forms before the plain one, so a plain replacement cannot eat half of an escape sequence
+    (a value ending in a backslash broke the record; review, 2026-09-26)."""
+    forms: list[bytes] = []
+    for v in values:
+        if not v or len(v) < 4 or v.isdigit():
+            continue   # a short or all-digit form would mask JSON numbers and unrelated bytes
+        esc_a = json.dumps(v)[1:-1]
+        esc_u = json.dumps(v, ensure_ascii=False)[1:-1]
+        cands = [json.dumps(esc_a)[1:-1], json.dumps(esc_u, ensure_ascii=False)[1:-1], esc_a, esc_u, v]
+        for form in cands:
+            b = form.encode("utf-8")
+            if b and b not in forms:
+                forms.append(b)
+    forms.sort(key=len, reverse=True)
+    return forms
+
+
+def _scrub_digits_by_line(fd: int, digits: list[bytes]) -> int:
+    """The all-digit pass, one whole JSONL line at a time, however long: inside an 8 MiB window a record
+    that started in the previous window had no opening quote, and a value after it stayed (Codex review,
+    2026-09-28). A changed line is written back at its own offset."""
+    hits, pos, buf = 0, 0, b""
+    os.lseek(fd, 0, os.SEEK_SET)
+    while True:
+        data = os.read(fd, 1 << 20)
+        buf += data
+        while True:
+            nl = buf.find(b"\n")
+            if nl < 0 and data:
+                break
+            line = buf if nl < 0 else buf[:nl]
+            if line and any(d in line for d in digits):
+                masked, n = _mask_digits_in_strings(line, digits)
+                if n:
+                    here = os.lseek(fd, 0, os.SEEK_CUR)      # os.pwrite is POSIX only (Windows has none)
+                    os.lseek(fd, pos, os.SEEK_SET)
+                    os.write(fd, masked)
+                    os.lseek(fd, here, os.SEEK_SET)
+                    hits += n
+            if nl < 0:
+                return hits
+            pos += nl + 1
+            buf = buf[nl + 1:]
+
+
+def _scrub_transcript(path: str, values: list[str], refs: list[str]) -> bool:
+    """Best effort: overwrite every occurrence of a value in the transcript IN PLACE with a
+    mask of the same byte length. Same inode and same mode: a writer that keeps the file open
+    keeps writing into it (os.replace lost every later record and turned 0600 into 0644;
+    review 2026-09-26). The reference is not written, its length differs; the block notice
+    named it. The file is read in chunks with an overlap of the longest form, so a long
+    session is scrubbed too (a 50 MB cap skipped it silently before)."""
+    try:
+        if not path or not os.path.exists(path):
+            _debug(f"scrub: skipped, path={'missing' if not path else 'absent'}")
+            return False
+        forms = _scrub_forms(values)
+        digits = sorted({v.encode() for v in values if v and v.isdigit() and len(v) >= 6}, key=len, reverse=True)
+        if not forms and not digits:
+            return False
+        overlap = max((len(b) for b in forms), default=0)
+        chunk = 8 * 1024 * 1024
+        # binary on Windows: text mode turns \r\n into \n on read, and the in-place write lands at the wrong
+        # offset (the GitHub Windows runner, 2026-09-28: the scrubbed records were no longer valid JSON)
+        fd = os.open(path, os.O_RDWR | getattr(os, "O_BINARY", 0))
+        try:
+            try:
+                import fcntl
+                fcntl.flock(fd, fcntl.LOCK_EX)
+            except ImportError:
+                pass
+            size = os.fstat(fd).st_size
+            hits = 0
+            pos = 0
+            while pos < size:
+                os.lseek(fd, pos, os.SEEK_SET)
+                data = os.read(fd, chunk + overlap)
+                if not data:
+                    break
+                # a JSONL record never spans a newline: end the window at the last one, so no
+                # escape sequence is cut between two windows (review, 2026-09-26)
+                cut = data.rfind(b"\n", 0, chunk) if len(data) > chunk else -1
+                if cut > 0:
+                    data = data[:cut + 1]
+                n_here = 0
+                for b in forms:
+                    n = data.count(b)
+                    if n:
+                        n_here += n
+                        data = data.replace(b, b"*" * len(b))
+                if n_here:
+                    hits += n_here
+                    os.lseek(fd, pos, os.SEEK_SET)
+                    os.write(fd, data)
+                pos += len(data)
+            if digits:
+                hits += _scrub_digits_by_line(fd, digits)
+            if hits:
+                os.fsync(fd)
+        finally:
+            os.close(fd)
+        _debug(f"scrub: {os.path.basename(path)} {size} bytes, {hits} value hits")
+        return hits > 0
+    except OSError:
+        return False

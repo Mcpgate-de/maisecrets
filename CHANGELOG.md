@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+## [0.9.43] - 2026-12-03
+
+### Changes
+
+- a hook that meets a busy store now says so: "the store was busy: another maisecrets process held one of its locks longer than this hook may wait", with the advice to run fewer sessions or agents at once; it still blocks, refuses or withholds. Parallel sessions no longer wait for each other's store writes, so 16 parallel runs met no busy store in the local test (#147)
+- Cowork: a typed maisecrets command is read also when the desktop app adds a note, a reminder or a widget hint before or after it; in a Cowork task the {{name}} marker, ms:(value) inside a prompt and the name service accept the person's prompt. Not yet checked live in the Cowork app (#140)
+
+### Fixes
+
+- a forgotten value no longer shows in the list of stored values (0649da2)
+- a wipe during a store write says what stays, and a forgotten value keeps no trace (acb2933)
+- a forget, wipe or repair during a store write leaves no value behind (0a264ea)
+- typed maisecrets commands work in Cowork also with a note or a widget hint, and names, {{name}} and ms:(value) work there too (55befeb)
+- parallel first runs share one fingerprint key, and a reused key never resolves to another value (7f7088d)
+- parallel sessions no longer wait for each other's store writes (5ae8f6e)
+
 ## [0.9.42] - 2026-12-03
 
 ### API

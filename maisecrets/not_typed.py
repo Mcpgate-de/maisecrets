@@ -164,7 +164,10 @@ def _control(text: str) -> bool:
 
 def forget_typed(payload: dict) -> None:
     """The mod's question for a prompt the person typed (origin composer or bridge): that text is the person's, so a
-    record of it goes (a task file could have made one, and the person's own copy would lose its rights)."""
+    record of it goes (a task file could have made one, and the person's own copy would lose its rights). Not for the
+    origin sdk of a Cowork task (#140): there a message of the Dispatch agent and an accepted suggestion have it too,
+    and a model's copy of a recorded text would take the record away, so the next fire would count as typed (C4,
+    C22). The person's own copy in Cowork only keeps the limits of the recorded text."""
     try:
         if payload.get("origin") in ("composer", "bridge") and isinstance(payload.get("prompt"), str):
             os.unlink(_dir() / _name(payload["prompt"]))
