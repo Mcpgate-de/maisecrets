@@ -1,0 +1,11 @@
+# c22-a-nested-claude-p-in-a-cowork-task-is-a-program: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c22-a-nested-claude-p-in-a-cowork-task-is-a-program"
+control = "C22"
+serves = ["M4.2"]
+statement = "A claude -p that the AI starts from its Bash in a Cowork task keeps the entry point remote_cowork; a second claude process above the hook makes its prompt a program's, so it adds no term and starts no login."
+runner = ["tests/test_cowork.py::NestedClaudeTests::test_a_term_add_of_a_nested_claude_p_in_a_task_is_not_the_persons"]
+
+[proof]
+file = "maisecrets/settings.py"
+find = '''    return entry if entry in cowork.ENTRYPOINTS and cowork.nested_claude() else None'''
+replace = '''    return None'''

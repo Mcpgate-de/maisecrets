@@ -7,5 +7,7 @@ runner = ["tests/test_settings.py::Change::test_a_prompt_from_a_client_a_program
 
 [proof]
 file = "maisecrets/settings.py"
-find = "    return entry if payload.get(\"source\") is None and entry.startswith(NESTED_ENTRYPOINTS) else None\n"
-replace = "    return None\n"
+find = '''    if entry.startswith(NESTED_ENTRYPOINTS):
+        return entry'''
+replace = '''    if False:
+        return entry'''

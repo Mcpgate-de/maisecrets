@@ -1840,6 +1840,34 @@ class DeviceLoginTests(unittest.TestCase):
         rec = S.device_pending(self.backend, self.origin)
         S._device_keep(self.backend, self.origin, {**rec, "next": 0})
 
+    def test_a_parallel_discovery_takes_one_round_trip_where_two_in_a_row_run_out_of_time(self):
+        # the Cowork VM: each HTTPS request takes about 1.3 s, and a login step has about 2 s for the discovery
+        real = S._request
+
+        def slow(*a, **kw):
+            time.sleep(0.7)
+            return real(*a, **kw)
+        with mock.patch.object(S, "_request", slow):
+            seq = S.discover(self.cfg, self.srv.url + "/mcp", time.monotonic() + 1.3, True)
+            seq_why = S.DISCOVERY.get("why")
+            par = S.discover(self.cfg, self.srv.url + "/mcp", time.monotonic() + 1.3, True, parallel=True)
+        self.assertIsNone(seq, "the premise: two requests in a row do not fit")
+        self.assertEqual(seq_why, "timeout")
+        self.assertEqual(par, self.found)
+
+    def test_a_parallel_discovery_names_the_failure_of_its_second_document(self):
+        real = S._request
+
+        def no_auth(cfg, method, url, *a, **kw):
+            if url.endswith("oauth-authorization-server"):
+                raise ConnectionRefusedError()
+            return real(cfg, method, url, *a, **kw)
+        with mock.patch.object(S, "_request", no_auth):
+            self.assertIsNone(S.discover(self.cfg, self.srv.url + "/mcp", time.monotonic() + 5, True, parallel=True))
+        # only the thread's own record gives these: its fallback for no result says timeout
+        self.assertEqual((S.DISCOVERY["why"], S.DISCOVERY["named"], S.DISCOVERY["error"], S.DISCOVERY["status"]),
+                         ("network", True, "ConnectionRefusedError", 200))
+
     def test_discovery_names_the_device_endpoint_only_when_the_metadata_announces_it(self):
         self.assertEqual(self.found["device"], self.srv.url + "/auth/device")
         self.srv.device = False
