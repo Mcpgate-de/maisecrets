@@ -145,6 +145,12 @@ NAMES_WHY = ("a name service on your computer is not reachable from Cowork, and 
 # a name or a value), and no `maisecrets:` at the start, so the prompt hook reads no command in it
 _SHOW = ("The person ran a maisecrets command, and maisecrets carried it out. Show the person this answer exactly as "
          "it is, in a code block, and add nothing:\n\n")
+# the request for an answer that maisecrets wrote as Markdown (it starts with MARKDOWN_LEAD): the app shows its link
+# as a link and its steps as a list. A plain answer keeps the code block: Markdown would join its lines into one
+# paragraph
+_SHOW_MD = ("The person ran a maisecrets command, and maisecrets carried it out. Show the person this answer exactly "
+            "as it is, as Markdown (not in a code block), and add nothing:\n\n")
+MARKDOWN_LEAD = "**maisecrets:"
 
 
 # the request when the answer could not be checked: nothing of the answer goes to the model
@@ -162,7 +168,8 @@ def _masked_request(payload: dict, answer: str, added: tuple = ("", "")) -> str 
     from . import forms, hooks
     from .placeholder import CLOSE, OPEN
     lead, tail = added
-    text = (lead + _SHOW + forms.cowork(answer) + tail).replace(OPEN, "[").replace(CLOSE, "]")
+    show = _SHOW_MD if answer.startswith(MARKDOWN_LEAD) else _SHOW
+    text = (lead + show + forms.cowork(answer) + tail).replace(OPEN, "[").replace(CLOSE, "]")
     masked = hooks.rewrite_prompt({**payload, "prompt": text, "origin": None})
     if isinstance(masked.get("text"), str):
         return masked["text"]
@@ -203,9 +210,10 @@ def masked_output(payload: dict, output: str) -> str:
     that cannot be read) gives OUTPUT_UNCHECKED."""
     try:
         text = _masked_request(payload, output)
-        if text is None or not text.startswith(_SHOW):
+        show = next((s for s in (_SHOW, _SHOW_MD) if text is not None and text.startswith(s)), None)
+        if show is None:
             return OUTPUT_UNCHECKED
-        text = text[len(_SHOW):]
+        text = text[len(show):]
         from . import hooks
         from .demo import _has_value
         if _has_value(text, hooks.load_config()):
