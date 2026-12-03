@@ -7,5 +7,5 @@ runner = ["tests/test_cowork.py::RealCoworkOriginTests::test_sdk_outside_cowork_
 
 [proof]
 file = "maisecrets/cowork.py"
-find = '''os.environ.get("CLAUDE_CODE_ENTRYPOINT") == ENTRYPOINT'''
-replace = '''os.environ.get("CLAUDE_CODE_ENTRYPOINT") in ENTRYPOINTS'''
+find = '''os.environ.get("CLAUDE_CODE_ENTRYPOINT") != ENTRYPOINT'''
+replace = '''os.environ.get("CLAUDE_CODE_ENTRYPOINT") not in ENTRYPOINTS'''

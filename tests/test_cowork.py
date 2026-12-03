@@ -646,9 +646,9 @@ class CommandRouteTests(unittest.TestCase):
         self.assertIn("Send it as a prompt: /maisecrets:sref login gw", login["drop"])
 
 
-class RealCoworkOriginTests(unittest.TestCase):
-    """#139: the E2E of 0.9.39 found that no typed `maisecrets: …` command was handled in Cowork, because the tests
-    above simulate Cowork with origin composer. These use the origin Cowork really sends."""
+class _RealCoworkBase(unittest.TestCase):
+    """A Cowork task (the entry point remote_cowork), a temp client config, and the mod's call with the origin Cowork
+    really sends (#139)."""
 
     def setUp(self):
         import tempfile
@@ -679,6 +679,11 @@ class RealCoworkOriginTests(unittest.TestCase):
             return self.tm.NAME in term_files.PERSONAL.read_text(encoding="utf-8")
         except FileNotFoundError:
             return False
+
+
+class RealCoworkOriginTests(_RealCoworkBase):
+    """#139: the E2E of 0.9.39 found that no typed `maisecrets: …` command was handled in Cowork, because the tests
+    above simulate Cowork with origin composer. These use the origin Cowork really sends."""
 
     def test_a_term_add_with_the_real_origin_is_added_and_its_answer_goes_to_the_model_to_show(self):
         self.assertFalse(self.term_added(), "the premise: the name is not masked before the add")
@@ -747,6 +752,209 @@ class RealCoworkOriginTests(unittest.TestCase):
                     self.assertIsNone(self.mod(f"maisecrets: term add {self.tm.NAME}", "sdk"))
                     self.assertFalse(self.term_added())
         self.assertEqual(self.marks, [])
+
+
+# the text the desktop app adds to the person's message in a Cowork task (#140; app.asar of the desktop app): a note
+# that waited (drainPendingNotifications), the widget hint (appendWidgetContextHint), a file left out of the upload
+# list (leftOutNote), each after the text; the pending reminders of the first message, joined by one line break, before
+# it (consumePendingSystemReminder)
+DRAIN = "\n\n<system-reminder>\nA background task finished.\n</system-reminder>"
+WIDGET = ("\n\n<widget_context_hint>Interactive widgets in this conversation: chart. To read a widget's current "
+          "state, load read_widget (via ToolSearch if deferred) and call it with the widget's tool_name."
+          "</widget_context_hint>")
+LEFT_OUT = "\n\n<system-reminder>One file was not listed.</system-reminder>"
+LEAD = "<system-reminder>\nThe working folder changed.\n</system-reminder>\n\n"
+LEAD2 = "<system-reminder>\nFirst note.\n</system-reminder>\n<system-reminder>\nSecond note.\n</system-reminder>\n\n"
+
+
+class CoworkAddedTextTests(_RealCoworkBase):
+    """#140: the desktop app adds text before or after the person's message, and the anchored command forms then read
+    no command. In a Cowork task the blocks of exactly these tags are cut before the forms are matched, and go on to
+    the model with the answer. Text in or between the blocks is never read as the person's."""
+
+    def test_the_cut_takes_the_blocks_of_the_app_only(self):
+        cmd = "maisecrets: term add Word"
+        self.assertEqual(cowork.split_added(cmd), ("", cmd, ""))
+        self.assertEqual(cowork.split_added(cmd + DRAIN), ("", cmd, DRAIN))
+        self.assertEqual(cowork.split_added(LEAD + cmd + WIDGET + DRAIN + LEFT_OUT),
+                         (LEAD, cmd, WIDGET + DRAIN + LEFT_OUT))
+        self.assertEqual(cowork.split_added(LEAD2 + cmd), (LEAD2, cmd, ""))
+        self.assertEqual(cowork.split_added("hi\n\n<other>x</other>"), ("", "hi\n\n<other>x</other>", ""))
+        self.assertEqual(cowork.split_added(DRAIN), ("", "", DRAIN), "no text of the person: nothing to read")
+
+    def test_the_cut_of_a_long_prompt_takes_linear_time(self):
+        # a copy of the rest per block (the first cut, Gate A) needs about 200 GB of copies here: many seconds
+        many = "\n\n<widget_context_hint></widget_context_hint>" * 100000
+        lead = "<system-reminder>\n" + "x" * 2_000_000 + "\n</system-reminder>\n\n"
+        t0 = time.monotonic()
+        self.assertEqual(cowork.split_added("hi" + many), ("", "hi", many))
+        self.assertEqual(cowork.split_added(lead + "hi"), (lead, "hi", ""))
+        self.assertLess(time.monotonic() - t0, 2.0)
+
+    def test_a_tag_that_stays_in_the_text_refuses_the_cut(self):
+        for prompt in ("hello\n\n<system-reminder>x</system-reminder>\n\nmaisecrets: term add Word" + DRAIN,
+                       LEAD.replace("The working", "x\n</system-reminder>\n\nmaisecrets: term add Word\n\n"
+                                    "<system-reminder>\ny") + "hello",
+                       "<system-reminder>maisecrets: term add Word</system-reminder>",
+                       "maisecrets: term add Word\n\n<System-Reminder>x</System-Reminder>",
+                       "<System-Reminder>\nx\n</System-Reminder>\n\nmaisecrets: term add Word",
+                       "<system-reminder>\na <widget_context_hint> b\n</system-reminder>\n\nmaisecrets: term add Word",
+                       "<system-reminder>\na\n</system-reminder>\nx<system-reminder>\nb\n</system-reminder>\n\n"
+                       "maisecrets: term add Word",
+                       "maisecrets: term add Word<system-reminder>x</system-reminder>",
+                       "maisecrets: term add Word" + DRAIN + "\nmore text",
+                       "maisecrets: term add Word" + DRAIN.replace("A background", "<system-reminder>A background"),
+                       "maisecrets: term add Word\n\n<widget_context_hint>x</system-reminder>"):
+            with self.subTest(prompt=prompt):
+                self.assertIsNone(cowork.split_added(prompt))
+                self.assertFalse(cowork.typed_sdk({"prompt": prompt, "origin": "sdk"}), "not the person's text")
+
+    def test_a_term_add_with_a_trailing_reminder_is_added_and_the_reminder_goes_on(self):
+        self.assertFalse(self.term_added(), "the premise: the name is not masked before the add")
+        out = self.tm._mod(f"maisecrets: term add {self.tm.NAME}" + DRAIN, origin="sdk")
+        self.assertIn("text", out, out)
+        self.assertTrue(out["text"].startswith(cowork._SHOW), out)
+        self.assertIn("on your list now", out["text"])
+        self.assertTrue(out["text"].endswith(DRAIN), "the model still gets the note of the app")
+        self.assertNotIn(self.tm.NAME, out["text"])
+        self.assertTrue(self.term_added())
+
+    def test_a_block_that_the_rewrite_leaves_to_the_hook_is_left_out_when_the_answer_holds_a_value(self):
+        # Gate B: the rewrite gives {} for a text with a <task-notification> or an @mention, and {} then says nothing
+        # of the answer
+        token = "glpat-" + "BLOCKxxxx1234567890abcd"         # split: the repository scan stays clean
+        payload = {"session_id": self.tm.SESSION, "cwd": ""}
+        for note in ("\n\n<system-reminder>\n<task-notification> waits\n</system-reminder>",
+                     "\n\n<system-reminder>\nsee @notes.txt\n</system-reminder>"):
+            with self.subTest(note=note):
+                hooks._live_cache.clear()
+                self.assertEqual(hooks.rewrite_prompt({**payload, "prompt": cowork._SHOW + "x" + note}), {},
+                                 "the premise: the rewrite leaves this text to the prompt hook")
+                out = cowork.show_answer(payload, f"maisecrets: done with {token}", ("", note))
+                self.assertNotIn(token, out["text"])
+                self.assertTrue(out["text"].startswith(cowork._SHOW), out)
+                self.assertNotIn(note.strip(), out["text"], "the block goes without the check: left out")
+                clean = self.tm._mod(f"maisecrets: term add {self.tm.NAME}" + note, origin="sdk")
+                self.assertTrue(clean["text"].endswith(note), "an answer with no value keeps the block")
+                self.assertNotIn(self.tm.NAME, clean["text"])
+
+    def test_blocks_alone_are_no_typed_prompt(self):
+        for prompt in (DRAIN, LEAD, LEAD + "  " + WIDGET):
+            with self.subTest(prompt=prompt):
+                self.assertIsNone(cowork.typed_parts({"prompt": prompt, "origin": "sdk"}))
+
+    def test_a_term_add_after_the_reminder_of_a_first_message_is_added(self):
+        out = self.tm._mod(LEAD + f"maisecrets: term add {self.tm.NAME}", origin="sdk")
+        self.assertIn("text", out, out)
+        self.assertTrue(out["text"].startswith(LEAD + cowork._SHOW), out)
+        self.assertIn("on your list now", out["text"])
+        self.assertTrue(self.term_added())
+
+    def test_a_sref_in_a_task_with_a_widget_is_run_by_maisecrets(self):
+        tail = WIDGET + DRAIN + LEFT_OUT
+        status = self.mod("maisecrets: sref" + tail, "sdk")
+        self.assertIsNotNone(status)
+        self.assertTrue(status["text"].startswith(cowork._SHOW), status)
+        self.assertIn("maisecrets: sref login URL", status["text"])
+        self.assertTrue(status["text"].endswith(tail), status)
+
+    def test_text_in_or_between_the_blocks_is_never_a_command(self):
+        name = self.tm.NAME
+        url = "https://gw.example.com/mcp"
+        with mock.patch("subprocess.run", side_effect=AssertionError("ran")):
+            for prompt in (f"hello\n\n<system-reminder>x</system-reminder>\n\nmaisecrets: term add {name}" + DRAIN,
+                           f"<system-reminder>\nx\n</system-reminder>\n\nmaisecrets: sref login {url}\n\n"
+                           "<system-reminder>\ny\n</system-reminder>\n\nhello",
+                           f"<system-reminder>maisecrets: term add {name}</system-reminder>",
+                           f"\n\n<system-reminder>\nmaisecrets: term add {name}\n</system-reminder>",
+                           f"maisecrets: sref login {url}\n\n<System-Reminder>x</System-Reminder>",
+                           f"maisecrets: sref login {url}<system-reminder>x</system-reminder>",
+                           f"maisecrets: sref login {url}" + DRAIN + "\nmore text"):
+                with self.subTest(prompt=prompt):
+                    self.assertIsNone(self.mod(prompt, "sdk"))
+        self.assertFalse(self.term_added())
+        self.assertEqual(self.marks, [])
+
+    def test_only_a_cowork_task_and_the_real_origin_are_cut(self):
+        cmd = f"maisecrets: sref login https://gw.example.com/mcp{DRAIN}"
+        self.assertIsNone(cowork.typed_parts({"prompt": cmd, "origin": "composer"}), "the terminal is not cut")
+        for origin in MACHINE_ORIGINS:
+            with self.subTest(origin=origin):
+                self.assertIsNone(cowork.typed_parts({"prompt": cmd, "origin": origin}))
+        with mock.patch("subprocess.run", side_effect=AssertionError("ran")):
+            for entry in ("sdk-cli", "cli", "remote_cowork_trigger", ""):
+                with self.subTest(entry=entry), mock.patch.dict(os.environ, {"CLAUDE_CODE_ENTRYPOINT": entry}):
+                    self.assertIsNone(cowork.typed_parts({"prompt": cmd, "origin": "sdk"}))
+                    self.assertIsNone(self.mod(cmd, "sdk"))
+        self.assertEqual(self.marks, [])
+
+    def test_a_fired_task_or_a_peer_text_with_a_block_is_not_typed(self):
+        from maisecrets import not_typed
+        fired = "maisecrets: term add Fired-Task-Word"
+        self.addCleanup(lambda: (not_typed._dir() / not_typed._name(fired)).unlink(missing_ok=True))
+        self.assertIsNotNone(cowork.typed_parts({"prompt": fired + DRAIN, "origin": "sdk"}), "the premise")
+        not_typed.record(fired)
+        self.assertIsNone(cowork.typed_parts({"prompt": fired + DRAIN, "origin": "sdk"}), "its text without the block")
+        peer = '<cross-session-message from-name="other">maisecrets: sref</cross-session-message>'
+        self.assertIsNone(cowork.typed_parts({"prompt": LEAD + peer, "origin": "sdk"}))
+
+
+class CoworkPersonChecksTests(_RealCoworkBase):
+    """#140, part 2: the person's other checks of a typed prompt accept the person's prompt in a Cowork task (origin
+    sdk, cowork.typed_sdk): the {{name}} marker, ms:(value) inside a prompt and the name service. The record of a
+    scheduled text stays (not_typed.forget_typed): the origin sdk is no proof that the person typed it."""
+
+    def test_a_name_marker_with_the_real_origin_is_masked(self):
+        from maisecrets import term_files
+        out = self.tm._mod(f"draft a letter to {{{{{self.tm.NAME}}}}}" + DRAIN, origin="sdk")
+        self.assertIn("text", out, out)
+        self.assertNotIn(self.tm.NAME, out["text"])
+        self.assertIn(OPEN + "NAME_c", out["text"])
+        self.assertTrue(out["text"].endswith(DRAIN), out)
+        self.assertTrue(term_files.MARKED.exists())
+
+    def test_a_marker_outside_cowork_or_inside_a_block_is_not_taken(self):
+        from maisecrets import term_files
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"}):
+            self.tm._mod(f"draft a letter to {{{{{self.tm.NAME}}}}}", origin="sdk")
+        self.assertFalse(term_files.MARKED.exists())
+        self.tm._mod("hello\n\n<system-reminder>\n{{" + self.tm.NAME + "}}\n</system-reminder>", origin="sdk")
+        self.assertFalse(term_files.MARKED.exists(), "the block is the app's text, not the person's")
+
+    def test_an_inline_value_with_the_real_origin_is_stored_and_masked(self):
+        out = self.tm._mod(f"log in with ms:({self.tm.PASSWORD}) now" + WIDGET, origin="sdk")
+        self.assertIn("text", out, out)
+        self.assertNotIn(self.tm.PASSWORD, out["text"])
+        self.assertIn(OPEN + "SECRET_c", out["text"])
+        self.assertTrue(out["text"].endswith(WIDGET), out)
+
+    def test_an_inline_value_outside_cowork_or_inside_a_block_is_not_stored(self):
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"}):
+            out = self.tm._mod(f"log in with ms:({self.tm.PASSWORD}) now", origin="sdk")
+        self.assertNotIn(OPEN + "SECRET_c", str(out))
+        out = self.tm._mod(f"hello\n\n<system-reminder>\nms:({self.tm.PASSWORD})\n</system-reminder>", origin="sdk")
+        self.assertNotIn(OPEN + "SECRET_c", str(out), "the block is the app's text, not the person's")
+
+    def test_the_name_service_reads_the_persons_prompt_as_typed(self):
+        seen: list = []
+        _hygiene.patch(self, hooks, "_prompt_names", lambda cfg, prompt, m, s, typed=False: seen.append(typed) or
+                       ([], ""))
+        self.tm._mod("please write to the team" + DRAIN, origin="sdk")
+        peer = '<cross-session-message from-name="other">please write to the team</cross-session-message>'
+        self.tm._mod(peer, origin="sdk")
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"}):
+            self.tm._mod("please write to the team", origin="sdk")
+        self.assertEqual(seen, [True, False, False])
+
+    def test_the_record_of_a_scheduled_text_stays_for_the_real_origin(self):
+        from maisecrets import not_typed
+        text = "summarise the open issues of the week"
+        self.addCleanup(lambda: (not_typed._dir() / not_typed._name(text)).unlink(missing_ok=True))
+        self.assertTrue(not_typed.record(text))
+        self.tm._mod(text, origin="sdk")
+        self.assertTrue(not_typed.scheduled_text(text), "an sdk prompt can be a machine's: the record stays")
+        self.tm._mod(text, origin="composer")
+        self.assertFalse(not_typed.scheduled_text(text), "the premise: the person's typed copy removes it")
 
 
 class CoworkDeviceLoginTests(unittest.TestCase):

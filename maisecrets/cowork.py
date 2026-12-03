@@ -7,6 +7,7 @@ name such a command in its text form, `maisecrets: term add NAME` (forms.cowork)
 from __future__ import annotations
 
 import os
+import re
 
 ENTRYPOINT = "remote_cowork"
 # the Cowork cloud entry points: Claude Code's own list of them is remote_cowork and remote_cowork_trigger (desktop app
@@ -20,15 +21,83 @@ def active() -> bool:
 
 
 def typed_sdk(payload: dict) -> bool:
-    """Whether a prompt of the mod's origin `sdk` is the person's own prompt in a Cowork task (#139). The desktop app
-    sends the person's message with no origin, and Claude Code 2.1.334 names such a prompt of a non-interactive session
-    `sdk`; a machine turn keeps its own kind (task-notification, scheduled-trigger, plugin, peer, unclassified). Only
-    the task entry point counts: the trigger entry point starts from a schedule, and `claude -p` or an SDK host has
-    another one. The prompt must pass the person's other checks too: the mod sends no source and no agent id (a
+    """Whether a prompt of the mod's origin `sdk` is the person's own prompt in a Cowork task (#139): typed_parts."""
+    return typed_parts(payload) is not None
+
+
+# the blocks the desktop app adds to the person's message in a Cowork task (#140, read in app.asar): after the text a
+# note that waited (drainPendingNotifications), the widget hint (appendWidgetContextHint) and a file left out of the
+# upload list (leftOutNote), each after an empty line; before the text of a first message the pending reminders, one
+# per line, and an empty line (consumePendingSystemReminder)
+_TAG_RE = re.compile(r"</?(?:system-reminder|widget_context_hint)\b", re.I)
+_TAILS = ("system-reminder", "widget_context_hint")
+
+
+def split_added(prompt: str) -> tuple | None:
+    """(lead, the person's text, tail): the blocks the desktop app put before and after the text, cut exactly. None
+    when a tag of these blocks stays in the text: a tag in a block, a block that is not in its place, or one in another
+    case. Text in or between the blocks is never the person's (a note's text can come from a model)."""
+    # by index, and each part sliced once: a prompt with many blocks costs no copy per block (Gate A)
+    begin = _lead_end(prompt)
+    end = len(prompt)
+    while True:
+        tag = next((t for t in _TAILS if prompt.endswith(f"</{t}>", begin, end)), None)
+        start = prompt.rfind(f"\n\n<{tag}>", begin, end) if tag else -1
+        if start < 0 or _TAG_RE.search(prompt, start + len(tag) + 4, end - len(tag) - 3):
+            break
+        end = start
+    if _TAG_RE.search(prompt, begin, end):
+        return None
+    return prompt[:begin], prompt[begin:end], prompt[end:]
+
+
+_OPEN, _CLOSE = "<system-reminder>", "</system-reminder>"
+
+
+def _lead_end(prompt: str) -> int:
+    """Where the person's text starts: after the pending reminders of a first message (one or more blocks, one per
+    line, then an empty line), or 0 when the prompt does not start with them exactly."""
+    pos = 0
+    while prompt.startswith(_OPEN, pos):
+        close = prompt.find(_CLOSE, pos + len(_OPEN))
+        if close < 0 or _TAG_RE.search(prompt, pos + len(_OPEN), close):
+            return 0
+        pos = close + len(_CLOSE)
+        if prompt.startswith("\n\n", pos):
+            return pos + 2
+        if not prompt.startswith("\n" + _OPEN, pos):
+            return 0
+        pos += 1
+    return 0
+
+
+def typed_parts(payload: dict) -> tuple | None:
+    """(lead, text, tail) of the person's own prompt in a Cowork task (#139), with the blocks the desktop app added cut
+    off (split_added, #140); None for any other prompt. The desktop app sends the person's message with no origin, and
+    Claude Code 2.1.334 names such a prompt of a non-interactive session `sdk`; a machine turn keeps its own kind
+    (task-notification, scheduled-trigger, plugin, peer, unclassified). Only the task entry point counts: the trigger
+    entry point starts from a schedule, and `claude -p` or an SDK host has another one. The prompt must pass the
+    person's other checks too, as it came and without the blocks: the mod sends no source and no agent id (a
     subagent's prompt raises no prompt.submit), so the text decides: no peer wrapper, no text of a fired task."""
     from . import settings
-    return (payload.get("origin") == "sdk" and os.environ.get("CLAUDE_CODE_ENTRYPOINT") == ENTRYPOINT
-            and settings.typed_by_the_person(payload))
+    prompt = payload.get("prompt")
+    if payload.get("origin") != "sdk" or os.environ.get("CLAUDE_CODE_ENTRYPOINT") != ENTRYPOINT \
+            or not isinstance(prompt, str):
+        return None
+    parts = split_added(prompt)
+    # blocks alone hold no text of the person (Gate B)
+    if parts is None or (not parts[1].strip() and (parts[0] or parts[2])) or not settings.typed_by_the_person(payload) \
+            or not settings.typed_by_the_person({**payload, "prompt": parts[1]}):
+        return None
+    return parts
+
+
+def person_parts(payload: dict) -> tuple | None:
+    """(lead, text, tail) of a prompt the person typed: the whole prompt for the origin composer or bridge, the cut
+    parts of the person's prompt in a Cowork task (typed_parts); None for any other prompt."""
+    if payload.get("origin") in ("composer", "bridge") and isinstance(payload.get("prompt"), str):
+        return "", payload["prompt"], ""
+    return typed_parts(payload)
 
 
 def names_off(cfg) -> bool:
@@ -57,13 +126,17 @@ UNCHECKED = (_SHOW + "maisecrets: the command was carried out, but its answer co
              "shown here.")
 
 
-def _masked_request(payload: dict, answer: str) -> str | None:
+def _masked_request(payload: dict, answer: str, added: tuple = ("", "")) -> str | None:
     """The request to show `answer`: its commands in their Cowork form (forms.cowork), then each value masked as in
     any prompt the mod passes on. A placeholder in the answer reaches the prompt hook as plain brackets, so it never
-    counts as one the person typed (C4). None when the rewrite was not possible (no valid session, the rewrite off)."""
+    counts as one the person typed (C4). `added`: the blocks the desktop app put before and after the person's text
+    (split_added), which go on to the model around the request, masked with it; when the rewrite leaves that text to the
+    prompt hook, the request goes without them. None when the rewrite was not possible (no valid session, the rewrite
+    off)."""
     from . import forms, hooks
     from .placeholder import CLOSE, OPEN
-    text = _SHOW + forms.cowork(answer).replace(OPEN, "[").replace(CLOSE, "]")
+    lead, tail = added
+    text = (lead + _SHOW + forms.cowork(answer) + tail).replace(OPEN, "[").replace(CLOSE, "]")
     masked = hooks.rewrite_prompt({**payload, "prompt": text, "origin": None})
     if isinstance(masked.get("text"), str):
         return masked["text"]
@@ -71,15 +144,22 @@ def _masked_request(payload: dict, answer: str) -> str | None:
     # {} from a rewrite that ran: no value in the text. {} before it ran: unknown, so nothing of it is sent
     ran = (isinstance(session, str) and hooks._SESSION_ID_RE.fullmatch(session) is not None
            and hooks.load_config().get("rewrite_prompts", True))
+    if masked == {} and ran and (lead or tail):
+        # a block can make the rewrite leave the text to the prompt hook ({} for a <task-notification> or an @mention,
+        # Gate B), and {} then says nothing of the answer: the text goes as it is only when the rules and the store
+        # find no value in it (as masked_output checks), else the request goes without the blocks
+        from .demo import _has_value
+        return _masked_request(payload, answer) if _has_value(text, hooks.load_config()) else text
     return text if masked == {} and ran else None
 
 
-def show_answer(payload: dict, answer: str) -> dict:
+def show_answer(payload: dict, answer: str, added: tuple = ("", "")) -> dict:
     """The mod's answer in Cowork for a command the prompt hook answered: the prompt becomes a request to show the
-    answer, with each value in it masked (_masked_request). When the rewrite was not possible, the request is a fixed
-    line, also on any error (a lock that timed out, a store that cannot be read)."""
+    answer, with each value in it masked (_masked_request), between the blocks the desktop app added (`added`). When
+    the rewrite was not possible, the request is a fixed line without them, also on any error (a lock that timed out,
+    a store that cannot be read)."""
     try:
-        text = _masked_request(payload, answer)
+        text = _masked_request(payload, answer, added)
     except Exception:  # noqa: BLE001 - the answer cannot be checked: the fixed line instead
         text = None
     return {"text": text if text is not None else UNCHECKED}
