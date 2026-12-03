@@ -914,6 +914,37 @@ class CoworkDemoTests(_Base):
         self.assertIn("Nothing is stored.", out["show"])
         self.assertNotIn("drop", out)
 
+    def test_an_own_command_with_the_real_origin_shows_its_output_in_the_demo_answer(self):
+        # #140: in Cowork the person's prompt has the origin sdk, and the desktop app can add a note after it
+        session = UUID.format(49)
+        self.on(session=session)
+        note = "\n\n<system-reminder>\nA background task finished.\n</system-reminder>"
+        for prompt in ("maisecrets: list", "maisecrets: list" + note):
+            with self.subTest(prompt=prompt):
+                out = _mod(prompt, session, origin="sdk")
+                self.assertEqual(out["text"], demo.COWORK_ROW)
+                self.assertIn("Nothing is stored.", out["show"])
+
+    def test_an_own_command_that_changes_the_store_does_not_run_for_the_real_origin(self):
+        # a message of the Dispatch agent has the origin sdk too: forget would delete a stored value
+        session = UUID.format(50)
+        self.on(session=session)
+        key = Vault(load_config()).put("Kx7-" + "plmQ29zrDemo", "SECRET", "manual", session=session).ref[1:-1]
+        out = _mod(f"maisecrets: forget {key}", session, origin="sdk")
+        self.assertIn(key, _entries(), "the value stays")
+        self.assertNotIn("removed", str(out.get("show", "")).lower())
+        with mock.patch("subprocess.run", side_effect=AssertionError("ran")):
+            _mod(f"maisecrets: forget {key}", session, origin="composer")
+        self.assertNotIn(key, _entries(), "the premise: the person's own forget deletes it in the demo")
+
+    def test_the_mods_dropped_answer_in_the_demo_stays_closed_for_the_real_origin(self):
+        # Cowork shows no dropped prompt: mod_answer carries the output there (cowork_own)
+        session = UUID.format(51)
+        self.on(session=session)
+        self.assertNotIn("drop", demo.mod_demo({"session_id": session, "prompt": "/maisecrets:list", "origin": "sdk"}))
+        self.assertIn("drop", demo.mod_demo({"session_id": session, "prompt": "/maisecrets:list",
+                                             "origin": "composer"}), "the premise")
+
     def test_the_cowork_demo_answer_keeps_the_session_in_the_demo_only_as_the_mods_answer(self):
         text = demo.cowork_show("hi " + _ph("SECRET_c1"), "masked: 1 secret")
         made = {"type": "assistant", "answeredWithoutRequest": True,

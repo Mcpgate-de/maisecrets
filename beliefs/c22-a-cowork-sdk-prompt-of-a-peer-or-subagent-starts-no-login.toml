@@ -7,6 +7,6 @@ runner = ["tests/test_cowork.py::RealCoworkOriginTests::test_a_peer_message_or_a
 
 [proof]
 file = "maisecrets/cowork.py"
-find = '''
-            and settings.typed_by_the_person(payload))'''
-replace = ''')'''
+find = '''or not settings.typed_by_the_person(payload) \
+            or not settings.typed_by_the_person({**payload, "prompt": parts[1]}):'''
+replace = ''':'''
