@@ -850,17 +850,22 @@ def rewrite_prompt(payload: dict) -> dict:
         return {}
     # {{Jan Kowalski}}: only from a prompt the person typed (the mod sends the origin); an `sdk` prompt can come from
     # a program a tool started, and the hook leaves its marker as text too
-    if payload.get("origin") in ("composer", "bridge"):
+    from . import cowork            # and Cowork's sdk prompt, without the blocks of the app (#140)
+    parts = cowork.person_parts({**payload, "prompt": prompt})
+    lead, own, tail = parts or ("", prompt, "")
+    typed = parts is not None
+    if typed:
         try:
-            prompt, _marked = term_files.take_markers(prompt, _name_ttl(cfg))
+            own, _marked = term_files.take_markers(own, _name_ttl(cfg))
         except OSError:
             return {}           # the hook answers it, and blocks when it cannot record the name either
     # ms:(value) inside the prompt: stored, its placeholder in its place (the same origins as the marker above)
     inline, inline_values = [], []
-    if payload.get("origin") in ("composer", "bridge"):
-        prompt, inline, inline_values = _pc().take_inline(prompt, cfg, session)
+    if typed:
+        own, inline, inline_values = _pc().take_inline(own, cfg, session)
+        prompt = lead + own + tail
     matches = _prompt_hits(prompt)
-    names, why = _prompt_names(cfg, prompt, matches, session, payload.get("origin") in ("composer", "bridge"))
+    names, why = _prompt_names(cfg, prompt, matches, session, typed)
     LAST_NAMES_WHY[0] = why         # the demo's line reads it (demo.mod_answer)
     if names:
         matches = sorted(matches + names, key=lambda m: (m.start, m.end))
