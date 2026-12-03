@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### API
+
+- findings_by_leaf() with a deadline that has passed at the call raises ScanIncomplete before it builds any text; in layout lines this holds also for an object with no string, which returned [] before (changed, #152)
+- ScanTiming.prepare_ms and ScanIncomplete.timing.stopped_in "prepare" (new, provisional as deadline=, #152)
+
 ## [0.9.41] - 2026-12-02
 
 ### Fixes
