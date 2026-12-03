@@ -416,9 +416,9 @@ def timeout_reason(exc: BaseException) -> str:
     if isinstance(exc, LockTimeout):
         # "an internal error (LockTimeout)" left 16 parallel Codex runs without a cause (#147). No path: the
         # exception's text names the lock file
-        return (f"the store was busy: other maisecrets hooks held its lock for more than {_Lock.LOCK_DEADLINE:.0f} s. "
-                "That happens when many sessions or agents run in parallel on one computer. Run fewer at once, "
-                "then try again.")
+        return ("the store was busy: another maisecrets process held one of its locks longer than this hook may "
+                "wait. That happens when many sessions or agents run in parallel on one computer. Run fewer at "
+                "once, then try again.")
     store = {"store.timeout-keychain": "the macOS keychain", "store.timeout-openssl": "the encrypted store",
              "store.timeout-locker": "the Windows Credential Locker"}.get(code, "the store")
     return (f"{store} did not answer within the hook's time limit, so maisecrets could not read or store a value. "
@@ -1330,7 +1330,7 @@ class Vault:
         if items:
             self.fp_key()            # the fingerprint key's store read, before the lock
         # a caller that holds the lock would keep it through the writes (the lock is re-entrant): none does
-        out, new = self._reserve_many(items, session, tool, found)
+        out, new, kinds = self._reserve_many(items, session, tool, found)
         if not new:
             return out
         written: set = set()
@@ -1347,19 +1347,22 @@ class Vault:
                     written.add(row[0])
         except Exception as exc:  # noqa: BLE001 - raised again below, once the written entries are live
             failed = exc
-        out = self._finish_many(out, new, written, session, tool)
+        out = self._finish_many(out, new, written, session, tool, kinds)
         if failed is not None:
             raise failed
         return out
 
     @_mutating
-    def _reserve_many(self, items: list, session: str | None, tool: bool, found: list | None) -> tuple[list, list]:
+    def _reserve_many(self, items: list, session: str | None, tool: bool,
+                      found: list | None) -> tuple[list, list, dict]:
         """put_many under the lock, part one: the sweep, the known values, and a pending index entry per new value.
-        Returns the result so far (None in the place of a new value) and (place, entry, store row) per new value."""
+        Returns the result so far (None in the place of a new value), (place, entry, store row) per new value, and
+        the kinds that found each new value."""
         self.expire()
         cap = int(self.cfg.get("max_new_entries_per_result", 100))
         out: list[Entry | None] = []
         mine: dict = {}             # fingerprint -> (entry, store row) of each new value of this call
+        kinds: dict = {}            # key -> the kinds of every place of its value
         new: list = []
         dirty = False
         from .detection.remote import is_never_stored_name
@@ -1375,6 +1378,7 @@ class Vault:
                 continue
             if fp in mine:              # the same value twice in one text: one entry, one write, the marks of both
                 self._merge_marks(mine[fp][0], value, kind, session, tool)
+                kinds[mine[fp][0].key].append(kind)
                 new.append((i, mine[fp][0], None))
                 continue
             if len(mine) >= cap:
@@ -1384,17 +1388,20 @@ class Vault:
             # entry names. Purged until then, so nothing hunts or resolves it
             self._index["entries"][e.key] = dict(asdict(e), purged=True, pending=time.time())
             mine[fp] = (e, row)
+            kinds[e.key] = [kind]
             new.append((i, e, row))
             dirty = True
         if dirty:
             self._save_index()
-        return out, new
+        return out, new, kinds
 
     @_mutating
-    def _finish_many(self, out: list, new: list, written: set, session: str | None, tool: bool) -> list:
-        """put_many under the lock, part two: each pending entry whose value is written becomes live. One whose
-        entry is gone or no longer pending (a forget or a wipe ran meanwhile) loses its store item again and gets no
-        key; one whose value another process stored meanwhile gives way to that entry."""
+    def _finish_many(self, out: list, new: list, written: set, session: str | None, tool: bool,
+                     kinds: dict) -> list:
+        """put_many under the lock, part two: each pending entry whose value is written becomes live. One that a
+        forget, a wipe or a repair marked forgotten meanwhile, or whose entry is gone or holds another value, loses
+        its store item again and gets no key; one whose value another process stored meanwhile gives way to that
+        entry."""
         done: dict = {}
         for _i, e, row in new:
             if row is None:
@@ -1402,6 +1409,13 @@ class Vault:
             meta = self._index["entries"].get(e.key)
             if e.key not in written:
                 done[e.key] = None      # not written: it stays pending, and the sweep deletes it later
+                continue
+            if meta is not None and meta.get("pending") and meta.get("forgotten") \
+                    and meta.get("fingerprint") == e.fingerprint:
+                # forgotten while it was written (forget or wipe left a tombstone): the item goes, then the entry
+                done[e.key] = None
+                if self._drop_item(e.key):
+                    del self._index["entries"][e.key]
                 continue
             if meta is None or not meta.get("pending") or meta.get("fingerprint") != e.fingerprint:
                 # a forget or a wipe ran meanwhile, and after a wipe another value may hold this key: the item goes,
@@ -1414,7 +1428,8 @@ class Vault:
                     and not self._index["entries"][other].get("purged"):
                 if self._drop_item(e.key):
                     del self._index["entries"][e.key]
-                done[e.key] = self._seen_again(other, row[1], e.kind, session, tool)
+                for kind in kinds.get(e.key) or [e.kind]:     # the marks of every place of the value
+                    done[e.key] = self._seen_again(other, row[1], kind, session, tool)
                 continue
             self._index["entries"][e.key] = asdict(e)
             self._index["by_fingerprint"][e.fingerprint] = e.key
@@ -1691,7 +1706,18 @@ class Vault:
             from . import destinations
             self.destinations_kept = not destinations.forget([key])   # a record a failed forget left behind
             return "unknown"
-        if not meta.get("purged") or meta.get("pending"):
+        if meta.get("pending"):
+            # its writer may still write the value (#147): the entry stays as a forgotten tombstone, so the writer
+            # drops the item, or the sweep does after PENDING_FRESH when the writer stopped (Gate B)
+            self._drop_item(key)
+            meta.update(forgotten=True, display=None)
+            self._save_index()
+            from . import events
+            events.record_weakening("forget", key, route, typed)
+            from . import destinations
+            self.destinations_kept = not destinations.forget([key])
+            return "ok"
+        if not meta.get("purged"):
             try:
                 self.backend.delete(key)
             except RuntimeError:
@@ -1722,6 +1748,7 @@ class Vault:
         n = tried = 0
         self.last_refused = 0
         purged_now: list[str] = []
+        gone: list[str] = []
         for key, meta in self._index["entries"].items():
             if limit is not None and tried >= limit:
                 break
@@ -1733,6 +1760,8 @@ class Vault:
                     meta["purged_at"] = now
                     purged_now.append(key)
                     n += 1
+                    if meta.get("forgotten"):
+                        gone.append(key)        # a forgotten entry keeps no metadata once its item is gone
                 continue
             if not meta.get("purged") and meta["expires"] < now:
                 tried += 1       # a refused delete costs time too, so it counts against the cap
@@ -1755,6 +1784,8 @@ class Vault:
         # metadata of a purged entry (masked display, session ids) is retention too: gone after
         # keep_purged_days; the fingerprint map goes with it (operator review, 2026-09-26)
         keep = int(self.cfg.get("keep_purged_days", 30)) * 86400
+        for k in gone:
+            del self._index["entries"][k]
         old = [k for k, m in self._index["entries"].items()
                if m.get("purged") and not m.get("pending")
                and now - float(m.get("purged_at") or m.get("expires") or now) > keep]
@@ -1878,7 +1909,7 @@ class Vault:
                     deleted += 1
                 except RuntimeError:
                     pass
-        idx = {"entries": {}, "counters": counters, "by_fingerprint": {}}
+        idx = {"entries": _pending_tombstones().get("entries", {}), "counters": counters, "by_fingerprint": {}}
         atomic_write(INDEX, json.dumps(idx, indent=1))
         return {"keys_seen": len(keys), "deleted": deleted, "counters": counters}
 
@@ -1903,6 +1934,21 @@ def _outside_copies() -> list:
         names = []
     out += [folder / n for n in sorted(names) if _re.fullmatch(r"settings\.json\.bak-maisecrets-\d{8}-\d{6}", n)]
     return out
+
+
+def _pending_tombstones() -> dict:
+    """An index of only the entries whose value a put_many writes at this moment (#147), each marked forgotten, and
+    the counters: after a wipe or a repair its writer drops the item, or the sweep does when the writer stopped, and
+    no new value gets a key that a writer still writes. Empty when nothing is written (or the index is unreadable)."""
+    try:
+        data = json.loads(read_text_retry(INDEX))
+        entries = {k: dict(m, forgotten=True, display=None) for k, m in data["entries"].items()
+                   if isinstance(m, dict) and m.get("pending")}
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return {}
+    if not entries:
+        return {}
+    return {"entries": entries, "counters": dict(data.get("counters") or {}), "by_fingerprint": {}}
 
 
 def wipe_everything(cfg: dict, run_dir: str | None = None) -> tuple[int, list[str]]:
@@ -1957,7 +2003,13 @@ def wipe_everything(cfg: dict, run_dir: str | None = None) -> tuple[int, list[st
                 except OSError:
                     problems.append(f"{name} not deleted")
         # the index of the imports (values.py) is built again from them; the imports are the person's, as terms.txt
+        in_flight = _pending_tombstones()
         unlink(("index.json", "audit.log", "events.log", "hooks.log", ".announced", ".values-cache"))
+        if in_flight:
+            try:
+                atomic_write(INDEX, json.dumps(in_flight, indent=1))
+            except OSError:
+                problems.append("index.json: the values still being written are not marked")
         term_files = ("terms.marked.json", ".terms-cache", "terms.suggested.txt")
         try:
             with _lock_for(HOME / ".terms.lock"):

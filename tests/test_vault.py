@@ -23,7 +23,6 @@ import time
 import types
 import unittest
 from pathlib import Path
-from dataclasses import asdict
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -1890,11 +1889,13 @@ class RaceAgainstPutTests(unittest.TestCase):
 class _Recorder(JsonFileBackend):
     """The file store, and at each write: the depth of the store lock in this process, and the index on disk."""
 
-    def __init__(self, during=None) -> None:
+    def __init__(self, during=None, after=None, stop=False) -> None:
         super().__init__()
         self.depths: list = []
         self.named: list = []
         self.during = during
+        self.after = after          # runs after the write: between the write and the second hold of the lock
+        self.stop = stop            # the writer stops after the write (a watchdog exit)
 
     def _seen(self, keys) -> None:
         self.depths.append(vault._lock_for(HOME / ".lock").depth)
@@ -1911,7 +1912,12 @@ class _Recorder(JsonFileBackend):
 
     def put_many(self, rows):
         self._seen([r[0] for r in rows])
-        return super().put_many(rows)
+        super().put_many(rows)
+        if self.after:
+            after, self.after = self.after, None
+            after()
+        if self.stop:
+            raise RuntimeError("stopped")
 
 
 class ParallelPutTests(unittest.TestCase):
@@ -2042,34 +2048,81 @@ class ParallelPutTests(unittest.TestCase):
         self.assertEqual(mine, other["key"], "two fingerprint keys: the fingerprints of one process match nothing")
         self.assertEqual(bytes.fromhex(JsonFileBackend().get(FP_KEY_ENTRY).strip()), mine)
 
-    def test_a_key_that_a_wipe_gave_to_another_value_resolves_to_neither(self):
-        # Gate A of #147: a wipe during the write restarts the counters, and another value may take the same key; the
-        # store then holds one of the two under it. Neither may resolve to the other's value
+    def test_a_wipe_between_the_write_and_the_second_hold_gives_no_key_twice(self):
+        # Gate B of #147: the wipe restarted the counters, another value took SECRET_c1 and the late write of this
+        # process put its value under that live key. The wipe now keeps the counters while a value is written
         took = {}
 
         def wipe_and_put():
             vault.wipe_everything(dict(self.cfg))
             took["e"] = Vault(self.cfg).put("taker-fake-value", "SECRET", "manual", session="B")
-        rec = _Recorder(during=wipe_and_put)
+        rec = _Recorder(after=wipe_and_put)
         (e,) = self.v(rec).put_many([("first-fake-value", "SECRET", "m")], session="A")
-        self.assertEqual(took["e"].key, "SECRET_c1")
-        self.assertIsNone(e, "a key that another value took")
-        self.assertEqual(self.v().get("SECRET_c1", "B")[1], "expired", "the key may resolve to the wrong value")
+        self.assertIsNone(e, "a value the wipe deleted got a key")
+        self.assertNotEqual(took["e"].key, "SECRET_c1", "a key that a writer still wrote was given again")
+        self.assertEqual(self.v().get(took["e"].key, "B"), ("taker-fake-value", "ok"))
         self.assertIsNone(JsonFileBackend().get("SECRET_c1"))
+        self.assertNotIn("SECRET_c1", self.v()._index["entries"])
 
-    def test_a_pending_key_that_another_value_reserved_after_a_wipe_is_not_taken_over(self):
-        def wipe_and_reserve():
-            vault.wipe_everything(dict(self.cfg))
-            v = Vault(self.cfg)
-            with v._exclusive():               # another process reserves the same key for its own value
-                e, _row = v._new_entry("taker-fake-value", "SECRET", "manual", "B", None)
-                v._index["entries"][e.key] = dict(asdict(e), purged=True, pending=vault.time.time())
-        rec = _Recorder(during=wipe_and_reserve)
-        (e,) = self.v(rec).put_many([("first-fake-value", "SECRET", "m")], session="A")
-        self.assertIsNone(e, "a key that another value reserved")
-        meta = self.v()._index["entries"]["SECRET_c1"]
-        self.assertTrue(meta.get("purged"), "the other value's key became live with this value")
+    def test_a_wipe_while_the_writer_stops_leaves_no_item_that_no_entry_names(self):
+        rec = _Recorder(during=lambda: vault.wipe_everything(dict(self.cfg)), stop=True)
+        with self.assertRaises(RuntimeError):
+            self.v(rec).put_many([("wiped-fake-value", "SECRET", "m")], session="A")
+        self.assertEqual(JsonFileBackend().get("SECRET_c1"), "wiped-fake-value", "premise: the late write landed")
+        self.assertTrue(self.v()._index["entries"]["SECRET_c1"].get("forgotten"))
+        self.clock.advance(vault.PENDING_FRESH + 1)
+        self.v().expire(limit=None)
+        self.assertIsNone(JsonFileBackend().get("SECRET_c1"), "an item that no entry names stayed in the store")
+        self.assertNotIn("SECRET_c1", self.v()._index["entries"])
+
+    def test_a_forget_while_the_writer_stops_leaves_no_item_that_no_entry_names(self):
+        def forget_it():
+            self.assertEqual(Vault(self.cfg).forget("SECRET_c1"), "ok")
+        rec = _Recorder(during=forget_it, stop=True)
+        with self.assertRaises(RuntimeError):
+            self.v(rec).put_many([("late-fake-value", "SECRET", "m")], session="A")
+        self.assertEqual(JsonFileBackend().get("SECRET_c1"), "late-fake-value", "premise: the late write landed")
         self.assertEqual(self.v().get("SECRET_c1", "A")[1], "expired")
+        self.clock.advance(vault.PENDING_FRESH + 1)
+        self.v().expire(limit=None)
+        self.assertIsNone(JsonFileBackend().get("SECRET_c1"), "the forgotten value stayed in the store")
+        self.assertNotIn("SECRET_c1", self.v()._index["entries"], "a forgotten entry kept its metadata")
+
+    def test_a_repair_while_the_writer_stops_leaves_no_item_that_no_entry_names(self):
+        rec = _Recorder(during=lambda: Vault(self.cfg).repair(), stop=True)
+        with self.assertRaises(RuntimeError):
+            self.v(rec).put_many([("repaired-fake-value", "SECRET", "m")], session="A")
+        self.assertEqual(JsonFileBackend().get("SECRET_c1"), "repaired-fake-value", "premise: the late write landed")
+        self.assertTrue(self.v()._index["entries"]["SECRET_c1"].get("forgotten"))
+        self.clock.advance(vault.PENDING_FRESH + 1)
+        self.v().expire(limit=None)
+        self.assertIsNone(JsonFileBackend().get("SECRET_c1"), "an item that no entry names stayed in the store")
+
+    def test_a_value_another_process_stored_meanwhile_takes_the_marks_of_every_place(self):
+        # Gate B of #147: the entry of the other process took the marks of the first place only
+        other = {}
+
+        def meanwhile():
+            other["e"] = Vault(self.cfg).put("raced-strict-value", "SECRET", "manual", session="B")
+        rec = _Recorder(during=meanwhile)
+        (e, again) = self.v(rec).put_many([("raced-strict-value", "SECRET", "m"),
+                                           ("raced-strict-value", "SECRET", "user:my-values")], session="A")
+        self.assertEqual(e.key, other["e"].key)
+        self.assertFalse(other["e"].strict, "premise: the other process stored it without the own rule's mark")
+        self.assertTrue(self.v()._index["entries"][e.key]["strict"], "the own rule's mark was lost")
+
+    def test_a_pending_key_whose_index_record_names_another_value_is_not_taken_over(self):
+        # an index that another writer replaced (an older version's wipe or repair) holds another value's pending
+        # record under this key: the late write must not make that key live with this value
+        def other_record():
+            v = Vault(self.cfg)
+            with v._exclusive():
+                v._index["entries"]["SECRET_c1"]["fingerprint"] = "another-value-fingerprint"
+        rec = _Recorder(after=other_record)
+        (e,) = self.v(rec).put_many([("first-fake-value", "SECRET", "m")], session="A")
+        self.assertIsNone(e, "a key that another value's record holds")
+        self.assertTrue(self.v()._index["entries"]["SECRET_c1"].get("purged"), "the key became live")
+        self.assertIsNone(JsonFileBackend().get("SECRET_c1"))
 
     def test_a_store_without_a_batch_that_fails_halfway_keeps_the_rest_pending(self):
         class Halfway(JsonFileBackend):
