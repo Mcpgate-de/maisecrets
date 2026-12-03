@@ -1835,32 +1835,47 @@ def device_poll(cfg: dict, backend, found: dict, deadline: float) -> tuple:
 
 # the time of one ask of the background poller (device_wait): a request and its store writes, with room to spare
 DEVICE_WAIT_STEP_S = 20.0
+# the hard limit of one poller: it adopts a code that a later typed step stored, so it can outlive one code
+DEVICE_WAIT_MAX = 2 * DEVICE_EXPIRES_MAX
+# how long the step waits for the poller's word that it holds the lock or that a live poller holds it
+POLLER_ACK_S = 1.0
+
+
+def _code_waits(backend, found: dict) -> bool:
+    """Whether the store holds a code for this gateway that still waits for the consent and that device_poll asks for
+    (its scope is part of the scope of `found`). A store that cannot be read counts as no code."""
+    try:
+        rec = device_pending(backend, found["origin"])
+    except (RuntimeError, OSError):
+        return False
+    scope = rec.get("scope")
+    return waiting(rec) and isinstance(scope, str) and bool(scope.split()) \
+        and set(scope.split()) <= set(found["scope"].split())
 
 
 def device_wait(cfg: dict, backend, found: dict, sleep=time.sleep, clock=time.time) -> str:
     """Ask at the gateway's interval whether the person gave the consent for the code that waits (device_poll), for
-    the background poller of a Cowork task (cli.device_poller_main). DEVICE_DONE with the login stored; DEVICE_NONE
-    when no code waits any more (a typed step took it, or a new code replaced it and the next ask reads that one);
-    "ended" when the code ended (declined, expired, refused). An unreachable gateway or a busy store waits one
-    interval and asks again. It never starts a code, and it stops at the longest life of a code."""
+    the background poller of a Cowork task (cli.device_poller_main). Each round reads the code in the store again, so
+    the poller adopts a code that a later typed step stored. DEVICE_DONE with the login stored; DEVICE_NONE when no
+    code waits; "ended" when the code ended (declined, expired, refused) and no other code waits, or at
+    DEVICE_WAIT_MAX. An unreachable gateway or a busy store waits one interval and asks again. It never starts a
+    code."""
     from .vault import LockTimeout
-    origin = found["origin"]
-    stop = clock() + DEVICE_EXPIRES_MAX + DEVICE_INTERVAL_CAP
+    stop = clock() + DEVICE_WAIT_MAX
     while clock() < stop:
         try:
             state, n = device_poll(cfg, backend, found, time.monotonic() + DEVICE_WAIT_STEP_S)
         except LockTimeout:
             state, n = DEVICE_WAIT, 0
         except Refused:
-            try:
-                still = waiting(device_pending(backend, origin))
-            except (RuntimeError, OSError):
-                still = False
-            if not still:
-                return "ended"
-            state, n = DEVICE_RETRY, 0              # the gateway could not be reached: the code still waits
-        if state in (DEVICE_DONE, DEVICE_NONE):
+            state, n = "ended", 0
+        if state == DEVICE_DONE:
             return state
+        if state in ("ended", DEVICE_NONE):
+            # the code in the store decides: an unreachable gateway leaves it, and a typed step may store a new one
+            if not _code_waits(backend, found):
+                return state
+            state, n = DEVICE_RETRY, 0
         if state == DEVICE_WAIT and n > 0:
             sleep(n)
         elif state == DEVICE_RETRY:
@@ -1870,26 +1885,69 @@ def device_wait(cfg: dict, backend, found: dict, sleep=time.sleep, clock=time.ti
     return "ended"
 
 
+def _poller_lock_path(origin: str):
+    from .vault import HOME
+    return HOME / f"sref-poller-{hashlib.sha256(origin.encode()).hexdigest()[:16]}.lock"
+
+
+def poller_lock(origin: str):
+    """The lock of the poller of this origin: an flock on a file in the maisecrets home, which the kernel frees when
+    the process ends. The open file descriptor while this process holds it, None while another one holds it. Raises
+    OSError or ImportError where no such lock is possible (no fcntl, no home)."""
+    import fcntl
+    import os
+    fd = os.open(_poller_lock_path(origin), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        return None
+    except OSError:
+        os.close(fd)
+        raise
+    return fd
+
+
+def poller_alive(origin: str) -> bool:
+    """Whether a live poller holds the lock of this origin."""
+    import os
+    try:
+        fd = poller_lock(origin)
+    except (OSError, ImportError):
+        return False
+    if fd is None:
+        return True
+    os.close(fd)
+    return False
+
+
 # the background poller of a device code in Cowork (cli.device_poller_main): it runs in its own session, so the end of
-# the step's run does not end it, and it holds none of the run's pipes, so the run does not wait for it
+# the step's run does not end it; after its word on stdout it holds no pipe of the step
 _POLLER = ("import sys; sys.path.insert(0, sys.argv[1]); from maisecrets import cli; "
            "sys.exit(cli.device_poller_main())")
 
 
-def start_device_poller(found: dict) -> bool:
+def start_device_poller(found: dict, wait: float = POLLER_ACK_S) -> bool:
     """Start the background poller for the code that waits at the origin of `found` (a Python child that runs
-    device_wait). The record goes on stdin, never on the command line. False when it could not start: the answer then
-    names the command to send again."""
+    device_wait). The record goes on stdin, never on the command line. True only when the child says within `wait`
+    seconds that it holds the poller lock ("ok") or that a live poller holds it and asks for the code in the store
+    ("held"); False otherwise: the answer then names the command to send again."""
     import os
+    import select
     import subprocess
     import sys
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     try:
         child = subprocess.Popen([sys.executable, "-c", _POLLER, root], stdin=subprocess.PIPE,
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True,
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, close_fds=True,
                                  start_new_session=True, env={**os.environ, "PYTHONUTF8": "1"})
         child.stdin.write(json.dumps(found).encode("utf-8"))
         child.stdin.close()
+        try:
+            ready, _, _ = select.select([child.stdout], [], [], max(0.0, wait))
+            word = os.read(child.stdout.fileno(), 8) if ready else b""
+        finally:
+            child.stdout.close()
     except (OSError, ValueError, TypeError):
         return False
-    return True
+    return word in (b"ok", b"held")

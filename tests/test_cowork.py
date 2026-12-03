@@ -418,6 +418,24 @@ class OutputTests(unittest.TestCase):
         self.assertTrue(plain["text"].startswith(cowork._SHOW), plain)
         self.assertIn("in a code block", plain["text"])
 
+    def test_the_real_code_answer_keeps_its_markdown_through_the_mask(self):
+        # the answer of a new code as cli prints it, through the rewrite of the answer and through masked_output
+        from maisecrets import cli
+        payload = {"prompt": "x", "session_id": SESSION, "cwd": "", "origin": "composer"}
+        for again in (None, "maisecrets: sref login https://gw.example/mcp"):
+            md = cli.device_code_text("gw.example", "https://gw.example/device", "ABCD-EFGH", 15, again)
+            with mock.patch.dict(os.environ, self._isolated(COWORK)):
+                hooks._live_cache.clear()
+                shown = cowork.show_answer(payload, md)
+                out = cowork.masked_output(payload, md)
+            self.assertTrue(shown["text"].startswith(cowork._SHOW_MD), shown)
+            self.assertTrue(shown["text"][len(cowork._SHOW_MD):].lstrip().startswith("**maisecrets: log in to"),
+                            shown["text"])
+            self.assertIn("[gw.example/device](https://gw.example/device?user_code=ABCD-EFGH)", shown["text"])
+            self.assertNotEqual(out, cowork.OUTPUT_UNCHECKED, "masked_output takes the Markdown request too")
+            self.assertTrue(out.lstrip().startswith("**maisecrets: log in to"), out)
+            self.assertIn("[gw.example/device](https://gw.example/device?user_code=ABCD-EFGH)", out)
+
     def test_a_sref_that_runs_too_long_in_cowork_is_ended_and_says_so(self):
         import re
         seen = {}
@@ -991,7 +1009,7 @@ class CoworkDeviceLoginTests(unittest.TestCase):
         self.cfg = {"client_vault_cafile": self.srv.cert, "backend": "jsonfile", "allow_plaintext_store": True}
         self.addCleanup(ner_gateway.CACHE.unlink, missing_ok=True)
         _drop_new_store_entries(self)
-        self.started, self.poller_ok = [], True
+        self.started, self.poller_ok, self.poller_alive = [], True, False
 
     def sref(self, *args: str, servers: dict | None = None, typed: bool = True, left: float = 3.7) -> tuple:
         """cmd_sref as maisecrets' own run of the person's typed `maisecrets: sref ARGS` in Cowork: the typed mark of
@@ -1012,7 +1030,8 @@ class CoworkDeviceLoginTests(unittest.TestCase):
             stack.enter_context(mock.patch.object(vault, "load_config", return_value=self.cfg))
             # no real background process in a test: the start is noted, and test_the_background_poller_* runs the loop
             stack.enter_context(mock.patch.object(sref_client, "start_device_poller",
-                                                  lambda found: self.started.append(found) or self.poller_ok))
+                                                  lambda found, wait=1.0: self.started.append(found) or self.poller_ok))
+            stack.enter_context(mock.patch.object(sref_client, "poller_alive", lambda origin: self.poller_alive))
             stack.enter_context(redirect_stdout(out))
             code = cli.cmd_sref(list(args))
         origin = vault_refs.origin_of(self.url)
@@ -1122,7 +1141,7 @@ class CoworkDeviceLoginTests(unittest.TestCase):
         self.assertEqual(state, sref_client.DEVICE_DONE)
         self.assertEqual(len(calls), 2)
 
-    def test_the_poller_runs_in_its_own_session_without_the_pipes_of_the_step(self):
+    def test_the_poller_runs_in_its_own_session_and_counts_only_when_it_says_so(self):
         from maisecrets import sref_client
         seen = {}
 
@@ -1133,62 +1152,197 @@ class CoworkDeviceLoginTests(unittest.TestCase):
             def close(self):
                 seen["closed"] = True
 
-        class Child:
-            def __init__(self, argv, **kw):
-                seen.update(kw, argv=argv)
-                self.stdin = In()
-        found = {"origin": "https://gw.example", "token": "https://gw.example/token"}
-        with mock.patch("subprocess.Popen", Child):
-            self.assertTrue(sref_client.start_device_poller(found))
+        def child_saying(word: bytes):
+            class Child:
+                def __init__(self, argv, **kw):
+                    seen.update(kw, argv=argv)
+                    self.stdin = In()
+                    r, w = os.pipe()
+                    if word:
+                        os.write(w, word)
+                    self.stdout = os.fdopen(r, "rb")
+                    seen.setdefault("w", []).append(w)
+            return Child
+        self.addCleanup(lambda: [os.close(w) for w in seen.get("w", [])])
+        found = {"origin": "https://gw.example", "token": "https://gw.example/token", "scope": "mcp"}
+        for word, polls in ((b"ok", True), (b"held", True), (b"", False), (b"no", False)):
+            with mock.patch("subprocess.Popen", child_saying(word)):
+                self.assertEqual(sref_client.start_device_poller(found, wait=0.1), polls, word)
         self.assertTrue(seen["start_new_session"], "the end of the step's run does not end the poller")
-        self.assertEqual((seen["stdout"], seen["stderr"]), (subprocess.DEVNULL, subprocess.DEVNULL),
-                         "the step's run does not wait for the poller's output")
+        self.assertEqual((seen["stdout"], seen["stderr"]), (subprocess.PIPE, subprocess.DEVNULL))
         self.assertEqual(json.loads(seen["in"].decode("utf-8")), found)
         self.assertTrue(seen["closed"])
         self.assertIn("device_poller_main", seen["argv"][2])
         with mock.patch("subprocess.Popen", side_effect=OSError("no fork")):
             self.assertFalse(sref_client.start_device_poller(found))
 
-    def test_one_poller_per_gateway(self):
-        import hashlib
-
-        from maisecrets import cli
-        from maisecrets.vault import HOME
-        first = cli._poller_guard("https://gw.example")
+    def test_one_poller_per_gateway_by_a_lock_that_ends_with_its_process(self):
+        from maisecrets import sref_client
+        first = sref_client.poller_lock("https://gw.example")
         self.assertIsNotNone(first)
-        self.assertIsNone(cli._poller_guard("https://gw.example"), "a live poller holds the gateway")
-        other = cli._poller_guard("https://other.example")
+        self.assertIsNone(sref_client.poller_lock("https://gw.example"), "a live poller holds the gateway")
+        self.assertTrue(sref_client.poller_alive("https://gw.example"))
+        other = sref_client.poller_lock("https://other.example")
         self.assertIsNotNone(other, "another gateway has its own poller")
-        other()
-        first()
-        again = cli._poller_guard("https://gw.example")
-        self.assertIsNotNone(again, "the guard is free after the poller ended")
-        again()
-        # the file of a poller that died without removing it
-        dead = subprocess.run([sys.executable, "-c", "import os; print(os.getpid())"], capture_output=True,
-                              text=True).stdout.strip()
-        path = HOME / f"sref-poller-{hashlib.sha256(b'https://gw.example').hexdigest()[:16]}.pid"
-        path.write_text(dead, encoding="utf-8")
-        late = cli._poller_guard("https://gw.example")
-        self.assertIsNotNone(late)
-        late()
-        self.assertFalse(path.exists())
+        os.close(other)
+        os.close(first)
+        self.assertFalse(sref_client.poller_alive("https://gw.example"), "the lock is free after the poller ended")
+        # a poller that dies holds nothing: the kernel frees its lock, no pid is read
+        path = str(sref_client._poller_lock_path("https://gw.example"))
+        holder = subprocess.Popen([sys.executable, "-c", "import fcntl, os, sys, time; "
+                                   "fd = os.open(sys.argv[1], os.O_RDWR); fcntl.flock(fd, fcntl.LOCK_EX); "
+                                   "print('in', flush=True); time.sleep(60)", path], stdout=subprocess.PIPE)
+        self.addCleanup(holder.wait)
+        self.addCleanup(holder.kill)
+        self.assertEqual(holder.stdout.readline().strip(), b"in")
+        holder.stdout.close()
+        self.assertTrue(sref_client.poller_alive("https://gw.example"))
+        holder.kill()
+        holder.wait()
+        self.assertFalse(sref_client.poller_alive("https://gw.example"))
 
-    def test_the_poller_entry_reads_the_gateway_from_stdin_and_frees_its_guard(self):
+    def poller_main(self, found, wait=None) -> tuple:
+        """cli.device_poller_main with `found` on stdin: (its exit code, the words it said, the device_wait calls)."""
         from maisecrets import cli, sref_client
-        found = {"origin": "https://gw.example", "token": "https://gw.example/token"}
-        with mock.patch.object(sys, "stdin", io.StringIO(json.dumps(found))), \
-                mock.patch.object(sref_client, "device_wait", return_value="done") as wait, \
+        words = []
+        text = found if isinstance(found, str) else json.dumps(found)
+        with mock.patch.object(sys, "stdin", io.StringIO(text)), \
+                mock.patch.object(sref_client, "device_wait", wait or mock.Mock(return_value="done")) as w, \
                 mock.patch.object(cli, "load_config", return_value=self.cfg):
-            self.assertEqual(cli.device_poller_main(), 0)
-        self.assertEqual(wait.call_args[0][2], found)
-        free = cli._poller_guard("https://gw.example")
-        self.assertIsNotNone(free, "the poller freed its guard")
-        free()
-        with mock.patch.object(sys, "stdin", io.StringIO("no json")), \
-                mock.patch.object(sref_client, "device_wait") as wait:
-            self.assertEqual(cli.device_poller_main(), 1)
-        wait.assert_not_called()
+            code = cli.device_poller_main(ack=words.append)
+        return code, words, w.call_args_list
+
+    def test_the_poller_entry_takes_the_lock_says_so_and_frees_it(self):
+        from maisecrets import sref_client
+        found = {"origin": "https://gw.example", "token": "https://gw.example/token", "scope": "mcp"}
+        code, words, calls = self.poller_main(found)
+        self.assertEqual((code, words, len(calls)), (0, ["ok"], 1))
+        self.assertEqual(calls[0][0][2], found)
+        self.assertFalse(sref_client.poller_alive("https://gw.example"), "the poller freed its lock")
+        code, words, calls = self.poller_main("no json")
+        self.assertEqual((code, words, calls), (1, [], []))
+
+    def test_a_second_poller_asks_nothing_while_the_first_one_lives(self):
+        import threading
+        from maisecrets import sref_client
+        found = {"origin": "https://gw.example", "token": "https://gw.example/token", "scope": "mcp"}
+        inside, leave, polled = threading.Event(), threading.Event(), []
+
+        def first_wait(cfg, backend, f):
+            polled.append("first")
+            inside.set()
+            leave.wait(10)
+            return "done"
+        got = {}
+        held = mock.Mock(side_effect=first_wait)
+        first = threading.Thread(target=lambda: got.update(r=self.poller_main(found, held)))
+        first.start()
+        self.addCleanup(first.join)
+        self.addCleanup(leave.set)
+        self.assertTrue(inside.wait(10))
+        code, words, calls = self.poller_main(found, mock.Mock(side_effect=lambda *a: polled.append("second")))
+        self.assertEqual((code, words, calls), (0, ["held"], []), "the second poller leaves the code to the first")
+        leave.set()
+        first.join(10)
+        self.assertEqual(got["r"][:2], (0, ["ok"]))
+        self.assertEqual(polled, ["first"], "only one poller asked the gateway")
+        self.assertFalse(sref_client.poller_alive("https://gw.example"))
+
+    def test_the_poller_refuses_a_token_endpoint_on_another_origin(self):
+        for token in ("https://evil.example/token", "http://gw.example/token", "https://gw.example:8443/token", 5):
+            found = {"origin": "https://gw.example", "token": token, "scope": "mcp"}
+            code, words, calls = self.poller_main(found)
+            self.assertEqual((code, words, calls), (1, [], []), token)
+
+    def test_the_poller_ends_at_its_limit_while_the_gateway_says_pending(self):
+        from maisecrets import sref_client
+        now, naps = [1000.0], []
+
+        def nap(seconds):
+            naps.append(seconds)
+            now[0] += seconds
+            if len(naps) > 5000:
+                raise AssertionError("the poller does not end")
+        with mock.patch.object(sref_client, "device_poll", return_value=(sref_client.DEVICE_WAIT, 5)):
+            state = sref_client.device_wait(self.cfg, None, {"origin": "https://gw.example"}, sleep=nap,
+                                            clock=lambda: now[0])
+        self.assertEqual(state, "ended")
+        self.assertEqual(sum(naps), sref_client.DEVICE_WAIT_MAX)
+
+    def test_the_poller_takes_over_a_new_code_that_replaced_its_own(self):
+        # the code the poller asked for ended, and a typed step stored a new one in the meantime: the poller asks for
+        # the new one and does not end
+        from maisecrets import sref_client, vault, vault_refs
+        self.sref("login", self.url)
+        found = self.started[0]
+        self.srv.deny()
+        self.due()
+        code, text = self.sref("login", self.url)       # the step learns of the refusal
+        self.assertIn("did not complete", text)
+        self.sref("login", self.url)                    # and the next one starts a new code
+        self.assertEqual(self.srv.device_starts, 2)
+        self.srv.approve()
+        real, calls = sref_client.device_poll, []
+
+        def first_ended(*a, **kw):
+            calls.append(1)
+            return ("ended", 0) if len(calls) == 1 else real(*a, **kw)
+        with mock.patch.object(sref_client, "device_poll", first_ended):
+            state, naps = self.run_poller(found)
+        self.assertEqual(state, sref_client.DEVICE_DONE)
+        self.assertTrue(sref_client.logged_in(vault.make_backend(self.cfg), vault_refs.origin_of(self.url)))
+
+    def test_a_typed_step_while_the_poller_waits_says_that_nothing_needs_to_be_sent(self):
+        import re
+        code, text = self.sref("login", self.url)
+        user_code = re.search(r"code \*\*([A-Z]{4}-[A-Z]{4})\*\*", text).group(1)
+        self.poller_alive = True
+        self.due()
+        code, text = self.sref("login", self.url)
+        self.assertEqual(code, 0, text)
+        self.assertTrue(text.startswith("**maisecrets: the login to 127.0.0.1 waits for your consent.**"), text)
+        self.assertIn(f"code **{user_code}**", text)
+        self.assertIn("You do not need to send anything again.", text)
+        self.assertNotIn("send maisecrets", text.lower())
+        self.assertNotIn("again (in", text)
+        self.assertEqual(len(self.started), 1, "a live poller gets no second one")
+        # no poller lives and none starts: the step names the command to send again
+        self.poller_alive, self.poller_ok = False, False
+        self.due()
+        code, text = self.sref("login", self.url)
+        self.assertIn(f"then send maisecrets: sref login {self.url} again", text)
+
+    def test_a_login_the_gateway_revoked_gets_a_new_code(self):
+        self.sref("login", self.url)
+        self.srv.approve()
+        self.due()
+        code, text = self.sref("login", self.url)
+        self.assertIn("logged in to 127.0.0.1", text)
+        code, text = self.sref("login", self.url)
+        self.assertIn("logged in to 127.0.0.1", text, "the gateway still accepts the login")
+        starts = self.srv.device_starts
+        self.srv.withdraw()
+        code, text = self.sref("login", self.url)
+        self.assertEqual(code, 0, text)
+        self.assertNotIn("logged in", text)
+        self.assertIn("**maisecrets: log in to 127.0.0.1**", text)
+        self.assertEqual(self.srv.device_starts, starts + 1, "the revoked login got a new code")
+
+    def test_a_login_without_the_offered_name_scope_is_not_whole(self):
+        from maisecrets import cli, sref_client
+        f = {"origin": "https://gw.example", "scope": "mcp ner", "ner": {"scope": "ner"}}
+        for granted, pending, whole in (("mcp", {}, False), ("mcp ner", {}, True), ("mcp", {"drop_ner": True}, True)):
+            with mock.patch.object(sref_client, "logged_in", return_value=True), \
+                    mock.patch.object(sref_client, "could_allow", return_value=["commands"]), \
+                    mock.patch.object(sref_client, "allows", return_value=["commands"]), \
+                    mock.patch.object(sref_client, "device_pending", return_value=pending), \
+                    mock.patch.object(sref_client, "_load", return_value={"scope": granted}):
+                self.assertEqual(cli._device_login_whole(None, f), whole, (granted, pending))
+        with mock.patch.object(sref_client, "logged_in", return_value=True), \
+                mock.patch.object(sref_client, "could_allow", return_value=["commands"]), \
+                mock.patch.object(sref_client, "allows", return_value=["commands"]), \
+                mock.patch.object(sref_client, "_load", return_value={"scope": "mcp"}):
+            self.assertTrue(cli._device_login_whole(None, {**f, "scope": "mcp"}), "the gateway offers no name scope")
 
     def test_a_login_whose_spent_code_the_store_kept_is_reported_as_logged_in(self):
         # #155: the store refused to drop the spent code after the consent; the next `maisecrets: sref login URL`
@@ -1303,7 +1457,7 @@ class CoworkDeviceLoginTests(unittest.TestCase):
         gets = self.srv.discovery_gets
         self.due()
         code, text = self.sref("login", self.url)
-        self.assertIn("has no consent for the code", text)
+        self.assertIn("waits for your consent", text)
         self.assertEqual(self.srv.discovery_gets, gets, "no second discovery")
 
     def test_a_refused_name_scope_leads_to_a_login_without_it_and_no_name_service_hint(self):
