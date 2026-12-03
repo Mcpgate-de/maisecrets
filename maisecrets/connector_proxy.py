@@ -33,7 +33,7 @@ def claude_ai_connector(payload: dict, tool: str) -> bool:
         return True
     if source in _CONFIG_SOURCES:
         return False
-    if os.environ.get("CLAUDE_CODE_ENTRYPOINT") in FAIL_CLOSED_ENTRYPOINTS:
+    if cowork.entrypoint() in FAIL_CLOSED_ENTRYPOINTS:
         return True
     if source == "dynamic" and os.environ.get("CLAUDE_CODE_REMOTE"):
         return True

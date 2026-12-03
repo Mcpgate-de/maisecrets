@@ -15,9 +15,29 @@ ENTRYPOINT = "remote_cowork"
 ENTRYPOINTS = frozenset({ENTRYPOINT, "remote_cowork_trigger"})
 
 
+# the first turn of a Cowork task runs in a spare Claude Code process that the VM started ahead (`--preload`, its
+# spare socket): no CLAUDE_CODE_ENTRYPOINT in its environment, so Claude Code names itself sdk-cli there (2.1.335);
+# the task's own process (remote_cowork) takes the conversation over after that turn (upgrade_relay_marker). The VM
+# marks the spare with CLAUDE_CODE_REMOTE=true and a remote environment type (cloud_default), measured live with
+# 0.9.46. Claude Code on the web runs in such a remote worker too, and its first turn may match the same way: no
+# variable of the spare's environment names Cowork alone (CLAUDE_CODE_IS_COWORK exists in the binary, but it was not
+# in the measured environment)
+_FIRST_TURN_ENTRIES = ("", "sdk-cli")
+_ON = ("1", "true", "yes", "on")
+
+
+def entrypoint() -> str:
+    """CLAUDE_CODE_ENTRYPOINT, or ENTRYPOINT in the first turn of a Cowork task (the spare process, see above)."""
+    entry = os.environ.get("CLAUDE_CODE_ENTRYPOINT", "")
+    if entry in _FIRST_TURN_ENTRIES and os.environ.get("CLAUDE_CODE_REMOTE", "").strip().lower() in _ON \
+            and os.environ.get("CLAUDE_CODE_REMOTE_ENVIRONMENT_TYPE", "").strip():
+        return ENTRYPOINT
+    return entry
+
+
 def active() -> bool:
     """Whether this process serves a Cowork session."""
-    return os.environ.get("CLAUDE_CODE_ENTRYPOINT") in ENTRYPOINTS
+    return entrypoint() in ENTRYPOINTS
 
 
 def typed_sdk(payload: dict) -> bool:
@@ -93,7 +113,7 @@ def typed_parts(payload: dict) -> tuple | None:
     subagent's prompt raises no prompt.submit), so the text decides: no peer wrapper, no text of a fired task."""
     from . import settings
     prompt = payload.get("prompt")
-    if payload.get("origin") != "sdk" or os.environ.get("CLAUDE_CODE_ENTRYPOINT") != ENTRYPOINT \
+    if payload.get("origin") != "sdk" or entrypoint() != ENTRYPOINT \
             or not isinstance(prompt, str):
         return None
     parts = split_added(prompt)
@@ -112,7 +132,7 @@ def person_parts(payload: dict) -> tuple | None:
     composer for it, with the server's blocks before the text (#139, measured with claude -p)."""
     prompt = payload.get("prompt")
     if payload.get("origin") in ("composer", "bridge") and isinstance(prompt, str):
-        entry = os.environ.get("CLAUDE_CODE_ENTRYPOINT")
+        entry = entrypoint()
         if entry not in ENTRYPOINTS:
             return "", prompt, ""
         if entry != ENTRYPOINT:

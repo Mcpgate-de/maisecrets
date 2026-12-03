@@ -23,7 +23,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _isolate  # noqa: E402,F401  first: a temp vault home, never the real one
 
-from maisecrets import cowork, forms, hooks, prompt_commands  # noqa: E402
+from maisecrets import cowork, forms, hooks, prompt_commands, settings  # noqa: E402
 from maisecrets.placeholder import CLOSE, OPEN  # noqa: E402
 import _hygiene  # noqa: E402
 
@@ -2112,6 +2112,90 @@ class CoworkHumanOriginTests(_RealCoworkBase):
                 for cmd in (f"maisecrets: term add {self.tm.NAME}", "maisecrets: status"):
                     with self.subTest(origin=origin, cmd=cmd):
                         self.assertIsNone(self.mod(CLOUD_LEAD_NEXT + cmd, origin))
+        self.assertFalse(self.term_added())
+
+
+# the first turn of a Cowork task (live check of 0.9.46): a spare process of the VM serves it, with no entry point in
+# its environment, so Claude Code names itself sdk-cli; the VM marks it as a remote worker
+FIRST_TURN = {"CLAUDE_CODE_ENTRYPOINT": "sdk-cli", "CLAUDE_CODE_REMOTE": "true",
+              "CLAUDE_CODE_REMOTE_ENVIRONMENT_TYPE": "cloud_default"}
+# the prompt that the task's own process gets after it takes the conversation over from the spare
+CONTINUE = "Continue with the task described in the conversation above."
+
+
+class CoworkFirstTurnTests(_RealCoworkBase):
+    """BUG 1 of the live check of 0.9.46: a typed command as the first message of a Cowork task reached the model,
+    because the first turn runs with the entry point sdk-cli and cowork.active() was false there."""
+
+    def first_turn(self, without_entry: bool = False):
+        env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_ENTRYPOINT"}
+        env.update(FIRST_TURN)
+        if without_entry:
+            del env["CLAUDE_CODE_ENTRYPOINT"]
+        return mock.patch.dict(os.environ, env, clear=True)
+
+    def test_a_term_add_as_the_first_message_of_a_task_is_added(self):
+        for without_entry in (False, True):
+            with self.subTest(without_entry=without_entry), self.first_turn(without_entry):
+                self.tm._reset()
+                self.assertFalse(self.term_added(), "the premise: the name is not masked before the add")
+                out = self.mod(CLOUD_LEAD + f"maisecrets: term add {self.tm.NAME}", "sdk")
+                self.assertIsNotNone(out, "the first message's command reached the model")
+                self.assertTrue(out["text"].startswith(CLOUD_LEAD + cowork._SHOW), out)
+                self.assertNotIn(self.tm.NAME, out["text"])
+                self.assertTrue(self.term_added())
+
+    def test_a_sref_login_as_the_first_message_marks_the_device_login(self):
+        url = "https://gw.example.com/mcp"
+        with self.first_turn(), \
+                mock.patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, "maisecrets: step", "")):
+            out = self.mod(CLOUD_LEAD + f"maisecrets: sref login {url}", "sdk")
+        self.assertIsNotNone(out)
+        self.assertTrue(out["text"].startswith(CLOUD_LEAD + cowork._SHOW), out)
+        self.assertEqual(self.marks, [url])
+
+    def test_only_a_remote_worker_makes_sdk_cli_a_cowork_task(self):
+        # (environment, a Cowork task, a program's client: no prompt without a source is the person's)
+        cases = ((FIRST_TURN, True, False),
+                 ({**FIRST_TURN, "CLAUDE_CODE_ENTRYPOINT": ""}, True, False),
+                 ({**FIRST_TURN, "CLAUDE_CODE_REMOTE": "1"}, True, False),
+                 ({**FIRST_TURN, "CLAUDE_CODE_REMOTE": "false"}, False, True),
+                 ({**FIRST_TURN, "CLAUDE_CODE_REMOTE": ""}, False, True),
+                 ({**FIRST_TURN, "CLAUDE_CODE_REMOTE_ENVIRONMENT_TYPE": ""}, False, True),
+                 ({**FIRST_TURN, "CLAUDE_CODE_ENTRYPOINT": "sdk-ts"}, False, True),
+                 ({**FIRST_TURN, "CLAUDE_CODE_ENTRYPOINT": "cli"}, False, False),
+                 ({**FIRST_TURN, "CLAUDE_CODE_ENTRYPOINT": "remote"}, False, False),
+                 ({"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"}, False, True))
+        for env, cowork_task, program in cases:
+            with self.subTest(env=env), mock.patch.dict(os.environ, env, clear=True):
+                self.assertEqual(cowork.active(), cowork_task)
+                self.assertEqual(settings.nested_program({"prompt": "x"}) is not None, program)
+
+    def test_a_connector_call_in_the_first_turn_gets_no_stored_value(self):
+        from maisecrets import connector_proxy
+        call = {"mcp_server": {"source": "sdk", "name": "drive"}}
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"}, clear=True):
+            self.assertFalse(connector_proxy.claude_ai_connector(call, "mcp__drive__search"), "the premise")
+        with self.first_turn():
+            self.assertTrue(connector_proxy.claude_ai_connector(call, "mcp__drive__search"))
+
+    def test_a_term_add_of_claude_p_on_this_computer_is_still_not_the_persons(self):
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"}, clear=True):
+            self.assertIsNone(self.mod(CLOUD_LEAD + f"maisecrets: term add {self.tm.NAME}", "sdk"))
+        self.assertFalse(self.term_added())
+
+    def test_the_prompt_that_continues_the_task_is_no_command(self):
+        ran = []
+
+        def child(argv, **kw):
+            ran.append(argv)
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+        with mock.patch("subprocess.run", child):
+            for origin in ("composer", "sdk"):
+                for prompt in (CONTINUE, CLOUD_LEAD_NEXT + CONTINUE):
+                    with self.subTest(origin=origin, prompt=prompt):
+                        self.assertIsNone(self.mod(prompt, origin))
+        self.assertEqual(ran, [])
         self.assertFalse(self.term_added())
 
 
