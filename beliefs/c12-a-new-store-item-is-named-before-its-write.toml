@@ -10,6 +10,7 @@ runner = [
   "tests/test_vault.py::ParallelPutTests::test_forget_of_an_unfinished_entry_deletes_its_store_item",
   "tests/test_vault.py::ParallelPutTests::test_forget_of_an_entry_whose_writer_stopped_deletes_its_store_item",
   "tests/test_vault.py::ParallelPutTests::test_a_value_another_process_stored_meanwhile_keeps_that_key",
+  "tests/test_vault.py::ParallelPutTests::test_retention_never_drops_a_pending_entry_before_its_item_is_gone",
 ]
 
 [[proof]]
@@ -47,3 +48,9 @@ path = "a write that a forget overtook keeps its store item"
 file = "maisecrets/vault.py"
 find = "                done[e.key] = None\n                self._drop_item(e.key)\n"
 replace = "                done[e.key] = None\n"
+
+[[proof]]
+path = "retention drops a pending entry and leaves its store item"
+file = "maisecrets/vault.py"
+find = "               if m.get(\"purged\") and not m.get(\"pending\")\n"
+replace = "               if m.get(\"purged\")\n"

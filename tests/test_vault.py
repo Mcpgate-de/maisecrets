@@ -2040,6 +2040,23 @@ class ParallelPutTests(unittest.TestCase):
         self.assertEqual(len(saves), 1, "one file write per result")
         self.assertEqual(Vault(self.cfg).get(out[2].key, "A"), ("enc-fake-value-2", "ok"))
 
+    def test_retention_never_drops_a_pending_entry_before_its_item_is_gone(self):
+        self.cfg = dict(self.cfg, ttl_seconds={"default": 60}, keep_purged_days=0)
+
+        class Breaks(JsonFileBackend):
+            def put_many(self, rows):
+                super().put_many(rows)
+                raise RuntimeError("stopped")
+        with self.assertRaises(RuntimeError):
+            self.v(Breaks()).put_many([("kept-fake-value", "SECRET", "m")], session="A")
+        (key,) = [k for k, m in self.v()._index["entries"].items() if m.get("pending")]
+        self.clock.advance(120)             # past the expiry, before PENDING_FRESH
+        self.v().expire(limit=None)
+        self.assertIn(key, self.v()._index["entries"], "the entry went, its store item stayed")
+        self.clock.advance(vault.PENDING_FRESH)
+        self.v().expire(limit=None)
+        self.assertIsNone(JsonFileBackend().get(key))
+
     def test_a_put_waits_for_no_store_write_of_another_process(self):
         """Process A writes its values slowly, one call per value as the keychain does. Process B, whose lock waits
         at most 1 s, stores a value at the same time. Before #147, A held the lock for all its writes."""
