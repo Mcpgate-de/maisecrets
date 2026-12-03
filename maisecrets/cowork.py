@@ -28,8 +28,8 @@ def typed_sdk(payload: dict) -> bool:
 # the blocks the desktop app adds to the person's message in a Cowork task (#140, read in app.asar): after the text a
 # note that waited (drainPendingNotifications), the widget hint (appendWidgetContextHint) and a file left out of the
 # upload list (leftOutNote), each after an empty line; before the text of a first message the pending reminders, one
-# per line, and an empty line (consumePendingSystemReminder). The Cowork server puts reminders before each message too,
-# joined with one line break (#139)
+# per line, and an empty line (consumePendingSystemReminder). The Cowork server puts its time zone block before each
+# message too, joined with one line break (#139)
 _TAG_RE = re.compile(r"</?(?:system-reminder|widget_context_hint)\b", re.I)
 _TAILS = ("system-reminder", "widget_context_hint")
 
@@ -43,37 +43,43 @@ def split_added(prompt: str) -> tuple | None:
     end = len(prompt)
     while True:
         tag = next((t for t in _TAILS if prompt.endswith(f"</{t}>", begin, end)), None)
-        # after an empty line (the desktop app) or one line break (a text block that Claude Code joins, #139)
-        at = prompt.rfind(f"<{tag}>", begin, end) if tag else -1
-        if at - 1 < begin or prompt[at - 1] != "\n" or _TAG_RE.search(prompt, at + len(tag) + 2, end - len(tag) - 3):
+        start = prompt.rfind(f"\n\n<{tag}>", begin, end) if tag else -1
+        if start < 0 or _TAG_RE.search(prompt, start + len(tag) + 4, end - len(tag) - 3):
             break
-        end = at - 2 if at - 2 >= begin and prompt[at - 2] == "\n" else at - 1
+        end = start
     if _TAG_RE.search(prompt, begin, end):
         return None
     return prompt[:begin], prompt[begin:end], prompt[end:]
 
 
 _OPEN, _CLOSE = "<system-reminder>", "</system-reminder>"
+# the time zone block that the Cowork server puts before each message (#139); Claude Code 2.1.335 matches the same text
+_TIME_ZONE_BLOCK = re.compile(r"<system-reminder>The user's timezone is [A-Za-z0-9/_+-]{1,64} \(UTC[+-]\d{2}:\d{2}\)\."
+                              r"(?: Message sent at [A-Za-z]{3} \d{4}-\d{2}-\d{2} \d{2}:\d{2} local time\.)?"
+                              r"</system-reminder>")
 
 
 def _lead_end(prompt: str) -> int:
     """Where the person's text starts: after the reminder blocks before it, or 0 when the prompt does not start with
-    one. The desktop app puts the pending reminders of a first message there, then an empty line; the Cowork server
-    puts reminders before every message (the time zone and time of the message, #139), as text blocks that Claude Code
-    joins with one line break. So one line break or an empty line follows each block. Blocks with no text after them
-    are no typed prompt (typed_parts)."""
+    them exactly. The desktop app puts the pending reminders of a first message there, one per line, then an empty
+    line. The Cowork server puts its time zone block before every message (#139), and Claude Code joins it to the text
+    with one line break; a note before it (a first message) ends with one line break or an empty line. Only the time
+    zone block may stand before the text with one line break: a note's text can come from a model, and a close tag in
+    it must not make a line of it the person's (Gate B)."""
     pos = 0
     while prompt.startswith(_OPEN, pos):
         close = prompt.find(_CLOSE, pos + len(_OPEN))
         if close < 0 or _TAG_RE.search(prompt, pos + len(_OPEN), close):
             return 0
+        time_zone = _TIME_ZONE_BLOCK.fullmatch(prompt, pos, close + len(_CLOSE)) is not None
         pos = close + len(_CLOSE)
         sep = 2 if prompt.startswith("\n\n", pos) else 1 if prompt.startswith("\n", pos) else 0
         if not sep:
             return 0
         pos += sep
-        if not prompt.startswith(_OPEN, pos):
-            return pos
+        if prompt.startswith(_OPEN, pos) and (sep == 1 or _TIME_ZONE_BLOCK.match(prompt, pos)):
+            continue
+        return pos if sep == 2 or time_zone else 0
     return 0
 
 
