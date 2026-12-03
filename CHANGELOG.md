@@ -2,9 +2,19 @@
 
 ## Unreleased
 
+## [0.9.45] - 2026-12-03
+
 ### Changes
 
 - Cowork: a typed maisecrets command is read in the second and later messages of a task too. Claude Code gives such a message the person's origin (composer) with the server's reminders before the text, and maisecrets cut the reminders only for the first one (#139)
+
+### Fixes
+
+- a routed command still runs in a scheduled Cowork task (665dd17)
+- a scheduled Cowork task gives no prompt the person's text (89dcd9e)
+- nothing counts as typed when the cut of a later message fails (991f82c)
+- the demo answers an own command of a later Cowork message (9d23d0f)
+- read a typed command in every later message of a task (d569e35)
 
 ## [0.9.44] - 2026-12-03
 
