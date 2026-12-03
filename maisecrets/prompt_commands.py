@@ -413,12 +413,12 @@ def _cowork_read(payload: dict, prompt: str, added: tuple) -> dict | None:
     """#139: Cowork's answer to the person's typed text form of a command that only reads (`maisecrets: status`,
     `maisecrets: list`): the model ran a tool for it before (live check of 0.9.43). maisecrets runs the CLI entry, as
     for the routed slash form (_cowork_command), and the model gets the output to show (cowork.show_answer). None for
-    sref (_cowork_sref), for a command that changes something or needs the AI, and in a demo session (the demo answers
-    there)."""
+    any other words (sref has its own path, _cowork_sref), for a command that changes something or needs the AI, and
+    in a demo session (the demo answers there)."""
     import subprocess
     from . import cowork, remote_layer
     m = _TYPED_FORM_RE.match(prompt)
-    if not m or m.group("name").lower() == "sref" or demo.active(payload.get("session_id")):
+    if not m or demo.active(payload.get("session_id")):
         return None
     # the words as run_plan reads them: lower case, one space (Gate B)
     name, args = m.group("name").lower(), " ".join((m.group("args") or "").lower().split())
