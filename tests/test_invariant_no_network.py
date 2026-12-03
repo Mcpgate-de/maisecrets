@@ -65,7 +65,9 @@ MAY_START = {
     "maisecrets/codex_trust.py": (2, "codex --version, for the hash form the status checks (#145)"),
     "maisecrets/file_reads.py": (27, "a text extractor for a PDF, ps and ldd"),
     "maisecrets/clipboard.py": (2, "the clipboard tool (read, write)"),
-    "maisecrets/hooks.py": (17, "Python children: the server of a value through a FIFO, the scrub of a failed prompt"),
+    "maisecrets/hooks.py": (17, "Python children: the server of a value through a FIFO, the scrub of a failed prompt "
+                               "(the clipboard and the later transcript scrub through clipboard.py and "
+                               "transcript_scrub.py)"),
     "maisecrets/ner_setup.py": (36, "the container tool of the name service the person set up, its keeper, and its "
                                     "typed start"),
     "maisecrets/prompt_commands.py": (7, "hooks/dispatch.py sref, for a gateway status the person typed in Cowork, "
