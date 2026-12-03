@@ -1515,6 +1515,76 @@ class CoworkDeviceLoginTests(unittest.TestCase):
             time.sleep(0.1)
         self.assertFalse(sref_client.poller_alive(origin), "the child ended after the login")
 
+    def slow_first_discovery(self):
+        """sref_client.discover as on the first request of a new Cowork task: the time ran out."""
+        from maisecrets import sref_client
+
+        def slow(cfg, url, deadline=None, patient=False):
+            sref_client.DISCOVERY.update(why="timeout", status=None, named=False)
+            return None
+        return mock.patch.object(sref_client, "discover", slow)
+
+    def test_a_slow_first_discovery_starts_one_in_the_background_and_says_to_send_again(self):
+        from maisecrets import sref_client
+        started = []
+        with self.slow_first_discovery(), \
+                mock.patch.object(sref_client, "start_background_discovery", lambda url: started.append(url) or True):
+            code, text = self.sref("login", self.url)
+        self.assertEqual(code, 1, text)
+        self.assertTrue(text.startswith("**maisecrets: 127.0.0.1 answered slowly.**"), text)
+        self.assertIn("maisecrets asks it again in the background now.", text)
+        self.assertIn(f"`maisecrets: sref login {self.url}`", text)
+        self.assertNotIn("discovery of Sensitive References failed", text)
+        self.assertEqual(started, [self.url])
+        self.assertEqual(self.srv.device_starts, 0, "no code without a discovery")
+
+    def test_the_next_step_after_the_background_discovery_shows_a_code(self):
+        import re
+        from maisecrets import cli, sref_client
+        with self.slow_first_discovery(), \
+                mock.patch.object(sref_client, "start_background_discovery", lambda url: True):
+            self.sref("login", self.url)
+        # the background discovery, as its child runs it (the first request was slow; this one is not)
+        with mock.patch.object(sys, "stdin", io.StringIO(self.url)), \
+                mock.patch.object(cli, "load_config", return_value=self.cfg):
+            self.assertEqual(cli.background_discovery_main(), 0)
+        with self.slow_first_discovery():                   # the step itself would be slow again: the cache serves it
+            code, text = self.sref("login", self.url)
+        self.assertEqual(code, 0, text)
+        self.assertIsNotNone(re.search(r"code \*\*[A-Z]{4}-[A-Z]{4}\*\*", text), text)
+
+    def test_a_slow_discovery_outside_a_login_step_keeps_its_answer(self):
+        from maisecrets import sref_client
+        started = []
+        with self.slow_first_discovery(), \
+                mock.patch.object(sref_client, "start_background_discovery", lambda url: started.append(url) or True):
+            code, text = self.sref("status", self.url)
+        self.assertIn("discovery of Sensitive References failed", text)
+        self.assertEqual(started, [], "a status starts no background discovery")
+
+    def test_the_background_discovery_takes_only_a_typed_address(self):
+        from maisecrets import cli, sref_client
+        for word in ("http://gw.example/mcp", "https://gw.example/mcp?x=1", "not an address", ""):
+            with mock.patch.object(sys, "stdin", io.StringIO(word)), \
+                    mock.patch.object(sref_client, "discover_typed") as disc:
+                self.assertEqual(cli.background_discovery_main(), 1, word)
+            disc.assert_not_called()
+
+    def test_the_real_background_discovery_fills_the_cache_of_the_next_step(self):
+        # the real child: Python with the discovery entry, the temp home, the fake gateway
+        from maisecrets import ner_gateway, sref_client, vault, vault_refs
+        conf = vault.HOME / "config.json"
+        before = conf.read_text(encoding="utf-8")
+        self.addCleanup(conf.write_text, before, encoding="utf-8")
+        conf.write_text(json.dumps({**json.loads(before), "client_vault_cafile": self.srv.cert}), encoding="utf-8")
+        origin = vault_refs.origin_of(self.url)
+        self.assertIsNone(ner_gateway.last_good(origin, self.url, 600), "the premise: no cached discovery")
+        self.assertTrue(sref_client.start_background_discovery(self.url))
+        end = time.monotonic() + 30
+        while time.monotonic() < end and not ner_gateway.last_good(origin, self.url, 600):
+            time.sleep(0.2)
+        self.assertIsNotNone(ner_gateway.last_good(origin, self.url, 600), "the child kept the discovery")
+
     def test_a_login_whose_spent_code_the_store_kept_is_reported_as_logged_in(self):
         # #155: the store refused to drop the spent code after the consent; the next `maisecrets: sref login URL`
         # asked the gateway with it and said the login did not complete, although the login is stored

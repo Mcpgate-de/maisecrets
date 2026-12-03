@@ -1297,6 +1297,35 @@ COWORK_SREF_USAGE = ("maisecrets: sref takes status, login or logout. In Cowork:
 _ADDRESS_PATH_RE = re.compile(r"(?:/[A-Za-z0-9._~/-]{0,200})?")
 
 
+def cowork_slow_text(url: str, asks: bool) -> str:
+    """The Markdown answer of a login step in Cowork whose discovery ran out of time. `asks`: a discovery runs in the
+    background. url is a typed address that _https_url accepted: no Markdown character in it."""
+    from urllib.parse import urlsplit
+    host = urlsplit(url).hostname
+    return (f"**maisecrets: {host} answered slowly.**\n\nThe first request to a gateway in a new Cowork task takes "
+            "longer. " + ("maisecrets asks it again in the background now. " if asks else "")
+            + f"Send this again in a few seconds:\n\n`maisecrets: sref login {url}`")
+
+
+def background_discovery_main() -> int:
+    """The background discovery of a Cowork login step (sref_client.start_background_discovery): the typed address on
+    stdin, then one discovery of at most sref_client.DISCOVERY_BG_S seconds, which keeps the record in the cache that
+    the next login step reads (ner_gateway.last_good). It prints nothing and starts no login."""
+    from . import sref_client
+    try:
+        url = sys.stdin.read(600).strip()
+    except (OSError, ValueError):
+        return 1
+    if not _https_url(url):
+        return 1
+    try:
+        found, _note = sref_client.discover_typed(load_config(), url, budget=sref_client.DISCOVERY_BG_S / 2,
+                                                  end=time.monotonic() + sref_client.DISCOVERY_BG_S)
+    except Exception:  # noqa: BLE001 - the next step asks again
+        return 1
+    return 0 if found else 1
+
+
 def _https_url(word: str) -> bool:
     """A gateway address as `_ADDRESS_PATH_RE` says."""
     from urllib.parse import urlsplit
@@ -1642,7 +1671,7 @@ def cmd_sref(args: list[str]) -> int:
     if step_end is not None and action == "login" and cowork.active():
         # the discovery of a login step leaves the time of a registration and its store write (#134)
         phase_end = min(phase_end, step_end - sref_client.AFTER_ANSWER - 1.0)
-    found, failed, live = {}, [], set()
+    found, failed, live, slow = {}, [], set(), None
     if quick and action == "login" and len(servers) == 1:
         # #134: a step of a device login in Cowork goes on from the discovery of an earlier step of this task (younger
         # than the longest code; a Cowork task starts with an empty home), so the steps make progress on a slow
@@ -1666,6 +1695,15 @@ def cmd_sref(args: list[str]) -> int:
                 print(f"maisecrets: {server}: {note}.")
         elif note or sref_client.discovery_failed():
             failed.append(f"{server} ({note or sref_client.DISCOVERY.get('why')})")
+            # a step with no time for a request (NO_TIME) sent none: it keeps its own answer
+            if quick and action == "login" and len(servers) == 1 \
+                    and sref_client.DISCOVERY.get("why") == "timeout":
+                slow = url
+    if slow is not None and not found:
+        # #134: the first request of a new Cowork task to a gateway is slow (a new connection in a fresh VM), and a
+        # login step has a few seconds only: a discovery in the background fills the cache the next step reads
+        print(cowork_slow_text(slow, sref_client.start_background_discovery(slow)))
+        return 1
     for server in failed:
         # each failure is said, also next to a server that works: a status that hid it exited 0 (Gate A)
         print(f"maisecrets: the discovery of Sensitive References failed for {server}. Check that the server answers, "

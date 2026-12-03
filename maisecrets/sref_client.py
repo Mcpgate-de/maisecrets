@@ -1976,6 +1976,31 @@ _POLLER = ("import sys; sys.path.insert(0, sys.argv[1]); from maisecrets import 
            "sys.exit(cli.device_poller_main())")
 
 
+# the background discovery of a Cowork login step whose own discovery ran out of time (cli.background_discovery_main)
+DISCOVERY_BG_S = 20.0
+_DISCOVERER = ("import sys; sys.path.insert(0, sys.argv[1]); from maisecrets import cli; "
+               "sys.exit(cli.background_discovery_main())")
+
+
+def start_background_discovery(mcp_url: str) -> bool:
+    """Start one discovery of this MCP address in the background (a Python child in its own session, no pipe of the
+    step kept): it keeps the record in the cache that the next login step reads. The address goes on stdin. True when
+    the child started."""
+    import os
+    import subprocess
+    import sys
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    try:
+        child = subprocess.Popen([sys.executable, "-c", _DISCOVERER, root], stdin=subprocess.PIPE,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True,
+                                 start_new_session=True, env={**os.environ, "PYTHONUTF8": "1"})
+        child.stdin.write(mcp_url.encode("utf-8"))
+        child.stdin.close()
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 def start_device_poller(found: dict, wait: float = POLLER_ACK_S) -> bool:
     """Start the background poller for the code that waits at the origin of `found` (a Python child that runs
     device_wait). The record goes on stdin, never on the command line. True only when the child says within `wait`
