@@ -137,6 +137,7 @@ site fails. `scrub.write` is a string of code in the child and is checked by its
 | `store.keychain-add`, `store.keychain-readback` | 649, 651 | fail-closed |
 | `store.openssl` | 733 | fail-closed |
 | `store.locker-add` | 823 | fail-closed |
+| `store.locker-read` | a Credential Locker read that failed for another reason than "not found" (`get`, `get_many`, #155), as it reaches the hook's `_failure` | fail-closed |
 | `store.index-read`, `store.index-shape` | 949, 952 | fail-closed |
 | `store.lock` | 220 (`LockTimeout` after `LOCK_DEADLINE`) | fail-closed |
 | `store.timeout-keychain`, `store.timeout-openssl`, `store.timeout-locker` | 598; `_run_store` gets a closed backend id instead of display text. A store timeout longer than the watchdog shows up as `hook.<event>.watchdog` | fail-closed |
@@ -292,7 +293,7 @@ answer(obj, how):                                    # as today, plus a bounded 
 on_timeout():
     won = answer(fail_closed("took longer than …"), "watchdog")
     if won: one daemon thread: the marker (first: a stalled heartbeat or the start of the scrub child under load
-            used the 1.5 s and no marker came, #120), heartbeat(done), scrub_failed_prompt; join it for at most 1.5 s
+            used the 1.5 s and no marker came, #120), heartbeat(done), quarantine_running_rule, run_log("watchdog"), scrub_failed_prompt; join it for at most 1.5 s
     os._exit(0)                                      # always: a hook that answered must still end in time
 ```
 

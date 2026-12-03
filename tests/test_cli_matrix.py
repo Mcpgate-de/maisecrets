@@ -1079,6 +1079,16 @@ class SessionStartTests(unittest.TestCase):
         self.addCleanup(sb.remove)
         return sb
 
+    def test_the_start_row_names_the_start_kind(self):
+        # the panel trusts only a "startup" row as the first row of a session (#151): a compact or a resume keeps the id
+        sb = self.sandbox()
+        for source in ("startup", "compact", "resume", "clear", "other", None):
+            payload = {"session_id": "S-start", "source": source} if source else {"session_id": "S-start"}
+            _start(self, sb, payload)
+        rows = [r.split("\t") for r in (sb.home / "hooks.log").read_text().splitlines()]
+        kinds = [r[7] for r in rows if r[1] == "session-start"]
+        self.assertEqual(kinds, ["startup", "compact", "resume", "clear", "answer", "answer"])
+
     def test_the_welcome_names_only_commands_and_forms_that_exist(self):
         from maisecrets import tips
         names = {p.stem for p in (ROOT / "commands").glob("*.md")} | {"secret-hygiene"}

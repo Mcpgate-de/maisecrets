@@ -20,6 +20,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -362,6 +363,35 @@ class ExactRedactionTests(unittest.TestCase):
         self.assertEqual(calls, [[e.key]])
         self.assertEqual(got, [(PLAIN, e.ref)])
         self.assertEqual(hooks._resolved_values(v, "S-other"), [])
+
+    def test_a_locker_that_refuses_the_read_withholds_the_output_and_never_lets_a_value_through(self):
+        # #155: get_many read a refused Retrieve as "absent", so the base64 form of a value this session resolved
+        # went to the model in clear. Now the read raises, and the hook's answer withholds the output
+        from test_vault import FakePowerShell
+        from maisecrets import vault as vault_mod
+        fake = FakePowerShell()
+        sp = mock.patch.object(vault_mod, "subprocess", types.SimpleNamespace(
+            run=fake.run, CompletedProcess=subprocess.CompletedProcess, TimeoutExpired=subprocess.TimeoutExpired))
+        mb = mock.patch.object(vault_mod, "make_backend", lambda cfg: vault_mod.WindowsVaultBackend())
+        with sp, mb:
+            v = Vault()
+            e = v.put(PLAIN, "SECRET", "manual", session="S1")
+            self.assertEqual(v.record_resolve(e.key, "S1", "mcp__x__y", "{}"), "ok")
+            form = base64.b64encode(PLAIN.encode()).decode()
+            fake.fail_retrieve = True
+            out, err = io.StringIO(), io.StringIO()
+            payload = {"hook_event_name": "PostToolUse", "tool_name": "Bash", "session_id": "S1", "prompt_id": "p",
+                       "tool_input": {"command": "x"}, "tool_response": {"stdout": "got " + form}}
+            hooks._live_cache.clear()
+            with mock.patch.object(hooks.sys, "stdin", io.StringIO(json.dumps(payload))), \
+                    mock.patch.object(hooks.sys, "stdout", out), mock.patch.object(hooks.sys, "stderr", err):
+                rc = hooks.main(["hook", "post-tool"])
+        self.assertEqual(rc, 0)
+        answer = json.loads(out.getvalue() or "{}")
+        self.assertIn("hookSpecificOutput", answer, "an empty answer lets the output through unchanged, in clear")
+        self.assertIn("withheld", answer["hookSpecificOutput"]["updatedToolOutput"])
+        self.assertNotIn(form, out.getvalue())
+        self.assertNotIn(PLAIN, out.getvalue())
 
 
 # ---------------------------------------------------------------- transcript --

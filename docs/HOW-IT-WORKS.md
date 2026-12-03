@@ -134,7 +134,41 @@ minutes, because the command itself is a tool call. The prompt hook must have
 run at all, because each session starts with a prompt. The line names the
 hooks that ran and when (`hooks.log`). If no hook ran, the client does not
 run maisecrets: in Claude Code, run `/reload-plugins` or start a new session;
-in Codex, trust the maisecrets hooks in `/hooks`.
+in Codex, trust the maisecrets hooks in `/hooks`. The tool-result hook runs
+after a call, so the first status of a session has seen none: the head line
+then says `protects prompts and tool calls; tool results not checked yet`, and
+the next status shows the hook. The line warns `no result hook`, and the head
+line says `protection incomplete` (a tool result can reach the AI unmasked),
+when no tool-result hook ran in the session although at least 3 earlier Bash,
+PowerShell or MCP calls, from at least 2 of your prompts, started: each one let
+through unchanged by the tool-call hook, at least 2 minutes before this command,
+and with one more tool call after it besides this command. A call you refused
+at an ask has no result either, so fewer calls do not count. Calls of other
+tools never count, so the check can miss a hook that did not run for them.
+A hook that took too long and that the watchdog ended writes its row too, in
+the 1.5 s that follow its answer (after the guard's heartbeat, before the scrub
+of a blocked prompt), so a tool-result hook that the watchdog ended counts as a
+hook that ran when that row comes in time. The
+panel of `/maisecrets` claims each protection only after a row of its hook; a
+failed check still comes first. It can open before the first prompt of a
+session, so with no prompt-hook row it says `no prompt checked in this session
+yet` and claims no protection. A tool-call row with no prompt-hook row is the
+failure that the status command shows, when the first row of the session in
+`hooks.log` is the start row of a new session (start kind `startup`). When the
+cut of the log (it keeps the newest 2000 rows) removed that row, it can have
+removed the prompt-hook row too, and the panel claims nothing. A compact or a
+resume writes a start row with the same session id; the panel does not trust
+it, and claims nothing. With a
+prompt-hook row and no tool-call row it says `protects prompts; tool calls and
+results not checked yet`. When it cannot tell the session, or the hooks check
+itself fails, it says `protection not checked` (the status command too). Each
+of these lines ends with `; names are not checked` when the names check gives
+a note, because the panel shows no notes count. After
+a tool call it shows the head lines of the status command for the tool-result
+hook. It is no tool
+call, so there a call counts only with two later calls; for a short time the
+status command can say `protection incomplete` while the panel still says
+`tool results not checked yet`.
 
 **version.** maisecrets compares its version with the marketplace copy that the
 client fetched itself. It makes no network request. So "the newest" is only as

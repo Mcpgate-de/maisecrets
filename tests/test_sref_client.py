@@ -2049,6 +2049,171 @@ class DeviceLoginTests(unittest.TestCase):
         S.device_start(self.cfg, self.backend, self.found, self.deadline())
         self.assertEqual(len(self.srv.device_clients), 1)
 
+    def _refuse(self, timeout: bool = False, oserror: bool = False):
+        """The store refuses to drop the code from the device record (a locked keychain, the Locker, #155)."""
+        from maisecrets import vault as V
+        err = V.CodedError("Credential Locker timed out", "store.timeout-locker", "timeout") if timeout else \
+            OSError(28, "No space left on device") if oserror else \
+            V.CodedError("Credential Locker delete failed (rc 4)", "store.expire", "rc", 4)
+
+        def refused(key, *a, **kw):
+            # the change that drops the code: a delete, or a record without it; a note on the code still goes
+            if key.startswith(S._DEVICE_PREFIX) and not (a and '"device_code"' in a[0]):
+                raise err
+            return real_put(key, *a, **kw) if a else real_delete(key)
+        real_put, real_delete = self.backend.put, self.backend.delete
+        return mock.patch.multiple(self.backend, put=mock.Mock(side_effect=lambda k, *a, **kw: refused(k, *a, **kw)),
+                                   delete=mock.Mock(side_effect=lambda k: refused(k)))
+
+    def test_a_refused_delete_of_the_device_entry_after_the_consent_still_ends_in_the_login(self):
+        # #155: a store that refused to delete the spent code turned a login that worked into an exception
+        S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        self.srv.approve()
+        self.due()
+        with self._refuse():
+            self.assertEqual(S.device_poll(self.cfg, self.backend, self.found, self.deadline()), (S.DEVICE_DONE, 0))
+        self.assertTrue(S.logged_in(self.backend, self.origin))
+        with self._refuse(), self.assertRaises(RuntimeError):
+            S.device_forget(self.backend, self.origin)    # the helper itself reports the refusal to its caller
+
+    def test_a_spent_code_the_store_kept_after_a_login_that_worked_reads_as_logged_in(self):
+        # #155: the store refused to drop the spent code; the next step asked the gateway with it (invalid_grant), or
+        # read it as expired, and said the login did not complete, although the login is stored
+        S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        self.srv.approve()
+        self.due()
+        with self._refuse():
+            self.assertEqual(S.device_poll(self.cfg, self.backend, self.found, self.deadline()), (S.DEVICE_DONE, 0))
+        self.assertTrue(S.device_pending(self.backend, self.origin).get("device_code"), "the store kept the code")
+        asks = self.srv.device_polls
+        for expired in (False, True):
+            with self.subTest(expired=expired):
+                rec = S.device_pending(self.backend, self.origin)
+                S._device_keep(self.backend, self.origin, {**rec, "next": 0,
+                                                           **({"expires": time.time() - 1} if expired else {})})
+                self.srv.due()
+                with self._refuse():
+                    self.assertEqual(S.device_poll(self.cfg, self.backend, self.found, self.deadline()),
+                                     (S.DEVICE_DONE, 0))
+                self.assertEqual(self.srv.device_polls, asks, "the spent code is never sent again")
+                self.assertTrue(S.logged_in(self.backend, self.origin))
+        # a renewal of the login keeps the code it came from (Gate B)
+        login = S._load(self.backend, self.origin)
+        S._refresh_locked(self.cfg, self.backend, self.found, S._digest(login["access"]), time.monotonic() + 10)
+        self.assertNotEqual(S._load(self.backend, self.origin)["refresh"], login["refresh"], "the pair rotated")
+        # the store works again: the spent code goes, and the login stays
+        self.assertEqual(S.device_poll(self.cfg, self.backend, self.found, self.deadline()), (S.DEVICE_DONE, 0))
+        self.assertEqual(S.device_pending(self.backend, self.origin), {}, "the spent code is gone")
+        self.assertTrue(S.logged_in(self.backend, self.origin))
+        self.assertEqual(self.srv.device_polls, asks)
+
+    def test_a_login_kept_after_a_busy_lock_also_names_its_code(self):
+        # the second write of the pair, after a busy lock, names the code too (Gate B)
+        from maisecrets.vault import LockTimeout
+        S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        self.srv.approve()
+        self.due()
+        real, calls = S._store_login, []
+
+        def busy_once(*a, **kw):
+            calls.append(kw.get("device_code"))
+            if len(calls) == 1:
+                raise LockTimeout("busy")
+            return real(*a, **kw)
+        with self._refuse(), mock.patch.object(S, "_store_login", busy_once):
+            self.assertEqual(S.device_poll(self.cfg, self.backend, self.found, self.deadline()), (S.DEVICE_DONE, 0))
+        self.assertEqual(len(calls), 2)
+        asks = self.srv.device_polls
+        self.due()
+        with self._refuse():
+            self.assertEqual(S.device_poll(self.cfg, self.backend, self.found, self.deadline()), (S.DEVICE_DONE, 0))
+        self.assertEqual(self.srv.device_polls, asks, "the spent code is never sent again")
+
+    def test_a_kept_code_beside_a_login_without_a_refresh_token_is_asked(self):
+        # a record without a refresh token is no login: the code is asked, and its answer counts
+        S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        self.srv.approve()
+        self.due()
+        with self._refuse():
+            self.assertEqual(S.device_poll(self.cfg, self.backend, self.found, self.deadline()), (S.DEVICE_DONE, 0))
+        login = S._load(self.backend, self.origin)
+        S._keep(self.backend, self.origin, {**login, "refresh": ""})
+        self.due()
+        with self.assertRaises(S.Refused) as cm:
+            S.device_poll(self.cfg, self.backend, self.found, self.deadline())
+        self.assertIn("invalid_grant", str(cm.exception))
+
+    def test_a_code_that_waits_while_an_older_login_is_stored_is_still_asked(self):
+        # a second login (another account, a wider scope) has its own code: an older login does not end it
+        S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        self.srv.approve()
+        self.due()
+        self.assertEqual(S.device_poll(self.cfg, self.backend, self.found, self.deadline()), (S.DEVICE_DONE, 0))
+        S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        self.due()
+        asks = self.srv.device_polls
+        self.assertEqual(S.device_poll(self.cfg, self.backend, self.found, self.deadline())[0], S.DEVICE_WAIT)
+        self.assertEqual(self.srv.device_polls, asks + 1, "the new code is asked")
+
+    def test_a_file_store_that_cannot_write_after_the_consent_still_ends_in_the_login(self):
+        # Gate A of #155: the file stores raise OSError (a full disk), not RuntimeError
+        S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        self.srv.approve()
+        self.due()
+        with self._refuse(oserror=True):
+            self.assertEqual(S.device_poll(self.cfg, self.backend, self.found, self.deadline()), (S.DEVICE_DONE, 0))
+        S.device_forget(self.backend, self.origin)
+        S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        self.srv.deny()
+        self.due()
+        with self._refuse(oserror=True), self.assertRaises(S.Refused) as cm:
+            S.device_poll(self.cfg, self.backend, self.found, self.deadline())
+        self.assertIn("declined", str(cm.exception))
+        self.assertIn("refused to drop the code", str(cm.exception))
+
+    def test_a_refused_change_of_the_device_entry_is_named_in_the_answer_and_a_timeout_raises(self):
+        # #155: a declined code whose record the store refused to change ended in the store's exception, and the
+        # person never read "you declined"
+        for error, words in (("access_denied", "declined"), ("expired_token", "expired"),
+                             ("invalid_grant", "no token")):
+            with self.subTest(error=error):
+                S.device_start(self.cfg, self.backend, self.found, self.deadline())
+                self.srv.device_token_error = error
+                self.due()
+                with self._refuse(), self.assertRaises(S.Refused) as cm:
+                    S.device_poll(self.cfg, self.backend, self.found, self.deadline())
+                self.assertIn(words, str(cm.exception))
+                self.assertIn("refused to drop the code", str(cm.exception))
+                S.device_forget(self.backend, self.origin)
+                self.srv.device_token_error = None
+        from maisecrets import vault as V
+        S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        self.srv.deny()
+        self.due()
+        with self._refuse(timeout=True), self.assertRaises(V.CodedError) as cm:
+            S.device_poll(self.cfg, self.backend, self.found, self.deadline())
+        self.assertTrue(V.is_store_timeout(cm.exception), "a store that does not answer is no refusal")
+
+    def test_a_refused_mark_of_the_name_scope_says_so_in_the_cowork_step(self):
+        # #155: the step's own call of device_forget (the name scope) ended in the store's exception
+        import io
+        from contextlib import redirect_stdout
+        from maisecrets import cli, vault as V
+        err = S.Refused("the gateway refused a scope of this login (invalid_scope)")
+        err.scope_refused = True
+        f = {**self.found, "ner": {"scope": "names"}, "scope": self.found["scope"] + " names"}
+        buf = io.StringIO()
+        with mock.patch.object(S, "device_poll", side_effect=err), \
+                mock.patch.object(S, "device_forget", side_effect=V.CodedError("x (rc 4)", "store.expire", "rc", 4)), \
+                redirect_stdout(buf):
+            code = cli._device_step(self.cfg, self.backend, "gw", f, time.monotonic() + 5, "gw.example")
+        self.assertEqual(code, 1)
+        self.assertIn("refused to note that", buf.getvalue())
+        with mock.patch.object(S, "device_poll", side_effect=err), \
+                mock.patch.object(S, "device_forget", side_effect=V.LockTimeout("busy")), \
+                self.assertRaises(V.LockTimeout):
+            cli._device_step(self.cfg, self.backend, "gw", f, time.monotonic() + 5, "gw.example")
+
     def test_a_refused_name_scope_at_the_token_endpoint_marks_the_next_code_to_ask_without_it(self):
         self.srv.ner = True
         self.srv.refuse_ner = "device_token"
@@ -2265,14 +2430,17 @@ class DeviceLoginTests(unittest.TestCase):
         self.srv.approve()
         self.due()
         self.assertEqual(S.device_poll(self.cfg, self.backend, self.found, self.deadline())[0], S.DEVICE_DONE)
-        # the same code once more (a lost answer, a second run): the gateway gave its one pair already
+        # the same code once more (a lost answer, a second run) beside a login that did not come from it (a later
+        # browser login): the gateway gave its one pair already. (Beside its own login the code reads as done.)
+        login = S._load(self.backend, self.origin)
+        S._keep(self.backend, self.origin, {k: v for k, v in login.items() if k != "device"})
         S._device_keep(self.backend, self.origin, {**rec, "next": 0})
         self.srv.due()
         with self.assertRaises(S.Refused) as cm:
             S.device_poll(self.cfg, self.backend, self.found, self.deadline())
         self.assertIn("invalid_grant", str(cm.exception))
         self.assertEqual(S.device_pending(self.backend, self.origin).get("client_id"), rec["client_id"])
-        self.assertTrue(S.logged_in(self.backend, self.origin), "the login of the first answer stays")
+        self.assertTrue(S.logged_in(self.backend, self.origin), "the login stays")
 
     def test_too_many_codes_name_the_wait_of_the_gateway(self):
         self.srv.device_limit = 0
@@ -2298,6 +2466,23 @@ class DeviceLoginTests(unittest.TestCase):
         with self.assertRaises(S.Refused) as cm:
             S.device_start(self.cfg, self.backend, self.found, self.deadline())
         self.assertTrue(cm.exception.scope_refused)
+
+    def test_a_refused_client_at_the_device_endpoint_registers_again(self):
+        S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        self.srv.device_answer = (400, {"error": "invalid_client"})
+        with self.assertRaises(S.Refused) as cm:
+            S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        self.assertNotIn("refused to drop", str(cm.exception))
+        self.assertEqual(S.device_pending(self.backend, self.origin), {}, "the refused client goes")
+
+    def test_a_refused_change_at_the_device_endpoint_is_named_in_the_answer(self):
+        # #155: the gateway refused the client, and the store refused to drop it: the answer says both
+        S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        self.srv.device_answer = (400, {"error": "invalid_client"})
+        with self._refuse(), self.assertRaises(S.Refused) as cm:
+            S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        self.assertIn("no usable device code (HTTP 400, invalid_client)", str(cm.exception))
+        self.assertIn("refused to drop the code", str(cm.exception))
 
     def test_a_proxy_error_at_the_device_endpoint_is_no_oauth_answer(self):
         S.device_start(self.cfg, self.backend, self.found, self.deadline())

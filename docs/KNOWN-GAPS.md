@@ -352,3 +352,15 @@ a to-do.
   proven in the GitHub Actions Windows job in the exact form Codex uses
   (`cmd.exe /C`, block and pass with a UTF-8 payload), not yet in a live
   Codex session.
+- **One Credential Locker item that cannot be read withholds outputs (#155).** maisecrets reads only the error code
+  0x80070490 ("Element not found") as a missing item. Measured on the GitHub Windows runner (2026-12-02, the step
+  "Credential Locker codes" of each run): `Retrieve` of a missing item, `FindAllByResource` of an empty resource and
+  `Remove` of an item that is not there each give 0x80131501 with 0x80070490 inside, and the store reads all three
+  as absent. Any other error fails closed: one stored item that the Locker cannot read for another reason makes
+  each output that needs the values of the session withheld, until the item can be read or is deleted
+  (`maisecrets forget`). By design. The runner is not a desktop with a signed-in person; a Locker there is not
+  measured.
+- **A downgrade leaves the list of waiting background results on disk (#155).** From 0.9.41 a blocked MCP result
+  waits in `pending/<session>.results.json` beside the blocked prompt. A version before it does not read the list
+  and its session start does not delete it, so after a downgrade the file stays until the next upgrade's session
+  start (after 15 minutes) or `maisecrets wipe`. It holds the notification text with placeholders, never a value.
