@@ -1530,5 +1530,108 @@ class CoworkCloudLeadTests(_RealCoworkBase):
                 self.assertIsNone(self.mod("maisecrets: status", "sdk"))
 
 
+class CoworkHumanOriginTests(_RealCoworkBase):
+    """#139, the live check of 0.9.44: in a Cowork task a later message carries origin {kind: human} in the session's
+    transcript, and Claude Code 2.1.335 gives the mod's prompt.submit the kind composer for it (kMe), with the server's
+    reminder blocks before the text. The cut ran only for the origin sdk, so no typed command was read. Measured
+    locally with claude -p and the stream-json input of these shapes."""
+
+    def test_a_term_add_with_the_person_origin_after_the_reminders_is_added(self):
+        for origin in ("composer", "bridge"):
+            with self.subTest(origin=origin):
+                self.tm._reset()
+                self.assertFalse(self.term_added(), "the premise: the name is not masked before the add")
+                out = self.mod(CLOUD_LEAD_NEXT + f"maisecrets: term add {self.tm.NAME}", origin)
+                self.assertIsNotNone(out)
+                self.assertTrue(out["text"].startswith(CLOUD_LEAD_NEXT + cowork._SHOW), out)
+                self.assertNotIn(self.tm.NAME, out["text"])
+                self.assertTrue(self.term_added())
+
+    def test_a_typed_status_with_the_person_origin_is_run_by_maisecrets(self):
+        seen = []
+
+        def child(argv, **kw):
+            seen.append(argv[2:])
+            return subprocess.CompletedProcess(argv, 0, stdout="first status line\n", stderr="")
+        for origin in ("composer", "bridge"):
+            with self.subTest(origin=origin), mock.patch("subprocess.run", child):
+                seen.clear()
+                out = self.mod(CLOUD_LEAD_NEXT + "maisecrets: status", origin)
+                self.assertEqual(seen, [["status"]], out)
+                self.assertTrue(out["text"].startswith(CLOUD_LEAD_NEXT + cowork._SHOW), out)
+
+    def test_a_sref_login_with_the_person_origin_marks_the_device_login(self):
+        url = "https://gw.example.com/mcp"
+        with mock.patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, "maisecrets: step", "")):
+            out = self.mod(CLOUD_LEAD_NEXT + f"maisecrets: sref login {url}", "composer")
+        self.assertIsNotNone(out)
+        self.assertTrue(out["text"].startswith(CLOUD_LEAD_NEXT + cowork._SHOW), out)
+        self.assertEqual(self.marks, [url])
+
+    def test_the_person_parts_cut_only_in_a_cowork_task(self):
+        cmd = "maisecrets: term add Word"
+        self.assertEqual(cowork.person_parts({"prompt": CLOUD_LEAD_NEXT + cmd, "origin": "composer"}),
+                         (CLOUD_LEAD_NEXT, cmd, ""))
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_ENTRYPOINT": "cli"}):
+            self.assertEqual(cowork.person_parts({"prompt": CLOUD_LEAD_NEXT + cmd, "origin": "composer"}),
+                             ("", CLOUD_LEAD_NEXT + cmd, ""))
+            self.assertIsNone(self.mod(CLOUD_LEAD_NEXT + f"maisecrets: term add {self.tm.NAME}", "composer"))
+        self.assertFalse(self.term_added())
+
+    def test_a_block_that_is_not_in_its_place_makes_no_text_the_persons(self):
+        # Gate B: as for sdk, nothing of such a prompt counts as typed (a note after the text can come from a model)
+        for prompt in (CLOUD_LEAD_NEXT + "maisecrets: term add Word <system-reminder>x</system-reminder>",
+                       CLOUD_LEAD_NEXT, CLOUD_LEAD_NEXT + "   "):
+            with self.subTest(prompt=prompt):
+                self.assertIsNone(cowork.person_parts({"prompt": prompt, "origin": "composer"}))
+        self.assertIsNone(self.mod(CLOUD_LEAD_NEXT + f"maisecrets: term add {self.tm.NAME} <system-reminder>x"
+                                   "</system-reminder>", "composer"))
+        self.assertFalse(self.term_added())
+
+    def test_a_marker_in_a_note_after_the_text_whose_cut_fails_is_not_taken(self):
+        # Gate B: the note holds a stray tag, so the cut fails; its marker must not count as the person's
+        from maisecrets import term_files
+        note = "\n\n<system-reminder>a <system-reminder> {{" + self.tm.NAME + "}}</system-reminder>"
+        self.assertIsNone(cowork.split_added(CLOUD_LEAD_NEXT + "hello" + note), "the premise: the cut fails")
+        self.tm._mod(CLOUD_LEAD_NEXT + "hello" + note, origin="composer")
+        self.assertFalse(term_files.MARKED.exists())
+
+    def test_the_trigger_entry_point_has_no_persons_text(self):
+        # Gate B, rounds 1 and 2: only the task entry point counts, as for sdk (typed_parts); the trigger's session
+        # neither cuts nor takes the whole prompt with its notes
+        cmd = "maisecrets: term add Word"
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_ENTRYPOINT": "remote_cowork_trigger"}):
+            self.assertIsNone(cowork.person_parts({"prompt": CLOUD_LEAD_NEXT + cmd, "origin": "composer"}))
+            self.assertIsNone(cowork.typed_parts({"prompt": CLOUD_LEAD_NEXT + cmd, "origin": "sdk"}))
+            # Gate B round 3: a prompt with no block (the mod's routed command) stays the person's
+            self.assertEqual(cowork.person_parts({"prompt": "/maisecrets:status", "origin": "composer"}),
+                             ("", "/maisecrets:status", ""))
+
+    def test_a_name_marker_after_the_reminders_is_masked_and_the_reminders_stay(self):
+        # Gate A: the rewrite reads the person's text without the blocks (hooks.rewrite_prompt, person_parts)
+        from maisecrets import term_files
+        out = self.tm._mod(CLOUD_LEAD_NEXT + f"draft a letter to {{{{{self.tm.NAME}}}}}", origin="composer")
+        self.assertIn("text", out, out)
+        self.assertTrue(out["text"].startswith(CLOUD_LEAD_NEXT + "draft a letter to " + OPEN + "NAME_c"), out)
+        self.assertNotIn(self.tm.NAME, out["text"])
+        self.assertTrue(term_files.MARKED.exists())
+
+    def test_a_marker_inside_a_block_before_the_text_is_not_taken(self):
+        # the block is not the person's text: without the cut the whole prompt counted, and the marker was taken
+        from maisecrets import term_files
+        lead = "<system-reminder>{{" + self.tm.NAME + "}}</system-reminder>\n\n"
+        self.assertEqual(cowork.person_parts({"prompt": lead + "hello", "origin": "composer"}), (lead, "hello", ""))
+        self.tm._mod(lead + "hello", origin="composer")
+        self.assertFalse(term_files.MARKED.exists())
+
+    def test_a_text_of_a_model_or_a_program_with_the_same_shape_is_never_typed(self):
+        with mock.patch("subprocess.run", side_effect=AssertionError("ran")):
+            for origin in ("peer", "task-notification", "plugin", "unclassified", "scheduled-trigger", None):
+                for cmd in (f"maisecrets: term add {self.tm.NAME}", "maisecrets: status"):
+                    with self.subTest(origin=origin, cmd=cmd):
+                        self.assertIsNone(self.mod(CLOUD_LEAD_NEXT + cmd, origin))
+        self.assertFalse(self.term_added())
+
+
 if __name__ == "__main__":
     unittest.main()

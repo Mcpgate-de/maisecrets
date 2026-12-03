@@ -105,10 +105,24 @@ def typed_parts(payload: dict) -> tuple | None:
 
 
 def person_parts(payload: dict) -> tuple | None:
-    """(lead, text, tail) of a prompt the person typed: the whole prompt for the origin composer or bridge, the cut
-    parts of the person's prompt in a Cowork task (typed_parts); None for any other prompt."""
-    if payload.get("origin") in ("composer", "bridge") and isinstance(payload.get("prompt"), str):
-        return "", payload["prompt"], ""
+    """(lead, text, tail) of a prompt the person typed: for the origin composer or bridge the whole prompt, or in a
+    Cowork task its cut parts (split_added), and None there when the cut fails or leaves no text; the cut parts of
+    the person's prompt of the origin sdk in a Cowork task (typed_parts); None for any other prompt. In a Cowork
+    task a later message has the origin human in the transcript, and Claude Code 2.1.335 gives the mod the kind
+    composer for it, with the server's blocks before the text (#139, measured with claude -p)."""
+    prompt = payload.get("prompt")
+    if payload.get("origin") in ("composer", "bridge") and isinstance(prompt, str):
+        entry = os.environ.get("CLAUDE_CODE_ENTRYPOINT")
+        if entry not in ENTRYPOINTS:
+            return "", prompt, ""
+        if entry != ENTRYPOINT:
+            # a scheduled task's session (remote_cowork_trigger, not measured): no block is cut there, so a prompt with
+            # a block has no text of the person's (as for sdk, Gate B); one with none (the routed /maisecrets NAME) is
+            return None if _TAG_RE.search(prompt) else ("", prompt, "")
+        parts = split_added(prompt)
+        # a block that is not in its place, or blocks alone: nothing of it is the person's text, as for sdk (a note
+        # after the text can come from a model, Gate B)
+        return parts if parts is not None and parts[1].strip() else None
     return typed_parts(payload)
 
 
