@@ -404,6 +404,40 @@ def _cowork_command(payload: dict, plan: dict) -> dict:
     return {"drop": shown, "whole": True}
 
 
+# the typed text forms that _cowork_read runs: each one only reads, with exactly the words its CLI entry takes
+_COWORK_TYPED_READ_RE = LazyRx(r"status(?: all)?|rules|term|list(?: uses(?: [0-9]{1,4})?)?|audit(?: [0-9]{1,4})?"
+                               r"|settings|ner(?: all)?|guard(?: status)?")
+
+
+def _cowork_read(payload: dict, prompt: str, added: tuple) -> dict | None:
+    """#139: Cowork's answer to the person's typed text form of a command that only reads (`maisecrets: status`,
+    `maisecrets: list`): the model ran a tool for it before (live check of 0.9.43). maisecrets runs the CLI entry, as
+    for the routed slash form (_cowork_command), and the model gets the output to show (cowork.show_answer). None for
+    any other words (sref has its own path, _cowork_sref), for a command that changes something or needs the AI, and
+    in a demo session (the demo answers there)."""
+    import subprocess
+    from . import cowork, remote_layer
+    m = _TYPED_FORM_RE.match(prompt)
+    if not m or demo.active(payload.get("session_id")):
+        return None
+    # the words as run_plan reads them: lower case, one space (Gate B)
+    name, args = m.group("name").lower(), " ".join((m.group("args") or "").lower().split())
+    if not _COWORK_TYPED_READ_RE.fullmatch(f"{name} {args}".strip()):
+        # another word after the name is a question for the AI (`maisecrets: list the rules you have`), Gate A
+        return None
+    plan = run_plan(f"/maisecrets:{name}" + (f" {args}" if args else ""))
+    # a second line behind the words above: the regex already takes only reading forms
+    if plan is None or not _cowork_reads_only(plan):
+        return None
+    try:
+        output = _cowork_child(plan, payload.get("session_id"), COWORK_SREF_S - COWORK_SREF_MASK_S)
+        output = COWORK_RUN_SLOW if output is None else output or "maisecrets: the command gave no output."
+    except (OSError, subprocess.SubprocessError):
+        output = COWORK_RUN_FAILED
+    with remote_layer.capped_wait(COWORK_SREF_MASK_S * 1000):
+        return cowork.show_answer(payload, output, added)
+
+
 def run_plan(prompt) -> dict | None:
     """What the mod runs for a slash command the person typed, in place of its command file: {"argv": the CLI words
     after hooks/dispatch.py (fixed words only), "stdin": the typed arguments for --args-stdin, "long": a run of up to
@@ -511,7 +545,7 @@ def mod_command(payload: dict) -> dict | None:
     # the command.run route (_command_route) has no command file behind it in Cowork: it runs below (_cowork_command)
     routed = payload.get("source") == _ROUTE_SOURCE
     if in_cowork and not routed:
-        return _cowork_sref(payload, prompt, added)
+        return _cowork_read(payload, prompt, added) or _cowork_sref(payload, prompt, added)
     plan = run_plan(prompt) if slash else None
     m = None if slash else _TYPED_FORM_RE.match(prompt)
     name = m.group("name").lower() if m else ""
