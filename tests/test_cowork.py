@@ -1350,7 +1350,7 @@ class CoworkCloudLeadTests(_RealCoworkBase):
 
     def test_the_cut_takes_the_reminders_before_each_message_of_a_task(self):
         cmd = "maisecrets: term add Word"
-        for lead in (CLOUD_LEAD, CLOUD_LEAD_NEXT, CLOUD_LEAD_NEXT[:-1], CLOUD_LEAD.replace("\n", "")):
+        for lead in (CLOUD_LEAD, CLOUD_LEAD_NEXT, CLOUD_LEAD_NEXT + "\n"):
             with self.subTest(lead=lead):
                 self.assertEqual(cowork.split_added(lead + cmd), (lead, cmd, ""))
                 self.assertIsNotNone(cowork.typed_parts({"prompt": lead + cmd, "origin": "sdk"}))
@@ -1408,6 +1408,42 @@ class CoworkCloudLeadTests(_RealCoworkBase):
                            "maisecrets: guard remove", "maisecrets: put", "maisecrets: shortcut"):
                 with self.subTest(prompt):
                     self.assertIsNone(self.mod(CLOUD_LEAD + prompt, "sdk"))
+
+    def test_a_question_after_a_command_name_goes_to_the_ai(self):
+        # Gate A: `list` and `audit` read stray words as arguments, so a question was run as the command
+        with mock.patch("subprocess.run", side_effect=AssertionError("ran")):
+            for prompt in ("maisecrets: list the rules you have", "maisecrets: audit my setup",
+                           "maisecrets: ner please explain", "maisecrets: status of the gateway"):
+                with self.subTest(prompt):
+                    self.assertIsNone(self.mod(CLOUD_LEAD + prompt, "sdk"))
+
+    def test_a_typed_read_in_a_demo_session_is_left_to_the_demo(self):
+        from maisecrets import demo
+        with mock.patch.object(demo, "active", return_value=True), \
+                mock.patch("subprocess.run", side_effect=AssertionError("ran")):
+            self.assertIsNone(prompt_commands._cowork_read({"session_id": self.tm.SESSION}, "maisecrets: status",
+                                                           ("", "")))
+
+    def test_a_typed_read_of_the_terminal_origin_in_cowork_runs_too(self):
+        seen = []
+
+        def child(argv, **kw):
+            seen.append(argv[2:])
+            return subprocess.CompletedProcess(argv, 0, stdout="status line\n", stderr="")
+        for origin in ("composer", "bridge"):
+            with self.subTest(origin=origin), mock.patch("subprocess.run", child):
+                seen.clear()
+                out = self.mod("maisecrets: status", origin)
+                self.assertEqual(seen, [["status"]], out)
+                self.assertTrue(out["text"].startswith(cowork._SHOW), out)
+
+    def test_an_empty_line_ends_the_lead_and_a_block_glued_to_the_text_is_no_lead(self):
+        # Gate A: only the shapes the app and the server send; a second block after an empty line stays in the text
+        block = "<system-reminder>a</system-reminder>"
+        for prompt in (block + "\n\n" + block + "\n\nmaisecrets: sref", block + "maisecrets: sref",
+                       block + "\n\n", block + "\n"):
+            with self.subTest(prompt=prompt):
+                self.assertIsNone(cowork.typed_parts({"prompt": prompt, "origin": "sdk"}))
 
     def test_a_status_from_a_machine_origin_or_outside_cowork_is_not_run(self):
         with mock.patch("subprocess.run", side_effect=AssertionError("ran")):

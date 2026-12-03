@@ -404,6 +404,11 @@ def _cowork_command(payload: dict, plan: dict) -> dict:
     return {"drop": shown, "whole": True}
 
 
+# the typed text forms that _cowork_read runs: each one only reads, with exactly the words its CLI entry takes
+_COWORK_TYPED_READ_RE = LazyRx(r"status(?: all)?|rules|term|list(?: uses(?: [0-9]{1,4})?)?|audit(?: [0-9]{1,4})?"
+                               r"|settings|ner(?: all)?|guard(?: status)?", re.I)
+
+
 def _cowork_read(payload: dict, prompt: str, added: tuple) -> dict | None:
     """#139: Cowork's answer to the person's typed text form of a command that only reads (`maisecrets: status`,
     `maisecrets: list`): the model ran a tool for it before (live check of 0.9.43). maisecrets runs the CLI entry, as
@@ -415,8 +420,11 @@ def _cowork_read(payload: dict, prompt: str, added: tuple) -> dict | None:
     m = _TYPED_FORM_RE.match(prompt)
     if not m or m.group("name").lower() == "sref" or demo.active(payload.get("session_id")):
         return None
-    args = (m.group("args") or "").strip()
-    plan = run_plan(f"/maisecrets:{m.group('name').lower()}" + (f" {args}" if args else ""))
+    name, args = m.group("name").lower(), (m.group("args") or "").strip()
+    if not _COWORK_TYPED_READ_RE.fullmatch(f"{name} {args}".strip()):
+        # another word after the name is a question for the AI (`maisecrets: list the rules you have`), Gate A
+        return None
+    plan = run_plan(f"/maisecrets:{name}" + (f" {args}" if args else ""))
     if plan is None or not _cowork_reads_only(plan):
         return None
     try:
