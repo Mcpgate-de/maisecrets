@@ -70,9 +70,10 @@ MAY_START = {
                                "transcript_scrub.py)"),
     "maisecrets/ner_setup.py": (36, "the container tool of the name service the person set up, its keeper, and its "
                                     "typed start"),
-    "maisecrets/prompt_commands.py": (7, "hooks/dispatch.py sref, for a gateway status the person typed in Cowork, "
+    "maisecrets/prompt_commands.py": (9, "hooks/dispatch.py sref, for a gateway status the person typed in Cowork, "
                                          "and the CLI entry of a command of the mod's command.run route in Cowork "
-                                         "(_cowork_command, #139)"),
+                                         "(_cowork_command, #139) or of a reading command typed in Cowork "
+                                         "(_cowork_read, #139)"),
     "maisecrets/sref_client.py": (7, "a Python child that serves a gateway value through a FIFO, and the child that "
                                      "renews a login (_access, through _post for a resolve and a pairing proof)"),
     "maisecrets/transcript_scrub.py": (1, "a Python child: the later scrub of the transcript"),

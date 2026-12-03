@@ -1331,5 +1331,204 @@ class CoworkEntryRefusalTests(unittest.TestCase):
         self.assertEqual(seen, [True])
 
 
+# what a Cowork task of the desktop app sends now (#139, live check of 0.9.43 on 2026-12-03, Claude Code 2.1.335 in the
+# cloud session): the server puts reminder blocks before the person's text in every message (the time zone with the
+# time of the message; in a first message also a note on the computer), and Claude Code joins the text blocks of a
+# message with one line break, not an empty line
+CLOUD_LEAD = ("<system-reminder>The user's computer can be reached from this session, but no folder is connected yet."
+              "</system-reminder>\n<system-reminder>The user's timezone is Europe/Berlin (UTC+01:00). Message sent at "
+              "Thu 2026-12-03 07:58 local time.</system-reminder>\n")
+CLOUD_LEAD_NEXT = ("<system-reminder>The user's timezone is Europe/Berlin (UTC+01:00). Message sent at Thu 2026-12-03 "
+                   "08:02 local time.</system-reminder>\n")
+STDIN_FLAG = "--args-" + "stdin"
+
+
+class CoworkCloudLeadTests(_RealCoworkBase):
+    """#139, the live check of 0.9.43: a typed `maisecrets: status` and `maisecrets: sref login URL` reached the model
+    in a new Cowork task, as the first message and later. Each message started with reminder blocks and one line
+    break, and the cut of #140 took a lead only before an empty line, so no command was read."""
+
+    def test_the_cut_takes_the_reminders_before_each_message_of_a_task(self):
+        cmd = "maisecrets: term add Word"
+        for lead in (CLOUD_LEAD, CLOUD_LEAD_NEXT, CLOUD_LEAD_NEXT + "\n"):
+            with self.subTest(lead=lead):
+                self.assertEqual(cowork.split_added(lead + cmd), (lead, cmd, ""))
+                self.assertIsNotNone(cowork.typed_parts({"prompt": lead + cmd, "origin": "sdk"}))
+
+    def test_reminders_alone_or_text_between_them_are_never_typed(self):
+        for prompt in (CLOUD_LEAD, CLOUD_LEAD_NEXT[:-1], CLOUD_LEAD_NEXT + "x" + CLOUD_LEAD_NEXT + "maisecrets: sref",
+                       CLOUD_LEAD + "maisecrets: sref\n<system-reminder>y</system-reminder>\nmore"):
+            with self.subTest(prompt=prompt):
+                self.assertIsNone(cowork.typed_parts({"prompt": prompt, "origin": "sdk"}))
+
+    def test_a_term_add_after_the_reminders_is_added_and_the_reminders_go_on(self):
+        self.assertFalse(self.term_added(), "the premise: the name is not masked before the add")
+        out = self.tm._mod(CLOUD_LEAD + f"maisecrets: term add {self.tm.NAME}", origin="sdk")
+        self.assertIn("text", out, out)
+        self.assertTrue(out["text"].startswith(CLOUD_LEAD + cowork._SHOW), out)
+        self.assertIn("on your list now", out["text"])
+        self.assertNotIn(self.tm.NAME, out["text"])
+        self.assertTrue(self.term_added())
+
+    def test_a_sref_login_after_the_reminders_marks_the_persons_device_login(self):
+        url = "https://gw.example.com/mcp"
+        with mock.patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, "maisecrets: step", "")):
+            out = self.mod(CLOUD_LEAD_NEXT + f"maisecrets: sref login {url}", "sdk")
+        self.assertIsNotNone(out)
+        self.assertTrue(out["text"].startswith(CLOUD_LEAD_NEXT + cowork._SHOW), out)
+        self.assertEqual(self.marks, [url])
+
+    def test_a_typed_status_is_run_by_maisecrets_and_its_output_goes_to_the_model_to_show(self):
+        # the model ran a tool for it (live check of 0.9.43): these commands only read, so maisecrets runs them, as
+        # for the routed /maisecrets status
+        seen = []
+
+        def child(argv, **kw):
+            seen.append(argv[2:])
+            return subprocess.CompletedProcess(argv, 0, stdout="first status line\nsecond line\n", stderr="")
+        for prompt, argv in (("maisecrets: status", ["status"]), ("maisecrets: status all", ["status", "all"]),
+                             ("maisecrets: rules", ["rules"]), ("maisecrets: term", ["terms"]),
+                             ("maisecrets: list", ["list", STDIN_FLAG]), ("maisecrets: guard", ["guard", STDIN_FLAG])):
+            with self.subTest(prompt), mock.patch("subprocess.run", child):
+                seen.clear()
+                out = self.mod(CLOUD_LEAD + prompt, "sdk")
+                self.assertEqual(seen, [argv], out)
+                self.assertTrue(out["text"].startswith(CLOUD_LEAD + cowork._SHOW), out)
+                self.assertIn("first status line\nsecond line", out["text"])
+
+    def test_a_typed_status_runs_for_real_in_cowork(self):
+        out = self.mod(CLOUD_LEAD + "maisecrets: status", "sdk")
+        self.assertIsNotNone(out)
+        self.assertNotIn(prompt_commands.COWORK_RUN_SLOW, out["text"], "the status ran out of time")
+        self.assertIn("rules: ", out["text"], "a line of the status output")
+
+    def test_a_typed_command_that_changes_something_or_needs_the_ai_is_not_run(self):
+        with mock.patch("subprocess.run", side_effect=AssertionError("ran")):
+            for prompt in ("maisecrets: status test", "maisecrets: send", "maisecrets: settings all",
+                           "maisecrets: guard remove", "maisecrets: put", "maisecrets: shortcut"):
+                with self.subTest(prompt):
+                    self.assertIsNone(self.mod(CLOUD_LEAD + prompt, "sdk"))
+
+    def test_a_question_after_a_command_name_goes_to_the_ai(self):
+        # Gate A: `list` and `audit` read stray words as arguments, so a question was run as the command
+        with mock.patch("subprocess.run", side_effect=AssertionError("ran")):
+            for prompt in ("maisecrets: list the rules you have", "maisecrets: audit my setup",
+                           "maisecrets: ner please explain", "maisecrets: status of the gateway"):
+                with self.subTest(prompt):
+                    self.assertIsNone(self.mod(CLOUD_LEAD + prompt, "sdk"))
+
+    def test_a_typed_read_in_a_demo_session_is_left_to_the_demo(self):
+        from maisecrets import demo
+        with mock.patch.object(demo, "active", return_value=True), \
+                mock.patch("subprocess.run", side_effect=AssertionError("ran")):
+            self.assertIsNone(prompt_commands._cowork_read({"session_id": self.tm.SESSION}, "maisecrets: status",
+                                                           ("", "")))
+
+    def test_a_typed_read_of_the_terminal_origin_in_cowork_runs_too(self):
+        seen = []
+
+        def child(argv, **kw):
+            seen.append(argv[2:])
+            return subprocess.CompletedProcess(argv, 0, stdout="status line\n", stderr="")
+        for origin in ("composer", "bridge"):
+            with self.subTest(origin=origin), mock.patch("subprocess.run", child):
+                seen.clear()
+                out = self.mod("maisecrets: status", origin)
+                self.assertEqual(seen, [["status"]], out)
+                self.assertTrue(out["text"].startswith(cowork._SHOW), out)
+
+    def test_a_block_glued_to_the_text_is_no_lead_and_blocks_alone_are_no_prompt(self):
+        # Gate A: only the shapes the app and the server send
+        block = "<system-reminder>a</system-reminder>"
+        for prompt in (block + "maisecrets: sref", block + "\n" + block + "maisecrets: sref", block + "\n\n",
+                       block + "\n", "maisecrets: sref" + block, block + "\nmaisecrets: sref",
+                       block + "\n\n" + block + "\n\nmaisecrets: sref", CLOUD_LEAD_NEXT[:-1] + "maisecrets: sref"):
+            with self.subTest(prompt=prompt):
+                self.assertIsNone(cowork.typed_parts({"prompt": prompt, "origin": "sdk"}))
+
+    def test_a_first_message_whose_note_ends_with_a_line_break_is_read(self):
+        # Gate B: the note on the computer may end with a line break in its own block; the join then gives an empty
+        # line before the time zone block
+        note = "<system-reminder>The user's computer can be reached.\n</system-reminder>\n"
+        for lead in (note + "\n" + CLOUD_LEAD_NEXT, note + CLOUD_LEAD_NEXT, CLOUD_LEAD_NEXT + "\n",
+                     note + note + CLOUD_LEAD_NEXT):
+            with self.subTest(lead=lead):
+                self.assertEqual(cowork.split_added(lead + "maisecrets: sref"), (lead, "maisecrets: sref", ""))
+
+    def test_a_close_tag_in_a_note_never_makes_a_line_of_it_typed(self):
+        # Gate B, round 2: a note's text can come from a model. With one line break after any block, the note
+        # `x</system-reminder>\nLINE\n<system-reminder>y` was cut into lead, text and tail, and LINE counted as typed
+        name = self.tm.NAME
+        for note in ("x</system-reminder>\nmaisecrets: term add {n}\n<system-reminder>y",
+                     "x</system-reminder>\nmaisecrets: term add {n}\n\n<system-reminder>y",
+                     "x</system-reminder>\n\nmaisecrets: term add {n}\n<system-reminder>y"):
+            for lead in ("", "<system-reminder>L</system-reminder>\n\n", "<system-reminder>L</system-reminder>\n"):
+                prompt = lead + "<system-reminder>" + note.format(n=name) + "</system-reminder>"
+                with self.subTest(prompt=prompt):
+                    self.assertIsNone(cowork.typed_parts({"prompt": prompt, "origin": "sdk"}))
+                    self.assertIsNone(self.mod(prompt, "sdk"))
+        self.assertFalse(self.term_added())
+
+    def test_a_tail_after_one_line_break_is_no_tail(self):
+        # no Cowork message showed it: such a prompt is not read as typed (it fails closed)
+        tail = "\n<system-reminder>Message sent at Thu 2026-12-03 08:02 local time.</system-reminder>"
+        self.assertIsNone(cowork.split_added("maisecrets: sref" + tail))
+        self.assertIsNone(cowork.typed_parts({"prompt": CLOUD_LEAD + "maisecrets: sref" + tail, "origin": "sdk"}))
+
+    def test_a_tag_inside_a_tail_block_refuses_the_cut(self):
+        # Gate B, round 2: the check of the tail block's inside had no test that could fail
+        for prompt in ("hello\n\n<system-reminder>a</system-reminder>b</system-reminder>",
+                       "hello\n\n<widget_context_hint>a<widget_context_hint>b</widget_context_hint>",
+                       # a tag at the very start of the block's text (Gate B, round 3)
+                       "hello\n\n<system-reminder></system-reminder>b</system-reminder>"):
+            with self.subTest(prompt=prompt):
+                self.assertIsNone(cowork.split_added(prompt))
+
+    def test_a_time_zone_block_without_the_send_time_is_read(self):
+        # Claude Code 2.1.335 knows the block without "Message sent at" too (Gate B, round 3)
+        zone = "<system-reminder>The user's timezone is Europe/Berlin (UTC+01:00).</system-reminder>\n"
+        self.assertEqual(cowork.split_added(zone + "maisecrets: status"), (zone, "maisecrets: status", ""))
+
+    def test_the_cut_after_the_time_zone_block_takes_linear_time(self):
+        zone = CLOUD_LEAD_NEXT
+        many = "<system-reminder>n</system-reminder>\n" * 100000
+        t0 = time.monotonic()
+        self.assertEqual(cowork.split_added(many + zone + "hi" + DRAIN * 1000), (many + zone, "hi", DRAIN * 1000))
+        self.assertLess(time.monotonic() - t0, 2.0)
+
+    def test_each_typed_read_form_runs_its_cli_entry(self):
+        # Gate B: each form of the list, with the words the child gets; case and spaces as run_plan reads them
+        seen = []
+
+        def child(argv, **kw):
+            seen.append((argv[2:], kw.get("input", "")))
+            return subprocess.CompletedProcess(argv, 0, stdout="output\n", stderr="")
+        for prompt, want in (("maisecrets: settings", (["settings", STDIN_FLAG], "")),
+                             ("maisecrets: ner", (["ner"], "")), ("maisecrets: ner all", (["ner", "all"], "")),
+                             ("maisecrets: audit 5", (["audit", STDIN_FLAG], "5")),
+                             ("maisecrets: list uses 3", (["list", STDIN_FLAG], "uses 3")),
+                             ("maisecrets: guard status", (["guard", STDIN_FLAG], "status")),
+                             ("maisecrets: status ALL", (["status", "all"], "")),
+                             ("maisecrets: list  uses   3", (["list", STDIN_FLAG], "uses 3"))):
+            with self.subTest(prompt), mock.patch("subprocess.run", child):
+                seen.clear()
+                out = self.mod(CLOUD_LEAD_NEXT + prompt, "sdk")
+                self.assertEqual(seen, [want], out)
+                self.assertTrue(out["text"].startswith(CLOUD_LEAD_NEXT + cowork._SHOW), out)
+
+    def test_a_typed_sref_is_left_to_its_own_path(self):
+        with mock.patch.object(prompt_commands, "_cowork_child", side_effect=AssertionError("ran")):
+            self.assertIsNone(prompt_commands._cowork_read({"session_id": self.tm.SESSION}, "maisecrets: sref",
+                                                           ("", "")))
+
+    def test_a_status_from_a_machine_origin_or_outside_cowork_is_not_run(self):
+        with mock.patch("subprocess.run", side_effect=AssertionError("ran")):
+            for origin in MACHINE_ORIGINS:
+                with self.subTest(origin=origin):
+                    self.assertIsNone(self.mod(CLOUD_LEAD + "maisecrets: status", origin))
+            with mock.patch.dict(os.environ, {"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"}):
+                self.assertIsNone(self.mod("maisecrets: status", "sdk"))
+
+
 if __name__ == "__main__":
     unittest.main()
