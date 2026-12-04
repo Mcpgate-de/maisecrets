@@ -31,8 +31,12 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-THREADS = 8
-COLD_RUNS = 3      # fresh processes with threads; a race of a lazy start shows in some of them
+FREE = bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
+# a free-threaded build: the real proof, 8 threads in 3 fresh processes (a race of a lazy start shows in some of them).
+# With the GIL the threads only interleave; a light run is enough there. The full form under the GIL ran 325 to 442 s on
+# the Windows runner and its switch interval of 1 us starved the timeouts of test files beside it (!829)
+THREADS = 8 if FREE else 4
+COLD_RUNS = 3 if FREE else 1
 
 CHILD = r'''
 import json, os, random, string, sys, threading
@@ -60,7 +64,7 @@ if sys.argv[2] == "serial":
     print(json.dumps([found(det, t) for t in texts]))
     sys.exit(0)
 n = int(sys.argv[3])
-sys.setswitchinterval(1e-6)
+sys.setswitchinterval(float(sys.argv[4]))
 start, out, errors = threading.Barrier(n), [None] * n, []
 def run(k):
     try:
@@ -102,11 +106,11 @@ class OneDetectorManyThreadsTests(unittest.TestCase):
         serial = json.loads(_child("serial"))
         self.assertGreater(sum(map(len, serial)), 100, "the corpus must give findings to compare")
         for run in range(COLD_RUNS):
-            got = json.loads(_child("threads", str(THREADS)))
+            got = json.loads(_child("threads", str(THREADS), "1e-6" if FREE else "1e-4"))
             self.assertEqual(got["errors"], [], f"run {run}: a thread raised")
             self.assertEqual(got["alive"], 0, f"run {run}: a thread did not end")
             self.assertEqual(len(got["out"]), THREADS)
-            if sysconfig.get_config_var("Py_GIL_DISABLED"):   # a free-threaded build: the import kept the GIL off
+            if FREE:   # a free-threaded build: the import kept the GIL off
                 self.assertFalse(got["gil"], "importing maisecrets switched the GIL on")
             for k, texts in enumerate(got["out"]):
                 for i, (mine, one) in enumerate(zip(texts, serial)):
