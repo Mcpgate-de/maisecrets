@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+## [0.9.47] - 2026-12-04
+
+### Fixes
+
+- a Cowork login finds the gateway in one round trip (eb4d939)
+- a slow first sref login step in a new Cowork task asks the gateway again in the background (3405e29)
+- a maisecrets command as the first message of a Cowork task runs (4ab1459)
+
+### Security
+
+- a nested claude -p with the origin human starts no login either (9403ce7)
+- a claude -p that the AI starts in a Cowork task is not the person (f931e97)
+- the first message of a Cowork task runs no command (53ff5d9)
+
 ## [0.9.46] - 2026-12-03
 
 ### Fixes
