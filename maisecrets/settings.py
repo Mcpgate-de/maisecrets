@@ -170,8 +170,16 @@ _LOCK = HOME / ".settings.lock"
 
 def nested_program(payload: dict) -> str | None:
     """The entry point when this prompt, with no `source`, came from a client that a program started; else None."""
+    # the variable itself, not cowork.entrypoint(): a nested claude -p in the Cowork VM looks like the task's first
+    # turn, and only the person's prompt may count (C22)
     entry = os.environ.get("CLAUDE_CODE_ENTRYPOINT", "")
-    return entry if payload.get("source") is None and entry.startswith(NESTED_ENTRYPOINTS) else None
+    if payload.get("source") is not None:
+        return None
+    if entry.startswith(NESTED_ENTRYPOINTS):
+        return entry
+    from . import cowork
+    # a nested claude -p in a Cowork task keeps the task's entry point (cowork.nested_claude)
+    return entry if entry in cowork.ENTRYPOINTS and cowork.nested_claude() else None
 
 
 # a message of another Claude session (SendMessage) reaches a session as a prompt, wrapped by the client, and the hook

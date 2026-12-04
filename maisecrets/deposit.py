@@ -564,15 +564,13 @@ def pre_tool(payload: dict, cfg: dict, tool: str, tool_input: dict, found: list)
 
 
 def _deposit(payload: dict, cfg: dict, tool: str, tool_input: dict, found: list, start: float) -> dict:
-    import os
-
-    from . import connector_proxy, hooks, rehydration, sref_client
+    from . import connector_proxy, cowork, hooks, rehydration, sref_client
     from .vault import Vault
     from .vault_refs import origin_of
     # Cowork names a connector's tools `mcp__<display name>__<tool>`, without `claude_ai_` (measured 2026-11-22), so
     # the prefix of section 6.2 does not name the connector there; and Cowork has no sref login (D8). The deposit is
     # off there and in the desktop app's local agent session (docs/KNOWN-GAPS.md)
-    if os.environ.get("CLAUDE_CODE_ENTRYPOINT") in connector_proxy.FAIL_CLOSED_ENTRYPOINTS:
+    if cowork.entrypoint() in connector_proxy.FAIL_CLOSED_ENTRYPOINTS:
         raise Refused("the deposit does not work in Cowork or in a local agent session of the desktop app yet")
     vault = Vault(cfg)
     backend = vault.backend

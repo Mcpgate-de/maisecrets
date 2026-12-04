@@ -76,30 +76,64 @@ def find(text: str) -> list:
 DISCOVERY: dict = {"why": "", "status": None, "named": False}
 
 
-def _get_json(cfg: dict, url: str, deadline: float, patient: bool = False) -> dict | None:
+def _prefetch(cfg: dict, url: str, deadline: float, patient: bool):
+    """GET `url` in a thread now, so that its round trip overlaps the request before it (#134: in the Cowork VM each
+    HTTPS request takes about 1.3 s, most of it the TLS handshake through the VM's proxy). The returned function
+    waits until `deadline` at most and gives what _get_json gives, with its cause copied into DISCOVERY."""
+    import threading
+    rec: dict = {"why": "", "status": None}
+    box: list = []
+
+    def run() -> None:
+        try:
+            box.append((_get_json(cfg, url, deadline, patient, rec), None))
+        except BaseException as exc:  # noqa: BLE001 - raised again in the caller's thread, as without the thread
+            box.append((None, exc))
+    t = threading.Thread(target=run, name="maisecrets-discovery", daemon=True)
+    t.start()
+
+    def result() -> dict | None:
+        t.join(max(0.0, deadline - time.monotonic()) + 0.2)
+        if not box:
+            DISCOVERY.update(why="timeout", error="TimeoutError")
+            return None
+        if box[0][1] is not None:
+            raise box[0][1]
+        for k in ("why", "cert", "error"):
+            if k in rec:
+                DISCOVERY[k] = rec[k]
+        if rec.get("status") is not None:     # no answer: the status of the first document stays, as in a row
+            DISCOVERY["status"] = rec["status"]
+        return box[0][0]
+    return result
+
+
+def _get_json(cfg: dict, url: str, deadline: float, patient: bool = False, rec: dict | None = None) -> dict | None:
+    """GET a JSON object; a failure names its cause in `rec` (DISCOVERY when None)."""
+    rec = DISCOVERY if rec is None else rec
     try:
         status, headers, body = _request(cfg, "GET", url, {"Accept": "application/json"}, None, deadline,
                                          **({"patient": True} if patient else {}))
     except _net_errors() as exc:
         import socket
         # socket.timeout is no TimeoutError before Python 3.10
-        DISCOVERY["why"] = "timeout" if isinstance(exc, (TimeoutError, socket.timeout)) else "network"
+        rec["why"] = "timeout" if isinstance(exc, (TimeoutError, socket.timeout)) else "network"
         # a certificate the handshake refused: no outage that passes by itself (#133). The error's class name only
         # (fixed text of Python), so "no connection" says which failure it was
-        DISCOVERY["cert"] = isinstance(exc, _cert_error())
-        DISCOVERY["error"] = type(exc).__name__
+        rec["cert"] = isinstance(exc, _cert_error())
+        rec["error"] = type(exc).__name__
         return None
-    DISCOVERY["status"] = status
+    rec["status"] = status
     if status != 200 or not _is_json(headers):
-        DISCOVERY["why"] = "http"
+        rec["why"] = "http"
         return None
     try:
         data = json.loads(body.decode("utf-8"))
     except (ValueError, RecursionError, UnicodeError):
-        DISCOVERY["why"] = "json"
+        rec["why"] = "json"
         return None
     if not isinstance(data, dict):
-        DISCOVERY["why"] = "json"
+        rec["why"] = "json"
         return None
     return data
 
@@ -123,10 +157,12 @@ def login_scope(resolve_scope: str, process_scope: object, windows: bool | None 
     return " ".join(scopes)
 
 
-def discover(cfg: dict, mcp_url: str, deadline: float | None = None, patient: bool = False) -> dict | None:
+def discover(cfg: dict, mcp_url: str, deadline: float | None = None, patient: bool = False,
+             parallel: bool = False) -> dict | None:
     """The resolver of the gateway behind an MCP URL: {"origin", "resolve", "scope", "sinks", "authorize", "token",
     "register"}, or None when the gateway names none. Every endpoint must be https on the same origin. `patient`:
-    only the deadline bounds each request (vault_refs._request)."""
+    only the deadline bounds each request (vault_refs._request). `parallel`: both documents are asked for at once
+    (one round trip; the second request goes out also when the first names no resolver)."""
     deadline = deadline if deadline is not None else time.monotonic() + BUDGET
     DISCOVERY.update(why="", status=None, named=False, cert=False, error="")
     origin = origin_of(mcp_url)
@@ -135,6 +171,8 @@ def discover(cfg: dict, mcp_url: str, deadline: float | None = None, patient: bo
         return None
     path = urlsplit(mcp_url).path
     path = "" if path == "/" else path
+    auth_url = f"{origin}/.well-known/oauth-authorization-server"
+    pending = _prefetch(cfg, auth_url, deadline, patient) if parallel else None
     meta = _get_json(cfg, f"{origin}/.well-known/oauth-protected-resource{path}", deadline, patient)
     if meta is None:
         return None                                   # DISCOVERY names why
@@ -143,7 +181,7 @@ def discover(cfg: dict, mcp_url: str, deadline: float | None = None, patient: bo
         DISCOVERY["why"] = "absent"
         return None
     DISCOVERY["named"] = True
-    auth = _get_json(cfg, f"{origin}/.well-known/oauth-authorization-server", deadline, patient)
+    auth = pending() if pending else _get_json(cfg, auth_url, deadline, patient)
     if auth is None:
         return None
     ends = {k: auth.get(f"{k}_endpoint") for k in ("authorization", "token", "registration")}
@@ -251,7 +289,7 @@ NO_TIME = "not checked: no time left"
 
 
 def discover_typed(cfg: dict, mcp_url: str, budget: float = TYPED_BUDGET, tries: int = TYPED_TRIES,
-                   end: float | None = None, keep: float = LAST_GOOD_KEEP) -> tuple:
+                   end: float | None = None, keep: float = LAST_GOOD_KEEP, parallel: bool = False) -> tuple:
     """discover() for a command the person typed: (found, note). Each try gets `budget` seconds (never past `end`,
     the end of the command's whole discovery), and a timeout or no connection gets one more try. When every try
     failed that way, the last good discovery of this MCP URL (ner_gateway's cache, younger than `keep`) stands in,
@@ -270,7 +308,7 @@ def discover_typed(cfg: dict, mcp_url: str, budget: float = TYPED_BUDGET, tries:
             DISCOVERY.update(why="", status=None, named=False)
             return None, NO_TIME
         budgets.append(left)
-        found = discover(cfg, mcp_url, time.monotonic() + left, True)
+        found = discover(cfg, mcp_url, time.monotonic() + left, True, **({"parallel": True} if parallel else {}))
         if found:
             ner_gateway._keep(found["origin"], found, mcp_url)
             if found.get("pairing"):
@@ -1974,6 +2012,31 @@ def poller_alive(origin: str) -> bool:
 # the step's run does not end it; after its word on stdout it holds no pipe of the step
 _POLLER = ("import sys; sys.path.insert(0, sys.argv[1]); from maisecrets import cli; "
            "sys.exit(cli.device_poller_main())")
+
+
+# the background discovery of a Cowork login step whose own discovery ran out of time (cli.background_discovery_main)
+DISCOVERY_BG_S = 20.0
+_DISCOVERER = ("import sys; sys.path.insert(0, sys.argv[1]); from maisecrets import cli; "
+               "sys.exit(cli.background_discovery_main())")
+
+
+def start_background_discovery(mcp_url: str) -> bool:
+    """Start one discovery of this MCP address in the background (a Python child in its own session, no pipe of the
+    step kept): it keeps the record in the cache that the next login step reads. The address goes on stdin. True when
+    the child started."""
+    import os
+    import subprocess
+    import sys
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    try:
+        child = subprocess.Popen([sys.executable, "-c", _DISCOVERER, root], stdin=subprocess.PIPE,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True,
+                                 start_new_session=True, env={**os.environ, "PYTHONUTF8": "1"})
+        child.stdin.write(mcp_url.encode("utf-8"))
+        child.stdin.close()
+    except (OSError, ValueError):
+        return False
+    return True
 
 
 def start_device_poller(found: dict, wait: float = POLLER_ACK_S) -> bool:
