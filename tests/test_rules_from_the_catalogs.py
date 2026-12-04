@@ -169,6 +169,8 @@ TOKENS = {
                               J(["ca", "l_live_"]) + rd(r, 16, HEXL)),
     # Daytona: dtn_ and 64 hex digits (betterleaks daytona-api-key); the look-alike has 63
     "daytona-api-key": lambda r: (J(["dt", "n_"]) + rd(r, 64, HEXL), J(["dt", "n_"]) + rd(r, 63, HEXL)),
+    # GitBook: gb_api_ and 40 letters and digits (trufflehog gitbook); the look-alike has 39
+    "gitbook-api-token": lambda r: (J(["gb_", "api_"]) + rd(r, 40, AN), J(["gb_", "api_"]) + rd(r, 39, AN)),
     # Composio: oak_ needs a capital and a digit among its 20 characters; the look-alikes have 20 without one
     "oak-api-key": lambda r: (J(["o", "ak_"]) + rd(r, 1, D) + rd(r, 18, B64U) + rd(r, 1, U),
                                        J(["o", "ak_"]) + rd(r, 20, r.choice((L + D, string.ascii_letters + "_-")))),
