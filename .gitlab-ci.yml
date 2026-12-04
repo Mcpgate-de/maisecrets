@@ -280,6 +280,7 @@ reuse_mr_result:
         - scripts/replay_select.py
         - scripts/lint_plugin.py
         - scripts/build_release_tree.py
+        - scripts/sort_format_watch.py
         - bench/bank/**/*
         - .gitlab-ci.yml
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
