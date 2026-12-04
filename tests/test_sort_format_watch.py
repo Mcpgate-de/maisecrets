@@ -277,6 +277,8 @@ class PublishTests(unittest.TestCase):
         def api(method, path, data=None):
             if "acme" in path and "aaaaaaaaaaaa" in path and "state=closed" in path:
                 return [{"title": "format watch: veles acme needs a look (aaaaaaaaaaaa)"}]
+            if "flaky" in path and "state=closed" in path:   # a probe that failed is no question a person decided
+                return [{"title": "format watch: veles flaky needs a look (eeeeeeeeeeee)"}]
             if "old" in path and "state=closed" in path:   # an issue of an earlier version of the entry decides nothing
                 return [{"title": "format watch: veles old needs a look (bbbbbbbbbbbb)"}]
             if "open" in path and "state=opened" in path:
