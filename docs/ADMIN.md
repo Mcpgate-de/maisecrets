@@ -123,7 +123,11 @@ trust also covers the contents of the plugin folder (openai/codex#54619): after
 each maisecrets update, Codex shows the hooks as failed and lets every prompt and
 tool call through until you trust them again in `/hooks`. `/maisecrets status`
 reads Codex's `config.toml` and says whether Codex runs the hooks of the
-installed version, and whether a second maisecrets is installed. A workspace admin
+installed version, and whether a second maisecrets is installed. An agent in
+Claude Code that starts `codex exec`, `codex e` or `codex review` while Codex
+does not run these hooks gets a refusal with this step: such a run has no person
+who sees the `/hooks` prompt, so it would run unprotected, or Codex 0.173 and
+newer would block each prompt and end with exit code 0 and no result. A workspace admin
 can ship the hooks as managed hooks (`requirements.toml`, MDM), which are
 trusted by policy and cannot be disabled. The plain ChatGPT chat, web and
 mobile have no local runtime and no hooks.

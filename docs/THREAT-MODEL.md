@@ -197,7 +197,9 @@ Notes:
   API as a JSON event of `type: "user"` (C: `app.asar`, `/v1/code/sessions/{id}/events`, and the first message in
   the create call to `/api/organizations/{org}/cowork/sessions`). Claude Code in the cloud VM reads its events from
   `/v1/code/sessions/{id}/worker/events/stream` (C: SSE). The maisecrets hooks and the mod run in the VM, so the
-  original text reaches Anthropic before maisecrets sees it (KNOWN-GAPS.md). Anthropic stores the transcript of a
+  original text reaches Anthropic before maisecrets sees it (KNOWN-GAPS.md). Until the AI makes its first tool call
+  in a task, Cowork answers in a relay process (`sdk-cli`, its own Claude Code) that loads no plugin, so those
+  messages reach the model unmasked (M, 2026-12-04; KNOWN-GAPS.md). Anthropic stores the transcript of a
   cloud session and keeps it by the retention of the account (D). Whether the stored record keeps the original
   prompt or only the rewritten one is not measured (A: it keeps the original event).
 - **What Cowork shows.** After a rewrite, Cowork shows the placeholders in the person's bubble (seen in one

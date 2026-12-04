@@ -66,8 +66,17 @@ a to-do.
 - **In Cowork a `claude -p` that the AI starts keeps the task's entry point.** maisecrets tells it from
   your prompt by the processes above its hook: a second `claude` there makes it a program's, so it changes
   no setting and starts no login. A run whose parent process ended (`nohup claude -p … &` in a Bash call
-  that returned) hangs under another process and is not seen. The first message of a task runs no
-  command at all, because its process looks like such a run.
+  that returned) hangs under another process and is not seen.
+- **In Cowork, maisecrets does not see the messages of a task before the AI's first tool call.** Cowork answers
+  them in another process, `sdk-cli` with its own Claude Code (2.1.285 on 2026-12-04, older than the mods), which
+  loads no plugin. Only when the AI first calls a tool does Cowork move the task to Claude Code in the VM
+  (`remote_cowork`), where maisecrets runs. So a value in such a message reaches the AI unmasked, and a command such
+  as `maisecrets: term add NAME` there does not run. From the first tool call on, each message goes through
+  maisecrets. Measured in the Cowork app on 2026-12-04 with maisecrets 0.9.47: two messages with a synthetic token
+  reached the AI as typed; after one `echo` in Bash the next new token reached it as a placeholder. The task's
+  transcript in the VM shows the first turns with the entry point `sdk-cli` and no hook record, then an
+  `upgrade_relay_marker`. Until Cowork runs plugins in that process: start a task with a request that needs a tool
+  (for example "list the files"), and put no value into a message before that.
 - **In Cowork and in a cloud session, the prompt you type reaches Anthropic in clear text before maisecrets
   sees it.** The desktop app or the browser sends the text to Anthropic's session service, which passes it to
   Claude Code in the cloud VM. Anthropic stores the session transcript; whether it keeps your original text is not
