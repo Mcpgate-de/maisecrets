@@ -458,6 +458,36 @@ Measured on the reference host (AMD EPYC 9645, 2026-11-05), five runs per budget
 | 1 MB tool text, `findings()` | 9.2 s | at most 109 ms, median 5 to 53 ms |
 | Slack history of 88 KB JSON, `findings_by_leaf()` | 0.32 s | under 1 ms |
 
+## Many texts at once (since 0.9.49, provisional)
+
+`Detector.findings_many(texts, channel, *, workers=None, deadline=None)` returns one list per text, in the order of
+`texts`: the list that `findings(text, channel, fields=...)` gives. An item is a string or a `(text, fields)` pair. An
+empty batch gives `[]`; one string as `texts`, or a `workers` that is no int, raises `TypeError`.
+
+- **Threads only without the GIL.** On a free-threaded Python (3.14t) the texts run in a pool of up to
+  `os.process_cpu_count()` threads over the one detector. With the GIL a scan gains nothing from threads, so the texts
+  run in the calling thread unless `workers` asks for more. For several cores with the GIL, a host runs its own
+  processes or subinterpreters, each with its own detector.
+- **A cold detector scans its first text alone.** The first batch with threads scans its first text in the calling
+  thread before the pool starts: a cold detector builds state in its first scans, and 8 threads that build it together
+  used 10 to 35 % more CPU (#162). The mark is an attribute of the detector, so two first batches at the same time
+  both do it; only the speed differs.
+- **One deadline for the batch.** Past it the call raises `ScanIncomplete`: `findings` has one entry per text (the
+  full list, the hits so far of a text that stopped, or `None` for a text that did not start), `read` the sorted
+  indices of the texts that completed, and `timing` the record that the first stopped text carried (inside a
+  caller's `scan_timing()` that is the caller's record of the whole batch; `None` when the deadline passed between
+  two texts).
+- **Each text runs in its own copy of the caller's context**, also serially: a text changes no context variable of
+  the caller. A `Sources` or `References` object of the caller is called from the pool threads and must allow that.
+- An error of a scan, or an interrupt of the caller (Ctrl-C), stops the texts that have not started. The error
+  reaches the caller when the threads end; an interrupt reaches it at once, and a scan that runs then ends in its
+  thread after the call returned (it may still call the caller's `Sources` or `References` object).
+
+`tests/test_one_detector_many_threads.py` holds that one detector in 8 threads finds in each text what one call finds;
+CI runs it also on 3.14t, and a release waits for that job. Its limits: it scans with `findings()` on the `tool`
+channel (a third of the texts with a field and a far deadline), without a `Sources` or `References` object, and it
+does not reliably catch a cache that is published before it is filled. `tests/test_findings_many.py` holds the points above.
+
 ## A remote detector (optional)
 
 The rules find few names (docs/NER-EXPERIMENT.md). A named-entity service can add them after the rules, through

@@ -362,6 +362,19 @@ unit_python39:
     - python scripts/wheel_smoke.py
     - python scripts/ci_reuse.py record
 
+# The detection core on a free-threaded Python (#162): one Detector that many threads share gives each text the
+# findings of one call each, so a host on 3.14t can scan independent texts in parallel. uv brings the build; the test
+# also checks that importing maisecrets leaves the GIL off.
+unit_free_threaded:
+  stage: test
+  extends: .tested_when_changed
+  needs: []
+  script:
+    - pip install --quiet --disable-pip-version-check uv==0.11.14
+    - uv python install 3.14t
+    - uv run --no-project --python 3.14t python -c "import sys; assert not sys._is_gil_enabled(), 'not a free-threaded build'"
+    - uv run --no-project --python 3.14t python -m unittest -v tests.test_one_detector_many_threads tests.test_findings_many tests.test_scan_context
+
 # The beliefs a merge request into next replays: those whose mutated file, runner test file or own file the change
 # touches (scripts/replay_select.py, the selection M1+ of #122). Every belief runs for a change of a shared test
 # helper or test data, of the replay or of this file, on main (the release needs it) and every night on next (the
@@ -706,7 +719,7 @@ release:
   rules:
     # not on the release commit itself (pushed with ci.skip anyway), not on tags, not on schedules
     - if: $CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_MESSAGE !~ /^chore\(release\):/
-  needs: [manifests, plugin_validate, commit_format, no_secrets_in_tree, lint, tree_types, unit, unit_python39, beliefs_can_fail_replay, harness_claude, harness_codex, mirror]
+  needs: [manifests, plugin_validate, commit_format, no_secrets_in_tree, lint, tree_types, unit, unit_python39, beliefs_can_fail_replay, harness_claude, harness_codex, unit_free_threaded, mirror]
   variables:
     GIT_DEPTH: "0"
   script:
