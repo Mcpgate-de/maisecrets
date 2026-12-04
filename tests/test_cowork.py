@@ -422,8 +422,9 @@ class OutputTests(unittest.TestCase):
         # the answer of a new code as cli prints it, through the rewrite of the answer and through masked_output
         from maisecrets import cli
         payload = {"prompt": "x", "session_id": SESSION, "cwd": "", "origin": "composer"}
-        for again in (None, "maisecrets: sref login https://gw.example/mcp"):
-            md = cli.device_code_text("gw.example", "https://gw.example/device", "ABCD-EFGH", 15, again)
+        for polls in (True, False):
+            md = cli.device_code_text("gw.example", "https://gw.example/device", "ABCD-EFGH", 15,
+                                      "maisecrets: sref login https://gw.example/mcp", polls)
             with mock.patch.dict(os.environ, self._isolated(COWORK)):
                 hooks._live_cache.clear()
                 shown = cowork.show_answer(payload, md)
@@ -1088,12 +1089,14 @@ class CoworkDeviceLoginTests(unittest.TestCase):
         found = json.loads(json.dumps(found))
         return sref_client.device_wait(self.cfg, vault.make_backend(self.cfg), found, sleep=nap), naps
 
-    def test_the_background_poller_finishes_the_login_so_nothing_is_sent_again(self):
+    def test_the_background_poller_finishes_the_login_and_the_answer_still_names_the_step(self):
+        # Cowork stops an idle task's VM and the poller with it (measured 2026-12-04): the answer names the command
         from maisecrets import sref_client, vault, vault_refs
         code, text = self.sref("login", self.url)
         self.assertEqual(code, 0, text)
-        self.assertIn("maisecrets notices the consent by itself. You do not need to send anything again.", text)
-        self.assertNotIn("send this again", text)
+        self.assertIn("Cowork can stop it when the task waits for a few minutes.", text)
+        self.assertIn(f"send this again:\n\n`maisecrets: sref login {self.url}`", text)
+        self.assertNotIn("You do not need to send anything again", text)
         self.assertEqual(len(self.started), 1, "the step started the background poller")
         self.srv.approve()
         state, naps = self.run_poller(self.started[0])
@@ -1370,7 +1373,7 @@ class CoworkDeviceLoginTests(unittest.TestCase):
         self.assertEqual(state, sref_client.DEVICE_DONE)
         self.assertTrue(sref_client.logged_in(vault.make_backend(self.cfg), vault_refs.origin_of(self.url)))
 
-    def test_a_typed_step_while_the_poller_waits_says_that_nothing_needs_to_be_sent(self):
+    def test_a_typed_step_while_the_poller_waits_names_the_step_after_the_consent(self):
         import re
         code, text = self.sref("login", self.url)
         user_code = re.search(r"code \*\*([A-Z]{4}-[A-Z]{4})\*\*", text).group(1)
@@ -1380,8 +1383,8 @@ class CoworkDeviceLoginTests(unittest.TestCase):
         self.assertEqual(code, 0, text)
         self.assertTrue(text.startswith("**maisecrets: the login to 127.0.0.1 waits for your consent.**"), text)
         self.assertIn(f"code **{user_code}**", text)
-        self.assertIn("You do not need to send anything again.", text)
-        self.assertNotIn("send maisecrets", text.lower())
+        self.assertIn(f"send this again:\n\n`maisecrets: sref login {self.url}`", text)
+        self.assertNotIn("You do not need to send anything again", text)
         self.assertNotIn("again (in", text)
         self.assertEqual(len(self.started), 1, "a live poller gets no second one")
         # no poller lives and none starts: the step names the command to send again
@@ -1492,9 +1495,11 @@ class CoworkDeviceLoginTests(unittest.TestCase):
         self.assertEqual(cli._code_link("https://gw.example/device", "ABCD-EFGH"),
                          "https://gw.example/device?user_code=ABCD-EFGH")
         self.assertIn("(https://gw.example/device?lang=en&user_code=ABCD-EFGH)",
-                      cli.device_code_text("gw.example", "https://gw.example/device?lang=en", "ABCD-EFGH", 5, None))
+                      cli.device_code_text("gw.example", "https://gw.example/device?lang=en", "ABCD-EFGH", 5,
+                                           "maisecrets: sref login https://gw.example/mcp", True))
         self.assertIn("(https://gw.example/device?lang=en&user_code=ABCD-EFGH)",
-                      cli.device_wait_text("gw.example", "https://gw.example/device?lang=en", "ABCD-EFGH"))
+                      cli.device_wait_text("gw.example", "https://gw.example/device?lang=en", "ABCD-EFGH",
+                                           "maisecrets: sref login https://gw.example/mcp"))
 
     def test_the_real_poller_process_says_ok_and_finishes_the_login(self):
         # the real child: Python with the poller entry, the temp home, the fake gateway

@@ -281,10 +281,10 @@ knows no MCP server of the gateway; a gateway there is a claude.ai connector):
 2. Open the link in any browser, on any device. Sign in, check that the page
    names your gateway and shows the code (type it if the field is empty), and
    give the consent. The code works for 10 minutes.
-3. maisecrets notices the consent by itself: a background process asks the
-   gateway at its interval and keeps the login. You send nothing again. If
-   that process cannot start, the answer says so; then send
-   `maisecrets: sref login URL` again after the consent.
+3. After the consent, send `maisecrets: sref login URL` again. A background
+   process also asks the gateway at its interval and keeps the login, but
+   Cowork stops it when the task waits for a few minutes. If the process saw
+   the consent already, that answer confirms the login.
 4. For the gateway's name service, send `maisecrets: ner gateway URL`.
 
 In Cowork, maisecrets runs only after the AI made its first tool call in the
