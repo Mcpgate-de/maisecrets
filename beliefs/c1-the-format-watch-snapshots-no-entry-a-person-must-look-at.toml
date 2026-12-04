@@ -2,10 +2,10 @@
 belief = "c1-the-format-watch-snapshots-no-entry-a-person-must-look-at"
 control = "C1"
 serves = ["M1.3"]
-statement = "The daily format watch (scripts/sort_format_watch.py, #161) writes into its snapshot only the entries its probe settled: found by maisecrets, or a betterleaks rule that Renovate brings. A gap, a format that a prefix rule would find alone, a GitHub name or an entry with no probe stays out, so the next run names it again and its issue stays open."
+statement = "The daily format watch (scripts/sort_format_watch.py, #161) writes into its snapshot only the entries its probe settled (found by maisecrets, or a betterleaks rule that Renovate brings), a changed GitHub name, and an entry whose issue for this fingerprint a person closed. A gap, a format that a prefix rule would find alone, a new GitHub name, an entry whose probe failed or an entry with no probe stays out, so the next run names it again and its issue stays open."
 runner = ["tests/test_sort_format_watch.py::SnapshotTests::test_an_entry_for_a_person_never_enters_the_snapshot"]
 
 [proof]
 file = "scripts/sort_format_watch.py"
-find = '''take = {(r["source"], r["id"]) for r in rows if r["kind"] in ("found", "renovate")}'''
+find = '''take = {(r["source"], r["id"]) for r in rows if r["kind"] in TAKEN}'''
 replace = '''take = {(r["source"], r["id"]) for r in rows}'''

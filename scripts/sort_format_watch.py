@@ -39,6 +39,7 @@ from __future__ import annotations
 import argparse
 import base64
 import datetime
+import hashlib
 import json
 import os
 import random
@@ -155,6 +156,8 @@ def snapshot_after(snapshot: str, fingerprints: str, current: dict, rows: list, 
     snap, fps = wf.load(snapshot), wf.load_fp(fingerprints)
     take = {(r["source"], r["id"]) for r in rows if r["kind"] in TAKEN}
     for source, entry in sorted(take):
+        if not entry or any(c in entry for c in "\n\r[]"):   # it would break the line format of the snapshot
+            continue
         cur = wf.as_fingerprints(current.get(source, {}))
         if fingerprints_of is not None:   # the publish job: the fingerprint that the first job read
             cur = {entry: fingerprints_of.get((source, entry), "")}
@@ -227,6 +230,12 @@ def go_sources(source: str, entry: str, catalogs: Path) -> list:
                                                                         text[a:b])]
 
 
+def _whole(crx, secret: str) -> bool:
+    """The regex reports the secret itself (the whole match or a group), not a part of it."""
+    m = crx.search(secret)
+    return bool(m) and secret in (m.group(0), *(g for g in m.groups() if g))
+
+
 def attach_go_regex(rules: list, regexes: list) -> None:
     """A rule with catalog examples and no regex (trufflehog's test values) gets the first Go regex that matches each
     of its examples: the draft needs the regex for its literal start."""
@@ -236,7 +245,7 @@ def attach_go_regex(rules: list, regexes: list) -> None:
             continue
         for rx in regexes:
             crx = mcc.compile_rx(rx)
-            if crx is not None and all(crx.search(p["secret"]) for p in r["pos"]):
+            if crx is not None and all(_whole(crx, p["secret"]) for p in r["pos"]):
                 r["rx"] = crx.pattern
                 break
 
@@ -331,8 +340,11 @@ def link(source: str, entry: str) -> str:
 
 
 def safe(value: str) -> str:
-    """An upstream id as text for an issue, a commit or a merge request: only the characters of an id."""
-    return value if SAFE_ID.fullmatch(value or "") else "(an id with other characters: see the source)"
+    """An upstream id as text for an issue, a commit or a merge request: only the characters of an id; another id
+    is named by a hash, so two of them never share a title."""
+    if SAFE_ID.fullmatch(value or ""):
+        return value
+    return "(id sha256 " + hashlib.sha256((value or "").encode()).hexdigest()[:12] + ", see the source)"
 
 
 def fenced(value: str) -> list:
@@ -342,7 +354,8 @@ def fenced(value: str) -> list:
 
 
 def issue_title(row: dict) -> str:
-    return f"format watch: {row['source']} {safe(row['id'])} needs a look"
+    # the fingerprint of the rule text: a closed issue decides this version of the entry, not a later change
+    return f"format watch: {row['source']} {safe(row['id'])} needs a look ({row.get('fp') or 'no fingerprint'})"
 
 
 def issue_body(row: dict) -> str:
@@ -351,7 +364,7 @@ def issue_body(row: dict) -> str:
              "", f"Source: {link(row['source'], row['id'])}", ""]
     for r in row["rules"]:
         seen = "without a label" if r.get("bare") else "only after a label" if r["found"] else "no"
-        lines.append(f"- rule `{r['rule']}`: {r['examples']} examples probed, found: {seen}")
+        lines.append(f"- rule `{safe(r['rule'])}`: {r['examples']} examples probed, found: {seen}")
         if r.get("rx"):
             lines += ["  - regex:", *fenced(r["rx"])]
         if r.get("draft"):
@@ -391,23 +404,27 @@ def _issues(title: str, state: str) -> list:
 
 
 def decided(rows: list) -> list:
-    """The ask rows whose issue a person closed: the decision is made, so the entry goes into the snapshot."""
-    return [r for r in rows if r["kind"] == "ask" and not _issues(issue_title(r), "opened")
-            and _issues(issue_title(r), "closed")]
+    """The ask rows whose issue for this fingerprint a person closed: the decision is made, so the entry goes into
+    the snapshot. Not an entry whose probe failed (that is no question to a person), and not one without a
+    fingerprint."""
+    return [r for r in rows if r["kind"] == "ask" and r.get("fp") and not r["why"].startswith("the probe failed")
+            and not _issues(issue_title(r), "opened") and _issues(issue_title(r), "closed")]
 
 
 def open_issues(rows: list) -> int:
     """Open an issue per ask entry that has no open one; above MAX_ISSUES one issue lists them. The number opened."""
     ask = [r for r in rows if r["kind"] == "ask"]
     if len(ask) > MAX_ISSUES:
-        title = f"format watch: {len(ask)} entries need a look"
-        if _issues(title, "opened"):
-            print(f"issue kept: {title}")
-            return 0
+        title = "format watch: many entries need a look"
         body = ["The format watch could not settle these entries; most likely an upstream list was regenerated. "
                 "Look at the list, then take the entries with `python3 scripts/watch_formats.py update` or open "
                 "an issue for the ones that need a rule.", ""]
         body += [f"- {r['source']} `{safe(r['id'])}` ({r['change']}): {r['why']}" for r in ask]
+        kept = _issues(title, "opened")
+        if kept:   # the list of today replaces the list of an earlier day
+            _api("PUT", f"/issues/{kept[0]['iid']}", {"description": "\n".join(body) + "\n"})
+            print(f"issue kept and updated: {title} ({len(ask)} entries)")
+            return 0
         made = _api("POST", "/issues", {"title": title, "description": "\n".join(body) + "\n",
                                          "labels": "format-watch"})
         print(f"issue opened: #{made['iid']} {title}")
@@ -450,8 +467,9 @@ def open_mr(rows: list) -> bool:
            f"{os.environ.get('CI_PROJECT_PATH', 'Sprinterli/maisecrets')}.git")
     # the token goes in a header from the environment, never on the command line: a failed push prints its command
     auth = base64.b64encode(f"oauth2:{os.environ['FORMAT_WATCH_TOKEN']}".encode()).decode()
-    env = dict(os.environ, GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="http.extraHeader",
-               GIT_CONFIG_VALUE_0=f"Authorization: Basic {auth}")
+    n = int(os.environ.get("GIT_CONFIG_COUNT") or 0)   # the runner's own entries stay
+    env = dict(os.environ, GIT_CONFIG_COUNT=str(n + 1), **{f"GIT_CONFIG_KEY_{n}": "http.extraHeader",
+                                                           f"GIT_CONFIG_VALUE_{n}": f"Authorization: Basic {auth}"})
     pushed = subprocess.run(git + ["push", "-q", url, f"HEAD:refs/heads/{branch}"], env=env, capture_output=True)
     if pushed.returncode:
         print(f"git push of {branch} failed with exit code {pushed.returncode}")
@@ -518,6 +536,7 @@ def main(argv: list) -> int:
     a = ap.parse_args(argv)
     if a.publish:
         return publish(a.out)
+    a.out.mkdir(parents=True, exist_ok=True)   # also on a quiet day: CI writes base.sha into it
     current = wf.fetch_all()
     news, changed = wf.diff_against_snapshot(current)
     items = entries(news, changed)
