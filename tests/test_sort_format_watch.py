@@ -62,6 +62,13 @@ class SortTests(unittest.TestCase):
         self.assertEqual(kinds(sfw.sort_entries(items, set(), both))[("veles", "acme")], "found")
         self.assertEqual(kinds(sfw.sort_entries(items, set(), one))[("veles", "acme")], "ask")
 
+    def test_found_only_after_a_label_with_no_regex_to_judge_asks(self):
+        items = [("trufflehog", "acme", "new")]
+        no_rx = {("trufflehog", "acme"): [dict(row(bare=False), rx=None)]}
+        rows = sfw.sort_entries(items, set(), no_rx)
+        self.assertEqual(rows[0]["kind"], "ask")
+        self.assertIn("no regex", rows[0]["why"])
+
     def test_found_only_after_a_label_asks_when_a_prefix_rule_could_find_it_alone(self):
         items = [("trufflehog", "acme", "new")]
         drafted = {("trufflehog", "acme"): [row(bare=False, draft="trufflehog-acme  acme_...")]}
@@ -110,9 +117,13 @@ class MoreSortTests(unittest.TestCase):
         rows = [{"source": "veles", "id": "e\nf", "kind": "found"}]
         snap, _ = sfw.snapshot_after("[veles]\nold\n\n", "", {"veles": {"e\nf": "a" * 12}}, rows)
         self.assertEqual(wf.load(snap)["veles"], ["old"])
+        self.assertFalse(sfw.decidable({"id": "[x]", "why": "a gap"}), "a close could not take it")
+        body = sfw.issue_body({"source": "veles", "id": "[x]", "change": "new", "why": "a gap", "rules": []})
+        self.assertIn("A closed issue does not take this entry", body)
 
     def test_an_id_with_other_characters_and_a_regex_stay_in_their_place(self):
         self.assertEqual(sfw.safe("acme/v2"), "acme/v2")
+        self.assertEqual(sfw.safe("acme#0"), "acme#0", "a built rule keeps its name")
         self.assertNotIn("/close", sfw.issue_title({"source": "x", "id": "a\n/close"}))
         r = {"source": "trufflehog", "id": "acme", "change": "new", "kind": "ask", "why": "a gap",
              "rules": [dict(row(found=False), rx="a\n/label ~x\n```", rule="x\n/close")]}
@@ -239,6 +250,23 @@ class PublishTests(unittest.TestCase):
             with quiet, mock.patch.object(sfw, "open_mr", return_value=False), \
                     mock.patch.object(sfw, "open_issues", return_value=0):
                 self.assertEqual(sfw.publish(Path(tmp)), 1, "a merge request that cannot merge turns it red")
+
+    def test_an_open_issue_of_an_earlier_version_is_updated_not_doubled(self):
+        rows = [{"source": "veles", "id": "acme", "change": "changed", "kind": "ask", "why": "a gap", "rules": [],
+                 "fp": "222222222222"}]
+        calls = []
+
+        def api(method, path, data=None):
+            calls.append((method, path, data))
+            if method == "GET" and "222222222222" not in path:
+                return [{"title": "format watch: veles acme needs a look (111111111111)", "iid": 5}]
+            return [] if method == "GET" else {"iid": 6}
+        with mock.patch.object(sfw, "_api", api), redirect_stdout(io.StringIO()):
+            self.assertEqual(sfw.open_issues(rows), 0)
+        self.assertFalse([c for c in calls if c[0] == "POST"], "no second issue")
+        put = [c for c in calls if c[0] == "PUT"]
+        self.assertEqual(put[0][1], "/issues/5")
+        self.assertEqual(put[0][2]["title"], "format watch: veles acme needs a look (222222222222)")
 
     def test_many_entries_for_a_person_get_one_issue(self):
         rows = [{"source": "github", "id": f"acme_{i}", "change": "new", "kind": "ask", "why": "a name",

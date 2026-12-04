@@ -51,7 +51,9 @@ them). These entries go into the snapshot through a merge request that the job o
 Every other entry gets an issue with the rule id, the regex, the source link and, where the regex starts with a
 literal of four characters or more, the draft line below: a gap, a format that maisecrets finds only after a label
 where a prefix rule would find it alone (the GitBook token of 2026-12-04), a new GitHub secret type, a nuclei
-template, and an entry whose probe failed. Above five such entries on one day, one issue lists them all. The schedule
+template, and an entry whose probe failed. Above five such entries on one day, one issue lists them all; a later day updates its list and stays green. The
+issue title names the fingerprint of the rule text, so a closed issue decides only that version; when the rule
+text changes while its issue is open, the job updates that issue. The schedule
 is red on the day an issue opens, and on a day when the merge request of an earlier day is still open or cannot
 merge by itself. The job that parses the catalogs has no token; `format_watch_publish` reads only its artifact,
 takes only a snapshot that parses, and commits onto the commit that the first job read.

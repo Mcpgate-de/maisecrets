@@ -81,7 +81,7 @@ GENERATED = 3   # tokens built from a regex for a rule with no example
 ASK = 3   # the exit code when an entry needs a person; an uncaught failure exits 1
 TAKEN = ("found", "renovate", "known")   # the kinds whose entries go into the snapshot
 MAX_ISSUES = 5   # above it one issue lists the entries (a regenerated upstream list changes hundreds at once)
-SAFE_ID = re.compile(r"[\w./@:+-]{1,120}")   # an upstream id that may go into an issue as it is
+SAFE_ID = re.compile(r"[\w./@:#+-]{1,120}")   # an upstream id that may go into an issue as it is
 
 
 def vendored_ids(text: str) -> set:
@@ -138,9 +138,12 @@ def sort_entries(items: list, vendored: set, probed: dict) -> list:
             elif settled("found") and drafts:
                 row.update(kind="ask", why="maisecrets finds it only after a label; a prefix rule (draft below) "
                            "would find it alone")
-            elif settled("found"):
+            elif settled("found") and all(r.get("rx") for r in tried):
                 row.update(kind="found", why="maisecrets finds it after a label; its regex has no literal start "
                            "of four characters for a prefix rule")
+            elif settled("found"):
+                row.update(kind="ask", why="maisecrets finds it only after a label, and no regex of the rule was "
+                           "found to judge whether a prefix rule could find it alone")
             elif tried:
                 row.update(kind="ask", why="a gap: maisecrets finds no example, bare or after a label")
             else:
@@ -150,13 +153,18 @@ def sort_entries(items: list, vendored: set, probed: dict) -> list:
     return rows
 
 
+def holdable(entry: str) -> bool:
+    """Whether the snapshot's line format can hold the id."""
+    return bool(entry) and not any(c in entry for c in "\n\r[]")
+
+
 def snapshot_after(snapshot: str, fingerprints: str, current: dict, rows: list, fingerprints_of=None) -> tuple:
     """(snapshot text, fingerprint text) with the entries of `rows` that need no person: found and renovate. An ask
     entry keeps its old state, so the next run names it again (new: absent; changed: the old fingerprint)."""
     snap, fps = wf.load(snapshot), wf.load_fp(fingerprints)
     take = {(r["source"], r["id"]) for r in rows if r["kind"] in TAKEN}
     for source, entry in sorted(take):
-        if not entry or any(c in entry for c in "\n\r[]"):   # it would break the line format of the snapshot
+        if not holdable(entry):   # it would break the line format of the snapshot
             continue
         cur = wf.as_fingerprints(current.get(source, {}))
         if fingerprints_of is not None:   # the publish job: the fingerprint that the first job read
@@ -369,8 +377,11 @@ def issue_body(row: dict) -> str:
             lines += ["  - regex:", *fenced(r["rx"])]
         if r.get("draft"):
             lines += ["  - draft for prefixes.txt (review it, add a test, run the FP bank):", *fenced(r["draft"])]
+    close = ("Close this issue when it is decided: the next watch run takes this version of the entry into the "
+             "snapshot." if decidable(row) else "A closed issue does not take this entry: run "
+             "`python3 scripts/watch_formats.py update` when it is decided, or wait for a probe that works.")
     lines += ["", "Decide: a prefix rule with a test (maisecrets/detection/rules/prefixes.txt), or no secret (a public "
-              "id). Close this issue when it is decided: the next watch run takes the entry into the snapshot.",
+              "id). " + close,
               "", "Written by scripts/sort_format_watch.py; it never holds an example value."]
     return "\n".join(lines) + "\n"
 
@@ -403,11 +414,17 @@ def _issues(title: str, state: str) -> list:
     return [i for i in found or [] if i["title"] == title]
 
 
+def decidable(row: dict) -> bool:
+    """A closed issue decides the entry: not for a failed probe (no question to a person), not for an id the
+    snapshot cannot hold."""
+    return not row["why"].startswith("the probe failed") and holdable(row["id"])
+
+
 def decided(rows: list) -> list:
     """The ask rows whose issue for this fingerprint a person closed: the decision is made, so the entry goes into
     the snapshot. Not an entry whose probe failed (that is no question to a person), and not one without a
     fingerprint."""
-    return [r for r in rows if r["kind"] == "ask" and r.get("fp") and not r["why"].startswith("the probe failed")
+    return [r for r in rows if r["kind"] == "ask" and r.get("fp") and decidable(r)
             and not _issues(issue_title(r), "opened") and _issues(issue_title(r), "closed")]
 
 
@@ -434,6 +451,13 @@ def open_issues(rows: list) -> int:
         title = issue_title(row)
         if _issues(title, "opened"):
             print(f"issue kept: {title}")
+            continue
+        stem = title.rsplit(" (", 1)[0]
+        older = [i for i in _api("GET", "/issues?state=opened&in=title&per_page=100&search="
+                                 + urllib.parse.quote(stem)) or [] if i["title"].rsplit(" (", 1)[0] == stem]
+        if older:   # the rule text changed while its issue was open: that issue now asks about this version
+            _api("PUT", f"/issues/{older[0]['iid']}", {"title": title, "description": issue_body(row)})
+            print(f"issue updated to the new version: #{older[0]['iid']} {title}")
             continue
         made = _api("POST", "/issues", {"title": title, "description": issue_body(row), "labels": "format-watch"})
         print(f"issue opened: #{made['iid']} {title}")
