@@ -5,7 +5,7 @@
 A gateway calls findings("value: <header value>", fields=[(7, end, path)]) once per header value. The script builds
 a synthetic list (names and addresses at example.com, subjects, dates, message ids), and prints the median time of:
 each value as one call with fields=, the same without fields=, and one call over all values joined by blank lines
-(a lower bound for a batch, not the same findings). --profile prints the top functions of one run by own time.
+(a lower bound for a batch, not the same findings). --added counts the values where fields= adds a finding. --profile prints the top functions of one run by own time.
 The store is a fresh temp directory; nothing but times and counts is printed.
 """
 from __future__ import annotations
@@ -48,6 +48,7 @@ def main(argv=None) -> int:
     ap.add_argument("--messages", type=int, default=25)
     ap.add_argument("--runs", type=int, default=5)
     ap.add_argument("--profile", action="store_true")
+    ap.add_argument("--added", action="store_true", help="count the findings that only the fields= scan adds")
     a = ap.parse_args(argv)
     home = tempfile.mkdtemp(prefix="ms-short-")
     Path(home, "config.json").write_text('{"backend": "jsonfile", "allow_plaintext_store": true}')
@@ -84,6 +85,15 @@ def main(argv=None) -> int:
         print(f"  {name:34} {t * 1000:9.1f} ms  ({t * 1e6 / len(values):7.1f} us per value)")
     hits = sum(len(x) for x in each(True))
     print(f"  findings with fields=: {hits}")
+    if a.added:   # the findings that the scan of "<label>: <value>" adds to the scan of the text alone
+        from collections import Counter
+        added, kinds = 0, Counter()
+        for w, wo in zip(each(True), each(False)):
+            plain = {(m.type, m.start, m.end) for m in wo}
+            new = [m for m in w if (m.type, m.start, m.end) not in plain]
+            added += bool(new)
+            kinds.update(m.type for m in new)
+        print(f"  values where fields= adds a finding: {added} of {len(values)}; types: {dict(kinds) or 'none'}")
     if a.profile:
         import cProfile
         import pstats
