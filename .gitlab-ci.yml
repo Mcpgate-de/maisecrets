@@ -595,9 +595,11 @@ renovate:
   script:
     - renovate
 
-# The daily watch of the public token-format lists that Renovate does not cover (scripts/watch_formats.py): the
-# GitHub secret scanning types, trufflehog's detectors, betterleaks on main and Google's Veles plugins. A new entry
-# turns the job red, and the failed schedule is the notice; whoever looks adds a rule or updates the snapshot.
+# The daily watch of the public token-format lists that Renovate does not cover (scripts/sort_format_watch.py, #161):
+# the GitHub secret scanning types, trufflehog's detectors, betterleaks on main, Google's Veles plugins, gitleaks,
+# Trivy, noseyparker and nuclei. The job probes each new or changed entry and sorts it; the schedule turns red only for an
+# entry that needs a person (a gap, a prefix rule to draft, a GitHub name), through format_watch_publish on the day
+# that opens its issue. It has no token: it parses upstream data.
 format_watch:
   stage: validate
   interruptible: false
@@ -609,7 +611,38 @@ format_watch:
       when: never
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
-    - python3 scripts/watch_formats.py check
+    - apt-get update -qq >/dev/null && apt-get install -y -qq git >/dev/null
+    # the schedule runs on main; the snapshot and the rules change first on next, so the watch reads next
+    - git fetch -q --depth 1 origin next && git checkout -q --detach FETCH_HEAD
+    - pip install -q pyyaml
+    # 3: an entry needs a person; format_watch_publish opens its issue and is red on that day only
+    - status=0; python3 scripts/sort_format_watch.py --out format-watch --apply || status=$?; [ $status -eq 0 ] || [ $status -eq 3 ]
+  artifacts:
+    when: always
+    paths: [format-watch/]
+    expire_in: 30 days
+
+# The second half of the watch: from the artifact of format_watch alone (it reads no catalog), one merge request into
+# next with the snapshot of the settled entries (it merges when its baseline_only pipeline is green), and one issue
+# per entry for a person. RENOVATE_TOKEN (environment renovate, see renovate) can open both and merge into next only.
+format_watch_publish:
+  stage: validate
+  interruptible: false
+  needs:
+    - job: format_watch
+      artifacts: true
+  environment:
+    name: renovate
+    action: prepare
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $MAISECRETS_SCHEDULE =~ /^(release-codex|nightly-replay)$/
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+      when: always
+  script:
+    - apt-get update -qq >/dev/null && apt-get install -y -qq git >/dev/null
+    - git fetch -q --depth 1 origin next && git checkout -q --detach FETCH_HEAD
+    - FORMAT_WATCH_TOKEN="$RENOVATE_TOKEN" python3 scripts/sort_format_watch.py --out format-watch --publish
 
 # The weekly drift of the catalog coverage (scripts/coverage_drift.py, on Mondays in the daily schedule): this
 # checkout on the newest commit of six public rule catalogs, rule by rule against docs/coverage-rules.txt. A new

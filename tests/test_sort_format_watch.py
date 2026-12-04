@@ -5,9 +5,14 @@ No network and no catalog clone: the probe results here are synthetic, and no ro
 """
 from __future__ import annotations
 
+import io
+import json
 import sys
+import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -119,6 +124,36 @@ class GoRegexTests(unittest.TestCase):
         self.assertTrue(ex)
         for e in ex:
             self.assertRegex(e["secret"], r"\Aacme_[a-z0-9]{32}\Z")
+
+
+class PublishTests(unittest.TestCase):
+    """The second job: one issue per entry for a person, once; red only on the day it opens one."""
+
+    def test_an_issue_opens_once_and_only_for_an_entry_for_a_person(self):
+        rows = [{"source": "veles", "id": "acme", "change": "new", "kind": "ask", "why": "a gap", "rules": []},
+                {"source": "veles", "id": "kept", "change": "new", "kind": "ask", "why": "a gap", "rules": []},
+                {"source": "veles", "id": "fine", "change": "new", "kind": "found", "why": "found", "rules": []}]
+        calls = []
+
+        def api(method, path, data=None):
+            calls.append((method, path, data))
+            if method == "GET":
+                return [{"title": "format watch: veles kept needs a look"}] if "kept" in path else []
+            return {"iid": 7}
+        with mock.patch.object(sfw, "_api", api), redirect_stdout(io.StringIO()):
+            self.assertEqual(sfw.open_issues(rows), 1)
+        posted = [d["title"] for m, _, d in calls if m == "POST"]
+        self.assertEqual(posted, ["format watch: veles acme needs a look"])
+
+    def test_publish_is_quiet_without_a_sorted_entry_and_red_when_it_opens_an_issue(self):
+        with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()):
+            self.assertEqual(sfw.publish(Path(tmp)), 0)
+            Path(tmp, "sorted.json").write_text(json.dumps([{"source": "veles", "id": "acme", "change": "new",
+                                                             "kind": "ask", "why": "a gap", "rules": []}]))
+            with mock.patch.object(sfw, "open_mr"), mock.patch.object(sfw, "open_issues", return_value=1):
+                self.assertEqual(sfw.publish(Path(tmp)), sfw.ASK)
+            with mock.patch.object(sfw, "open_mr"), mock.patch.object(sfw, "open_issues", return_value=0):
+                self.assertEqual(sfw.publish(Path(tmp)), 0)
 
 
 class ReportTests(unittest.TestCase):

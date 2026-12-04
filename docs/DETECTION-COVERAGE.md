@@ -35,6 +35,16 @@ rule ids and the key templates of nuclei-templates with `docs/format-watch.txt` 
 also keeps a fingerprint of each entry's rule text (`docs/format-watch-fp.txt`) and turns red when a provider
 changes a known format, a new length or a second prefix under the same id.
 
+Since #161 the job sorts each new or changed entry by itself (`scripts/sort_format_watch.py`). It probes the entry
+with the catalog's own examples, or with tokens built from the rule's regex (for trufflehog, Veles and Trivy from the
+`regexp.MustCompile` literals of the Go code). An entry that maisecrets finds without a label, and a betterleaks rule
+that is only on `main` (Renovate brings it with the next release), go into the snapshot through a merge request that
+the job opens and that merges when its `baseline_only` pipeline is green. Every other entry gets an issue with the
+rule id, the regex, the source link and, where the regex starts with a literal of four characters or more, the draft
+line below: a gap, a format that maisecrets finds only after a label (the GitBook token of 2026-12-04), a GitHub
+secret type (names only) and a nuclei template. The schedule is red on the day such an issue opens. The job that
+parses the catalogs has no token; `format_watch_publish` reads only its artifact.
+
 A draft comes from `scripts/draft_format_rules.py` (in the weekly `coverage_drift` job, as the artifact
 `format-drafts/`): it takes the
 catalog's regex, keeps the fixed prefix first (the form of `rules/prefixes.txt`), checks the rule against every

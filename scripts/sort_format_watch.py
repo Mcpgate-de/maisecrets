@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The daily format watch sorts its new and changed entries by itself and asks a person only where it must (#161).
 
-    python3 scripts/sort_format_watch.py [--catalogs DIR] [--out DIR] [--apply] [--open-mr] [--open-issues]
+    python3 scripts/sort_format_watch.py [--catalogs DIR] [--out DIR] [--apply]
+    python3 scripts/sort_format_watch.py --publish [--out DIR]
 
 scripts/watch_formats.py names the entries of the public format lists that are new or whose rule text changed. This
 script probes each one where it can, with the code of scripts/measure_catalog_coverage.py: the catalog's own examples
@@ -19,12 +20,15 @@ fresh shallow clones of the catalogs. Then it sorts each entry:
   (scripts/draft_format_rules.py); a GitHub secret type (names only, GitHub keeps the pattern); a source with no
   probe here (nuclei); and a rule with no example and no regex that compiles.
 
-It writes DIR/sorted.json and DIR/sorted.md (ids, regexes, links and draft lines; never an example), and exits 1 when
-an entry is to ask. --apply writes the snapshot (docs/format-watch.txt, docs/format-watch-fp.txt) for the entries
-found and renovate, and leaves every ask entry out, so the next run names it again. In the scheduled job --open-mr
-opens one merge request into next with that snapshot, and --open-issues opens one issue per ask entry (once; an open
-issue with the same title is kept), both with the token in FORMAT_WATCH_TOKEN. Whether a format is a secret at all
-stays the decision of a person, and no rule is added by itself.
+It writes DIR/sorted.json and DIR/sorted.md (ids, regexes, links and draft lines; never an example), and exits 3
+(ASK) when an entry is to ask; 1 is a failure. --apply writes the snapshot (docs/format-watch.txt,
+docs/format-watch-fp.txt, and a copy in DIR) for the entries found and renovate, and leaves every ask entry out, so
+the next run names it again. --publish, the second scheduled job, reads only DIR: it opens one merge request into next
+with that snapshot (none while an earlier one is open) and sets it to merge when its pipeline is green, and opens one
+issue per ask entry (once; an open issue with the same title is kept), with the token in FORMAT_WATCH_TOKEN. It exits
+3 when it opened an issue, so the schedule is red on the day a new entry needs a person, and the open issue is the
+reminder after that. Whether a format is a secret at all stays the decision of a person, and no rule is added by
+itself.
 """
 from __future__ import annotations
 
@@ -34,9 +38,12 @@ import json
 import os
 import random
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -47,7 +54,8 @@ import watch_formats as wf  # noqa: E402
 
 VENDORED = ROOT / "maisecrets" / "detection" / "rules" / "betterleaks.toml"
 # the watch sources that a catalog of measure_catalog_coverage.py probes, from a shallow clone
-CLONED = {"betterleaks": "betterleaks", "gitleaks": "gitleaks", "noseyparker": "noseyparker", "trufflehog": "trufflehog"}
+CLONED = {"betterleaks": "betterleaks", "gitleaks": "gitleaks", "noseyparker": "noseyparker",
+          "trufflehog": "trufflehog"}
 # the watch sources whose regexes are Go code: a rule of these with no example gets tokens built from its
 # regexp.MustCompile literals (trufflehog from the clone, veles and trivy from single files)
 GO_CODE = ("trufflehog", "veles", "trivy")
@@ -65,6 +73,7 @@ LINKS = {
     "nuclei": "https://github.com/projectdiscovery/nuclei-templates/tree/main/file/keys/{id}",
 }
 GENERATED = 3   # tokens built from a regex for a rule with no example
+ASK = 3         # the exit code when an entry needs a person; an uncaught failure exits 1
 
 
 def vendored_ids(text: str) -> set:
@@ -277,7 +286,8 @@ def issue_title(row: dict) -> str:
 
 
 def issue_body(row: dict) -> str:
-    lines = [f"The format watch ({row['change']} entry) could not settle `{row['source']}` `{row['id']}`: {row['why']}.",
+    lines = [f"The format watch ({row['change']} entry) could not settle `{row['source']}` `{row['id']}`: "
+             f"{row['why']}.",
              "", f"Source: {link(row['source'], row['id'])}", ""]
     for r in row["rules"]:
         seen = "without a label" if r.get("bare") else "only after a label" if r["found"] else "no"
@@ -315,7 +325,9 @@ def _api(method: str, path: str, data: dict | None = None):
         return json.loads(r.read() or b"null")
 
 
-def open_issues(rows: list) -> None:
+def open_issues(rows: list) -> int:
+    """Open an issue per ask entry that has no open one; the number opened."""
+    opened = 0
     for row in rows:
         if row["kind"] != "ask":
             continue
@@ -326,6 +338,8 @@ def open_issues(rows: list) -> None:
             continue
         made = _api("POST", "/issues", {"title": title, "description": issue_body(row), "labels": "format-watch"})
         print(f"issue opened: #{made['iid']} {title}")
+        opened += 1
+    return opened
 
 
 def open_mr(rows: list) -> None:
@@ -333,6 +347,11 @@ def open_mr(rows: list) -> None:
     if not subprocess.run(git + ["status", "--porcelain", "--", "docs/format-watch.txt", "docs/format-watch-fp.txt"],
                           capture_output=True, text=True, check=True).stdout.strip():
         print("the snapshot did not change: no merge request")
+        return
+    mine = [m for m in _api("GET", "/merge_requests?state=opened&target_branch=next&per_page=100") or []
+            if m["source_branch"].startswith("chore/format-watch-")]
+    if mine:   # one at a time: a second one would change the same lines
+        print(f"merge request !{mine[0]['iid']} of an earlier run is still open: no new one")
         return
     branch = f"chore/format-watch-{datetime.date.today().isoformat()}"
     took = [r for r in rows if r["kind"] in ("found", "renovate")]
@@ -349,17 +368,41 @@ def open_mr(rows: list) -> None:
                                           "description": body + "\n\nOpened by scripts/sort_format_watch.py.",
                                           "remove_source_branch": True})
     print(f"merge request opened: !{mr['iid']}")
+    for _ in range(18):   # merge it when its pipeline is green; the pipeline may not exist yet
+        try:
+            _api("PUT", f"/merge_requests/{mr['iid']}/merge?merge_when_pipeline_succeeds=true")
+            print(f"!{mr['iid']} merges when its pipeline is green")
+            return
+        except urllib.error.HTTPError:
+            time.sleep(10)
+    print(f"!{mr['iid']} could not be set to merge by itself; merge it by hand")
+
+
+def publish(out: Path) -> int:
+    """The second job: take the snapshot and the rows that the first job wrote, open the merge request and the
+    issues. It reads no catalog, so the token never runs next to parsed upstream data."""
+    rows = json.loads((out / "sorted.json").read_text(encoding="utf-8")) if (out / "sorted.json").is_file() else []
+    for name in ("format-watch.txt", "format-watch-fp.txt"):
+        if (out / name).is_file():
+            shutil.copyfile(out / name, ROOT / "docs" / name)
+    if not rows:
+        print("no sorted entry: nothing to publish")
+        return 0
+    open_mr(rows)
+    return ASK if open_issues(rows) else 0
 
 
 def main(argv: list) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--catalogs", type=Path, help="catalog clones to use; default: fresh shallow clones")
     ap.add_argument("--out", type=Path, default=Path("format-watch"))
-    ap.add_argument("--apply", action="store_true", help="write the snapshot for the entries found and renovate")
-    ap.add_argument("--open-mr", action="store_true")
-    ap.add_argument("--open-issues", action="store_true")
+    ap.add_argument("--apply", action="store_true", help="write the snapshot for the entries found and renovate, "
+                    "into docs/ and into --out")
+    ap.add_argument("--publish", action="store_true", help="from --out: open the merge request and the issues")
     ap.add_argument("--workers", type=int, default=max(1, min(4, (os.cpu_count() or 2) - 1)))
     a = ap.parse_args(argv)
+    if a.publish:
+        return publish(a.out)
     current = wf.fetch_all()
     news, changed = wf.diff_against_snapshot(current)
     items = entries(news, changed)
@@ -382,13 +425,10 @@ def main(argv: list) -> int:
     if a.apply:
         snap, fps = snapshot_after(wf.SNAPSHOT.read_text(encoding="utf-8"), wf.FINGERPRINTS.read_text(encoding="utf-8")
                                    if wf.FINGERPRINTS.exists() else "", current, rows)
-        wf.SNAPSHOT.write_text(snap, encoding="utf-8")
-        wf.FINGERPRINTS.write_text(fps, encoding="utf-8")
-    if a.open_mr:
-        open_mr(rows)
-    if a.open_issues:
-        open_issues(rows)
-    return 1 if any(r["kind"] == "ask" for r in rows) else 0
+        for path, text in ((wf.SNAPSHOT, snap), (wf.FINGERPRINTS, fps)):
+            path.write_text(text, encoding="utf-8")
+            (a.out / path.name).write_text(text, encoding="utf-8")
+    return ASK if any(r["kind"] == "ask" for r in rows) else 0
 
 
 if __name__ == "__main__":
