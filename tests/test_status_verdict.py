@@ -7,6 +7,7 @@ Run: python3 -m unittest tests.test_status_verdict -v
 from __future__ import annotations
 
 import calendar
+import importlib.util
 import io
 import json
 import os
@@ -455,6 +456,19 @@ class CodexLineTests(_Tmp):
         (root / "hooks" / "hooks.json").write_text("{}")
         with mock.patch("maisecrets.codex_trust.status_lines", return_value=["codex hooks: trusted (8 of 8)"]):
             self.assertEqual(sv.codex_verdict(root, self.codex)[0], "ok")
+
+    @unittest.skipUnless(importlib.util.find_spec("tomllib"), "no tomllib: the line reads the newest folder")
+    def test_the_line_reads_the_enabled_folder_not_a_newer_stale_one(self):
+        cache = self.codex / "plugins" / "cache"
+        live, stale = cache / "maisecrets" / "maisecrets" / "0.9.12", cache / "old" / "maisecrets" / "0.9.13"
+        for root, version in ((live, "0.9.12"), (stale, "0.9.13")):
+            shutil.copytree(ROOT / "hooks", root / "hooks")
+            plugin(root, version, codex=True)
+        os.utime(stale / "hooks" / "hooks.json", (time.time() + 60,) * 2)
+        (self.codex / "config.toml").write_text('[plugins."maisecrets@maisecrets"]\nenabled = true\n')
+        with mock.patch("maisecrets.codex_trust.status_lines", return_value=["codex hooks: trusted (8 of 8)"]) as read:
+            self.assertEqual(sv.codex_verdict(self.tmp / "src", self.codex)[0], "ok")
+        self.assertEqual(read.call_args[0][0], live)
 
 
 class StoreLineTests(unittest.TestCase):
