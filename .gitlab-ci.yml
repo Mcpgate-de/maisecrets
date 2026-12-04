@@ -372,6 +372,7 @@ unit_free_threaded:
   script:
     - pip install --quiet --disable-pip-version-check uv==0.11.14
     - uv python install 3.14t
+    - uv run --no-project --python 3.14t python -c "import sys; assert not sys._is_gil_enabled(), 'not a free-threaded build'"
     - uv run --no-project --python 3.14t python -m unittest -v tests.test_one_detector_many_threads tests.test_findings_many tests.test_scan_context
 
 # The beliefs a merge request into next replays: those whose mutated file, runner test file or own file the change
@@ -718,7 +719,7 @@ release:
   rules:
     # not on the release commit itself (pushed with ci.skip anyway), not on tags, not on schedules
     - if: $CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_MESSAGE !~ /^chore\(release\):/
-  needs: [manifests, plugin_validate, commit_format, no_secrets_in_tree, lint, tree_types, unit, unit_python39, beliefs_can_fail_replay, harness_claude, harness_codex, mirror]
+  needs: [manifests, plugin_validate, commit_format, no_secrets_in_tree, lint, tree_types, unit, unit_python39, beliefs_can_fail_replay, harness_claude, harness_codex, unit_free_threaded, mirror]
   variables:
     GIT_DEPTH: "0"
   script:

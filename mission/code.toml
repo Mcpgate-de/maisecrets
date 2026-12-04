@@ -78,7 +78,7 @@
 "maisecrets/detection/label_tables.py" = { none = "data built ahead for label_starts (scripts/gen_label_tables.py): the literals and case groups it would compute; the C1 beliefs of label_starts prove their use" }
 "maisecrets/detection/label_number.py" = { none = "Detector.label_names_a_number of the library API, for a caller that caps the numbers it scans (a gateway); no hook of the plugin asks it" }
 "maisecrets/detection/many.py" = { none = "Detector.findings_many of the library API, for a caller with many texts (a gateway); no hook of the plugin asks it" }
-"maisecrets/detection/lazy_regex.py" ={ none = "compiles a regex at its first use; the patterns and their effect belong to the modules that use it" }
+"maisecrets/detection/lazy_regex.py" = { none = "compiles a regex at its first use; the patterns and their effect belong to the modules that use it" }
 "maisecrets/detection/leaves.py" = { controls = ["C1"] }
 "maisecrets/detection/normalise.py" = { controls = ["C1", "C2"] }
 "maisecrets/detection/own_rules.py" = { controls = ["C1"] }

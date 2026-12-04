@@ -9,7 +9,8 @@ text (rule, type, span). On a build with the GIL the threads still interleave (s
 there too; on a free-threaded build it is the real proof.
 
 What it catches: state that two scans share while they run (a shared hit list failed every run, 2026-12-04). What
-it does not catch reliably: a lazy cache that is published before it is filled, when filling takes microseconds (such
+it does not catch reliably (it scans with findings() on the tool channel, a third of the texts with a field and a
+far deadline): a lazy cache that is published before it is filled, when filling takes microseconds (such
 a mutation of the public test values passed three runs). A cache is therefore built whole and stored in one step.
 
 The corpus is the synthetic gateway corpus (bench/gatewaygen.py) and a few texts with synthetic secrets, built at run
@@ -21,6 +22,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import sysconfig
@@ -47,7 +49,9 @@ def corpus():
     return texts
 
 def found(det, text):
-    return [[m.kind, m.type, m.start, m.end] for m in det.findings(text, channel="tool")]
+    # every third text also with a field over all of it and a far deadline: the fields= and deadline= paths
+    extra = {"fields": [(0, len(text), ("record", "password"))], "deadline": 1e12} if len(text) % 3 == 0 else {}
+    return [[m.kind, m.type, m.start, m.end] for m in det.findings(text, channel="tool", **extra)]
 
 texts = corpus()
 det = Detector(regions=Active(regions=("generic", "de"), languages=("en", "de"), source="test"),
@@ -83,8 +87,11 @@ def _child(*args) -> str:
     home = tempfile.mkdtemp(prefix="ms-threads-")
     Path(home, "config.json").write_text('{"backend": "jsonfile", "allow_plaintext_store": true}', encoding="utf-8")
     env = dict(os.environ, MAISECRETS_HOME=home, PYTHONHASHSEED="0")
-    r = subprocess.run([sys.executable, "-c", CHILD, str(ROOT), *args], capture_output=True, text=True, env=env,
-                       timeout=900)
+    try:
+        r = subprocess.run([sys.executable, "-c", CHILD, str(ROOT), *args], capture_output=True, text=True, env=env,
+                           timeout=900)
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
     if r.returncode != 0:
         raise AssertionError(f"the child exited {r.returncode}: {r.stderr[-2000:]}")
     return r.stdout

@@ -15,9 +15,10 @@ _DEADLINE: contextvars.ContextVar = contextvars.ContextVar("maisecrets_deadline"
 
 class ScanIncomplete(Exception):
     """A scan that passed its deadline. `findings` holds what it found so far, in the return shape of the call that
-    raised (a list of Match for findings(), a list of (leaf, Match) for findings_by_leaf()); the text after the last
-    finding is not scanned by every rule. `reason` is "deadline". `read` (findings_by_leaf only): the leaves whose
-    findings are complete. `timing` (since #114): the timing.ScanTiming of the scan, numbers only, or None."""
+    raised (a list of Match for findings(), a list of (leaf, Match) for findings_by_leaf(), one entry per text for
+    findings_many()); the text after the last finding is not scanned by every rule. `reason` is "deadline". `read`
+    (findings_by_leaf, findings_many): the leaves or the text indices whose findings are complete. `timing` (since
+    #114): the timing.ScanTiming of the scan, numbers only, or None."""
 
     def __init__(self, findings: list, reason: str = "deadline", read=None) -> None:
         super().__init__(f"the scan stopped at its {reason} with {len(findings)} findings")

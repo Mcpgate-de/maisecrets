@@ -96,6 +96,27 @@ class FindingsManyTests(unittest.TestCase):
         self.assertEqual(cm.exception.read, [0, 1])
         self.assertEqual(calls, ["a", "b", "c"])
 
+    def test_read_is_sorted_and_timing_is_the_stopped_text_record(self):
+        record = object()
+
+        class Stops:   # text 0 is slow, text 1 completes first, text 2 stops
+            def findings(self, text, channel, fields=None, deadline=None):
+                if text == "slow":
+                    time.sleep(0.05)
+                if text == "stop":
+                    time.sleep(0.01)
+                    e = ScanIncomplete([])
+                    e.timing = record
+                    raise e
+                return []
+
+        det = Stops()
+        det._maisecrets_many_warm = True   # no first text alone: all three start together
+        with self.assertRaises(ScanIncomplete) as cm:
+            many.findings_many(det, ["slow", "fast", "stop"], workers=3, deadline=time.monotonic() + 60)
+        self.assertEqual(cm.exception.read, [0, 1])
+        self.assertIs(cm.exception.timing, record)
+
     def test_an_error_of_a_scan_reaches_the_caller(self):
         class Fails:
             def findings(self, text, channel, fields=None, deadline=None):
@@ -106,6 +127,23 @@ class FindingsManyTests(unittest.TestCase):
         for workers in (1, 3):
             with self.subTest(workers=workers), self.assertRaises(RuntimeError):
                 many.findings_many(Fails(), ["a", "bad", "c"], workers=workers)
+
+    def test_an_error_of_a_scan_stops_the_texts_after_it(self):
+        started = []
+
+        class FailsEarly:
+            def findings(self, text, channel, fields=None, deadline=None):
+                started.append(text)
+                if text == "bad":
+                    raise RuntimeError("a broken rule")
+                time.sleep(0.005)
+                return []
+
+        texts = ["warm", "bad"] + [f"t{i}" for i in range(40)]
+        with self.assertRaises(RuntimeError):
+            many.findings_many(FailsEarly(), texts, workers=2)
+        self.assertIn("bad", started, "the premise: the bad text ran")
+        self.assertLess(len(started), 10, "after the error the queued texts must not start")
 
     def test_the_context_of_the_caller_reaches_each_thread(self):
         var = contextvars.ContextVar("caller", default="none")
@@ -125,6 +163,12 @@ class FindingsManyTests(unittest.TestCase):
         self.assertLess(len(threads), 16, "the premise: a thread ran more than one text")
         self.assertEqual(seen, ["set by the caller"] * 16)
         self.assertEqual(var.get(), "set by the caller")
+        for workers, n in ((1, 4), (4, 1)):   # serially, and one text with a pool size
+            with self.subTest(workers=workers, texts=n):
+                seen.clear()
+                many.findings_many(Reads(), [f"text {i}" for i in range(n)], workers=workers)
+                self.assertEqual(seen, ["set by the caller"] * n)
+                self.assertEqual(var.get(), "set by the caller")
 
     def test_with_the_gil_the_texts_run_in_the_calling_thread(self):
         threads = set()
@@ -143,15 +187,61 @@ class FindingsManyTests(unittest.TestCase):
             threads.clear()
             many.findings_many(Records(), ["a"] * 6)
             if (os.cpu_count() or 1) > 1:
-                self.assertNotIn(threading.get_ident(), threads, "free-threaded: a pool runs the texts")
+                self.assertTrue(threads - {threading.get_ident()}, "free-threaded: a pool runs the texts")
         finally:
             many.free_threaded = real
 
     def test_a_wrong_item_or_worker_count_is_refused(self):
-        with self.assertRaises(TypeError):
-            self.det.findings_many(["a", 3])
-        with self.assertRaises(ValueError):
-            self.det.findings_many(["a"], workers=0)
+        for texts in (["a", 3], "abc", b"abc", {"a": None}, [["a", "b"]]):
+            with self.subTest(texts=texts), self.assertRaises(TypeError):
+                self.det.findings_many(texts)
+        for workers in (0, True, 2.5, "2"):
+            with self.subTest(workers=workers), self.assertRaises(ValueError):
+                self.det.findings_many(["a"], workers=workers)
+
+    def test_an_empty_batch_gives_an_empty_list(self):
+        for workers in (None, 1, 4):
+            with self.subTest(workers=workers):
+                self.assertEqual(self.det.findings_many([], workers=workers), [])
+                self.assertEqual(self.det.findings_many(iter(()), workers=workers), [])
+        real = many.free_threaded
+        try:
+            many.free_threaded = lambda: True   # the default of a free-threaded Python, on any build
+            self.assertEqual(self.det.findings_many([]), [])
+        finally:
+            many.free_threaded = real
+
+    def test_free_threaded_reads_the_running_python(self):
+        gil = getattr(sys, "_is_gil_enabled", lambda: True)()
+        self.assertEqual(many.free_threaded(), not gil)
+        if not gil and (os.cpu_count() or 1) > 1:   # 3.14t: the default call uses a pool
+            threads = set()
+
+            class Records:
+                def findings(self, text, channel, fields=None, deadline=None):
+                    threads.add(threading.get_ident())
+                    time.sleep(0.005)
+                    return []
+
+            many.findings_many(Records(), ["a"] * 8)
+            self.assertTrue(threads - {threading.get_ident()}, "free-threaded: the default call runs texts in a pool")
+
+    def test_a_cold_detector_scans_its_first_text_alone_once(self):
+        log = []
+
+        class Records:
+            def findings(self, text, channel, fields=None, deadline=None):
+                log.append((text, threading.get_ident()))
+                time.sleep(0.005)
+                return []
+
+        det = Records()
+        many.findings_many(det, ["first", "b", "c", "d"], workers=3)
+        self.assertEqual(log[0], ("first", threading.get_ident()), "the first text runs alone, in the caller")
+        self.assertTrue(all(t != threading.get_ident() for _, t in log[1:]), "the rest runs in the pool")
+        log.clear()
+        many.findings_many(det, ["e", "f", "g"], workers=3)
+        self.assertTrue(all(t != threading.get_ident() for _, t in log), "a warm detector: all texts in the pool")
 
 
 if __name__ == "__main__":
