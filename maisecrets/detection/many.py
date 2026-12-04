@@ -61,8 +61,6 @@ def findings_many(detector, texts, channel: str = "prompt", *, workers: int | No
     items = [_item(x, i) for i, x in enumerate(texts)]
     if workers is not None and (not isinstance(workers, int) or isinstance(workers, bool) or workers < 1):
         raise ValueError("workers must be an int of 1 or more")
-    if not items:
-        return []
     if workers is None:
         workers = min(len(items), _cpus()) if free_threaded() else 1
     out: list = [None] * len(items)

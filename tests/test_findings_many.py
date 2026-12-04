@@ -136,10 +136,11 @@ class FindingsManyTests(unittest.TestCase):
                 started.append(text)
                 if text == "bad":
                     raise RuntimeError("a broken rule")
-                time.sleep(0.005)
+                time.sleep(0.2 if text == "slow" else 0.005)
                 return []
 
-        texts = ["warm", "bad"] + [f"t{i}" for i in range(40)]
+        # the caller waits on "slow" while the other thread fails on "bad": the scan itself must stop the queue
+        texts = ["warm", "slow", "bad"] + [f"t{i}" for i in range(40)]
         with self.assertRaises(RuntimeError):
             many.findings_many(FailsEarly(), texts, workers=2)
         self.assertIn("bad", started, "the premise: the bad text ran")
