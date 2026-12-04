@@ -4,14 +4,16 @@
 
 Each result is the list that `detector.findings(text, channel, fields=...)` gives for that text, in the order of the
 texts. On a free-threaded Python (3.14t, `sys._is_gil_enabled()` False) the texts run in threads over the one
-detector: tests/test_one_detector_many_threads.py holds that each thread finds in each text what one call finds (for
-findings() without fields, on a cold process; it does not reliably catch a cache published before it is filled). With
-the GIL, threads gain nothing for a scan, which is pure Python, so the texts run one after the other unless the caller
-asks for `workers`. A host that wants several cores with the GIL runs its own subinterpreters or processes, each with
-its own detector (the measurement in #162).
+detector: tests/test_one_detector_many_threads.py holds that each thread finds in each text what one call finds
+(findings() on the tool channel, on a cold process; it does not reliably catch a cache published before it is
+filled). With the GIL, threads gain nothing for a scan, which is pure Python, so the texts run one after the other
+unless the caller asks for `workers`. A host that wants several cores with the GIL runs its own subinterpreters or
+processes, each with its own detector (the measurement in #162).
 
 The first batch of a detector that uses threads scans its first text alone before the others start: a cold detector
-builds state in its first scans, and 8 threads that build it together used 10 to 35 % more CPU (#162, netcup).
+builds state in its first scans, and 8 threads that build it together used 10 to 35 % more CPU (#162, netcup). The
+mark is an attribute of the detector: two first batches at the same time both do it, and a detector that takes no
+attribute does it in every batch. Only the speed differs.
 
 Each text runs in its own copy of the caller's context, in threads and serially, so a `scan_timing()` record of the
 caller reaches the scan and a text changes no context variable of the caller or of another text. A caller's
@@ -20,7 +22,9 @@ caller reaches the scan and a text changes no context variable of the caller or 
 `deadline`, a time.monotonic() value, is one end for the whole batch. Past it the batch raises ScanIncomplete:
 `findings` holds one entry per text (the full list of a text that completed, the hits so far of a text that stopped,
 None for a text that never started), `read` the sorted indices of the texts that completed, and `timing` the record
-of the first text that stopped (None when no text started).
+that the first stopped text carried: its own, or inside a caller's `scan_timing()` the caller's record of the whole
+batch; None when the deadline passed between two texts. An interrupt of the caller (Ctrl-C) starts no more texts;
+the call returns when the scans that run end.
 """
 from __future__ import annotations
 
@@ -29,7 +33,6 @@ import os
 import sys
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 
 from .deadline import ScanIncomplete
 
@@ -59,8 +62,10 @@ def findings_many(detector, texts, channel: str = "prompt", *, workers: int | No
     if isinstance(texts, (str, bytes, bytearray, dict)):
         raise TypeError(f"texts must be a list of texts, not one {type(texts).__name__}")
     items = [_item(x, i) for i, x in enumerate(texts)]
-    if workers is not None and (not isinstance(workers, int) or isinstance(workers, bool) or workers < 1):
-        raise ValueError("workers must be an int of 1 or more")
+    if workers is not None and (not isinstance(workers, int) or isinstance(workers, bool)):
+        raise TypeError(f"workers must be an int, not {type(workers).__name__}")
+    if workers is not None and workers < 1:
+        raise ValueError("workers must be 1 or more")
     if workers is None:
         workers = min(len(items), _cpus()) if free_threaded() else 1
     out: list = [None] * len(items)
@@ -85,8 +90,10 @@ def findings_many(detector, texts, channel: str = "prompt", *, workers: int | No
             raise
         done.append(i)
 
+    base = contextvars.copy_context()   # the caller's context; each text runs in its own copy of it
+
     def own_context(i: int) -> None:
-        contextvars.copy_context().run(run, i)
+        base.copy().run(run, i)
 
     first = 0
     if workers > 1 and len(items) > 1 and not getattr(detector, _WARM, False):
@@ -100,15 +107,33 @@ def findings_many(detector, texts, channel: str = "prompt", *, workers: int | No
         for i in range(first, len(items)):
             own_context(i)
     else:
-        with ThreadPoolExecutor(max_workers=min(workers, len(items) - first)) as pool:
-            futures = [pool.submit(contextvars.copy_context().run, run, i)   # copied in the caller's thread
-                       for i in range(first, len(items))]
-            try:
-                for f in futures:
-                    f.result()   # an error of a scan reaches the caller, as from findings()
-            except BaseException:
-                halt.set()   # an error here or an interrupt of the caller: the queued texts do not start
-                raise
+        # each thread takes the next index itself: no queue of tasks that an interrupt would have to drain
+        nxt, lock, errors = iter(range(first, len(items))), threading.Lock(), []
+
+        def worker() -> None:
+            while not halt.is_set():
+                with lock:
+                    i = next(nxt, None)
+                if i is None:
+                    return
+                try:
+                    own_context(i)
+                except BaseException as e:   # run() set halt; the caller raises the first error
+                    errors.append(e)
+                    return
+
+        threads = [threading.Thread(target=worker, name=f"maisecrets-many-{k}", daemon=True)
+                   for k in range(min(workers, len(items) - first))]
+        try:
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+        except BaseException:
+            halt.set()   # an interrupt of the caller: no text starts after it; a running scan ends on its own
+            raise
+        if errors:
+            raise errors[0]   # an error of a scan reaches the caller, as from findings()
     if halt.is_set():
         stopped = stops[0] if stops else None
         exc = ScanIncomplete(out, stopped.reason if stopped else "deadline", sorted(done))

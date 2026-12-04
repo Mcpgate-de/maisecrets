@@ -204,7 +204,7 @@ class ListingManifestTests(unittest.TestCase):
             elif name:
                 jobs[name] += line + "\n"
         self.assertIn("extends: .tested_before_the_tag", jobs["unit"])
-        for name in ("beliefs_can_fail_replay", "harness_claude", "harness_codex"):
+        for name in ("beliefs_can_fail_replay", "harness_claude", "harness_codex", "unit_free_threaded"):
             self.assertIn("extends: .tested_when_changed", jobs[name], name)
         for template in (".tested_before_the_tag", ".tested_when_changed"):
             self.assertIn("if: $CI_COMMIT_TAG\n      when: never", jobs[template], template)
@@ -213,7 +213,8 @@ class ListingManifestTests(unittest.TestCase):
                           '        && $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME == "next"\n      when: never',
                           jobs[template], template)
         release = jobs["release"]
-        for name in ("unit", "unit_python39", "beliefs_can_fail_replay", "harness_claude", "harness_codex"):
+        for name in ("unit", "unit_python39", "beliefs_can_fail_replay", "harness_claude", "harness_codex",
+                     "unit_free_threaded"):
             self.assertRegex(next(x for x in release.splitlines() if x.strip().startswith("needs:")), rf"\b{name}\b")
         for name in ("mirror_tag", "notify_marketplace"):
             needs = next(line for line in jobs[name].splitlines() if line.strip().startswith("needs:"))

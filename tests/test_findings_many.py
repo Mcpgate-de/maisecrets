@@ -99,12 +99,17 @@ class FindingsManyTests(unittest.TestCase):
     def test_read_is_sorted_and_timing_is_the_stopped_text_record(self):
         record = object()
 
-        class Stops:   # text 0 is slow, text 1 completes first, text 2 stops
+        slow_began, fast_done = threading.Event(), threading.Event()
+
+        class Stops:   # text 0 is slow, text 1 completes first, text 2 stops once both are under way
             def findings(self, text, channel, fields=None, deadline=None):
                 if text == "slow":
+                    slow_began.set()
                     time.sleep(0.05)
+                if text == "fast":
+                    fast_done.set()
                 if text == "stop":
-                    time.sleep(0.01)
+                    self.ordered = slow_began.wait(10) and fast_done.wait(10)
                     e = ScanIncomplete([])
                     e.timing = record
                     raise e
@@ -114,8 +119,32 @@ class FindingsManyTests(unittest.TestCase):
         det._maisecrets_many_warm = True   # no first text alone: all three start together
         with self.assertRaises(ScanIncomplete) as cm:
             many.findings_many(det, ["slow", "fast", "stop"], workers=3, deadline=time.monotonic() + 60)
+        self.assertTrue(det.ordered, "the premise: the slow and the fast text ran before the stop")
         self.assertEqual(cm.exception.read, [0, 1])
         self.assertIs(cm.exception.timing, record)
+
+    def test_an_interrupt_of_the_caller_starts_no_more_texts(self):
+        import _thread
+        if threading.current_thread() is not threading.main_thread():
+            self.skipTest("interrupt_main reaches the main thread only")
+        started = []
+
+        class Interrupts:   # the second text interrupts the caller, who waits on the threads
+            def findings(self, text, channel, fields=None, deadline=None):
+                started.append(text)
+                if text == "t1":
+                    _thread.interrupt_main()
+                time.sleep(0.02)
+                return []
+
+        det = Interrupts()
+        det._maisecrets_many_warm = True
+        with self.assertRaises(KeyboardInterrupt):
+            many.findings_many(det, [f"t{i}" for i in range(80)], workers=2)
+            time.sleep(1)   # the interrupt can land just after the call: it must still land in this block
+        time.sleep(0.2)     # a thread that had not seen the halt would go on starting texts here
+        self.assertIn("t1", started, "the premise: the interrupting text ran")
+        self.assertLess(len(started), 15, "after the interrupt no new text may start")
 
     def test_an_error_of_a_scan_reaches_the_caller(self):
         class Fails:
@@ -196,7 +225,10 @@ class FindingsManyTests(unittest.TestCase):
         for texts in (["a", 3], "abc", b"abc", {"a": None}, [["a", "b"]]):
             with self.subTest(texts=texts), self.assertRaises(TypeError):
                 self.det.findings_many(texts)
-        for workers in (0, True, 2.5, "2"):
+        for workers in (True, 2.5, "2"):
+            with self.subTest(workers=workers), self.assertRaises(TypeError):
+                self.det.findings_many(["a"], workers=workers)
+        for workers in (0, -1):
             with self.subTest(workers=workers), self.assertRaises(ValueError):
                 self.det.findings_many(["a"], workers=workers)
 
