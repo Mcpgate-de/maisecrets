@@ -9,13 +9,15 @@ script probes each one where it can, with the code of scripts/measure_catalog_co
 regex and no example, tokens built from the regex (`new_secret`). Only the rules of these entries are probed, on
 fresh shallow clones of the catalogs. Then it sorts each entry:
 
-- found: maisecrets finds an example bare or after a label. It goes into the snapshot.
+- found: maisecrets finds an example without a label; or only after a label, where the regex has no literal start
+  of four characters for a prefix rule. It goes into the snapshot.
 - renovate: a betterleaks rule that is only on betterleaks main, not in the vendored release
   (maisecrets/detection/rules/betterleaks.toml). It comes with the next stable release through Renovate, whose MR
   runs the tests. It goes into the snapshot.
-- ask: everything else, for a person: a gap (no example is found; with a draft line for prefixes.txt when the regex
-  starts with a literal of four characters or more), a GitHub secret type (names only, GitHub keeps the pattern),
-  a source with no probe here (veles, trivy, nuclei), and a rule with no example and no regex that compiles.
+- ask: everything else, for a person: a gap (no example is found); an example found only after a label where a
+  prefix rule would find it alone (the GitBook token of 2026-12-04), with the draft line for prefixes.txt
+  (scripts/draft_format_rules.py); a GitHub secret type (names only, GitHub keeps the pattern); a source with no
+  probe here (nuclei); and a rule with no example and no regex that compiles.
 
 It writes DIR/sorted.json and DIR/sorted.md (ids, regexes, links and draft lines; never an example), and exits 1 when
 an entry is to ask. --apply writes the snapshot (docs/format-watch.txt, docs/format-watch-fp.txt) for the entries
@@ -101,11 +103,21 @@ def sort_entries(items: list, vendored: set, probed: dict) -> list:
             tried = [r for r in rules if r["examples"]]
             given = [r for r in tried if not r.get("built")]
             built = [r for r in tried if r.get("built")]
-            # a catalog example is the secret itself; a token built from a detector's regexes may be its key id or
-            # host, so each of those must be found
-            if any(r["found"] for r in given) or (built and not given and all(r["found"] for r in built)):
-                row.update(kind="found", why="maisecrets finds an example" if given else
-                           "maisecrets finds a token built from each regex of the rule")
+
+            def settled(key):
+                # a catalog example is the secret itself; a token built from a detector's regexes may be its key id
+                # or host, so each of those must be found
+                return any(r[key] for r in given) or bool(built and not given and all(r[key] for r in built))
+            drafts = [r for r in tried if r.get("draft")]
+            if settled("bare"):
+                row.update(kind="found", why="maisecrets finds an example without a label" if given else
+                           "maisecrets finds a token built from each regex of the rule without a label")
+            elif settled("found") and drafts:
+                row.update(kind="ask", why="maisecrets finds it only after a label; a prefix rule (draft below) "
+                           "would find it alone")
+            elif settled("found"):
+                row.update(kind="found", why="maisecrets finds it after a label; its regex has no literal start "
+                           "of four characters for a prefix rule")
             elif tried:
                 row.update(kind="ask", why="a gap: maisecrets finds no example, bare or after a label")
             else:
@@ -249,7 +261,8 @@ def probe(catalogs: Path, items: list, workers: int) -> dict:
         rid = re.sub(r"[^a-z0-9]+", "-", f"{r['catalog']} {r['rule']}".lower()).strip("-")[:60]
         bare, label = got.get(i, (False, False))
         out.setdefault(r["entry"], []).append({
-            "rule": r["rule"], "examples": len(r["pos"][:6]), "found": bool(bare or label), "rx": r.get("rx"),
+            "rule": r["rule"], "examples": len(r["pos"][:6]), "bare": bool(bare), "found": bool(bare or label),
+            "rx": r.get("rx"),
             "built": bool(r.get("built")), "draft": drafts.get(rid)})
     return out
 
@@ -267,7 +280,8 @@ def issue_body(row: dict) -> str:
     lines = [f"The format watch ({row['change']} entry) could not settle `{row['source']}` `{row['id']}`: {row['why']}.",
              "", f"Source: {link(row['source'], row['id'])}", ""]
     for r in row["rules"]:
-        lines.append(f"- rule `{r['rule']}`: {r['examples']} examples probed, found: {'yes' if r['found'] else 'no'}")
+        seen = "without a label" if r.get("bare") else "only after a label" if r["found"] else "no"
+        lines.append(f"- rule `{r['rule']}`: {r['examples']} examples probed, found: {seen}")
         if r.get("rx"):
             lines.append(f"  - regex: `{r['rx']}`")
         if r.get("draft"):

@@ -15,9 +15,9 @@ import sort_format_watch as sfw  # noqa: E402
 import watch_formats as wf  # noqa: E402
 
 
-def row(rule="r", examples=3, found=True, built=False):
-    return {"rule": rule, "examples": examples, "found": found, "rx": "acme_[a-z0-9]{32}", "built": built,
-            "draft": None}
+def row(rule="r", examples=3, found=True, built=False, bare=None, draft=None):
+    return {"rule": rule, "examples": examples, "bare": found if bare is None else bare, "found": found,
+            "rx": "acme_[a-z0-9]{32}", "built": built, "draft": draft}
 
 
 def kinds(rows):
@@ -54,6 +54,13 @@ class SortTests(unittest.TestCase):
         one = {("veles", "acme"): [row("acme#0.0", built=True), row("acme#0.1", found=False, built=True)]}
         self.assertEqual(kinds(sfw.sort_entries(items, set(), both))[("veles", "acme")], "found")
         self.assertEqual(kinds(sfw.sort_entries(items, set(), one))[("veles", "acme")], "ask")
+
+    def test_found_only_after_a_label_asks_when_a_prefix_rule_could_find_it_alone(self):
+        items = [("trufflehog", "acme", "new")]
+        drafted = {("trufflehog", "acme"): [row(bare=False, draft="trufflehog-acme  acme_...")]}
+        undrafted = {("trufflehog", "acme"): [row(bare=False)]}
+        self.assertEqual(kinds(sfw.sort_entries(items, set(), drafted))[("trufflehog", "acme")], "ask")
+        self.assertEqual(kinds(sfw.sort_entries(items, set(), undrafted))[("trufflehog", "acme")], "found")
 
     def test_one_catalog_example_found_is_enough(self):
         items = [("trufflehog", "acme", "new")]
