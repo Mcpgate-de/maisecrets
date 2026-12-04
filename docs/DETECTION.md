@@ -479,8 +479,9 @@ empty batch gives `[]`; one string as `texts`, or a `workers` that is no int, ra
   two texts).
 - **Each text runs in its own copy of the caller's context**, also serially: a text changes no context variable of
   the caller. A `Sources` or `References` object of the caller is called from the pool threads and must allow that.
-- An error of a scan, or an interrupt of the caller (Ctrl-C), stops the texts that have not started; a scan that runs
-  ends first, so without a deadline a long text delays the interrupt. The error reaches the caller.
+- An error of a scan, or an interrupt of the caller (Ctrl-C), stops the texts that have not started. The error
+  reaches the caller when the threads end; an interrupt reaches it at once, and a scan that runs then ends in its
+  thread after the call returned (it may still call the caller's `Sources` or `References` object).
 
 `tests/test_one_detector_many_threads.py` holds that one detector in 8 threads finds in each text what one call finds;
 CI runs it also on 3.14t, and a release waits for that job. Its limits: it scans with `findings()` on the `tool`

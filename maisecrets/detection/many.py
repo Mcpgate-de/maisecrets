@@ -23,8 +23,9 @@ caller reaches the scan and a text changes no context variable of the caller or 
 `findings` holds one entry per text (the full list of a text that completed, the hits so far of a text that stopped,
 None for a text that never started), `read` the sorted indices of the texts that completed, and `timing` the record
 that the first stopped text carried: its own, or inside a caller's `scan_timing()` the caller's record of the whole
-batch; None when the deadline passed between two texts. An interrupt of the caller (Ctrl-C) starts no more texts;
-the call returns when the scans that run end.
+batch; None when the deadline passed between two texts. An interrupt of the caller (Ctrl-C) starts no more texts
+and reaches the caller at once; a scan that runs then ends in its thread after the call returned, and may still call
+the caller's `Sources` or `References` object.
 """
 from __future__ import annotations
 
@@ -128,9 +129,10 @@ def findings_many(detector, texts, channel: str = "prompt", *, workers: int | No
             for t in threads:
                 t.start()
             for t in threads:
-                t.join()
+                while t.is_alive():
+                    t.join(0.05)   # a plain join() takes a pending interrupt (interrupt_main) only at its end
         except BaseException:
-            halt.set()   # an interrupt of the caller: no text starts after it; a running scan ends on its own
+            halt.set()   # an interrupt of the caller: no text starts after it; a running scan ends in its thread
             raise
         if errors:
             raise errors[0]   # an error of a scan reaches the caller, as from findings()

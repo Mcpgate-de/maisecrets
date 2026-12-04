@@ -129,12 +129,13 @@ class FindingsManyTests(unittest.TestCase):
             self.skipTest("interrupt_main reaches the main thread only")
         started = []
 
-        class Interrupts:   # the second text interrupts the caller, who waits on the threads
+        class Interrupts:   # the second text interrupts the caller once it surely waits on the threads
             def findings(self, text, channel, fields=None, deadline=None):
                 started.append(text)
                 if text == "t1":
+                    time.sleep(0.1)
                     _thread.interrupt_main()
-                time.sleep(0.02)
+                time.sleep(0.05)
                 return []
 
         det = Interrupts()
@@ -142,9 +143,9 @@ class FindingsManyTests(unittest.TestCase):
         with self.assertRaises(KeyboardInterrupt):
             many.findings_many(det, [f"t{i}" for i in range(80)], workers=2)
             time.sleep(1)   # the interrupt can land just after the call: it must still land in this block
-        time.sleep(0.2)     # a thread that had not seen the halt would go on starting texts here
+        time.sleep(1.0)     # a thread that had not seen the halt would start about 40 more texts here
         self.assertIn("t1", started, "the premise: the interrupting text ran")
-        self.assertLess(len(started), 15, "after the interrupt no new text may start")
+        self.assertLess(len(started), 30, "after the interrupt no new text may start (80 without the halt)")
 
     def test_an_error_of_a_scan_reaches_the_caller(self):
         class Fails:
