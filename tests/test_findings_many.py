@@ -111,17 +111,20 @@ class FindingsManyTests(unittest.TestCase):
         var = contextvars.ContextVar("caller", default="none")
         seen, threads = [], set()
 
-        class Reads:
+        class Reads:   # a text that sets the variable must not leak it to the next text on its thread
             def findings(self, text, channel, fields=None, deadline=None):
                 seen.append(var.get())
+                var.set(text)
                 threads.add(threading.get_ident())
                 time.sleep(0.01)
                 return []
 
         var.set("set by the caller")
-        many.findings_many(Reads(), ["a"] * 8, workers=4)
+        many.findings_many(Reads(), [f"text {i}" for i in range(16)], workers=4)
         self.assertGreater(len(threads - {threading.get_ident()}), 1, "the premise: other threads ran the texts")
-        self.assertEqual(seen, ["set by the caller"] * 8)
+        self.assertLess(len(threads), 16, "the premise: a thread ran more than one text")
+        self.assertEqual(seen, ["set by the caller"] * 16)
+        self.assertEqual(var.get(), "set by the caller")
 
     def test_with_the_gil_the_texts_run_in_the_calling_thread(self):
         threads = set()
