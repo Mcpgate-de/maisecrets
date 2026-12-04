@@ -1,0 +1,13 @@
+# c13-codex-exec-is-refused-while-codex-skips-the-hooks: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c13-codex-exec-is-refused-while-codex-skips-the-hooks"
+control = "C13"
+serves = ["M5.2"]
+statement = "A Bash command that starts codex exec, codex e or codex review is refused with the /hooks step while the status says Codex does not run the maisecrets hooks of its installed version, because such a run has no person who sees the prompt and would run unprotected or end with exit code 0 and no result (#145)."
+runner = ["tests/test_codex_exec_trust.py::CodexRunRefusalTests::test_untrusted_hooks_refuse_the_run_and_name_the_step"]
+
+[proof]
+file = "maisecrets/codex_trust.py"
+find = '''        if check is not None and check.state == "FAIL":
+'''
+replace = '''        if check is not None and check.state == "FAIL" and False:
+'''
