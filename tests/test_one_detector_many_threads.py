@@ -8,6 +8,10 @@ process, so each run is a fresh process: one scans the corpus serially, the othe
 text (rule, type, span). On a build with the GIL the threads still interleave (switch interval 1 us), so the test runs
 there too; on a free-threaded build it is the real proof.
 
+What it catches: state that two scans share while they run (a shared hit list failed every run, 2026-12-04). What
+it does not catch reliably: a lazy cache that is published before it is filled, when filling takes microseconds (such
+a mutation of the public test values passed three runs). A cache is therefore built whole and stored in one step.
+
 The corpus is the synthetic gateway corpus (bench/gatewaygen.py) and a few texts with synthetic secrets, built at run
 time. The store is a temp home (tests/_isolate.py), never the real one. No value is printed or compared, only spans.
 
@@ -19,6 +23,7 @@ import json
 import os
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import unittest
 from pathlib import Path
@@ -94,6 +99,8 @@ class OneDetectorManyThreadsTests(unittest.TestCase):
             self.assertEqual(got["errors"], [], f"run {run}: a thread raised")
             self.assertEqual(got["alive"], 0, f"run {run}: a thread did not end")
             self.assertEqual(len(got["out"]), THREADS)
+            if sysconfig.get_config_var("Py_GIL_DISABLED"):   # a free-threaded build: the import kept the GIL off
+                self.assertFalse(got["gil"], "importing maisecrets switched the GIL on")
             for k, texts in enumerate(got["out"]):
                 for i, (mine, one) in enumerate(zip(texts, serial)):
                     self.assertEqual(mine, one, f"run {run}, thread {k}, text {i}: other findings than one call")
