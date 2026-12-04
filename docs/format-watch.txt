@@ -93,6 +93,7 @@ cockroachlabs-cloud-api-key
 codecov-access-token
 cohere-api-token
 coinbase-access-token
+composio-api-key
 configcat-sdk-key
 configcat-sdk-key-extended
 confluent-access-token
@@ -129,6 +130,7 @@ digitalocean-refresh-token
 discord-api-token
 discord-client-id
 discord-client-secret
+discord-webhook-url
 disqus-api-key
 docker-swarm-join-token
 docker-swarm-unlock-key
@@ -141,6 +143,7 @@ dropbox-long-lived-api-token
 dropbox-short-lived-api-token
 duffel-api-token
 dynatrace-api-token
+e2b-api-key
 easypost-api-token
 easypost-test-api-token
 ebay-client-id
@@ -162,6 +165,7 @@ figma-personal-access-token
 finicity-api-token
 finicity-client-secret
 finnhub-access-token
+firecrawl-api-key
 flickr-access-token
 flutterwave-encryption-key
 flutterwave-secret-key
@@ -179,8 +183,12 @@ generic-credential-uri
 generic-password
 generic-username
 gitea-access-token
+github-app-client-id
+github-app-client-secret
 github-app-token
 github-fine-grained-pat
+github-legacy-oauth-client-id
+github-legacy-oauth-client-secret
 github-oauth
 github-pat
 github-refresh-token
@@ -224,6 +232,7 @@ ibm-cloud-user-api-key
 influxdb-api-token
 infomaniak-api-token
 infracost-api-token
+infura-api-key
 instantly-api-key.1
 intercom-api-key
 intra42-client-secret
@@ -435,6 +444,8 @@ temporal-cloud-api-key.1
 thunderstore-api-token.1
 togetherai-api-key
 travisci-access-token
+tuist-api-token
+tumblr-api-key
 twilio-api-key
 twitch-api-token
 twitter-access-secret
@@ -446,8 +457,15 @@ typeform-api-token
 unkey-root-key.1
 upcloud-api-token
 upstage-api-key
+upstash-blob-token.1
+upstash-box-api-key.1
+upstash-developer-api-key.1
+upstash-qstash-signing-key.1
+upstash-qstash-token.1
 upstash-redis-rest-token.1
 upstash-redis-rest-url.1
+upstash-vector-rest-token.1
+upstash-vector-rest-url.1
 val-town-api-token.1
 vault-batch-token
 vault-service-token
@@ -1978,6 +1996,7 @@ getgeoapi
 getgist
 getresponse
 getsandbox
+gitbook
 github
 github_oauth2
 githubapp
