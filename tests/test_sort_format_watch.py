@@ -268,6 +268,19 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(put[0][1], "/issues/5")
         self.assertEqual(put[0][2]["title"], "format watch: veles acme needs a look (222222222222)")
 
+    def test_a_closed_issue_of_an_entry_a_close_cannot_take_is_not_opened_again(self):
+        rows = [{"source": "veles", "id": "acme", "change": "new", "kind": "ask",
+                 "why": "the probe failed (HTTPError)", "rules": [], "fp": "eeeeeeeeeeee"}]
+
+        def api(method, path, data=None):
+            if method == "GET" and "state=closed" in path:
+                return [{"title": "format watch: veles acme needs a look (eeeeeeeeeeee)"}]
+            if method == "GET":
+                return []
+            raise AssertionError("no issue may open")
+        with mock.patch.object(sfw, "_api", api), redirect_stdout(io.StringIO()):
+            self.assertEqual(sfw.open_issues(rows), 0)
+
     def test_many_entries_for_a_person_get_one_issue(self):
         rows = [{"source": "github", "id": f"acme_{i}", "change": "new", "kind": "ask", "why": "a name",
                  "rules": []} for i in range(sfw.MAX_ISSUES + 1)]

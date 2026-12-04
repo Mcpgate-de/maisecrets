@@ -452,6 +452,9 @@ def open_issues(rows: list) -> int:
         if _issues(title, "opened"):
             print(f"issue kept: {title}")
             continue
+        if not decidable(row) and _issues(title, "closed"):   # a person closed it: no new issue every day
+            print(f"issue closed by a person, not opened again: {title}")
+            continue
         stem = title.rsplit(" (", 1)[0]
         older = [i for i in _api("GET", "/issues?state=opened&in=title&per_page=100&search="
                                  + urllib.parse.quote(stem)) or [] if i["title"].rsplit(" (", 1)[0] == stem]
@@ -482,7 +485,7 @@ def open_mr(rows: list) -> bool:
     branch = f"chore/format-watch-{datetime.date.today().isoformat()}-{run}"
     took = [r for r in rows if r["kind"] in TAKEN]
     subject = "chore(watch): the format watch takes the entries that maisecrets finds or Renovate brings"
-    body = "\n".join(f"- {r['source']} {safe(r['id'])}: {r['why']}" for r in took)
+    body = "\n".join(f"- {r['source']} `{safe(r['id'])}`: {r['why']}" for r in took)   # no reference, no mention
     subprocess.run(git + ["checkout", "-q", "-b", branch], check=True)
     subprocess.run(git + ["add", "docs/format-watch.txt", "docs/format-watch-fp.txt"], check=True)
     subprocess.run(git + ["-c", "user.name=maisecrets format watch", "-c", "user.email=format-watch@maisecrets.local",
