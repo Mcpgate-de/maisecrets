@@ -36,7 +36,9 @@ class SortTests(unittest.TestCase):
                  ("trufflehog", "acme", "new"), ("noseyparker", "np.acme.1", "new"), ("gitleaks", "acme-gone", "new")]
         probed = {("betterleaks", "acme-key"): [row()], ("trufflehog", "acme"): [row(found=False)],
                   ("noseyparker", "np.acme.1"): [row(examples=0, found=False)]}
-        got = kinds(sfw.sort_entries(items, {"acme-key"}, probed))
+        rows = sfw.sort_entries(items, {"acme-key"}, probed)
+        self.assertIn("GitHub publishes the name, not the pattern", rows[0]["why"])   # the issue says why
+        got = kinds(rows)
         self.assertEqual(got, {
             ("github", "acme_api_key"): "ask",          # names only
             ("nuclei", "acme"): "ask",                  # no probe here
