@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## [0.9.48] - 2026-12-04
+
+### Features
+
+- finds GitBook API tokens (005dbde)
+
+### Fixes
+
+- the Codex line checks the maisecrets folder that Codex runs (65f041f)
+- an agent's codex exec run stops with the /hooks step when Codex skips the maisecrets hooks (94f2b9b)
+- the login answer names the command to send after the consent (9b38cf5)
+
 ## [0.9.47] - 2026-12-04
 
 ### Fixes

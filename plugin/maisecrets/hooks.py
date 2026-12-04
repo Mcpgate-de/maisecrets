@@ -1457,6 +1457,11 @@ def _pre_bash(payload: dict, cfg: dict, tool_input: dict) -> dict:
     why = runs_maisecrets_code(command, payload.get("cwd"))      # after the guards that name their own reason
     if why:
         return _deny(why)
+    from pathlib import Path as _P
+    from . import codex_trust, codex_vault          # a review run that would review nothing, or unprotected (#145)
+    why = codex_trust.exec_refusal(command, _P(__file__).resolve().parent.parent, codex_vault.codex_home())
+    if why:
+        return _deny(why)
     # ssh consent (#8), before any value is recorded or served: a refusal leaves no audit line
     if cfg.get("ssh_consent") and re.search(r"maisecrets:\s*allow\s+ssh\s+\S|allow\s+ssh\s+\S+\s+\d{6}", command,
                                            re.I):
