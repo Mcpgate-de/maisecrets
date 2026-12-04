@@ -1389,8 +1389,8 @@ def _device_step(cfg: dict, backend, server: str, f: dict, end: float, host: str
         state, n = sref_client.device_poll(cfg, backend, f, end)
         if state == sref_client.DEVICE_WAIT and (sref_client.poller_alive(f["origin"])
                                                  or sref_client.start_device_poller(f, _ack_wait(end))):
-            # a live poller asks for this code: the person waits for nothing and sends nothing again
-            print(device_wait_text(host, rec.get("verify"), rec.get("user_code")))
+            # a live poller asks for this code; Cowork can stop it in an idle task, so the answer names the step
+            print(device_wait_text(host, rec.get("verify"), rec.get("user_code"), again))
             return 0
         if state == sref_client.DEVICE_WAIT and n == 0:
             print(f"maisecrets: no time was left in this step to ask {host}; the code {rec.get('user_code')} still "
@@ -1472,7 +1472,7 @@ def _device_step(cfg: dict, backend, server: str, f: dict, end: float, host: str
         return 1
     minutes = max(1, got["expires"] // 60)
     polls = sref_client.start_device_poller(found, _ack_wait(end))
-    print(device_code_text(host, got["verify"], got["user_code"], minutes, None if polls else again))
+    print(device_code_text(host, got["verify"], got["user_code"], minutes, again, polls))
     return 0
 
 
@@ -1481,15 +1481,24 @@ def _code_link(verify: str, user_code: str) -> str:
     return f"{verify}{'&' if '?' in verify else '?'}user_code={user_code}"
 
 
-def device_code_text(host: str, verify: str, user_code: str, minutes: int, again: str | None) -> str:
+def _after_consent(again: str) -> str:
+    """The step after the consent while a background poller asks. Cowork stops the task's VM after a few idle minutes
+    (measured 2026-12-04: a new boot time, the poller gone, the code still waiting), so the answer cannot promise
+    that the poller sees the consent: it names the command, and a step after a finished poller answers logged in."""
+    return ("A background process asks the gateway for your consent. Cowork can stop it when the task waits for a few "
+            f"minutes. So after the consent, send this again:\n\n`{again}`\n\nIf the process saw the consent already, "
+            "that answer confirms the login.")
+
+
+def device_code_text(host: str, verify: str, user_code: str, minutes: int, again: str, polls: bool) -> str:
     """The Markdown answer of a new device code in Cowork (cowork._SHOW_MD shows it as Markdown): a link to the page
     with the code in its query (RFC 8628 3.3.1; a gateway that does not read it shows an empty field), the code, and
-    the next step. `again`: the command to send after the consent, None when the background poller asks by itself.
+    the next step. `again`: the command to send after the consent; `polls`: a background poller asks too.
     verify and user_code are checked by sref_client (shown_page, _USER_CODE_RE): no Markdown character in them."""
     shown = verify.split("://", 1)[-1]
     expires = f"The code works for {minutes} minutes."
-    end = (f"maisecrets notices the consent by itself. You do not need to send anything again. {expires}"
-           if again is None else f"{expires} After the consent, send this again:\n\n`{again}`")
+    end = (f"{expires} {_after_consent(again)}" if polls
+           else f"{expires} After the consent, send this again:\n\n`{again}`")
     return (f"**maisecrets: log in to {host}**\n\n"
             f"1. Open [{shown}]({_code_link(verify, user_code)}).\n"
             f"2. Check that the page names {host} and shows the code **{user_code}**. If the field is empty, type the "
@@ -1497,13 +1506,13 @@ def device_code_text(host: str, verify: str, user_code: str, minutes: int, again
             "3. Click **Allow**.\n\n" + end)
 
 
-def device_wait_text(host: str, verify, user_code) -> str:
+def device_wait_text(host: str, verify, user_code, again: str) -> str:
     """The Markdown answer of a typed step while a live poller asks for the code that waits."""
     code = f" with the code **{user_code}**" if isinstance(user_code, str) else ""
     page = f" on [{verify.split('://', 1)[-1]}]({_code_link(verify, user_code)})" \
         if isinstance(verify, str) and isinstance(user_code, str) else ""
     return (f"**maisecrets: the login to {host} waits for your consent.**\n\n"
-            f"Give the consent{page}{code}. maisecrets notices it by itself. You do not need to send anything again.")
+            f"Give the consent{page}{code}. {_after_consent(again)}")
 
 
 def _ack_wait(end: float) -> float:

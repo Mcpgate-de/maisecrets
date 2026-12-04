@@ -239,3 +239,119 @@ def status_lines(root: Path, codex_home: Path, windows: bool | None = None) -> l
     else:
         out.append(f"codex hooks: trusted ({total} of {total})")
     return out
+
+
+# `codex exec`, `codex e`, `codex review`: a run with no person who sees the /hooks prompt (#145: exit 0, no review).
+# A hint, not a control, so the rule is wide: the word codex in plain code (each character the shell lexer places
+# outside quotes, heredoc bodies, backticks and comments; a $(…) is code), one of the three words after it in the
+# same simple command. Exact shell forms failed three review rounds; the refusal says how to quote a mention.
+# Each scan moves forward only, so a line is read in linear time
+_SEGMENT_RE = re.compile(r"[^;&|\n]+")
+_CODEX_RE = re.compile(r"(?<![\w.-])codex(?![\w./-])")
+_VERB_RE = re.compile(r"(?<![\w.-])(?:exec|e|review)(?![\w.-])")
+_HELP_RE = re.compile(r"\s+--?(?:help|h|version)(?![\w-])")
+# a shell that runs a quoted text: that text is a command (`bash -euo pipefail -c 'codex exec …'`)
+_SHELL_RE = re.compile(r"(?<![\w.-])(?:bash|sh|zsh|dash)(?![\w.-])")
+_WORDS_RE = re.compile(r"(?:[ \t]+[-\w][\w-]*)*")     # one way to read it: a word ends where blanks start
+_QUOTE_RE = re.compile(r"[ \t]+(['\"])")
+# a CODEX_HOME the line sets in its code, as a plain word or in '…' or "…"; a value the shell computes is unknown
+_HOME_RE = re.compile(r"(?<![\w.-])CODEX_HOME=(?:'([^']*)'|\"([^\"$`\\]*)\"|([^\s;&|()$`'\"\\]+))?(?=[\s;&|)]|$)")
+
+
+def _starts_run(text: str) -> bool:
+    """A simple command of `text` that names codex and then exec, e or review, with no --help or --version after it."""
+    for seg in _SEGMENT_RE.finditer(text):
+        word = _CODEX_RE.search(seg.group())
+        verb = _VERB_RE.search(seg.group(), word.end()) if word else None
+        if verb and not _HELP_RE.match(seg.group(), verb.end()):
+            return True
+    return False
+
+
+def _read(command: str) -> tuple[str, list, str]:
+    """The line with a continuation joined, its lexer contexts, and its plain code (every other character a blank)."""
+    from .shell_commands import _shell_contexts
+    flat = command.replace("\\\n", " ")
+    ctxs = _shell_contexts(flat)
+    return flat, ctxs, "".join(c if x == "" else " " for c, x in zip(flat, ctxs))
+
+
+def runs_codex_exec(command: str) -> bool:
+    """Whether a Bash command starts a Codex run with no person: not when the words stand only in data (a commit
+    message, a heredoc body, a backtick in a message)."""
+    if "codex" not in command:
+        return False
+    flat, ctxs, code = _read(command)
+    if _starts_run(code):
+        return True
+    pos = 0
+    while True:                                        # each shell word in code whose quoted text is a command
+        shell = _SHELL_RE.search(code, pos)
+        if not shell:
+            return False
+        words = _WORDS_RE.match(flat, shell.end())
+        quote = _QUOTE_RE.match(flat, words.end())
+        end = max(words.end(), shell.end())
+        if quote:
+            end, depth = quote.end(), 0
+            while end < len(flat) and (ctxs[end] != "" or depth):   # past a $(…) inside "…", to the closing quote
+                if (flat.startswith("$(", end) and ctxs[end] != "") or (ctxs[end] == "" and flat[end] == "("):
+                    depth += 1
+                elif ctxs[end] == "" and flat[end] == ")":
+                    depth -= 1
+                end += 1
+            if _starts_run(flat[quote.end():end]):
+                return True
+        pos = end
+
+
+def _homes(command: str, default: Path) -> list[Path]:
+    """The Codex homes to check: each CODEX_HOME the code of the line sets (not one named in a message or a prompt),
+    else the hook's own; none when a value is computed by the shell. A line that sets one for one command and runs
+    codex in another is checked for the one it sets."""
+    homes = []
+    flat, _ctxs, code = _read(command)
+    for m in re.finditer(r"(?<![\w.-])CODEX_HOME=", code):
+        given = _HOME_RE.match(flat, m.start())
+        value = next((g for g in given.groups() if g is not None), "") if given else ""
+        if not value:
+            return []
+        homes.append(Path(os.path.expanduser(value)))
+    return homes or [default]
+
+
+def _live_root(root: Path, home: Path) -> Path | None:
+    """The maisecrets folder that Codex at `home` runs: this folder if Codex installed it, else the newest cache folder
+    whose plugin is enabled in config.toml (`codex plugin add` writes `[plugins."<id>"] enabled = true` and `remove`
+    deletes it and the folder, codex-cli 0.174.0). A folder of a plugin Codex no longer runs has nothing to trust."""
+    plugins = ((_load_toml(home / "config.toml") or {}).get("plugins") or {})
+    found = [root] if _plugin_id(root, home) else sorted(
+        (p.parent.parent for p in (home / "plugins" / "cache").glob("*/maisecrets/*/hooks/hooks.json")),
+        key=lambda p: p.stat().st_mtime)
+    live = [r for r in found if isinstance(plugins.get(_plugin_id(r, home)), dict)
+            and plugins[_plugin_id(r, home)].get("enabled", True) is not False]
+    return live[-1] if live else None
+
+
+def exec_refusal(command: str, root: Path, codex_home: Path) -> str | None:
+    """The refusal of a Bash command that starts `codex exec` while Codex does not run the maisecrets hooks of the
+    version it has enabled (the check of /maisecrets status, on that folder); None otherwise, for a Codex where
+    maisecrets is not enabled, and when the check itself fails (a hint for the agent, not a protection)."""
+    if not runs_codex_exec(command):
+        return None
+    from .status_verdict import codex_verdict
+    for home in _homes(command, codex_home):
+        try:
+            live = _live_root(root, home)
+            check = codex_verdict(live, home) if live else None
+        except Exception:  # noqa: BLE001 - no verdict, no refusal
+            check = None
+        if check is not None and check.state == "FAIL":
+            break
+    else:
+        return None
+    return ("maisecrets: this command starts a Codex run, but Codex does not run the maisecrets hooks of its "
+            f"installed version ({check.detail}). The run would send its prompts unprotected, or Codex would block "
+            "each prompt with no reason and the run would end with exit code 0 and no result. The command did not "
+            "run. Tell the person: start codex in a terminal, open /hooks, trust the maisecrets entries, then run the "
+            "command again. If the command starts no Codex run and only names the words, put them in quotes.")
