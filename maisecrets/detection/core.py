@@ -1685,6 +1685,11 @@ class Detector(_LabelNumbers):
                 return self._run(findings, text, channel, path)
             return self._run(findings, text, channel, path, fields=fields, deadline=deadline)
 
+    def findings_many(self, texts, channel: str = "prompt", *, workers=None, deadline=None) -> list:
+        """findings() of each text (a str or a (text, fields) pair), in threads on a free-threaded Python: many.py."""
+        from .many import findings_many
+        return findings_many(self, texts, channel, workers=workers, deadline=deadline)
+
     def findings_with(self, text: str, channel: str = "prompt", path: str = "", *, fields=None, remote=None,
                       deadline: float | None = None):
         """findings(), then a remote detector (remote.RemoteDetector) for what the rules left: a Result with the

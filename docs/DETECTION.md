@@ -458,6 +458,25 @@ Measured on the reference host (AMD EPYC 9645, 2026-11-05), five runs per budget
 | 1 MB tool text, `findings()` | 9.2 s | at most 109 ms, median 5 to 53 ms |
 | Slack history of 88 KB JSON, `findings_by_leaf()` | 0.32 s | under 1 ms |
 
+## Many texts at once (since 0.9.49, provisional)
+
+`Detector.findings_many(texts, channel, *, workers=None, deadline=None)` returns one list per text, in the order of
+`texts`: the list that `findings(text, channel, fields=...)` gives. An item is a string or a `(text, fields)` pair.
+
+- **Threads only without the GIL.** On a free-threaded Python (3.14t) the texts run in a pool of up to
+  `os.cpu_count()` threads over the one detector. With the GIL a scan gains nothing from threads, so the texts run in
+  the calling thread unless `workers` asks for more. For several cores with the GIL, a host runs its own processes or
+  subinterpreters, each with its own detector.
+- **One deadline for the batch.** Past it the call raises `ScanIncomplete`: `findings` has one entry per text (the
+  full list, the hits so far of a text that stopped, or `None` for a text that did not start), and `read` the
+  indices of the texts that completed.
+- **The caller's context reaches each thread** (`contextvars.copy_context()` per text). A `Sources` or `References`
+  object of the caller is called from these threads and must allow that.
+- An error of a scan stops the batch and reaches the caller.
+
+`tests/test_one_detector_many_threads.py` holds that one detector in 8 threads finds in each text what one call finds;
+CI runs it also on 3.14t. `tests/test_findings_many.py` holds the points above.
+
 ## A remote detector (optional)
 
 The rules find few names (docs/NER-EXPERIMENT.md). A named-entity service can add them after the rules, through
