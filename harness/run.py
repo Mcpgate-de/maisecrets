@@ -1743,6 +1743,8 @@ def run_scenario(name: str, sc: dict, update_golden: bool) -> list[str]:
         if isinstance(resp, dict) and "persistedOutputPath" in resp:
             # a large Bash output: Claude Code keeps it in a file and adds where (2.1.331, #105); only then
             resp = {k: v for k, v in resp.items() if k not in ("persistedOutputPath", "persistedOutputSize")}
+        if isinstance(resp, dict) and "backgroundOutputPath" in resp:
+            resp = {k: v for k, v in resp.items() if k != "backgroundOutputPath"}   # from 2.1.336 only (#159)
         if tool == "REPL" and isinstance(resp, dict):
             # toolsUsed is there only when the script called a tool, error only when it threw
             resp = {k: v for k, v in resp.items() if k not in ("toolsUsed", "error")}
