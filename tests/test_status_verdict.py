@@ -457,18 +457,48 @@ class CodexLineTests(_Tmp):
         with mock.patch("maisecrets.codex_trust.status_lines", return_value=["codex hooks: trusted (8 of 8)"]):
             self.assertEqual(sv.codex_verdict(root, self.codex)[0], "ok")
 
+    TRUSTED = ["codex hooks: trusted (8 of 8)"]
+    UNTRUSTED = ["WARNING: maisecrets does not protect Codex now: codex hooks: 3 of 8 not trusted: open /hooks"]
+
+    def folders(self, *names_and_ages):
+        """Version folders in the Codex cache, each with its own mtime (the sort key is the version folder's)."""
+        out, now = [], time.time()
+        for rel, age in names_and_ages:
+            root = self.codex / "plugins" / "cache" / rel
+            shutil.copytree(ROOT / "hooks", root / "hooks")
+            plugin(root, root.name, codex=True)
+            os.utime(root, (now - age,) * 2)
+            out.append(root)
+        return out
+
+    def read_by(self, root, lines):
+        with mock.patch("maisecrets.codex_trust.status_lines", return_value=lines) as read:
+            state = sv.codex_verdict(root, self.codex)[0]
+        return state, read.call_args[0][0]
+
     @unittest.skipUnless(importlib.util.find_spec("tomllib"), "no tomllib: the line reads the newest folder")
     def test_the_line_reads_the_enabled_folder_not_a_newer_stale_one(self):
-        cache = self.codex / "plugins" / "cache"
-        live, stale = cache / "maisecrets" / "maisecrets" / "0.9.12", cache / "old" / "maisecrets" / "0.9.13"
-        for root, version in ((live, "0.9.12"), (stale, "0.9.13")):
-            shutil.copytree(ROOT / "hooks", root / "hooks")
-            plugin(root, version, codex=True)
-        os.utime(stale / "hooks" / "hooks.json", (time.time() + 60,) * 2)
+        stale, live = self.folders(("old/maisecrets/0.9.13", 0), ("maisecrets/maisecrets/0.9.12", 600))
         (self.codex / "config.toml").write_text('[plugins."maisecrets@maisecrets"]\nenabled = true\n')
-        with mock.patch("maisecrets.codex_trust.status_lines", return_value=["codex hooks: trusted (8 of 8)"]) as read:
-            self.assertEqual(sv.codex_verdict(self.tmp / "src", self.codex)[0], "ok")
-        self.assertEqual(read.call_args[0][0], live)
+        self.assertEqual(self.read_by(self.tmp / "src", self.TRUSTED), ("ok", live))
+
+    @unittest.skipUnless(importlib.util.find_spec("tomllib"), "no tomllib: the line reads the newest folder")
+    def test_of_two_enabled_folders_the_line_reads_the_newer_one(self):
+        # an entry with no enabled key counts as enabled; the older folder sorts last by name
+        newer, older = self.folders(("a/maisecrets/0.9.13", 0), ("b/maisecrets/0.9.14", 600))
+        (self.codex / "config.toml").write_text('[plugins."maisecrets@a"]\n[plugins."maisecrets@b"]\nenabled = true\n')
+        self.assertEqual(self.read_by(self.tmp / "src", self.TRUSTED), ("ok", newer))
+
+    def test_with_no_enabled_folder_the_line_still_reads_the_newest_and_fails(self):
+        older, newer = self.folders(("a/maisecrets/0.9.12", 600), ("b/maisecrets/0.9.13", 0))
+        self.assertEqual(self.read_by(self.tmp / "src", self.UNTRUSTED), ("FAIL", newer))
+        (self.codex / "config.toml").write_text('[plugins."maisecrets@b"]\nenabled = false\n')
+        self.assertEqual(self.read_by(self.tmp / "src", self.UNTRUSTED), ("FAIL", newer))
+
+    def test_a_disabled_installed_root_is_still_read_and_fails(self):
+        root, newer = self.folders(("maisecrets/maisecrets/0.9.12", 600), ("other/maisecrets/0.9.13", 0))
+        (self.codex / "config.toml").write_text('[plugins."maisecrets@maisecrets"]\nenabled = false\n')
+        self.assertEqual(self.read_by(root, self.UNTRUSTED), ("FAIL", root))
 
 
 class StoreLineTests(unittest.TestCase):

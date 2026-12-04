@@ -515,7 +515,7 @@ def newer_version_note(root: Path, claude_dir: Path, codex_home: Path) -> str | 
 
 def codex_verdict(root: Path, codex_home: Path) -> Check:
     from . import codex_trust
-    live = codex_trust._live_root(root, codex_home)   # the folder Codex runs, as the codex exec refusal reads it (#159)
+    live = codex_trust._live_root(root, codex_home)   # the enabled folder, as the codex exec refusal reads it (#159)
     roots = [live] if live else [root] if codex_trust._plugin_id(root, codex_home) else sorted(
         (p.parent.parent for p in (codex_home / "plugins" / "cache").glob("*/maisecrets/*/hooks/hooks.json")),
         key=lambda p: p.stat().st_mtime)[-1:]
