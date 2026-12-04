@@ -227,6 +227,20 @@ def go_sources(source: str, entry: str, catalogs: Path) -> list:
                                                                         text[a:b])]
 
 
+def attach_go_regex(rules: list, regexes: list) -> None:
+    """A rule with catalog examples and no regex (trufflehog's test values) gets the first Go regex that matches each
+    of its examples: the draft needs the regex for its literal start."""
+    import measure_catalog_coverage as mcc
+    for r in rules:
+        if r.get("rx"):
+            continue
+        for rx in regexes:
+            crx = mcc.compile_rx(rx)
+            if crx is not None and all(crx.search(p["secret"]) for p in r["pos"]):
+                r["rx"] = crx.pattern
+                break
+
+
 def built_examples(rx: str, seed: str) -> list:
     """Up to GENERATED tokens that the catalog regex matches, each with the span the regex reports."""
     import measure_catalog_coverage as mcc
@@ -286,16 +300,7 @@ def probe(catalogs: Path, items: list, workers: int) -> dict:
                 continue
             with_examples = [r for r in rules if r["entry"] == (source, e) and r["pos"]]
             if with_examples:
-                # catalog examples and no regex (trufflehog's test values): the Go regex that matches each example
-                # gives the draft a literal start
-                for r in with_examples:
-                    if r.get("rx"):
-                        continue
-                    for rx in regexes:
-                        crx = mcc.compile_rx(rx)
-                        if crx is not None and all(crx.search(p["secret"]) for p in r["pos"]):
-                            r["rx"] = crx.pattern
-                            break
+                attach_go_regex(with_examples, regexes)
                 continue
             rules = [r for r in rules if r["entry"] != (source, e)]
             for k, rx in enumerate(regexes):

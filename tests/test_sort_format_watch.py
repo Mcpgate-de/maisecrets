@@ -166,6 +166,16 @@ class GoRegexTests(unittest.TestCase):
             for e in ex:
                 self.assertRegex(e["secret"], want)
 
+    def test_catalog_examples_get_the_go_regex_that_matches_each(self):
+        ex = [{"text": "x", "secret": "acme_" + "a" * 32}, {"text": "y", "secret": "acme_" + "b" * 32}]
+        rules = [{"rule": "acme", "pos": ex, "rx": None}, {"rule": "kept", "pos": ex, "rx": "given"}]
+        sfw.attach_go_regex(rules, [r"\b([0-9]{8})\b", r"\b(acme_[a-z]{32})\b"])
+        self.assertEqual(rules[0]["rx"], r"\b(acme_[a-z]{32})\b")
+        self.assertEqual(rules[1]["rx"], "given")
+        none = [{"rule": "acme", "pos": ex, "rx": None}]
+        sfw.attach_go_regex(none, [r"\b([0-9]{8})\b"])
+        self.assertIsNone(none[0]["rx"], "a regex that misses an example is not the entry's regex")
+
     def test_a_built_token_is_the_part_the_regex_reports(self):
         ex = sfw.built_examples(r"\b(acme_[a-z0-9]{32})\b", "acme")
         self.assertTrue(ex)
@@ -193,7 +203,8 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(posted, ["format watch: veles acme needs a look"])
 
     def test_publish_is_quiet_without_a_sorted_entry_and_red_when_it_opens_an_issue(self):
-        with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()):
+        with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()), \
+                mock.patch.object(sfw, "ROOT", Path(tmp)):
             self.assertEqual(sfw.publish(Path(tmp)), 0)
             Path(tmp, "sorted.json").write_text(json.dumps([{"source": "veles", "id": "acme", "change": "new",
                                                              "kind": "ask", "why": "a gap", "rules": []}]))
@@ -251,11 +262,13 @@ class PublishTests(unittest.TestCase):
             self.assertEqual({r["id"]: r["kind"] for r in seen["rows"]}, {"acme": "known", "open": "ask"})
 
     def test_publish_takes_no_snapshot_that_is_a_link_or_no_snapshot(self):
-        with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()):
+        with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()), \
+                mock.patch.object(sfw, "ROOT", Path(tmp)):   # a broken check writes into the temp dir, not docs/
+            Path(tmp, "docs").mkdir()
             Path(tmp, "sorted.json").write_text(json.dumps([{"source": "veles", "id": "a", "change": "new",
                                                              "kind": "found", "why": "found", "rules": []}]))
             target = Path(tmp, "elsewhere")
-            target.write_text("SECRET=1\n")
+            target.write_text("[veles]\na\n\n")   # a snapshot that parses: only the link refuses it
             Path(tmp, "format-watch.txt").symlink_to(target)
             with mock.patch.object(sfw, "open_mr") as mr:
                 self.assertEqual(sfw.publish(Path(tmp)), 1)
