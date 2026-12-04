@@ -457,3 +457,6 @@ ory-oauth2-token                            ory_  (?:at|rt|ac)_(?!(?:(?:[a-z]{2,
 miro-access-token-bare                      eyJtaXJv  [A-Za-z0-9-]{10,64}_[A-Za-z0-9_-]{20,64}
 convex-management-access-token              eyJ2MiI6I  [A-Za-z0-9+/]{43}In0=
 azure-apim-gateway-key                      GatewayKey(?:(?<![A-Za-z0-9_-]GatewayKey)|(?<=\\[nrt]GatewayKey))\x20[A-Za-z0-9_-]{3,64}&[0-9]{12}&[A-Za-z0-9+/]{86}==(?![A-Za-z0-9+/=])
+# 0.9.48, from the format watch of 2026-12-04 (trufflehog gitbook): a GitBook API token, gb_api_ and 40 letters and
+# digits. The rules that betterleaks has only on main (tuist, composio, infura, tumblr) come with its next release.
+gitbook-api-token                           gb_api_  [A-Za-z0-9]{40}
