@@ -15,30 +15,34 @@ fresh shallow clones of the catalogs. Then it sorts each entry:
 - renovate: a betterleaks rule that is only on betterleaks main, not in the vendored release
   (maisecrets/detection/rules/betterleaks.toml). It comes with the next stable release through Renovate, whose MR
   runs the tests. It goes into the snapshot.
+- known: a changed GitHub secret type (the name was looked at before; GitHub publishes no pattern), and in the
+  second job an entry whose issue a person closed. It goes into the snapshot.
 - ask: everything else, for a person: a gap (no example is found); an example found only after a label where a
   prefix rule would find it alone (the GitBook token of 2026-12-04), with the draft line for prefixes.txt
-  (scripts/draft_format_rules.py); a GitHub secret type (names only, GitHub keeps the pattern); a source with no
-  probe here (nuclei); and a rule with no example and no regex that compiles.
+  (scripts/draft_format_rules.py); a new GitHub secret type (names only, GitHub keeps the pattern); a source with no
+  probe here (nuclei); a rule with no example and no regex that compiles; and an entry whose probe failed.
 
 It writes DIR/sorted.json and DIR/sorted.md (ids, regexes, links and draft lines; never an example), and exits 3
 (ASK) when an entry is to ask; 1 is a failure. --apply writes the snapshot (docs/format-watch.txt,
 docs/format-watch-fp.txt, and a copy in DIR) for the entries found and renovate, and leaves every ask entry out, so
 the next run names it again. --publish, the second scheduled job, reads only DIR: it opens one merge request into next
 with that snapshot (none while an earlier one is open) and sets it to merge when its pipeline is green, and opens one
-issue per ask entry (once; an open issue with the same title is kept), with the token in FORMAT_WATCH_TOKEN. It exits
-3 when it opened an issue, so the schedule is red on the day a new entry needs a person, and the open issue is the
-reminder after that. Whether a format is a secret at all stays the decision of a person, and no rule is added by
+issue per ask entry (once; an open issue with the same title is kept; above MAX_ISSUES one issue lists them), with
+the token in FORMAT_WATCH_TOKEN. An entry whose issue a person closed goes into the snapshot. It exits 3 when it
+opened an issue, so the schedule is red on the day a new entry needs a person, and the open issue is the reminder
+after that; it exits 1 when the merge request of an earlier run is still open or cannot merge by itself.
+Whether a format is a secret at all stays the decision of a person, and no rule is added by
 itself.
 """
 from __future__ import annotations
 
 import argparse
+import base64
 import datetime
 import json
 import os
 import random
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -73,7 +77,10 @@ LINKS = {
     "nuclei": "https://github.com/projectdiscovery/nuclei-templates/tree/main/file/keys/{id}",
 }
 GENERATED = 3   # tokens built from a regex for a rule with no example
-ASK = 3         # the exit code when an entry needs a person; an uncaught failure exits 1
+ASK = 3   # the exit code when an entry needs a person; an uncaught failure exits 1
+TAKEN = ("found", "renovate", "known")   # the kinds whose entries go into the snapshot
+MAX_ISSUES = 5   # above it one issue lists the entries (a regenerated upstream list changes hundreds at once)
+SAFE_ID = re.compile(r"[\w./@:+-]{1,120}")   # an upstream id that may go into an issue as it is
 
 
 def vendored_ids(text: str) -> set:
@@ -100,18 +107,24 @@ def sort_entries(items: list, vendored: set, probed: dict) -> list:
     rows = []
     for source, entry, change in items:
         row = {"source": source, "id": entry, "change": change, "rules": []}
-        if source == "github":
+        if source == "github" and change == "changed":
+            row.update(kind="known", why="a changed GitHub entry: the name was looked at before; GitHub publishes "
+                       "no pattern to probe")
+        elif source == "github":
             row.update(kind="ask", why="a GitHub secret type: GitHub publishes the name, not the pattern")
         elif source not in PROBED:
             row.update(kind="ask", why=f"no probe for {source} here")
         elif source == "betterleaks" and entry not in vendored:
             row.update(kind="renovate", why="only on betterleaks main; Renovate takes it with the next release")
+        elif any(r.get("error") for r in probed.get((source, entry), [])):
+            err = next(r["error"] for r in probed[(source, entry)] if r.get("error"))
+            row.update(kind="ask", why=f"the probe failed ({err})")
         else:
             rules = probed.get((source, entry), [])
             row["rules"] = rules
             tried = [r for r in rules if r["examples"]]
             given = [r for r in tried if not r.get("built")]
-            built = [r for r in tried if r.get("built")]
+            built = [r for r in rules if r.get("built")]   # also a regex that built no token: it is not found
 
             def settled(key):
                 # a catalog example is the secret itself; a token built from a detector's regexes may be its key id
@@ -136,13 +149,15 @@ def sort_entries(items: list, vendored: set, probed: dict) -> list:
     return rows
 
 
-def snapshot_after(snapshot: str, fingerprints: str, current: dict, rows: list) -> tuple:
+def snapshot_after(snapshot: str, fingerprints: str, current: dict, rows: list, fingerprints_of=None) -> tuple:
     """(snapshot text, fingerprint text) with the entries of `rows` that need no person: found and renovate. An ask
     entry keeps its old state, so the next run names it again (new: absent; changed: the old fingerprint)."""
     snap, fps = wf.load(snapshot), wf.load_fp(fingerprints)
-    take = {(r["source"], r["id"]) for r in rows if r["kind"] in ("found", "renovate")}
+    take = {(r["source"], r["id"]) for r in rows if r["kind"] in TAKEN}
     for source, entry in sorted(take):
         cur = wf.as_fingerprints(current.get(source, {}))
+        if fingerprints_of is not None:   # the publish job: the fingerprint that the first job read
+            cur = {entry: fingerprints_of.get((source, entry), "")}
         if entry not in cur:
             continue
         ids = snap.setdefault(source, [])
@@ -174,7 +189,7 @@ def go_regexes(src: str) -> list:
         name = val.split(".")[-1]
         if kind != "id" or not name.startswith("MustCompile") or toks[i + 1] != ("p", "("):
             continue
-        depth, lits = 0, []
+        depth, lits, last = 0, [], None
         for k, v in toks[i + 1:]:
             if k == "p" and v == "(":
                 depth += 1
@@ -184,9 +199,15 @@ def go_regexes(src: str) -> list:
                     break
             elif k == "s":
                 lits.append(v)
+            if not (k == "p" and v in "()"):
+                last = k
+        # no literal (MustCompile(common.EmailPattern)), or a last argument that is no literal (a keyword literal
+        # followed by a shared pattern): the regex is not in this file
+        if not lits or last != "s":
+            continue
         # trivy's MustCompileWithoutWordPrefix and MustCompileWithBoundaries put the literal into a group
-        rx = lits[-1] if not lits or name == "MustCompile" else f"({lits[-1]})"
-        if lits and rx not in out:
+        rx = lits[-1] if name == "MustCompile" else f"({lits[-1]})"
+        if rx not in out:
             out.append(rx)
     return out
 
@@ -214,8 +235,10 @@ def built_examples(rx: str, seed: str) -> list:
         return out
     for _ in range(GENERATED):
         text = mcc.new_secret(rx, rng)
-        if text:
-            secret = mcc.secret_of(crx, text)
+        m = crx.search(text) if text else None
+        if m:
+            # the group named secret, else the whole match: a first group may be a prefix (CLOJARS_) or a part
+            secret = m.group("secret") if "secret" in crx.groupindex else m.group(0)
             if secret and secret in text and {"text": text, "secret": secret} not in out:
                 out.append({"text": text, "secret": secret})
     return out
@@ -237,6 +260,7 @@ def probe(catalogs: Path, items: list, workers: int) -> dict:
         return out
     mcc.rule = rule
     rules = []   # each with "entry": (source, id)
+    failed: dict = {}   # (source, id) -> the error of its probe
     try:
         for source, ids in want.items():
             if source in CLONED:
@@ -253,15 +277,32 @@ def probe(catalogs: Path, items: list, workers: int) -> dict:
         if source not in GO_CODE:
             continue
         for e in sorted(ids):
-            if any(r["entry"] == (source, e) and r["pos"] for r in rules):
+            try:
+                srcs = go_sources(source, e, catalogs)
+                regexes = [rx for src in srcs for rx in go_regexes(src)]
+            except Exception as exc:  # noqa: BLE001 - one entry that cannot be read is asked, the others go on
+                failed[(source, e)] = type(exc).__name__
+                rules = [r for r in rules if r["entry"] != (source, e)]
+                continue
+            with_examples = [r for r in rules if r["entry"] == (source, e) and r["pos"]]
+            if with_examples:
+                # catalog examples and no regex (trufflehog's test values): the Go regex that matches each example
+                # gives the draft a literal start
+                for r in with_examples:
+                    if r.get("rx"):
+                        continue
+                    for rx in regexes:
+                        crx = mcc.compile_rx(rx)
+                        if crx is not None and all(crx.search(p["secret"]) for p in r["pos"]):
+                            r["rx"] = crx.pattern
+                            break
                 continue
             rules = [r for r in rules if r["entry"] != (source, e)]
-            for n, src in enumerate(go_sources(source, e, catalogs)):
-                for k, rx in enumerate(go_regexes(src)):
-                    crx = mcc.compile_rx(rx)
-                    rules.append({"catalog": source, "rule": f"{e}#{n}.{k}", "pos": built_examples(rx, f"{e}{n}{k}"),
-                                  "rx": getattr(crx, "pattern", None), "group": None, "built": True,
-                                  "entry": (source, e)})
+            for k, rx in enumerate(regexes):
+                crx = mcc.compile_rx(rx)
+                rules.append({"catalog": source, "rule": f"{e}#{k}", "pos": built_examples(rx, f"{e}{k}"),
+                              "rx": getattr(crx, "pattern", None), "group": None, "built": True,
+                              "entry": (source, e)})
     got = mcc.probe(str(ROOT), rules, 6, workers) if any(r["pos"] for r in rules) else {}
     found = {(r["catalog"], r["rule"]): got.get(i, (False, False)) for i, r in enumerate(rules)}
     drafts = {k["id"]: k["line"] for k in dfr.draft(rules, found)[0]}
@@ -273,6 +314,9 @@ def probe(catalogs: Path, items: list, workers: int) -> dict:
             "rule": r["rule"], "examples": len(r["pos"][:6]), "bare": bool(bare), "found": bool(bare or label),
             "rx": r.get("rx"),
             "built": bool(r.get("built")), "draft": drafts.get(rid)})
+    for key, err in failed.items():
+        out[key] = [{"rule": "probe", "examples": 0, "bare": False, "found": False, "rx": None, "built": False,
+                     "draft": None, "error": err}]
     return out
 
 
@@ -281,23 +325,34 @@ def link(source: str, entry: str) -> str:
     return LINKS.get(source, "").replace("{id}", urllib.parse.quote(entry))
 
 
+def safe(value: str) -> str:
+    """An upstream id as text for an issue, a commit or a merge request: only the characters of an id."""
+    return value if SAFE_ID.fullmatch(value or "") else "(an id with other characters: see the source)"
+
+
+def fenced(value: str) -> list:
+    """A regex as a fenced block: a multi-line pattern cannot leave it or start a quick action."""
+    fence = "`" * max(3, max((len(r) for r in re.findall(r"`+", value)), default=0) + 1)
+    return [f"  {fence}", *(f"  {line}" for line in value.splitlines()), f"  {fence}"]
+
+
 def issue_title(row: dict) -> str:
-    return f"format watch: {row['source']} {row['id']} needs a look"
+    return f"format watch: {row['source']} {safe(row['id'])} needs a look"
 
 
 def issue_body(row: dict) -> str:
-    lines = [f"The format watch ({row['change']} entry) could not settle `{row['source']}` `{row['id']}`: "
+    lines = [f"The format watch ({row['change']} entry) could not settle `{row['source']}` `{safe(row['id'])}`: "
              f"{row['why']}.",
              "", f"Source: {link(row['source'], row['id'])}", ""]
     for r in row["rules"]:
         seen = "without a label" if r.get("bare") else "only after a label" if r["found"] else "no"
         lines.append(f"- rule `{r['rule']}`: {r['examples']} examples probed, found: {seen}")
         if r.get("rx"):
-            lines.append(f"  - regex: `{r['rx']}`")
+            lines += ["  - regex:", *fenced(r["rx"])]
         if r.get("draft"):
-            lines.append(f"  - draft for prefixes.txt (review it, add a test, run the FP bank): `{r['draft']}`")
+            lines += ["  - draft for prefixes.txt (review it, add a test, run the FP bank):", *fenced(r["draft"])]
     lines += ["", "Decide: a prefix rule with a test (maisecrets/detection/rules/prefixes.txt), or no secret (a public "
-              "id). Then run `python3 scripts/watch_formats.py update` or let the next watch run take it.",
+              "id). Close this issue when it is decided: the next watch run takes the entry into the snapshot.",
               "", "Written by scripts/sort_format_watch.py; it never holds an example value."]
     return "\n".join(lines) + "\n"
 
@@ -305,7 +360,7 @@ def issue_body(row: dict) -> str:
 def report(rows: list) -> str:
     out = ["# Format watch, sorted", ""]
     for kind, head in (("ask", "For a person"), ("renovate", "With the next betterleaks release"),
-                       ("found", "Found by maisecrets")):
+                       ("found", "Found by maisecrets"), ("known", "Looked at before")):
         part = [r for r in rows if r["kind"] == kind]
         if part:
             out += [f"## {head} ({len(part)})", ""] + [f"- {r['source']} `{r['id']}` ({r['change']}): {r['why']}"
@@ -325,15 +380,37 @@ def _api(method: str, path: str, data: dict | None = None):
         return json.loads(r.read() or b"null")
 
 
+def _issues(title: str, state: str) -> list:
+    found = _api("GET", f"/issues?state={state}&in=title&per_page=100&search=" + urllib.parse.quote(title))
+    return [i for i in found or [] if i["title"] == title]
+
+
+def decided(rows: list) -> list:
+    """The ask rows whose issue a person closed: the decision is made, so the entry goes into the snapshot."""
+    return [r for r in rows if r["kind"] == "ask" and not _issues(issue_title(r), "opened")
+            and _issues(issue_title(r), "closed")]
+
+
 def open_issues(rows: list) -> int:
-    """Open an issue per ask entry that has no open one; the number opened."""
+    """Open an issue per ask entry that has no open one; above MAX_ISSUES one issue lists them. The number opened."""
+    ask = [r for r in rows if r["kind"] == "ask"]
+    if len(ask) > MAX_ISSUES:
+        title = f"format watch: {len(ask)} entries need a look"
+        if _issues(title, "opened"):
+            print(f"issue kept: {title}")
+            return 0
+        body = ["The format watch could not settle these entries; most likely an upstream list was regenerated. "
+                "Look at the list, then take the entries with `python3 scripts/watch_formats.py update` or open "
+                "an issue for the ones that need a rule.", ""]
+        body += [f"- {r['source']} `{safe(r['id'])}` ({r['change']}): {r['why']}" for r in ask]
+        made = _api("POST", "/issues", {"title": title, "description": "\n".join(body) + "\n",
+                                         "labels": "format-watch"})
+        print(f"issue opened: #{made['iid']} {title}")
+        return 1
     opened = 0
-    for row in rows:
-        if row["kind"] != "ask":
-            continue
+    for row in ask:
         title = issue_title(row)
-        found = _api("GET", "/issues?state=opened&in=title&per_page=100&search=" + urllib.parse.quote(title))
-        if any(i["title"] == title for i in found or []):
+        if _issues(title, "opened"):
             print(f"issue kept: {title}")
             continue
         made = _api("POST", "/issues", {"title": title, "description": issue_body(row), "labels": "format-watch"})
@@ -342,28 +419,38 @@ def open_issues(rows: list) -> int:
     return opened
 
 
-def open_mr(rows: list) -> None:
+def open_mr(rows: list) -> bool:
+    """The merge request with the snapshot. False when the schedule must turn red: an earlier one is still open, the
+    push failed, or the merge request cannot merge by itself."""
     git = ["git", "-C", str(ROOT)]
     if not subprocess.run(git + ["status", "--porcelain", "--", "docs/format-watch.txt", "docs/format-watch-fp.txt"],
                           capture_output=True, text=True, check=True).stdout.strip():
         print("the snapshot did not change: no merge request")
-        return
+        return True
     mine = [m for m in _api("GET", "/merge_requests?state=opened&target_branch=next&per_page=100") or []
             if m["source_branch"].startswith("chore/format-watch-")]
-    if mine:   # one at a time: a second one would change the same lines
-        print(f"merge request !{mine[0]['iid']} of an earlier run is still open: no new one")
-        return
-    branch = f"chore/format-watch-{datetime.date.today().isoformat()}"
-    took = [r for r in rows if r["kind"] in ("found", "renovate")]
+    if mine:   # one at a time: a second one would change the same lines; an open one did not merge by itself
+        print(f"merge request !{mine[0]['iid']} of an earlier run is still open: no new one; merge or close it")
+        return False
+    run = os.environ.get("CI_PIPELINE_ID") or datetime.datetime.now().strftime("%H%M%S")
+    branch = f"chore/format-watch-{datetime.date.today().isoformat()}-{run}"
+    took = [r for r in rows if r["kind"] in TAKEN]
     subject = "chore(watch): the format watch takes the entries that maisecrets finds or Renovate brings"
-    body = "\n".join(f"- {r['source']} {r['id']}: {r['why']}" for r in took)
+    body = "\n".join(f"- {r['source']} {safe(r['id'])}: {r['why']}" for r in took)
     subprocess.run(git + ["checkout", "-q", "-b", branch], check=True)
     subprocess.run(git + ["add", "docs/format-watch.txt", "docs/format-watch-fp.txt"], check=True)
     subprocess.run(git + ["-c", "user.name=maisecrets format watch", "-c", "user.email=format-watch@maisecrets.local",
                           "commit", "-q", "-F", "-"], input=f"{subject}\n\n{body}\n", text=True, check=True)
-    url = (f"https://oauth2:{os.environ['FORMAT_WATCH_TOKEN']}@{os.environ.get('CI_SERVER_HOST', 'gitlab.com')}/"
+    url = (f"https://{os.environ.get('CI_SERVER_HOST', 'gitlab.com')}/"
            f"{os.environ.get('CI_PROJECT_PATH', 'Sprinterli/maisecrets')}.git")
-    subprocess.run(git + ["push", "-q", url, f"HEAD:refs/heads/{branch}"], check=True)
+    # the token goes in a header from the environment, never on the command line: a failed push prints its command
+    auth = base64.b64encode(f"oauth2:{os.environ['FORMAT_WATCH_TOKEN']}".encode()).decode()
+    env = dict(os.environ, GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="http.extraHeader",
+               GIT_CONFIG_VALUE_0=f"Authorization: Basic {auth}")
+    pushed = subprocess.run(git + ["push", "-q", url, f"HEAD:refs/heads/{branch}"], env=env, capture_output=True)
+    if pushed.returncode:
+        print(f"git push of {branch} failed with exit code {pushed.returncode}")
+        return False
     mr = _api("POST", "/merge_requests", {"source_branch": branch, "target_branch": "next", "title": subject,
                                           "description": body + "\n\nOpened by scripts/sort_format_watch.py.",
                                           "remove_source_branch": True})
@@ -372,24 +459,47 @@ def open_mr(rows: list) -> None:
         try:
             _api("PUT", f"/merge_requests/{mr['iid']}/merge?merge_when_pipeline_succeeds=true")
             print(f"!{mr['iid']} merges when its pipeline is green")
-            return
-        except urllib.error.HTTPError:
+            return True
+        except urllib.error.HTTPError as e:
+            if e.code in (401, 403):   # no right to merge: waiting changes nothing
+                break
             time.sleep(10)
     print(f"!{mr['iid']} could not be set to merge by itself; merge it by hand")
+    return False
 
 
 def publish(out: Path) -> int:
     """The second job: take the snapshot and the rows that the first job wrote, open the merge request and the
     issues. It reads no catalog, so the token never runs next to parsed upstream data."""
-    rows = json.loads((out / "sorted.json").read_text(encoding="utf-8")) if (out / "sorted.json").is_file() else []
-    for name in ("format-watch.txt", "format-watch-fp.txt"):
-        if (out / name).is_file():
-            shutil.copyfile(out / name, ROOT / "docs" / name)
+    sorted_json = out / "sorted.json"
+    if not sorted_json.is_file() or sorted_json.is_symlink():
+        print("no sorted entry: nothing to publish")
+        return 0
+    rows = json.loads(sorted_json.read_text(encoding="utf-8"))
     if not rows:
         print("no sorted entry: nothing to publish")
         return 0
-    open_mr(rows)
-    return ASK if open_issues(rows) else 0
+    for name, load, dump in (("format-watch.txt", wf.load, wf.dump), ("format-watch-fp.txt", wf.load_fp, wf.dump_fp)):
+        f = out / name
+        if not f.exists():
+            continue
+        text = f.read_text(encoding="utf-8") if f.is_file() and not f.is_symlink() else None
+        if text is None or dump(load(text)) != text:   # only a snapshot as watch_formats writes it
+            print(f"{name} in the artifact is no snapshot: nothing published")
+            return 1
+        (ROOT / "docs" / name).write_text(text, encoding="utf-8")
+    took = decided(rows)
+    if took:   # a person closed the issue: take the entry, with the fingerprint the first job read
+        snap, fps = snapshot_after((ROOT / "docs" / "format-watch.txt").read_text(encoding="utf-8"),
+                                   (ROOT / "docs" / "format-watch-fp.txt").read_text(encoding="utf-8"),
+                                   {}, [dict(r, kind="found") for r in took], fingerprints_of={
+                                       (r["source"], r["id"]): r.get("fp", "") for r in took})
+        (ROOT / "docs" / "format-watch.txt").write_text(snap, encoding="utf-8")
+        (ROOT / "docs" / "format-watch-fp.txt").write_text(fps, encoding="utf-8")
+        rows = [dict(r, kind="known", why="a person closed its issue") if r in took else r for r in rows]
+    ok = open_mr(rows)
+    opened = open_issues(rows)
+    return 1 if not ok else ASK if opened else 0
 
 
 def main(argv: list) -> int:
@@ -418,6 +528,9 @@ def main(argv: list) -> int:
                 fetch(catalogs, need)
             probed = probe(catalogs, items, a.workers)
     rows = sort_entries(items, vendored_ids(VENDORED.read_text(encoding="utf-8")), probed)
+    for r in rows:   # the publish job takes an entry whose issue a person closed, with this fingerprint
+        if r["kind"] == "ask":
+            r["fp"] = wf.as_fingerprints(current.get(r["source"], {})).get(r["id"], "")
     a.out.mkdir(parents=True, exist_ok=True)
     (a.out / "sorted.json").write_text(json.dumps(rows, indent=1), encoding="utf-8")
     (a.out / "sorted.md").write_text(report(rows), encoding="utf-8")

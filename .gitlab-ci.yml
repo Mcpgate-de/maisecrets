@@ -614,9 +614,11 @@ format_watch:
     - apt-get update -qq >/dev/null && apt-get install -y -qq git >/dev/null
     # the schedule runs on main; the snapshot and the rules change first on next, so the watch reads next
     - git fetch -q --depth 1 origin next && git checkout -q --detach FETCH_HEAD
-    - pip install -q pyyaml
+    - pip install -q pyyaml==6.0.3
     # 3: an entry needs a person; format_watch_publish opens its issue and is red on that day only
     - status=0; python3 scripts/sort_format_watch.py --out format-watch --apply || status=$?; [ $status -eq 0 ] || [ $status -eq 3 ]
+    # the commit the snapshot was made on: the second job commits onto it, not onto a next that moved since
+    - git rev-parse HEAD > format-watch/base.sha
   artifacts:
     when: always
     paths: [format-watch/]
@@ -640,8 +642,9 @@ format_watch_publish:
     - if: $CI_PIPELINE_SOURCE == "schedule"
       when: always
   script:
+    - if [ ! -f format-watch/sorted.json ]; then echo "nothing sorted today"; exit 0; fi
     - apt-get update -qq >/dev/null && apt-get install -y -qq git >/dev/null
-    - git fetch -q --depth 1 origin next && git checkout -q --detach FETCH_HEAD
+    - git fetch -q origin next && git checkout -q --detach "$(cat format-watch/base.sha)"
     - FORMAT_WATCH_TOKEN="$RENOVATE_TOKEN" python3 scripts/sort_format_watch.py --out format-watch --publish
 
 # The weekly drift of the catalog coverage (scripts/coverage_drift.py, on Mondays in the daily schedule): this

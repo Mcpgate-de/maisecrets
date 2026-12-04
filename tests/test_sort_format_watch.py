@@ -84,6 +84,36 @@ class SortTests(unittest.TestCase):
                          [("veles", "a", "new"), ("veles", "b", "changed")])
 
 
+class MoreSortTests(unittest.TestCase):
+    def test_a_regex_that_built_no_token_is_not_found(self):
+        items = [("veles", "acme", "new")]
+        probed = {("veles", "acme"): [row("acme#0", built=True), row("acme#1", examples=0, found=False, built=True)]}
+        self.assertEqual(kinds(sfw.sort_entries(items, set(), probed))[("veles", "acme")], "ask")
+
+    def test_a_probe_that_failed_is_asked(self):
+        items = [("veles", "acme", "changed")]
+        probed = {("veles", "acme"): [dict(row(examples=0, found=False), error="HTTPError")]}
+        rows = sfw.sort_entries(items, set(), probed)
+        self.assertEqual(rows[0]["kind"], "ask")
+        self.assertIn("the probe failed (HTTPError)", rows[0]["why"])
+
+    def test_a_changed_github_entry_asks_nothing_and_enters_the_snapshot(self):
+        rows = sfw.sort_entries([("github", "acme_key", "changed"), ("github", "new_key", "new")], set(), {})
+        self.assertEqual(kinds(rows), {("github", "acme_key"): "known", ("github", "new_key"): "ask"})
+        snap, _ = sfw.snapshot_after("[github]\n\n", "", {"github": {"acme_key": "a" * 12, "new_key": "b" * 12}},
+                                     rows)
+        self.assertEqual(wf.load(snap)["github"], ["acme_key"])
+
+    def test_an_id_with_other_characters_and_a_regex_stay_in_their_place(self):
+        self.assertEqual(sfw.safe("acme/v2"), "acme/v2")
+        self.assertNotIn("/close", sfw.issue_title({"source": "x", "id": "a\n/close"}))
+        r = {"source": "trufflehog", "id": "acme", "change": "new", "kind": "ask", "why": "a gap",
+             "rules": [dict(row(found=False), rx="a\n/label ~x\n```")]}
+        body = sfw.issue_body(r)
+        self.assertNotIn("\n/label", body)
+        self.assertIn("````", body)
+
+
 class SnapshotTests(unittest.TestCase):
     """The snapshot takes an entry only when the probe settled it; an entry for a person stays news."""
 
@@ -121,6 +151,21 @@ class GoRegexTests(unittest.TestCase):
         src = '\t\tRegex: MustCompileWithoutWordPrefix(`?P<secret>acme_[0-9a-zA-Z]{36}`),\n'
         self.assertEqual(sfw.go_regexes(src), ["(?P<secret>acme_[0-9a-zA-Z]{36})"])
 
+    def test_a_call_without_a_literal_regex_gives_none(self):
+        src = ('var keyPat = regexp.MustCompile(common.EmailPattern)\n'
+               'var other = regexp.MustCompile(detectors.PrefixRegex([]string{"docker"}) + common.EmailPattern)\n'
+               'var mine = regexp.MustCompile(`\\b(acme_[a-z]{8})\\b`)\n')
+        self.assertEqual(sfw.go_regexes(src), [r"\b(acme_[a-z]{8})\b"])
+
+    def test_a_built_token_is_the_whole_match_or_the_secret_group(self):
+        for rx, want in ((r"(?i)(CLOJARS_)[a-z0-9]{20}", r"\A(?i:clojars_)[a-z0-9]{20}\Z"),
+                         (r"shp(ss|at)_[a-f0-9]{32}", r"\Ashp(ss|at)_[a-f0-9]{32}\Z"),
+                         (r"key=(?P<secret>[a-z]{16})", r"\A[a-z]{16}\Z")):
+            ex = sfw.built_examples(rx, "acme")
+            self.assertTrue(ex, rx)
+            for e in ex:
+                self.assertRegex(e["secret"], want)
+
     def test_a_built_token_is_the_part_the_regex_reports(self):
         ex = sfw.built_examples(r"\b(acme_[a-z0-9]{32})\b", "acme")
         self.assertTrue(ex)
@@ -152,10 +197,100 @@ class PublishTests(unittest.TestCase):
             self.assertEqual(sfw.publish(Path(tmp)), 0)
             Path(tmp, "sorted.json").write_text(json.dumps([{"source": "veles", "id": "acme", "change": "new",
                                                              "kind": "ask", "why": "a gap", "rules": []}]))
-            with mock.patch.object(sfw, "open_mr"), mock.patch.object(sfw, "open_issues", return_value=1):
+            quiet = mock.patch.object(sfw, "decided", return_value=[])
+            with quiet, mock.patch.object(sfw, "open_mr", return_value=True), \
+                    mock.patch.object(sfw, "open_issues", return_value=1):
                 self.assertEqual(sfw.publish(Path(tmp)), sfw.ASK)
-            with mock.patch.object(sfw, "open_mr"), mock.patch.object(sfw, "open_issues", return_value=0):
+            with quiet, mock.patch.object(sfw, "open_mr", return_value=True), \
+                    mock.patch.object(sfw, "open_issues", return_value=0):
                 self.assertEqual(sfw.publish(Path(tmp)), 0)
+            with quiet, mock.patch.object(sfw, "open_mr", return_value=False), \
+                    mock.patch.object(sfw, "open_issues", return_value=0):
+                self.assertEqual(sfw.publish(Path(tmp)), 1, "a merge request that cannot merge turns it red")
+
+    def test_many_entries_for_a_person_get_one_issue(self):
+        rows = [{"source": "github", "id": f"acme_{i}", "change": "new", "kind": "ask", "why": "a name",
+                 "rules": []} for i in range(sfw.MAX_ISSUES + 1)]
+        posted = []
+
+        def api(method, path, data=None):
+            if method == "POST":
+                posted.append(data["title"])
+                return {"iid": 9}
+            return []
+        with mock.patch.object(sfw, "_api", api), redirect_stdout(io.StringIO()):
+            self.assertEqual(sfw.open_issues(rows), 1)
+        self.assertEqual(posted, [f"format watch: {sfw.MAX_ISSUES + 1} entries need a look"])
+
+    def test_an_entry_whose_issue_a_person_closed_goes_into_the_snapshot(self):
+        rows = [{"source": "veles", "id": "acme", "change": "new", "kind": "ask", "why": "a gap", "rules": [],
+                 "fp": "aaaaaaaaaaaa"},
+                {"source": "veles", "id": "open", "change": "new", "kind": "ask", "why": "a gap", "rules": []}]
+
+        def api(method, path, data=None):
+            if "acme" in path and "state=closed" in path:
+                return [{"title": "format watch: veles acme needs a look"}]
+            if "open" in path and "state=opened" in path:
+                return [{"title": "format watch: veles open needs a look"}]
+            return []
+        with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()):
+            docs = Path(tmp, "docs")
+            docs.mkdir()
+            docs.joinpath("format-watch.txt").write_text("[veles]\nold\n\n")
+            docs.joinpath("format-watch-fp.txt").write_text("[veles]\nold\tbbbbbbbbbbbb\n\n")
+            out = Path(tmp, "out")
+            out.mkdir()
+            out.joinpath("sorted.json").write_text(json.dumps(rows))
+            seen = {}
+            with mock.patch.object(sfw, "ROOT", Path(tmp)), mock.patch.object(sfw, "_api", api), \
+                    mock.patch.object(sfw, "open_mr", side_effect=lambda r: seen.update(rows=r) or True):
+                self.assertEqual(sfw.publish(out), 0, "the open issue is kept, the closed one is taken")
+            self.assertEqual(wf.load(docs.joinpath("format-watch.txt").read_text())["veles"], ["acme", "old"])
+            self.assertEqual(wf.load_fp(docs.joinpath("format-watch-fp.txt").read_text())["veles"]["acme"],
+                             "aaaaaaaaaaaa")
+            self.assertEqual({r["id"]: r["kind"] for r in seen["rows"]}, {"acme": "known", "open": "ask"})
+
+    def test_publish_takes_no_snapshot_that_is_a_link_or_no_snapshot(self):
+        with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()):
+            Path(tmp, "sorted.json").write_text(json.dumps([{"source": "veles", "id": "a", "change": "new",
+                                                             "kind": "found", "why": "found", "rules": []}]))
+            target = Path(tmp, "elsewhere")
+            target.write_text("SECRET=1\n")
+            Path(tmp, "format-watch.txt").symlink_to(target)
+            with mock.patch.object(sfw, "open_mr") as mr:
+                self.assertEqual(sfw.publish(Path(tmp)), 1)
+                mr.assert_not_called()
+            Path(tmp, "format-watch.txt").unlink()
+            Path(tmp, "format-watch.txt").write_text("not a snapshot\n")
+            with mock.patch.object(sfw, "open_mr") as mr:
+                self.assertEqual(sfw.publish(Path(tmp)), 1)
+                mr.assert_not_called()
+
+    def test_a_failed_push_prints_no_token_and_turns_red(self):
+        token = "test-token-for-the-push"
+        calls = []
+
+        def run(cmd, **kw):
+            calls.append((cmd, kw))
+            if "status" in cmd:
+                return mock.Mock(stdout=" M docs/format-watch.txt\n", returncode=0)
+            return mock.Mock(returncode=128 if "push" in cmd else 0, stdout="", stderr="")
+        rows = [{"source": "veles", "id": "a", "change": "new", "kind": "found", "why": "found", "rules": []}]
+        out = io.StringIO()
+        with mock.patch.dict(sfw.os.environ, {"FORMAT_WATCH_TOKEN": token}), \
+                mock.patch.object(sfw.subprocess, "run", run), mock.patch.object(sfw, "_api", return_value=[]), \
+                redirect_stdout(out):
+            self.assertFalse(sfw.open_mr(rows))
+        push = next(c for c in calls if "push" in c[0])
+        self.assertFalse(any(token in part for part in push[0]), "the token is not on the command line")
+        self.assertNotIn(token, out.getvalue())
+
+    def test_an_earlier_merge_request_still_open_turns_red(self):
+        def run(cmd, **kw):
+            return mock.Mock(stdout=" M docs/format-watch.txt\n", returncode=0)
+        with mock.patch.object(sfw.subprocess, "run", run), redirect_stdout(io.StringIO()), \
+                mock.patch.object(sfw, "_api", return_value=[{"iid": 3, "source_branch": "chore/format-watch-x"}]):
+            self.assertFalse(sfw.open_mr([]))
 
 
 class ReportTests(unittest.TestCase):
