@@ -37,7 +37,8 @@ GZIP = b"\x1f\x8b"
 # and fails when one is missing here)
 TESTS = ("tests.test_mr_scope", "tests.test_baseline_only", "tests.test_extended_baseline", "tests.test_format_intake",
          "tests.test_readme_moved_sections", "tests.test_release_gate", "tests.test_release_tools",
-         "tests.test_release_tree", "tests.test_tree_size", "tests.test_tree_types", "tests.test_watch_formats")
+         "tests.test_release_tree", "tests.test_tree_size", "tests.test_tree_types", "tests.test_watch_formats",
+         "tests.test_sort_format_watch")
 
 
 class Entry(NamedTuple):
