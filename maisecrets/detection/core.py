@@ -2485,8 +2485,11 @@ def _command_start(text: str, pos: int) -> int:
 
 def _containers_are_no_label(rule_list) -> bool:
     """A key that names a list of records (headers, items) is no field label for the built-in rules (#160). A rule of
-    your own may read such a word, so a scan with one keeps it; the rules of your own come last in the rule list."""
-    rs = rules() if rule_list is None else rule_list
+    your own may read such a word, so a scan with one keeps it. In the detector's ranked list they come last; a list
+    that a caller gives is read whole."""
+    if rule_list is not None:
+        return not any(_runs_after_personal(r) for r in rule_list)
+    rs = rules()
     return not (rs and _runs_after_personal(rs[-1]))
 
 

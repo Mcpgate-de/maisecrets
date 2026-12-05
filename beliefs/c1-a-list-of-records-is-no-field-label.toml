@@ -2,10 +2,12 @@
 belief = "c1-a-list-of-records-is-no-field-label"
 control = "C1"
 serves = ["M1.3"]
-statement = "A key that names a list of records (headers, items) is no label under fields=, also above a wrapper such as value: the field is not scanned a second time with it, and a field name under it is still a label."
-runner = ["tests/test_detection_fields.py::FieldEvidenceTests::test_a_list_of_records_is_no_label_and_its_field_is_scanned_once"]
+statement = "A key that names a list of records (headers, items) is no label under fields=, also above a wrapper such as value: the field is not scanned a second time with it, and a field name under it is still a label. A detector with a rule of your own keeps the word as a label."
+runner = ["tests/test_detection_fields.py::FieldEvidenceTests::test_a_list_of_records_is_no_label_and_its_field_is_scanned_once", "tests/test_detection_fields.py::FieldEvidenceTests::test_a_header_value_under_fields_gets_no_second_scan"]
 
 [proof]
-file = "maisecrets/detection/fields.py"
-find = '''_CONTAINER_WORDS = _words("tables/container-keys")'''
-replace = '''_CONTAINER_WORDS = frozenset()'''
+file = "maisecrets/detection/core.py"
+find = '''    rs = rules()
+    return not (rs and _runs_after_personal(rs[-1]))'''
+replace = '''    rs = rules()
+    return False'''

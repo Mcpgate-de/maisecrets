@@ -91,11 +91,18 @@ class FieldEvidenceTests(unittest.TestCase):
                      ("rows", 2, "value")):
             with self.subTest(name=name):
                 self.assertEqual(fields.checked("x" * 9, [(0, 9, name)]), ())
-                for v in (OPAQUE, PHONE, PASSWORD):
-                    self.assertEqual(spans(leaf(v, *name)), spans(D.findings(v, channel="tool")))
         self.assertEqual(fields.checked("x" * 9, [(0, 9, ("headers", "item_count"))]), ((0, 9, "item_count"),))
         self.assertEqual([m.type for m in leaf(PASSWORD, "items", 0, "password")], ["SECRET"])
         self.assertEqual([m.type for m in leaf(PHONE, "records", 1, "telefon", "value")], ["PHONE"])
+
+    def test_a_header_value_under_fields_gets_no_second_scan(self):
+        # the wiring of #160 in the detector: no label scan for a list word, one for a field name (the premise)
+        from unittest import mock
+        from maisecrets.detection import fields
+        for name, calls in ((("payload", "headers", 3, "value"), 0), (("customer", "telefon"), 1)):
+            with self.subTest(name=name), mock.patch.object(fields, "added", wraps=fields.added) as added:
+                D.findings(PHONE, channel="tool", fields=[(0, len(PHONE), name)])
+                self.assertEqual(added.call_count, calls)
 
     def test_a_rule_of_your_own_still_reads_a_list_word_as_a_label(self):
         # a rule of your own may read `records:` (Gate A of #160): with one, the word stays a field label, and a

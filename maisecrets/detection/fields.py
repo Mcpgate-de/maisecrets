@@ -226,7 +226,8 @@ def phone_head(words) -> str:
 def named_key(keys) -> str:
     """The key that names a value, from the string keys of its path, outermost first: a last key that only wraps the
     value gives the key above it (not bare cell or mobile), and a phone word with qualifiers only gives the phone
-    word. The same reading as the labels of `fields=`, for the record scan of leaves.py (ai-gateway #1764: the
+    word. The same reading as the labels of `fields=` (except a list word: #160 drops it there only), for the
+    record scan of leaves.py (ai-gateway #1764: the
     gateway's main path scans by leaf). "" when the wrapper has nothing above it that names."""
     if not keys:
         return ""

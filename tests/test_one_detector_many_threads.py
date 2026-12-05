@@ -65,7 +65,8 @@ def objects():
                                                         {"name": "X-Token", "value": f"glpat-{tok(20)}"}]},
                                "snippet": f"password: {tok(14)}!", "size": 4111111111111111 + i} for i in range(12)]})
     objs.append({"a": "no value at all", "n": [1, 2, 3]})
-    # a card stored as a number (numbers=True reads it), and an object whose deadline has passed (ScanIncomplete)
+    # a card stored as a number (numbers=True reads it), and an object whose deadline has passed (ScanIncomplete;
+    # it stops before the first rule, so it compares no partial findings, only that no thread takes another's deadline)
     objs.append({"payment": {"card_number": card(), "holder_ref": tok(8)}})
     objs.append({"late": True, "note": f"password: {tok(14)}!"})
     return objs
