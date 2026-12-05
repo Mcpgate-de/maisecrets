@@ -2,7 +2,7 @@
 belief = "c22-a-tool-call-cannot-star"
 control = "C22"
 serves = ["M6.5"]
-statement = "A Bash or PowerShell call that names the star entry (dispatch.py mod-star, run.sh, run.cmd) is refused: only the person's click on the mod's line or button stars maisecrets with their GitHub login."
+statement = "A Bash or PowerShell call that names the star entry (dispatch.py mod-star, run.sh, run.cmd) is refused, so the entry that stars with the person's GitHub login runs from the mod's click; a backstop, as an agent with a shell can run gh itself."
 runner = ["tests/test_star.py::AgentCannotStarTests::test_the_pre_tool_hook_denies_a_call_of_the_entry"]
 
 [proof]

@@ -548,7 +548,7 @@ STRICTER_LAST = {"rehydration": ("automatic", "confirm", "block"), "ssh_approval
                  "show_values": ("always", "click", "off"),
                  # mask treats a business address as personal data
                  "business_addresses": ("keep", "mask")}
-NEUTRAL = ("tips", "shortcut", "rewrite_prompts")
+NEUTRAL = ("tips", "shortcut", "rewrite_prompts", "star")
 # a direction of their own in loosens(): a longer life, a country taken out
 OWN_DIRECTION = ("ttl_seconds", "regions")
 

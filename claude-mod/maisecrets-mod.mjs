@@ -133,8 +133,10 @@ async function askValues($, asked) {
   links = a.links !== false
   names = a.names !== false
   docker = a.docker === true
+  const starWas = `${starLine}/${starReady}`
   starLine = a.star === true
   starReady = a.star_ready === true
+  if (`${starLine}/${starReady}` !== starWas) { try { $.ui.invalidate('ui.render') } catch { /* no drawing */ } }
   if (mode === 'off') { cache.clear(); absent.clear(); open.clear(); revealed.clear() }
   const values = a.values && typeof a.values === 'object' ? a.values : {}
   const shown = a.displays && typeof a.displays === 'object' ? a.displays : {}
@@ -347,12 +349,13 @@ const OWN_PROMPT = new Set(['composer', 'bridge', 'sdk'])
 const srefsIn = (t) => [...new Set([...t.matchAll(SREF_RE)].map(m => m[1]))]
 
 // the line to star maisecrets (maisecrets/star.py): Python says whether it shows (the setting, no star given from this
-// computer, gh on PATH); a click on it or on the panel's button runs `dispatch.py mod-star`, which stars with gh (a PUT:
+// computer); a click on it or on the panel's button runs `dispatch.py mod-star`, which stars with gh (a PUT:
 // it only adds a star, never takes one away), and the line and the button go
 const STAR_KEY = 'star'
-const STAR_MD = `\n\n*\u{1F512} = kept from Claude by maisecrets · [★ Star on GitHub](${LINK}${STAR_KEY})*`
+const locks = (t) => t.split('\u{1F512}').length - 1   // a lock the drawing added, not one the model typed
+const STAR_MD = `*\u{1F512} = kept from Claude by maisecrets · [★ Star on GitHub](${LINK}${STAR_KEY})*`
 let starLine = false      // the mod-values answer: the line may show
-let starReady = false     // no star given from here and gh there: the panel's button shows
+let starReady = false     // no star given from here: the panel's button shows
 let starAt = null         // the answer it stands under, this session
 let starring = false
 async function giveStar($) {
@@ -360,21 +363,29 @@ async function giveStar($) {
   starring = true
   try {
     let r = null
-    for (const which of [lastPython, 0, 1, 2]) {   // the Python that answered first, then the others
+    // the next Python only when this one could not start (no program, or the exit 3 or 9009 of a missing one): a
+    // child that ran, or ran out of time, may have starred already (as runResult; Python notes a star, and a second
+    // click finds it)
+    for (const which of [0, 1, 2]) {
       try {
-        r = await runEntry($, 'mod-star', which, { cwd: $.plugin.root, stdin: '', timeoutMs: 20000,
+        r = await runEntry($, 'mod-star', which, { cwd: $.plugin.root, stdin: '', timeoutMs: 30000,
           env: { PYTHONUTF8: '1' } })
-        if (r.exitCode === 0) break
-      } catch { r = null }
+      } catch (err) {
+        r = null
+        if (NO_PROGRAM.test(String(err?.code ?? err?.message ?? err).slice(0, 120))) continue
+        break
+      }
+      if (r.exitCode === 0 || (r.exitCode !== 3 && r.exitCode !== 9009)) break
     }
     let a = null
     try { a = r && r.exitCode === 0 ? JSON.parse(r.stdout) : null } catch { a = null }
-    if (a?.maisecrets === 'mod-star') {
+    if (a?.maisecrets === 'mod-star' && (a.how === 'starred' || a.how === 'opened')) {
       starLine = false; starReady = false
       $.ui.invalidate('ui.render')
       $.ui.toast(typeof a.text === 'string' ? a.text.slice(0, 300) : 'Done.')
     } else {
-      $.ui.toast('maisecrets could not run the star. /maisecrets star tries it again.')
+      $.ui.toast(typeof a?.text === 'string' ? a.text.slice(0, 300)
+        : 'maisecrets could not star it. The line and the button of /maisecrets stay for another try.')
     }
   } finally {
     starring = false
@@ -437,15 +448,20 @@ function draw($, e, text, address, wrap) {
   const pressable = links || mode === 'click' || refs.length > 0
   // the line to star maisecrets: under the first answer of the session that shows a value with a lock, and there
   // only (#163); the drawing adds it, the text of the model never holds it
+  const shownText = rewrite(text, address)
+  // the line stands in its own Markdown node below the answer: an open code fence at the end of the answer cannot
+  // take it in. It is claimed only by an answer on the screen that shows a lock
   const star = links && starLine && address.startsWith('a-') && (starAt === null || starAt === address)
-    && keys.some(k => cache.has(k))
+    && e.props?.onScreen !== null && locks(shownText) > locks(text)
   if (star) starAt = address
-  const shownText = rewrite(text, address) + (star ? STAR_MD : '')
-  const md = pressable
+  const main = pressable
     ? h(Markdown, { key: `ms-${address}`, text: shownText,
-      pressableLinks: [...keys, ...refs, ...refs.map(r => 'copy/' + r), ...(star ? [STAR_KEY] : [])].map(k => LINK + k),
-      onLinkPress: press })
+      pressableLinks: [...keys, ...refs, ...refs.map(r => 'copy/' + r)].map(k => LINK + k), onLinkPress: press })
     : h(Markdown, { key: `ms-${address}`, text: shownText })
+  const md = star
+    ? h(Box, { flexDirection: 'column', key: `ms-${address}-box` }, main,
+      h(Markdown, { key: `ms-${address}-star`, text: STAR_MD, pressableLinks: [LINK + STAR_KEY], onLinkPress: press }))
+    : main
   return wrap(md, Box, Text)
 }
 
@@ -456,7 +472,7 @@ function draw($, e, text, address, wrap) {
 function afterPrompt($, text) {
   absent.clear()      // a key the person typed into a prompt is this session's now
   if (open.size) { open.clear(); $.ui.invalidate('ui.render') }
-  if (typeof text !== 'string' || !text.includes('show_values')) return
+  if (typeof text !== 'string' || !/\b(?:show_values|star)\b/.test(text)) return
   $.clock.after(1500, async () => {
     try { if (await askValues($, [])) $.ui.invalidate('ui.render') } catch { /* the mode stays */ }
   })
@@ -1196,7 +1212,7 @@ async function pick($, key, value) {
   await askSettings($, { action: 'set', key, value })
   try { $.ui.log(`maisecrets hub: ${key} saved in ${Math.round((await $.clock.now()) - t0)} ms`, { to: 'debug' }) }
   catch { /* no log */ }
-  if (key === 'show_values') {
+  if (key === 'show_values' || key === 'star') {
     try { await askValues($, []) } catch { /* the mode stays */ }
   }
   $.ui.invalidate('ui.render')

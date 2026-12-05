@@ -83,11 +83,14 @@ nonce of the mod (to prove that the connector reaches your gateway with your acc
 Under the first answer of a session that shows a value with a lock, the mod draws one line on your screen:
 `🔒 = kept from Claude by maisecrets · ★ Star on GitHub`, and the `/maisecrets` panel has a button
 `★ Star on GitHub`. The model never gets the line. Your click runs `hooks/dispatch.py mod-star`, which runs your own
-GitHub CLI once: `gh api -X PUT user/starred/Mcpgate-de/maisecrets`. A PUT only adds a star; nothing takes one away.
-If `gh` fails, the repository page opens in your browser. Nothing goes to GitHub before your click: the line shows
-only when `gh` is on your PATH (a local look), and nothing asks whether you starred already. After the click the
-line and the button go for good. The setting `star` off hides the line. A tool call of the AI that names this
-entry is refused, so only your click can star.
+GitHub CLI once: `gh api --hostname github.com -X PUT user/starred/Mcpgate-de/maisecrets`, with your stored login (a
+token or a host in the environment is left out: gh gets only the variables it needs to find that login). A PUT
+only adds a star; nothing
+takes one away. Without `gh`, or when it fails, the repository page opens in your browser; if that fails too, the
+line stays. Nothing goes to GitHub before your click, and nothing asks whether you starred already. After the click the
+line and the button go for good. The setting `star` off hides the line. The mod starts the entry only on your
+click, and a tool call of the AI that names it is refused; this is a backstop, as for any command: an agent with
+a shell can run `gh` itself.
 
 ### What it reads
 
@@ -125,7 +128,8 @@ check fails is withheld. In the demo, a hook that gets no answer from Python ref
 ## Programs the plugin starts
 
 - Python 3 (`python3`, `py -3` or `python`) with the plugin's own scripts.
-- Your GitHub CLI (`gh`), once, only after your click on the star line or button: `gh api -X PUT user/starred/Mcpgate-de/maisecrets`.
+- Your GitHub CLI (`gh`), once, only after your click on the star line or button: `gh api --hostname github.com -X PUT user/starred/Mcpgate-de/maisecrets`; if it fails, your browser with the
+  repository page.
 - The store of your operating system: `security` on macOS (the login keychain), PowerShell on Windows (the
   Credential Locker), and `openssl` for the encrypted file on Linux.
 - A clipboard tool to put the cleaned prompt on your clipboard.
@@ -147,6 +151,10 @@ maisecrets has no server, no account, no API key and no telemetry. It needs no c
   that same server over HTTPS for the values behind its own tokens. No request goes to any other host.
   `client_header: false` turns this off.
 - `/maisecrets report` prints an issue text and a prefilled link. It opens no browser and sends nothing.
+- The star line and button (Claude Code with the mod): only after your click, maisecrets runs your own GitHub CLI
+  once, `gh api --hostname github.com -X PUT user/starred/Mcpgate-de/maisecrets`. `gh` uses the github.com login
+  you stored in it; maisecrets never reads that login, passes gh no token, and sends nothing else. The PUT only
+  adds a star to this repository. Nothing runs before your click, and nothing runs again after it.
 
 Details: `PRIVACY.md` and `SECURITY.md` in this folder.
 

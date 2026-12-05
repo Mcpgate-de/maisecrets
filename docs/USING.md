@@ -186,6 +186,14 @@ opens at once: no model turn, nothing goes to the AI. From top to bottom:
   of `/maisecrets ner`.
 - **Check old leaks.** Closes the panel and puts `/maisecrets:secret-hygiene`
   into the prompt box; press Enter to start it.
+- **★ Star on GitHub.** Until you starred from this computer. With the `gh`
+  command on your PATH, a press stars maisecrets with your own
+  GitHub login (`gh api --hostname github.com -X PUT …`; a PUT only adds a
+  star); without `gh`, or when it fails, it opens the page in your browser. The same link stands once per
+  session under the first answer that shows a value with a lock:
+  `🔒 = kept from Claude by maisecrets · ★ Star on GitHub`. Nothing goes to
+  GitHub before your click, and after it the line and the button go for good.
+  `/maisecrets settings star off` hides the line (PRIVACY.md).
 - **Your settings**, in groups, each with its choices as buttons: the current
   one marked `●`, `✎` when you changed it, `⚙` when your administrator's
   policy sets it (no buttons then). A press applies at once and shows

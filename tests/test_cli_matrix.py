@@ -1311,7 +1311,7 @@ class HookEventTests(unittest.TestCase):
         out = json.loads(r.stdout)
         self.assertEqual((out["maisecrets"], out["how"]), ("mod-star", "starred"))
         self.assertEqual(args.read_text(encoding="utf-8").split(),
-                         ["api", "-X", "PUT", "user/starred/Mcpgate-de/maisecrets"])
+                         ["api", "--hostname", "github.com", "-X", "PUT", "user/starred/Mcpgate-de/maisecrets"])
         self.assertTrue((self.sb.home / "star.json").is_file(), "the click is noted, so the line goes")
 
     def test_the_panel_entry_answers_the_rows_through_the_dispatcher_and_no_value(self):

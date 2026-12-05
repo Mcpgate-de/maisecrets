@@ -4,32 +4,42 @@
 import { expect, mock, test } from 'claude-code/testing'
 
 const P = (k: string) => '⟦' + k + '⟧'
-const STORE: Record<string, string> = { EMAIL_c2: 'max@example.com' }
+const STORE: Record<string, string> = { EMAIL_c2: 'max@example.com', EMAIL_c3: 'eva@example.com' }
 const TEXT = `Mail ${P('EMAIL_c2')}.`
 const FULL = { columns: 120, rows: 40, isFullscreen: true }
 const STAR = 'Star on GitHub'
 
-const link = (md: any, key: string) => (md.props.pressableLinks as string[] ?? []).find(l => l.endsWith('/' + key))
+// the Markdown node of the line and the answer's own node
+const nodes = async (ui) => (await ui.findAll({ type: 'Markdown' })) as any[]
+const starNode = async (ui) => (await nodes(ui)).find(n => String(n.props.text).includes(STAR))
+const starLink = (n: any) => (n?.props.pressableLinks as string[] ?? []).find(l => l.endsWith('/star'))
+const starRuns = (runs: string[][]) => runs.filter(a => a.includes('mod-star'))
 
-function world(on, opts: { star?: boolean, runs?: string[], toasts?: string[], starAnswer?: object | null } = {}) {
+function world(on, opts: { star?: boolean, ready?: boolean, runs?: string[][], toasts?: string[],
+  starAnswer?: object | null, ids?: { id: string }, starExits?: number[] } = {}) {
   const clock = mock.clock(on, { now: 1_000_000 })
   mock.store(on)
-  on('session.id', () => ({ value: 'sess-1' }))
+  on('session.id', () => ({ value: opts.ids?.id ?? 'sess-1' }))
   on('session.cwd', () => ({ value: '/work' }))
   on('ui.log', () => ({ value: undefined }))
   on('ui.toast', ($, e) => { opts.toasts?.push(e.text ?? e.message ?? String(e)); return { value: undefined } })
   on('process.run', ($, e) => {
-    opts.runs?.push(e.argv.join(' '))
-    if (e.argv[2] === 'mod-star') {
+    opts.runs?.push([...e.argv])
+    if (e.argv.includes('mod-star') && opts.starExits?.length) {
+      const code = opts.starExits.shift()!
+      if (code !== 0) return { value: { exitCode: code, stdout: '', stderr: '' } }
+    }
+    if (e.argv.includes('mod-star')) {
       const a = opts.starAnswer === undefined ? { maisecrets: 'mod-star', how: 'starred', text: 'Thank you.' }
         : opts.starAnswer
       return { value: { exitCode: a ? 0 : 1, stderr: '', stdout: a ? JSON.stringify(a) : '' } }
     }
-    if (e.argv[2] !== 'mod-values') return { value: { exitCode: 1, stdout: '', stderr: '' } }
+    if (!e.argv.includes('mod-values')) return { value: { exitCode: 1, stdout: '', stderr: '' } }
     const q = JSON.parse(e.init.stdin)
     const values = Object.fromEntries(q.keys.filter(k => STORE[k]).map(k => [k, STORE[k]]))
+    const star = opts.star ?? true
     return { value: { exitCode: 0, stderr: '', stdout: JSON.stringify({ maisecrets: 'mod-values', mode: 'always',
-      links: true, values, star: opts.star ?? true }) } }
+      links: true, values, star, star_ready: opts.ready ?? star }) } }
   })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('ui.render', ($, e) => {
@@ -43,72 +53,156 @@ async function answer($, clock, requestId: string, text = TEXT) {
   const ui = await $.ui.mount({ plugin: 'maisecrets', surface: 'terminal', component: 'AssistantMessage',
     props: { text, isFirstOfReply: true }, viewport: FULL, requestId })
   await clock.advance(10)
-  return { ui, md: await ui.find({ type: 'Markdown' }) }
+  return ui
 }
 
-test('the line stands under the first answer with a lock, as a link of this process', async ($, on) => {
+const start = ($) => $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+const shownLock = async (ui) => (await nodes(ui)).some(n => String(n.props.text).includes('max@example.com \u{1F512}'))
+
+test('the line stands under the first answer with a lock, in its own node, as a link of this process', async ($, on) => {
   const clock = world(on)
-  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+  await start($)
   const first = await answer($, clock, 'r1')
-  expect(first.md?.props.text).toContain('max@example.com \u{1F512}')      // the premise: a lock is drawn
-  expect(first.md?.props.text).toContain('kept from Claude by maisecrets')
-  expect(first.md?.props.text).toContain(STAR)
-  expect(link(first.md, 'star')).toBeTruthy()
-  // a second answer with a lock gets no line
+  expect(await shownLock(first)).toBe(true)                               // the premise: a lock is drawn
+  const line = await starNode(first)
+  expect(line?.props.text).toContain('kept from Claude by maisecrets')
+  expect(starLink(line)).toContain('https://mcpgate.de/maisecrets/v#')
+  // the answer's own node does not hold the line: an open code fence there cannot take it in
+  expect((await nodes(first)).filter(n => String(n.props.text).includes(STAR))).toHaveLength(1)
   const second = await answer($, clock, 'r2')
-  expect(second.md?.props.text).toContain('max@example.com \u{1F512}')
-  expect(second.md?.props.text).not.toContain(STAR)
-  expect(link(second.md, 'star')).toBeUndefined()
-  await first.ui.unmount(); await second.ui.unmount()
+  expect(await shownLock(second)).toBe(true)
+  expect(await starNode(second)).toBeUndefined()                           // a second answer gets no line
+  await first.unmount(); await second.unmount()
 })
 
-test('no line when Python says no (setting off, a star given, no gh), and none without a lock', async ($, on) => {
-  const clock = world(on, { star: false })
-  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+test('an answer whose placeholder shows no lock (inside a code fence) does not take the line', async ($, on) => {
+  const clock = world(on)
+  await start($)
+  const fenced = await answer($, clock, 'r1', '```\n' + TEXT + '\n```')
+  expect(await starNode(fenced)).toBeUndefined()
+  const plain = await answer($, clock, 'r2')
+  expect(await starNode(plain)).toBeTruthy()
+  await fenced.unmount(); await plain.unmount()
+})
+
+test('no line when Python says no (setting off, or a star given)', async ($, on) => {
+  const clock = world(on, { star: false, ready: false })
+  await start($)
   const a = await answer($, clock, 'r1')
-  expect(a.md?.props.text).toContain('max@example.com \u{1F512}')
-  expect(a.md?.props.text ?? '').not.toContain(STAR)
-  await a.ui.unmount()
+  expect(await shownLock(a)).toBe(true)
+  expect(await starNode(a)).toBeUndefined()
+  await a.unmount()
 })
 
-test('a click runs mod-star once, and the line goes', async ($, on) => {
-  const runs: string[] = []
+test('a click runs mod-star once, and the line goes for every later answer', async ($, on) => {
+  const runs: string[][] = []
   const toasts: string[] = []
   const clock = world(on, { runs, toasts })
-  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+  await start($)
   const a = await answer($, clock, 'r1')
-  expect(runs.filter(r => r.includes('mod-star'))).toEqual([])          // nothing before a click
-  await a.ui.press({ key: a.md!.key!, link: { href: link(a.md, 'star') } as any })
+  expect(starRuns(runs)).toEqual([])                                     // nothing before a click
+  const line = await starNode(a)
+  await a.press({ key: line.key, link: { href: starLink(line) } as any })
   await clock.advance(10)
-  expect(runs.filter(r => r.includes('mod-star'))).toHaveLength(1)
+  expect(starRuns(runs)).toHaveLength(1)
+  expect(starRuns(runs)[0].slice(-2)).toEqual(['hooks/dispatch.py', 'mod-star'])
   expect(toasts.join(' ')).toContain('Thank you.')
-  const again = await a.ui.find({ type: 'Markdown' })
-  expect(again?.props.text ?? '').not.toContain(STAR)
-  await a.ui.press({ key: a.md!.key!, link: { href: link(a.md, 'star') } as any })
-  await clock.advance(10)
-  expect(runs.filter(r => r.includes('mod-star'))).toHaveLength(1)     // a second click does nothing
-  await a.ui.unmount()
+  expect(await starNode(a)).toBeUndefined()            // the line is gone: there is nothing to click again
+  const b = await answer($, clock, 'r2')
+  expect(await starNode(b)).toBeUndefined()            // and no later answer gets it
+  expect(starRuns(runs)).toHaveLength(1)
+  await a.unmount(); await b.unmount()
 })
 
-test('a link without the nonce of this process does nothing', async ($, on) => {
-  const runs: string[] = []
+test('a link without the nonce of this process does nothing, a real one works', async ($, on) => {
+  const runs: string[][] = []
   const clock = world(on, { runs })
-  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+  await start($)
   const a = await answer($, clock, 'r1')
-  await a.ui.press({ key: a.md!.key!, link: { href: 'https://mcpgate.de/maisecrets/v#0/star' } as any })
+  const line = await starNode(a)
+  await a.press({ key: line.key, link: { href: 'https://mcpgate.de/maisecrets/v#0/star' } as any })
   await clock.advance(10)
-  expect(runs.filter(r => r.includes('mod-star'))).toEqual([])
-  await a.ui.unmount()
+  expect(starRuns(runs)).toEqual([])
+  await a.press({ key: line.key, link: { href: starLink(line) } as any })     // the control: the action is on
+  await clock.advance(10)
+  expect(starRuns(runs)).toHaveLength(1)
+  await a.unmount()
 })
 
-test('a failed star keeps the line and says so', async ($, on) => {
+test('a failed star keeps the line and says why', async ($, on) => {
   const toasts: string[] = []
-  const clock = world(on, { toasts, starAnswer: null })
-  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+  const clock = world(on, { toasts, starAnswer: { maisecrets: 'mod-star', how: 'failed', text: 'Could not star it.' } })
+  await start($)
   const a = await answer($, clock, 'r1')
-  await a.ui.press({ key: a.md!.key!, link: { href: link(a.md, 'star') } as any })
+  const line = await starNode(a)
+  await a.press({ key: line.key, link: { href: starLink(line) } as any })
   await clock.advance(10)
-  expect(toasts.join(' ')).toContain('/maisecrets star')
-  expect((await a.ui.find({ type: 'Markdown' }))?.props.text).toContain(STAR)
-  await a.ui.unmount()
+  expect(toasts.join(' ')).toContain('Could not star it.')
+  expect(await starNode(a)).toBeTruthy()
+  await a.unmount()
 })
+
+test('a new session may show the line again under its first answer', async ($, on) => {
+  const ids = { id: 'sess-1' }
+  const clock = world(on, { ids })
+  await start($)
+  const a = await answer($, clock, 'r1')
+  expect(await starNode(a)).toBeTruthy()
+  ids.id = 'sess-2'
+  // the new session's first ask (a key not drawn before) finds the new id, and the line is free again
+  const b = await answer($, clock, 'r9', `Mail ${P('EMAIL_c3')}.`)
+  await clock.advance(10)
+  const again = await answer($, clock, 'r10', `Mail ${P('EMAIL_c3')}.`)
+  expect(await starNode(b) ?? await starNode(again)).toBeTruthy()
+  await a.unmount(); await b.unmount(); await again.unmount()
+})
+
+test('the line is its own node: the answer node does not hold it, and the line node holds no answer text', async ($, on) => {
+  const clock = world(on)
+  await start($)
+  const a = await answer($, clock, 'r1')
+  const line = await starNode(a)
+  expect(String(line?.props.text)).not.toContain('max@example.com')
+  const answerNode = (await nodes(a)).find(n => String(n.props.text).includes('max@example.com'))
+  expect(String(answerNode?.props.text)).not.toContain(STAR)
+  await a.unmount()
+})
+
+test('a lock the model typed itself does not take the line; the drawing must add one', async ($, on) => {
+  const clock = world(on)
+  await start($)
+  const typed = await answer($, clock, 'r1', 'Your data is safe \u{1F512}\n```\n' + TEXT + '\n```')
+  expect(await starNode(typed)).toBeUndefined()
+  await typed.unmount()
+})
+
+test('an answer off the screen does not take the line; the next one on the screen does', async ($, on) => {
+  const clock = world(on)
+  await start($)
+  // an answer that fetches the value but shows no lock (in a code fence)
+  const fenced = await answer($, clock, 'r1', '```\n' + TEXT + '\n```')
+  expect(await starNode(fenced)).toBeUndefined()
+  const off = await $.ui.mount({ plugin: 'maisecrets', surface: 'terminal', component: 'AssistantMessage',
+    props: { text: TEXT, isFirstOfReply: true, onScreen: null }, viewport: FULL, requestId: 'r2' })
+  await clock.advance(10)
+  expect(await shownLock(off)).toBe(true)            // the premise: it draws the lock from the cache
+  expect(await starNode(off)).toBeUndefined()
+  const shown = await answer($, clock, 'r3')
+  expect(await starNode(shown)).toBeTruthy()
+  await fenced.unmount(); await off.unmount(); await shown.unmount()
+})
+
+for (const [exits, expected, what] of [[[1], 1, 'a Python that ran and failed is not followed by another'],
+  [[9009], 2, 'a Python that is missing (exit 9009) is followed by the next']] as const) {
+  test(what, async ($, on) => {
+    const runs: string[][] = []
+    const clock = world(on, { runs, starExits: [...exits] })
+    await start($)
+    const a = await answer($, clock, 'r1')
+    const line = await starNode(a)
+    await a.press({ key: line.key, link: { href: starLink(line) } as any })
+    await clock.advance(10)
+    expect(starRuns(runs)).toHaveLength(expected)
+    await a.unmount()
+  })
+}
