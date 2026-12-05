@@ -58,6 +58,7 @@ python3 hooks/dispatch.py mod-reveal     (one value you clicked, to show or copy
 python3 hooks/dispatch.py mod-demo       (whether this session is in the demo)
 python3 hooks/dispatch.py mod-settings   (the /maisecrets menu and its panel)
 python3 hooks/dispatch.py mod-result     (the second check of a tool result)
+python3 hooks/dispatch.py mod-star       (only after your click on the star line or button, see below)
 ```
 
 The menu also runs the commands you choose in it (`hooks/dispatch.py` with that command's words, for example a login
@@ -77,6 +78,17 @@ When a claude.ai connector showed Sensitive References this session, the mod cal
 `sensitive_references_resource` once at the end of a turn, with no argument (to learn its gateway) or with a one-time
 nonce of the mod (to prove that the connector reaches your gateway with your account). It calls no other tool.
 
+### The star line and button
+
+Under the first answer of a session that shows a value with a lock, the mod draws one line on your screen:
+`🔒 = kept from Claude by maisecrets · ★ Star on GitHub`, and the `/maisecrets` panel has a button
+`★ Star on GitHub`. The model never gets the line. Your click runs `hooks/dispatch.py mod-star`, which runs your own
+GitHub CLI once: `gh api -X PUT user/starred/Mcpgate-de/maisecrets`. A PUT only adds a star; nothing takes one away.
+If `gh` fails, the repository page opens in your browser. Nothing goes to GitHub before your click: the line shows
+only when `gh` is on your PATH (a local look), and nothing asks whether you starred already. After the click the
+line and the button go for good. The setting `star` off hides the line. A tool call of the AI that names this
+entry is refused, so only your click can star.
+
 ### What it reads
 
 - `$.fs.read`: one receipt file per tool result, `net-receipts/<tool_use_id>.json` in the maisecrets home, that the maisecrets result hook wrote: a SHA-256 hash of the result as Claude Code stores it, with a keyed proof (HMAC-SHA256), with the key of 32 random bytes in the maisecrets home (`second_net.key`, mode 600) that the mod gets from the plugin's own Python (`dispatch.py mod-result`) at each session start. The key goes to no log, no request and no text of the model. The mod reads no other file.
@@ -87,6 +99,8 @@ nonce of the mod (to prove that the connector reaches your gateway with your acc
   on`), back to Claude Code's default after it.
 - `$.store`: one counter, how often it showed its hint about values on the screen.
 - `$.prompt.fill`: only the login command of a gateway, into an empty input box; your Enter starts it.
+  `$.prompt.read` reads the input box only to see that it is empty before that; it sends nothing.
+- `$.ui.copy`: a value you clicked goes to your clipboard, on your screen only; never to the model.
 
 ### The events it hooks, and what each does
 
@@ -96,7 +110,7 @@ nonce of the mod (to prove that the connector reaches your gateway with your acc
 | `tool.call` | Refuses a call that carries the mod's own pairing nonce; notes which references a call's result used, and a call that a PreToolUse hook refused (its error text), so the refusal reaches the AI unchanged; changes nothing else. |
 | `session.append` (tool results) | Masks a tool result the result hook did not check (no receipt fits it), before Claude Code keeps or sends it; if that fails, withholds the output. |
 | `tool.run` | Notes that a call runs (it passes the call on unchanged with `next(e)`), so the error of a call that ran is never taken for a refusal. |
-| `turn.step` | Only in the demo: answers each model step with one line instead of a request. |
+| `turn.step` | Only in the demo: answers each model step with one line instead of a request. It adds no tool call and changes none: outside the demo it passes the step on unchanged with `next(e)`. |
 | `turn.complete` | Refreshes the status line; offers a gateway login when one is due; notes that the line about the name service stood through a turn, so your next prompt takes it away. |
 | `command.run`, `$.command.register` | The `/maisecrets` menu and the commands typed as `/maisecrets:NAME`. |
 | `$.command.run` (a call, not a hook) | Runs the plugin's own entry command `/maisecrets` with the words you chose in the menu, after the hook that asked has returned. It runs no other command. |
@@ -111,6 +125,7 @@ check fails is withheld. In the demo, a hook that gets no answer from Python ref
 ## Programs the plugin starts
 
 - Python 3 (`python3`, `py -3` or `python`) with the plugin's own scripts.
+- Your GitHub CLI (`gh`), once, only after your click on the star line or button: `gh api -X PUT user/starred/Mcpgate-de/maisecrets`.
 - The store of your operating system: `security` on macOS (the login keychain), PowerShell on Windows (the
   Credential Locker), and `openssl` for the encrypted file on Linux.
 - A clipboard tool to put the cleaned prompt on your clipboard.

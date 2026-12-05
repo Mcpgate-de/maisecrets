@@ -1,0 +1,11 @@
+# c22-a-tool-call-cannot-star: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c22-a-tool-call-cannot-star"
+control = "C22"
+serves = ["M6.5"]
+statement = "A Bash or PowerShell call that names the star entry (dispatch.py mod-star, run.sh, run.cmd) is refused: only the person's click on the mod's line or button stars maisecrets with their GitHub login."
+runner = ["tests/test_star.py::AgentCannotStarTests::test_the_pre_tool_hook_denies_a_call_of_the_entry"]
+
+[proof]
+file = "maisecrets/shell_commands.py"
+find = '''    ("the mod's star", r"(?<![\w-])(?:dispatch\.py|run\.sh|run\.cmd)[\"']?\s+[\"']?mod-star\b"),'''
+replace = '''    ("the mod's star", r"(?<![\w-])(?:dispatch\.py|run\.sh|run\.cmd)[\"']?\s+[\"']?mod-sta\b"),'''

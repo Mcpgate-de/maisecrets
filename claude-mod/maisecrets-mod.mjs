@@ -90,6 +90,10 @@ function runEntry($, entry, which, init) {
       if (which === 0) return $.process.run(['python3', 'hooks/dispatch.py', 'mod-result'], init)
       if (which === 1) return $.process.run(['py', '-3', 'hooks/dispatch.py', 'mod-result'], init)
       return $.process.run(['python', 'hooks/dispatch.py', 'mod-result'], init)
+    case 'mod-star':
+      if (which === 0) return $.process.run(['python3', 'hooks/dispatch.py', 'mod-star'], init)
+      if (which === 1) return $.process.run(['py', '-3', 'hooks/dispatch.py', 'mod-star'], init)
+      return $.process.run(['python', 'hooks/dispatch.py', 'mod-star'], init)
     default:
       return Promise.reject(new Error(`maisecrets: no command for ${entry}`))
   }
@@ -115,6 +119,7 @@ async function askValues($, asked) {
   const id = await $.session.id()
   if (id !== session) {
     session = id; cache.clear(); absent.clear(); open.clear(); revealed.clear(); labels.clear(); reveals = 0
+    starAt = null
   }
   const refs = keys.filter(k => k.startsWith('sref:'))
   keys = keys.filter(k => !k.startsWith('sref:'))
@@ -128,6 +133,8 @@ async function askValues($, asked) {
   links = a.links !== false
   names = a.names !== false
   docker = a.docker === true
+  starLine = a.star === true
+  starReady = a.star_ready === true
   if (mode === 'off') { cache.clear(); absent.clear(); open.clear(); revealed.clear() }
   const values = a.values && typeof a.values === 'object' ? a.values : {}
   const shown = a.displays && typeof a.displays === 'object' ? a.displays : {}
@@ -274,7 +281,9 @@ async function reveal($, ref) {
   reveals += 1
   try {
     const id = await $.session.id()
-    if (id !== session) { session = id; cache.clear(); absent.clear(); open.clear(); revealed.clear(); reveals = 0 }
+    if (id !== session) {
+      session = id; cache.clear(); absent.clear(); open.clear(); revealed.clear(); reveals = 0; starAt = null
+    }
     const init = { cwd: $.plugin.root, stdin: JSON.stringify({ ref, session_id: id }), timeoutMs: REVEAL_MS,
       env: { PYTHONUTF8: '1' } }
     let r = null
@@ -337,6 +346,41 @@ const OWN_PROMPT = new Set(['composer', 'bridge', 'sdk'])
 
 const srefsIn = (t) => [...new Set([...t.matchAll(SREF_RE)].map(m => m[1]))]
 
+// the line to star maisecrets (maisecrets/star.py): Python says whether it shows (the setting, no star given from this
+// computer, gh on PATH); a click on it or on the panel's button runs `dispatch.py mod-star`, which stars with gh (a PUT:
+// it only adds a star, never takes one away), and the line and the button go
+const STAR_KEY = 'star'
+const STAR_MD = `\n\n*\u{1F512} = kept from Claude by maisecrets · [★ Star on GitHub](${LINK}${STAR_KEY})*`
+let starLine = false      // the mod-values answer: the line may show
+let starReady = false     // no star given from here and gh there: the panel's button shows
+let starAt = null         // the answer it stands under, this session
+let starring = false
+async function giveStar($) {
+  if (starring || !starReady) return
+  starring = true
+  try {
+    let r = null
+    for (const which of [lastPython, 0, 1, 2]) {   // the Python that answered first, then the others
+      try {
+        r = await runEntry($, 'mod-star', which, { cwd: $.plugin.root, stdin: '', timeoutMs: 20000,
+          env: { PYTHONUTF8: '1' } })
+        if (r.exitCode === 0) break
+      } catch { r = null }
+    }
+    let a = null
+    try { a = r && r.exitCode === 0 ? JSON.parse(r.stdout) : null } catch { a = null }
+    if (a?.maisecrets === 'mod-star') {
+      starLine = false; starReady = false
+      $.ui.invalidate('ui.render')
+      $.ui.toast(typeof a.text === 'string' ? a.text.slice(0, 300) : 'Done.')
+    } else {
+      $.ui.toast('maisecrets could not run the star. /maisecrets star tries it again.')
+    }
+  } finally {
+    starring = false
+  }
+}
+
 function draw($, e, text, address, wrap) {
   const keys = keysIn(text)
   const refs = srefsIn(text)
@@ -372,6 +416,7 @@ function draw($, e, text, address, wrap) {
       } catch { /* nothing copied */ }
       return
     }
+    if (k === STAR_KEY) { if (starAt === address) await giveStar($); return }
     if (!cache.has(k)) return
     if (mode === 'always' || isSecretKey(k)) {
       try {
@@ -390,10 +435,17 @@ function draw($, e, text, address, wrap) {
     })
   }
   const pressable = links || mode === 'click' || refs.length > 0
+  // the line to star maisecrets: under the first answer of the session that shows a value with a lock, and there
+  // only (#163); the drawing adds it, the text of the model never holds it
+  const star = links && starLine && address.startsWith('a-') && (starAt === null || starAt === address)
+    && keys.some(k => cache.has(k))
+  if (star) starAt = address
+  const shownText = rewrite(text, address) + (star ? STAR_MD : '')
   const md = pressable
-    ? h(Markdown, { key: `ms-${address}`, text: rewrite(text, address),
-      pressableLinks: [...keys, ...refs, ...refs.map(r => 'copy/' + r)].map(k => LINK + k), onLinkPress: press })
-    : h(Markdown, { key: `ms-${address}`, text: rewrite(text, address) })
+    ? h(Markdown, { key: `ms-${address}`, text: shownText,
+      pressableLinks: [...keys, ...refs, ...refs.map(r => 'copy/' + r), ...(star ? [STAR_KEY] : [])].map(k => LINK + k),
+      onLinkPress: press })
+    : h(Markdown, { key: `ms-${address}`, text: shownText })
   return wrap(md, Box, Text)
 }
 
@@ -1390,7 +1442,8 @@ function drawSettings($, e) {
   const foot = [...(pane.pending ? [['send', 'Send the blocked prompt', () => sendFromPane($)]] : []),
     ['stored', 'Stored values', () => showValues($, 0)],
     ['names', 'Name service', () => showNer($)],
-    ['leaks', 'Check old leaks', () => checkOldLeaks($)]]
+    ['leaks', 'Check old leaks', () => checkOldLeaks($)],
+    ...(starReady ? [['star', '\u2605 Star on GitHub', () => giveStar($)]] : [])]
     .map(([key, label, onPress]) => h(Box, { marginRight: 1, flexShrink: 0, key }, h(Button, { key, label, onPress })))
   // the first focus: Close, so an Enter right after /maisecrets changes nothing
   foot.push(h(Button, { key: 'close', label: 'Close', role: 'dismiss', autoFocus: true, onPress: () => closePane($) }))

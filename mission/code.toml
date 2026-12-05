@@ -145,6 +145,7 @@
 "maisecrets/settings.py" = { controls = ["C22", "C25"] }
 "maisecrets/shell_commands.py" = { controls = ["C6", "C8", "C18", "C22", "C27", "C32", "I3"] }
 "maisecrets/show_values.py" = { controls = ["C32"] }
+"maisecrets/star.py" = { none = "the line and the button to star maisecrets on GitHub (#163): one PUT with the person's own gh after their click, nothing before it" }
 "maisecrets/sources.py" = { controls = ["C26"] }
 "maisecrets/sref_client.py" = { controls = ["C31"] }
 "maisecrets/sref_hooks.py" = { controls = ["C31"] }

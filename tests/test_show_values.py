@@ -70,9 +70,12 @@ class AnswerTests(unittest.TestCase):
         from unittest import mock
         from maisecrets import ner_setup
         with mock.patch.object(self.vault, "status", side_effect=AssertionError("read under off")):
+            from maisecrets import star
             self.assertEqual(self.ask([self.key], mode="off"), {"mode": "off", "links": show_values.links(),
                                                                    "values": {}, "displays": {}, "names": False,
-                                                                   "docker": bool(ner_setup.container_tool())})
+                                                                   "docker": bool(ner_setup.container_tool()),
+                                                                   "star": star.shows({"show_values": "off"}),
+                                                                   "star_ready": star.ready()})
 
     def test_the_answer_says_whether_ner_finds_names(self):
         # the mod's first hint names /maisecrets:ner only while NER is off
