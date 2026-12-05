@@ -98,6 +98,8 @@ except Exception as exc:  # noqa: BLE001 - a guard that fails open is no guard
         sys.exit(1)       # no traceback: the pane says the settings cannot be read
     if len(sys.argv) == 2 and sys.argv[1] == "mod-result":
         sys.exit(1)       # no traceback: the mod withholds the result it could not have checked
+    if len(sys.argv) == 2 and sys.argv[1] == "mod-star":
+        sys.exit(1)       # no traceback: the mod says the star did not work
     raise
 
 if len(sys.argv) == 2 and sys.argv[1] == "mod-prompt":
@@ -181,6 +183,18 @@ if len(sys.argv) == 2 and sys.argv[1] == "mod-result":
     except Exception:  # noqa: BLE001 - no traceback, no value in an error text
         sys.exit(1)
     print(json.dumps({"maisecrets": "mod-result", **answer}))
+    sys.exit(0)
+
+if len(sys.argv) == 2 and sys.argv[1] == "mod-star":
+    # a click on the line to star maisecrets (maisecrets/star.py). A tool call that names this entry is refused
+    # (shell_commands.py), so only the mod starts it
+    import json
+    try:
+        from maisecrets.star import answer_text, give  # noqa: E402
+        how = give()
+    except Exception:  # noqa: BLE001 - no traceback
+        sys.exit(1)
+    print(json.dumps({"maisecrets": "mod-star", "how": how, "text": answer_text(how)}))
     sys.exit(0)
 
 if len(sys.argv) == 2 and sys.argv[1] == "mod-reveal":
