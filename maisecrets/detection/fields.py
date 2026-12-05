@@ -57,6 +57,8 @@ _TIME_STATE_PAIRS = frozenset({("valid", "from"), ("valid", "until"), ("not", "b
                                ("last", "used")})
 # a word that is no label alone (`key`); with another word before it, it is one
 _NO_LABEL_ALONE = frozenset({"key"})
+# a key that names a list of records (headers, items): no evidence for a value under it (#160)
+_CONTAINER_WORDS = _words("tables/container-keys")
 _LABEL_MAX = 64
 # characters that would end the label line or make the name a label and a value of its own
 _NOT_IN_LABEL = _LazyRx(r"[\x00-\x1f\x7f\x85\u2028\u2029:=\"']")
@@ -206,7 +208,7 @@ def _part_label(part) -> str | None:
     words = label_words(label)
     if is_cursor(words, field=True) or is_handle_key(words):
         return ""
-    if len(words) == 1 and words[0] in _NO_LABEL_ALONE:
+    if len(words) == 1 and (words[0] in _NO_LABEL_ALONE or words[0] in _CONTAINER_WORDS):
         return ""
     return phone_head(words) or label
 

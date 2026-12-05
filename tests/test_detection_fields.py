@@ -83,6 +83,20 @@ class FieldEvidenceTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual([m.type for m in leaf(PASSWORD, "config", name)], ["SECRET"])
 
+    def test_a_list_of_records_is_no_label_and_its_field_is_scanned_once(self):
+        # a mail header value: payload.headers[i].value; `headers` added no finding in 600 values and cost more than
+        # half of each call (#160). A container name is no label alone, also above a wrapper; a field under it is one
+        from maisecrets.detection import fields
+        for name in (("payload", "headers", 3, "value"), ("headers",), ("items", 0), ("Results",),
+                     ("rows", 2, "value")):
+            with self.subTest(name=name):
+                self.assertEqual(fields.checked("x" * 9, [(0, 9, name)]), ())
+                for v in (OPAQUE, PHONE, PASSWORD):
+                    self.assertEqual(spans(leaf(v, *name)), spans(D.findings(v, channel="tool")))
+        self.assertEqual(fields.checked("x" * 9, [(0, 9, ("headers", "item_count"))]), ((0, 9, "item_count"),))
+        self.assertEqual([m.type for m in leaf(PASSWORD, "items", 0, "password")], ["SECRET"])
+        self.assertEqual([m.type for m in leaf(PHONE, "records", 1, "telefon", "value")], ["PHONE"])
+
     def test_a_name_that_cannot_be_a_label_adds_nothing(self):
         for name in ("pass:word", "x\npassword", 'pass"word', "p" * 65 + "password", " ", "12"):
             with self.subTest(n=len(name)):

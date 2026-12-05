@@ -1,0 +1,11 @@
+# c1-a-list-of-records-is-no-field-label: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c1-a-list-of-records-is-no-field-label"
+control = "C1"
+serves = ["M1.3"]
+statement = "A key that names a list of records (headers, items) is no label under fields=, also above a wrapper such as value: the field is not scanned a second time with it, and a field name under it is still a label."
+runner = ["tests/test_detection_fields.py::FieldEvidenceTests::test_a_list_of_records_is_no_label_and_its_field_is_scanned_once"]
+
+[proof]
+file = "maisecrets/detection/fields.py"
+find = '''_CONTAINER_WORDS = _words("tables/container-keys")'''
+replace = '''_CONTAINER_WORDS = frozenset()'''
