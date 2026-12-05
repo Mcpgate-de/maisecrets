@@ -86,8 +86,10 @@ def answer(payload: dict, cfg: dict | None = None, vault=None) -> dict:
     if m != "off" and refs and session:
         from . import sref_notes
         shown = sref_notes.displays(refs, session)
+    from . import star as _star
+    star = {"star": _star.shows(cfg), "star_ready": _star.ready()}    # star.py: a local look only
     if m == "off" or not keys or not session:
-        return {"mode": m, "links": links(), "values": {}, "displays": shown, "names": names,
+        return {"mode": m, "links": links(), "values": {}, "displays": shown, "names": names, **star,
                 **({} if names else {"docker": docker})}
     v = vault if vault is not None else Vault(cfg)
     values = {}
@@ -98,5 +100,5 @@ def answer(payload: dict, cfg: dict | None = None, vault=None) -> dict:
         # a term entry stores its id, never the term (term_files.STORE_PREFIX): its placeholder stays
         if isinstance(value, str) and value and not value.startswith("maisecrets-term:"):
             values[key] = value
-    return {"mode": m, "links": links(), "values": values, "displays": shown, "names": names,
+    return {"mode": m, "links": links(), "values": values, "displays": shown, "names": names, **star,
             **({} if names else {"docker": docker})}

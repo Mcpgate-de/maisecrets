@@ -37,6 +37,8 @@ _STORE_READ_PATTERNS: list[tuple[str, str]] = [
     # the values for the person's screen (show_values.py): for the mod's drawing, never for the agent
     ("the mod's values", r"(?<![\w-])(?:dispatch\.py|run\.sh|run\.cmd)[\"']?\s+[\"']?"
                          r"mod-(?:values|reveal|settings|demo)\b"),
+    # the star (star.py): a PUT with the person's GitHub login, only after the person's click on the mod's line
+    ("the mod's star", r"(?<![\w-])(?:dispatch\.py|run\.sh|run\.cmd)[\"']?\s+[\"']?mod-star\b"),
     # the guard outside the plugin folder: `--off` in its refusal is for the person, not the agent
     ("the maisecrets guard", r"maisecrets-guard\.py"),     # guard.json sits in the home, covered above
     # the key of the mod's second net (second_net.py): with it a command could write a marker that passes. Its file
@@ -922,7 +924,7 @@ def _ssh_route(command: str, ctxs: list[str], refs: list[tuple[str, int, int]]) 
 
 
 _HOOK_ENTRIES = {"session-start", "user-prompt", "pre-tool", "post-tool", "post-tool-failure", "mod-prompt",
-                 "mod-values", "mod-reveal", "mod-settings", "mod-demo", "mod-result"}
+                 "mod-values", "mod-reveal", "mod-settings", "mod-demo", "mod-result", "mod-star"}
 
 
 _ANSI_ESCAPES = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r", "t": "\t",
@@ -1039,7 +1041,7 @@ def _calls_a_hook_entry(command: str, broad: bool = False) -> bool:
     printers = {"echo", "printf", "grep", "egrep", "rg", "cat", "head", "tail", "less", "git"}
     for m in re.finditer(r"(?:run\.sh|run\.cmd|dispatch\.py)[\"']?\s+[\"']?"
                          r"(?:session-start|user-prompt|pre-tool|post-tool(?:-failure)?|mod-prompt|mod-values|"
-                         r"mod-reveal|mod-settings|mod-demo|mod-result)\b", command):
+                         r"mod-reveal|mod-settings|mod-demo|mod-result|mod-star)\b", command):
         seg = next((sg for sg in segs if sg["start"] <= m.start() < sg["end"]), None)
         if seg and seg.get("cmd") in shells:
             return True
