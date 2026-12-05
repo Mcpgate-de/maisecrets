@@ -90,6 +90,7 @@ DEFAULT_CONFIG = {
     "client_vault_cafile": "",       # vault references: a CA file for a server behind an own CA; empty: the system's
     "pass_agent_reports": True,      # the report of a subagent of this session is model text: not blocked (hooks.py)
     "tips": True,                    # a tip at session start, and a hint when a case for a setting first comes up
+    "star": True,                    # Claude Code with mods: one line to star maisecrets on GitHub (star.py)
     # the limiter (C7): a brake for a session that sends its own values out in bulk; the session rule (C4) keeps the
     # rest of the store closed anyway. Replayed over five months of sessions, the busiest hour needed 67 values and
     # 118 resolves; 25 and 60 would have stopped 3 of 178 sessions that used values (0.6.9)
@@ -112,6 +113,7 @@ _CONFIG_TYPES = {
     "strip_hidden_characters": bool,
     "gateway_servers": list, "sref_hint_off": list,
     "regions": list, "pii_regions": list, "max_keys_per_session": int, "max_resolves_per_hour": int, "tips": bool,
+    "star": bool,
     "max_new_entries_per_result": int, "keep_purged_days": int, "audit_max_lines": int,
     "allow_plaintext_store": bool, "resolve_in_files": bool, "shortcut": bool, "ssh_via_sandbox": bool,
     "ssh_consent": bool, "ssh_host_groups": dict, "ssh_autonomous_hosts": list, "secret_destinations": str,

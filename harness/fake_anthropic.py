@@ -20,7 +20,7 @@ OUT_DIR = sys.argv[2] if len(sys.argv) > 2 else "harness/out"
 PORT = int(sys.argv[3]) if len(sys.argv) > 3 else 8791
 os.makedirs(OUT_DIR, exist_ok=True)
 _lock = threading.Lock()
-_state = {"n": 0, "used": set()}
+_state = {"n": 0, "turns": 0, "used": set()}
 
 
 def _last_text(body: bytes) -> str:
@@ -115,10 +115,19 @@ class H(BaseHTTPRequestHandler):
         with open(os.path.join(OUT_DIR, f"request_{i:02d}.json"), "wb") as f:
             f.write(body)
         try:
-            model = json.loads(body).get("model", "claude")
+            req = json.loads(body)
         except ValueError:
-            model = "claude"
-        turn = _pick(i, body)
+            req = {}
+        model = req.get("model", "claude")
+        if ((req.get("output_config") or {}).get("format") or {}).get("type") == "json_schema":
+            # a side request of the client for structured output (Claude Code 2.1.337 asks for the session title
+            # with the prompt in it before the prompt's own request): it takes no turn of the scenario
+            turn = {"text": json.dumps({"title": "Harness"})}
+        else:
+            with _lock:
+                k = _state["turns"]
+                _state["turns"] += 1
+            turn = _pick(k, body)
         # a step before the answer: `{"rename": [src, dst]}` moves the plugin folder while the
         # session runs, as a synced plugin update does (anthropics/claude-code#97847)
         for src, dst in [turn["before"]["rename"]] if "rename" in turn.get("before", {}) else []:

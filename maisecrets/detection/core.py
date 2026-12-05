@@ -87,7 +87,7 @@ from .value_checks import (  # noqa: F401
     _a_version, _a_dotted_date_time, _LABEL_WORDS_TAIL_RE, _bitlocker_key_ok,
     _re2_to_python, _POSIX_CLASSES, shannon_entropy, ENTROPY_BY_ALPHABET, ENTROPY_BY_ALPHABET_RULES, _B62, _ALPHABETS,
     alphabet_of, _base64_of_text, _entropy_ok, _luhn_ok, IBAN_LENGTH, _iban_ok, _RESOLVER_IPS, _public_ip,
-    _IBAN_GROUP_SEP_UPSTREAM, PRESIDIO_GROUP_SEP,
+    _IBAN_GROUP_SEP_UPSTREAM, PRESIDIO_GROUP_SEP, token_count,
     _de_tax_id_ok, _de_social_security_ok, _de_health_insurance_ok, _de_lanr_ok, _de_vat_id_ok, _B64_PEM_PRIVATE_RE,
     _OPENSSH_MAGIC, _pem_body_ok, _B64_LINE_RE, _B64_PEM_STARTS, _b64_needles, _PRIVATE_KEY_NEEDLES, _PEM_END_RE,
     _pem_ended, _base64_wrapped_end, _base64_pem_ok, _pem_banner, _us_ssn_ok, _DS_TEMPLATED, _DS_INDIRECT,
@@ -2815,6 +2815,8 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
                 continue   # a list of timings after a field name such as secret_shape_scan, not one value
             if "census-count" in filters and _census_count(text, start, end):
                 continue   # token bound=1234 unbound=5: the count of a family in a census, not a token
+            if "token-count" in filters and token_count(text, start, secret):
+                continue   # total_tokens: <digits>, the count of an LLM usage block (#164)
             if "word-after-secret" in filters and _word_after_secret(text, m.start(1), secret, end):
                 continue   # a sentence: an article, secret, a colon and one ordinary word (#26)
             if ("test-result" in filters and _TEST_NAME_RE.fullmatch(secret.strip("\"'`"))

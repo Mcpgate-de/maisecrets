@@ -220,6 +220,12 @@ mission = "M3"
 
 [[claim]]
 source = "PRIVACY.md"
+quote = "In Claude Code with the mod, a line under the first answer of a session that shows a value with a lock"
+kind = "promise"
+mission = "M6"
+
+[[claim]]
+source = "PRIVACY.md"
 quote = "`/maisecrets report` prints the issue text and a prefilled link"
 kind = "promise"
 mission = "M6"

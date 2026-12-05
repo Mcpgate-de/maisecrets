@@ -1,0 +1,25 @@
+# Effect: a word here makes maisecrets mask LESS. Add one when a value is masked wrongly.
+# Format: one entry per line, lower case; a comment line opens a block; each block sorted.
+# the words before `tokens` in a label of an LLM usage block (total_tokens, cache_read_input_tokens): a value of
+# digits only after it is a count, no secret (#164). A credential word (refresh, access, auth, api) is never here.
+# Read as _TOKEN_COUNT_WORDS in maisecrets/detection/value_checks.py.
+accepted
+audio
+cache
+cached
+completion
+creation
+image
+input
+max
+num
+output
+prediction
+prompt
+read
+reasoning
+rejected
+text
+total
+used
+write

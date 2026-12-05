@@ -328,5 +328,68 @@ class UserAgentVersionTests(unittest.TestCase):
         self.assertEqual(self.ips(f"X-Forwarded-For: {self.client}, {self.server}"), [self.client, self.server])
 
 
+class TokenCountTests(unittest.TestCase):
+    """#164 (ai-gateway#2376): the token count of an LLM usage block is a count, no secret. A label that ends in the
+    plural `tokens` (total_tokens, inputTokens, tokens) and a value of digits only; a gateway reads a JSON number of
+    7 to 19 digits as text under its field path. The singular `token` keeps a digit-only value (a numeric code)."""
+
+    COUNT = "4821" + "3977"           # 8 digits that are no run (a run is plain anyway)
+
+    def test_a_digit_count_after_a_tokens_label_is_no_secret(self):
+        from maisecrets.detection import NO_SOURCES, Detector, leaves
+        det = Detector(sources=NO_SOURCES)
+        for label in ("total_tokens", "input_tokens", "prompt_tokens", "completion_tokens", "cache_read_tokens",
+                      "cache_creation_input_tokens", "reasoning_tokens", "outputTokens", "totalTokens", "tokens"):
+            for text in (f"{label}: {self.COUNT}", f'"{label}": {self.COUNT}', f"{label}={self.COUNT}",
+                         f'{{"usage": {{"{label}": {self.COUNT}, "model": "m"}}}}'):
+                with self.subTest(text=text):
+                    self.assertEqual([m.kind for m in det.scan(text, channel="tool")], [])
+            with self.subTest(leaf=label):
+                self.assertEqual(leaves.findings_by_leaf(det, {label: self.COUNT}, channel="tool"), [])
+
+    def test_each_rule_path_and_each_place_in_a_record(self):
+        from maisecrets.detection import NO_SOURCES, Detector
+        det = Detector(sources=NO_SOURCES)
+        c = self.COUNT
+        for text in (f'{{"usage":{{"total_tokens":{c}}}}}', f'{{"usage":{{"total_tokens":{c},"x":1}}}}',
+                     f'{{"usage":{{"x":1,"total_tokens":{c}}}}}', f'total_tokens = "{c}"', f"total_tokens: '{c}'",
+                     f"total_tokens: `{c}`", f'"output_tokens" = "{c}"', f"usage:\n  total_tokens: {c}\n",
+                     f"total_tokens => '{c}'", f"'total_tokens' => \"{c}\""):
+            with self.subTest(text=text):
+                self.assertEqual([m.kind for m in det.scan(text, channel="tool")], [])
+
+    def test_a_value_that_is_no_count_stays_a_secret(self):
+        from maisecrets.detection import NO_SOURCES, Detector
+        det = Detector(sources=NO_SOURCES)
+        # the premise: the singular label keeps a digit-only value, and a mixed value after a tokens label stays
+        self.assertIn("SECRET", [m.type for m in det.scan(f"token: {self.COUNT}", channel="tool")])
+        mixed = "k8" + "Qz4" + "Lm2" + "Vx7" + "Pw9"
+        self.assertIn("SECRET", [m.type for m in det.scan(f"total_tokens: {mixed}", channel="tool")])
+        self.assertIn("SECRET", [m.type for m in det.scan(f"api_token: {self.COUNT}", channel="tool")])
+        # a credential word before tokens: refresh_tokens and access_tokens hold tokens, not a count (Gate A of
+        # #164); the filter never takes such a hit away, and digits of another script are no count
+        from maisecrets.detection.value_checks import token_count
+        for label in ("refresh_tokens", "access_tokens", "auth_tokens", "apiTokens", "session-tokens", "api tokens",
+                      "access tokens", "my api tokens", "token"):
+            text = f"{label}: {self.COUNT}"
+            with self.subTest(label=label):
+                self.assertFalse(token_count(text, len(text) - len(self.COUNT), self.COUNT))
+        text = f"total_tokens: {self.COUNT}"
+        self.assertTrue(token_count(text, len(text) - len(self.COUNT), self.COUNT), "the premise")
+        # a label on the line before, 20 digits and more, and a label the window cut are no count (Gate B of #164)
+        for text, value in ((f"total_tokens:\n{self.COUNT}", self.COUNT),
+                            (f"total_tokens: {self.COUNT * 3}", self.COUNT * 3),
+                            ("refresh_" + "total_" * 12 + f"tokens: {self.COUNT}", self.COUNT)):
+            with self.subTest(text=text[:30]):
+                self.assertFalse(token_count(text, len(text) - len(value), value))
+        for text in (f"total_tokens => '{self.COUNT}'", f"'total_tokens' => \"{self.COUNT}\"",
+                     f"input tokens: {self.COUNT}"):
+            with self.subTest(text=text):
+                self.assertTrue(token_count(text, len(text) - len(self.COUNT) - (1 if text.endswith(("'", '"')) else 0),
+                                            self.COUNT))
+        arabic = "".join(chr(0x0660 + int(d)) for d in self.COUNT)
+        self.assertFalse(token_count(f"total_tokens: {arabic}", len("total_tokens: "), arabic))
+
+
 if __name__ == "__main__":
     unittest.main()

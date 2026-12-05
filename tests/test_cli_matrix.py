@@ -672,7 +672,7 @@ class PopulationTests(unittest.TestCase):
         # mod-prompt and mod-values are the questions of the mod (claude-mod/), not commands of the CLI
         dispatched = commands_in_dispatch() - {"pending", "session-start", "session-end", "mod-prompt", "mod-values",
                                                "mod-reveal", "mod-demo",
-                                               "mod-settings", "mod-result",
+                                               "mod-settings", "mod-result", "mod-star",
                                                # the help of cli.main, for a person in a terminal
                                                "help", "-h", "--help"}
         self.assertEqual(sorted(dispatched - cli_commands()), [], "dispatch.py sends these to cli.main")
@@ -1298,6 +1298,21 @@ class HookEventTests(unittest.TestCase):
     def test_the_mod_demo_answers_whether_the_session_is_in_the_demo(self):
         r = self.sb.run("mod-demo", stdin=json.dumps({"session_id": "S1"}))
         self.assertEqual((r.returncode, json.loads(r.stdout)), (0, {"maisecrets": "mod-demo", "demo": False}))
+
+    def test_the_star_entry_stars_with_a_put_of_gh_and_says_so(self):
+        """dispatch.py mod-star (a click on the star line, maisecrets/star.py): a fake gh first on PATH notes its
+        words; no test calls GitHub. The answer says it starred, and the line does not show again."""
+        args = self.sb.root / "gh-args.txt"
+        (self.sb.bin / "gh").write_text(f'#!/bin/sh\necho "$*" > "{args}"\n', encoding="utf-8")
+        (self.sb.bin / "gh").chmod(0o755)
+        (self.sb.bin / "gh.bat").write_text(f'@echo %* > "{args}"\r\n', encoding="utf-8")
+        r = self.sb.run("mod-star")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)
+        self.assertEqual((out["maisecrets"], out["how"]), ("mod-star", "starred"))
+        self.assertEqual(args.read_text(encoding="utf-8").split(),
+                         ["api", "--hostname", "github.com", "-X", "PUT", "user/starred/Mcpgate-de/maisecrets"])
+        self.assertTrue((self.sb.home / "star.json").is_file(), "the click is noted, so the line goes")
 
     def test_the_panel_entry_answers_the_rows_through_the_dispatcher_and_no_value(self):
         value = fake_value("Hb")

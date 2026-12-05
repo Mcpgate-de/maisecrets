@@ -110,6 +110,13 @@ image). Connections start only from a command you run, or go to a service you se
 - A stored value can go to your gateway as a deposit, over maisecrets' own connection with your
   login token, when the AI uses it in a call of a claude.ai connector that is bound to that gateway;
   the call then carries a one-time handle in place of the value.
+- In Claude Code with the mod, a line under the first answer of a session that shows a value with a lock, and a
+  button in the `/maisecrets` panel, offer a GitHub star for maisecrets. Nothing goes to GitHub before you click:
+  maisecrets does not ask whether you starred already. Your click runs `gh api --hostname github.com -X PUT user/starred/Mcpgate-de/maisecrets` with
+  your own stored GitHub login (gh gets no token and no host from the environment); a PUT only adds a star.
+  Without `gh`, or when it fails, the repository page opens in your browser instead. After either, the line and the button go for good (a
+  file `star.json` in the maisecrets folder notes it); if the page does not open either, they stay. The setting
+  `star` off hides the line.
 - `/maisecrets report` prints the issue text and a prefilled link to the configured
   `report_url`. It opens no browser and files nothing: the connection starts when you open
   the link, and you decide in GitHub's form. A prefilled GitHub link carries the issue text,

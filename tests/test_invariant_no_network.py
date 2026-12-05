@@ -54,6 +54,8 @@ MAY_CONNECT = {
                                   "the gateway of Sensitive References (C31), its login with a loopback redirect"),
     "maisecrets/vault_refs.py": ({"ssl", "http.client"}, "the server that offers vault references (C27)"),
     "maisecrets/cli.py": ({"webbrowser"}, "opens the login page of a typed /maisecrets:sref login"),
+    "maisecrets/star.py": ({"webbrowser"}, "opens the repository page after the person's click on the star line, "
+                                          "when gh could not star it (#163)"),
     "hooks/proxy_connect.py": ({"socket"}, "the ssh ProxyCommand of a command with a value, to the sandbox proxy"),
     "hooks/sandbox_probe.py": ({"socket"}, "the first step of such a command: is it inside the sandbox"),
 }
@@ -74,6 +76,7 @@ MAY_START = {
                                          "and the CLI entry of a command of the mod's command.run route in Cowork "
                                          "(_cowork_command, #139) or of a reading command typed in Cowork "
                                          "(_cowork_read, #139)"),
+    "maisecrets/star.py": (2, "the person's gh, one PUT that stars maisecrets, after their click (#163)"),
     "maisecrets/sref_client.py": (10, "a Python child that serves a gateway value through a FIFO, the child that "
                                       "renews a login (_access, through _post for a resolve, a pairing proof and the "
                                       "login check of a typed Cowork step), the background poller of a device code "
@@ -97,8 +100,9 @@ MOD_MEMBERS = {"clock", "command", "env", "fs", "mcp", "plugin", "process", "pro
 # $.fs: one read, the receipt of the result hook in the maisecrets home (#112); no write, no other file
 MOD_FS_READS = 1
 MOD_GLOBALS = {"crypto"}
-# 19 since #106: the directory reads only a fixed command at the call, so runEntry writes out 15 of them
-MOD_PROCESS_RUNS = 19    # each $.process.run( or $.process.spawn(; any other use of $.process is a finding
+# 22 since #163: the directory reads only a fixed command at the call, so runEntry writes out 18 of them
+# (mod-star: the star after the person's click)
+MOD_PROCESS_RUNS = 22    # each $.process.run( or $.process.spawn(; any other use of $.process is a finding
 MEMBER = r"\$\s*\??\.\s*"  # $. and $?. and $ on one line with .x on the next
 # the one form of the MCP call: the connector's tool, and as its argument nothing or an object with the nonce alone
 MOD_MCP_CALL = r"\.call\(server, CONNECTOR_TOOL, nonce === undefined \? undefined : \{ nonce \}\)"

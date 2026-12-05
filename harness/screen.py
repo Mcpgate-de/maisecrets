@@ -177,6 +177,9 @@ def _drive(args, env, cwd, out, cfg, run_dir, layout) -> list[str]:
             failures.append(f"{layout}: the reply does not keep the secret behind its lock: {reply[0].strip()[:80]}")
         elif layout == "main" and TOKEN in reply[0]:
             failures.append(f"{layout}: the main screen shows the value (scrollback and /export keep it)")
+        # the first answer with a lock carries the star line while no star was given (#163); the temp home has none
+        if layout == "fullscreen" and "kept from Claude by maisecrets · ★ Star on GitHub" not in screen():
+            failures.append(f"{layout}: no star line under the first answer with a lock ({run_dir / 'screen.txt'})")
         # after the drawing: a tool result with the value, and one more request that carries all of it
         typ("zeig die Datei", 15, requests=2)
         typ("schreib die Notiz", 15, requests=2)
