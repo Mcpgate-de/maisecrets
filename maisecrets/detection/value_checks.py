@@ -1253,3 +1253,30 @@ def _unquoted_reserved_word(rule, text: str, start: int, secret: str) -> bool:
     """unquoted_reserved_word for a hit of a rule of RESERVED_WORD_RULES; a URL parameter (url-query-secret) and the
     other rules keep the word."""
     return rule.id in RESERVED_WORD_RULES and unquoted_reserved_word(text, start, secret)
+
+
+# the label right before a value, on its line, that ends in the plural `tokens` (total_tokens, inputTokens,
+# "tokens":): the count of an LLM usage block, not a token (#164, ai-gateway#2376). The words before `tokens` must
+# all name a count (tables/token-count-words: refresh_tokens and access_tokens stay); the singular `token` keeps a
+# digit-only value (a numeric code)
+# the label may hold spaces (`api tokens:`): every word before `tokens` must then be a count word too (Gate B)
+_TOKEN_COUNT_LABEL_RE = _LazyRx(r"(?<![\w-])([A-Za-z_ -]*?)[-_ ]?(?:tokens|Tokens|TOKENS)[\"'`]?[ \t]*(?:=>|[:=])"
+                                r"[ \t]*[\"'`]?\Z")
+_TOKEN_COUNT_WORDS = _words("tables/token-count-words")
+_ASCII_DIGITS_RE = _LazyRx(r"[0-9]{1,19}")       # a count of a usage block; 20 digits and more are no count
+
+
+def token_count(text: str, start: int, secret: str) -> bool:
+    """A value of 1 to 19 ASCII digits after a label on its line of count words and `tokens`: a count. A closing
+    bracket of a JSON record after the number (`"total_tokens": 1234}}`) is not part of it."""
+    if not _ASCII_DIGITS_RE.fullmatch(secret.strip("\"'`").rstrip("}]), \t")):
+        return False
+    line = text.rfind("\n", 0, start) + 1
+    window = max(line, start - 80)
+    if window > line and (text[window - 1].isalnum() or text[window - 1] in "_-"):
+        return False      # the window cut a label: its head is not read, so it is no count
+    m = _TOKEN_COUNT_LABEL_RE.search(text[window:start])
+    if not m:
+        return False
+    words = [w for w in re.split(r"[-_ ]|(?<=[a-z])(?=[A-Z])", m.group(1)) if w]
+    return all(w.lower() in _TOKEN_COUNT_WORDS for w in words)

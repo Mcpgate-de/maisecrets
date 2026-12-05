@@ -23,7 +23,8 @@ DISCOVERABLE = ("ssh_consent", "ssh_autonomous_hosts", "secret_destinations", "r
                 "read_image", "show_values")
 ADVANCED = ("ssh_host_groups", "ssh_approval", "resolve_in_files", "ssh_via_sandbox", "block_at_mentions",
             "rewrite_prompts", "scrub_transcript", "strip_hidden_characters", "regions", "ttl_seconds",
-            "renew_on_use", "tips", "shortcut", "guard", "pass_agent_reports", "gateway_servers", "sref_hint_off",
+            "renew_on_use", "tips", "star", "shortcut", "guard", "pass_agent_reports", "gateway_servers",
+            "sref_hint_off",
             "client_header",
             "max_keys_per_session", "max_resolves_per_hour", "rule_dirs", "clean_dirs", "value_files",
             "remote_detector", "business_addresses")
@@ -39,7 +40,7 @@ TITLE = {
     "scrub_transcript": "Clean the transcript", "strip_hidden_characters": "Remove invisible characters",
     "regions": "Countries for personal data", "ttl_seconds": "How long a stored value lives",
     "renew_on_use": "Renew on use",
-    "tips": "Tips and hints",
+    "tips": "Tips and hints", "star": "Star on GitHub",
     "shortcut": "/ms shortcut", "guard": "Update guard", "pass_agent_reports": "Subagent reports",
     "gateway_servers": "Gateway servers", "sref_hint_off": "No sign-in hint",
     "client_header": "Values back from your MCP servers",
@@ -80,6 +81,8 @@ MEANING = {
     "ttl_seconds": "How long a stored value lives.",
     "renew_on_use": "A use of a value extends its life.",
     "tips": "A short tip at session start, and a hint when a setting first matters.",
+    "star": "Claude Code with mods: one line under the first answer with a lock, to star maisecrets on GitHub "
+            "with one click (the gh command). After a star it no longer shows.",
     "shortcut": "The first session start names /maisecrets shortcut once.",
     "guard": "A synced install registers the guard outside its folder.",
     "pass_agent_reports": "A subagent's report or a background command's notice is not blocked.",
@@ -545,7 +548,7 @@ STRICTER_LAST = {"rehydration": ("automatic", "confirm", "block"), "ssh_approval
                  "show_values": ("always", "click", "off"),
                  # mask treats a business address as personal data
                  "business_addresses": ("keep", "mask")}
-NEUTRAL = ("tips", "shortcut", "rewrite_prompts")
+NEUTRAL = ("tips", "shortcut", "rewrite_prompts", "star")
 # a direction of their own in loosens(): a longer life, a country taken out
 OWN_DIRECTION = ("ttl_seconds", "regions")
 
