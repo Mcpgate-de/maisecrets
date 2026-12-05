@@ -1,2 +1,4 @@
-# a batch file must keep CRLF on every checkout (cmd.exe parses blocks unreliably with LF)
-hooks/run.cmd text eol=crlf
+# a batch file must keep CRLF on every checkout (cmd.exe parses blocks unreliably with LF). -text stores its bytes as
+# they are, CRLF in the repository: the plugin directory refuses an eol rule other than eol=lf (installed files could
+# differ from the validated ones) and asks for -text on .cmd and .bat files
+hooks/run.cmd -text
