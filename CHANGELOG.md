@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## [0.9.50] - 2026-12-05
+
+### Fixes
+
+- the Windows launcher keeps its CRLF bytes, so the plugin directory validates it again (70bd2dc)
+- a list word stays a field label for a rule of your own and in a Markdown row (15f1212)
+- a field under a list of records (headers, items) is scanned once, not twice (fafcde6)
+
 ## [0.9.49] - 2026-12-05
 
 ### Features
