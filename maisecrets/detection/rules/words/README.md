@@ -182,6 +182,7 @@ Tables, CSV, SQL and JSON: the columns and parents that hold personal data, and 
 | File | Effect | What it holds |
 |---|---|---|
 | `tables/birth-date-columns.txt` | more | a column of a birth date: it makes the table a table of persons. |
+| `tables/container-keys.txt` | less | a key that names a list of records (headers, items): as the label of a field it gives no evidence (#160). |
 | `tables/first-name-columns.txt` | more | a column of a first name. |
 | `tables/id-columns.txt` | more | a column of an id number that only a person has. |
 | `tables/name-part-columns.txt` | more | a field that names one part of a name holds one word (/ First Name / X /): a record with a person in it says s … |

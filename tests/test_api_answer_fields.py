@@ -94,7 +94,8 @@ class FieldsArgumentTests(unittest.TestCase):
 class FieldLabelTests(unittest.TestCase):
     def test_the_label_of_a_field_follows_its_words(self):
         from maisecrets.detection import fields
-        for name, label in ((("customer", "telefon"), "telefon"), (("items", 3), "items"), (("key",), ""),
+        for name, label in ((("customer", "telefon"), "telefon"), (("contacts", 3), "contacts"), (("items", 3), ""),
+                            (("key",), ""),
                             (("data", "nextPageToken"), ""), (("file", "purchaseToken"), ""),
                             (("PrevAuthToken",), "PrevAuthToken"), (("token",), "token"), (("a:b",), "")):
             with self.subTest(name=name):
