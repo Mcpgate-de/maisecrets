@@ -2483,6 +2483,16 @@ def _command_start(text: str, pos: int) -> int:
     return cut + 1 if cut >= a else a
 
 
+def _containers_are_no_label(rule_list) -> bool:
+    """A key that names a list of records (headers, items) is no field label for the built-in rules (#160). A rule of
+    your own may read such a word, so a scan with one keeps it. In the detector's ranked list they come last; a list
+    that a caller gives is read whole."""
+    if rule_list is not None:
+        return not any(_runs_after_personal(r) for r in rule_list)
+    rs = rules()
+    return not (rs and _runs_after_personal(rs[-1]))
+
+
 def scan(text: str, enabled: set[str] | None = None, channel: str = "prompt", path: str = "",
          rule_list: list[Rule] | None = None, *, fields=None) -> list[Match]:
     """Return non-overlapping matches, leftmost first; the first rule to claim a span wins. channel "tool" (a tool
@@ -2498,7 +2508,7 @@ def scan(text: str, enabled: set[str] | None = None, channel: str = "prompt", pa
         raise TypeError(f"text must be a str, not {type(text).__name__}")
     if channel not in CHANNELS:
         raise ValueError(f"unknown channel {channel!r}; the known ones: prompt, tool")
-    spans = _fields.checked(text, fields)
+    spans = _fields.checked(text, fields, _containers_are_no_label(rule_list)) if fields is not None else ()
     # the channel and the path travel as arguments: a nested scan (is_fixture) or a scan in another thread has its own
     hits = _scan(text, enabled, rule_list=rule_list, channel="tool" if channel == "tool" else "prompt", path=path or "")
     try:
@@ -3345,7 +3355,7 @@ def findings(text: str, channel: str = "prompt", path: str = "", *, fields=None,
     caller; is_fixture runs after it, and its own check of a value scans in the prompt channel, as before.
     `deadline`, a time.monotonic() value: past it the scan stops between rules and raises ScanIncomplete with the
     hits so far (maisecrets/detection/deadline.py)."""
-    spans = _fields.checked(text, fields)
+    spans = _fields.checked(text, fields, _containers_are_no_label(None)) if fields is not None else ()
     token = _deadline.set_for(deadline)
     cut = None
     try:

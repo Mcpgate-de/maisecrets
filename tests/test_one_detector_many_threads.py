@@ -8,6 +8,9 @@ process, so each run is a fresh process: one scans the corpus serially, the othe
 text (rule, type, span). On a build with the GIL the threads still interleave (switch interval 1 us), so the test runs
 there too; on a free-threaded build it is the real proof.
 
+The same proof runs for findings_by_leaf over JSON objects (the gateway's shapes and a mail list with header values),
+with long numbers read as text and a third of the objects with a far deadline.
+
 What it catches: state that two scans share while they run (a shared hit list failed every run, 2026-12-04). What
 it does not catch reliably (it scans with findings() on the tool channel, a third of the texts with a field and a
 far deadline): a lazy cache that is published before it is filled, when filling takes microseconds (such
@@ -44,20 +47,52 @@ sys.path.insert(0, sys.argv[1])
 from bench import gatewaygen as G
 from maisecrets.detection import Active, Detector, Host, NO_SOURCES
 
+from maisecrets.detection.leaves import findings_by_leaf
+from maisecrets.detection.deadline import ScanIncomplete
+r = random.Random(162)
+tok = lambda n: "".join(r.choice(string.ascii_letters + string.digits) for _ in range(n))
+
 def corpus():
     texts = [c["text"] for c in G.generate(40)]
-    r = random.Random(162)
-    tok = lambda n: "".join(r.choice(string.ascii_letters + string.digits) for _ in range(n))
     texts += [f"ghp_{tok(36)} and the deploy key", f"password = {tok(18)}!", f"token: glpat-{tok(20)}",
               f"IBAN DE89 3704 0044 0532 0130 00 for invoice {tok(6)}", "a text with no value at all"]
     return texts
 
-def found(det, text):
-    # every third text also with a field over all of it and a far deadline: the fields= and deadline= paths
-    extra = {"fields": [(0, len(text), ("record", "password"))], "deadline": 1e12} if len(text) % 3 == 0 else {}
-    return [[m.kind, m.type, m.start, m.end] for m in det.findings(text, channel="tool", **extra)]
+def objects():
+    # the gateway's shapes as objects, and a mail list whose header values carry a label of their own
+    objs = [json.loads(c["text"]) for c in G.generate(40)]
+    objs.append({"messages": [{"payload": {"headers": [{"name": "From", "value": f"ops{i}@example.org"},
+                                                        {"name": "X-Token", "value": f"glpat-{tok(20)}"}]},
+                               "snippet": f"password: {tok(14)}!", "size": 4111111111111111 + i} for i in range(12)]})
+    objs.append({"a": "no value at all", "n": [1, 2, 3]})
+    # a card stored as a number (numbers=True reads it), and an object whose deadline has passed (ScanIncomplete;
+    # it stops before the first rule, so it compares no partial findings, only that no thread takes another's deadline)
+    objs.append({"payment": {"card_number": card(), "holder_ref": tok(8)}})
+    objs.append({"late": True, "note": f"password: {tok(14)}!"})
+    return objs
 
-texts = corpus()
+def card():
+    digits = [4, 9] + [r.randrange(10) for _ in range(13)]
+    total = sum(d if i % 2 else (d * 2 - 9 if d * 2 > 9 else d * 2) for i, d in enumerate(digits))
+    return int("".join(map(str, digits)) + str(-total % 10))
+
+def found(det, item):
+    # every third item also with a far deadline (and a text with a field over all of it): the deadline= and fields=
+    # paths; an object is read with its long numbers as text
+    third = len(json.dumps(item)) % 3 == 0
+    if MODE == "leaf":
+        late = isinstance(item, dict) and item.get("late")
+        extra = {"deadline": 0.0} if late else {"deadline": 1e12} if third else {}
+        try:
+            return [[list(leaf.path), m.kind, m.type, m.start, m.end]
+                    for leaf, m in findings_by_leaf(det, item, channel="tool", numbers=True, **extra)]
+        except ScanIncomplete as e:
+            return [["incomplete", e.reason, len(e.findings), len(e.read or [])]]
+    extra = {"fields": [(0, len(item), ("record", "password"))], "deadline": 1e12} if third else {}
+    return [[m.kind, m.type, m.start, m.end] for m in det.findings(item, channel="tool", **extra)]
+
+MODE = sys.argv[5]
+texts = objects() if MODE == "leaf" else corpus()
 det = Detector(regions=Active(regions=("generic", "de"), languages=("en", "de"), source="test"),
                sources=NO_SOURCES, host=Host(user="", year=None))
 if sys.argv[2] == "serial":
@@ -103,10 +138,19 @@ def _child(*args) -> str:
 
 class OneDetectorManyThreadsTests(unittest.TestCase):
     def test_each_thread_finds_in_each_text_what_one_call_finds(self):
-        serial = json.loads(_child("serial"))
+        self._same_from_threads("text")
+
+    def test_each_thread_finds_in_each_object_what_one_findings_by_leaf_finds(self):
+        self._same_from_threads("leaf")
+
+    def _same_from_threads(self, mode):
+        serial = json.loads(_child("serial", "0", "0", mode))
         self.assertGreater(sum(map(len, serial)), 100, "the corpus must give findings to compare")
+        if mode == "leaf":   # the premises: a card read from a number, and a scan stopped by its deadline
+            self.assertIn("CARD", [f[2] for found in serial for f in found])
+            self.assertIn("incomplete", [f[0] for found in serial for f in found])
         for run in range(COLD_RUNS):
-            got = json.loads(_child("threads", str(THREADS), "1e-6" if FREE else "1e-4"))
+            got = json.loads(_child("threads", str(THREADS), "1e-6" if FREE else "1e-4", mode))
             self.assertEqual(got["errors"], [], f"run {run}: a thread raised")
             self.assertEqual(got["alive"], 0, f"run {run}: a thread did not end")
             self.assertEqual(len(got["out"]), THREADS)
@@ -114,7 +158,7 @@ class OneDetectorManyThreadsTests(unittest.TestCase):
                 self.assertFalse(got["gil"], "importing maisecrets switched the GIL on")
             for k, texts in enumerate(got["out"]):
                 for i, (mine, one) in enumerate(zip(texts, serial)):
-                    self.assertEqual(mine, one, f"run {run}, thread {k}, text {i}: other findings than one call")
+                    self.assertEqual(mine, one, f"{mode} run {run}, thread {k}, item {i}: other findings than one call")
 
 
 if __name__ == "__main__":

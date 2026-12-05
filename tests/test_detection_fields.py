@@ -83,6 +83,49 @@ class FieldEvidenceTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual([m.type for m in leaf(PASSWORD, "config", name)], ["SECRET"])
 
+    def test_a_list_of_records_is_no_label_and_its_field_is_scanned_once(self):
+        # a mail header value: payload.headers[i].value; `headers` added no finding in 600 values and cost more than
+        # half of each call (#160). A container name is no label alone, also above a wrapper; a field under it is one
+        from maisecrets.detection import fields
+        for name in (("payload", "headers", 3, "value"), ("headers",), ("items", 0), ("Results",),
+                     ("rows", 2, "value")):
+            with self.subTest(name=name):
+                self.assertEqual(fields.checked("x" * 9, [(0, 9, name)]), ())
+        self.assertEqual(fields.checked("x" * 9, [(0, 9, ("headers", "item_count"))]), ((0, 9, "item_count"),))
+        self.assertEqual([m.type for m in leaf(PASSWORD, "items", 0, "password")], ["SECRET"])
+        self.assertEqual([m.type for m in leaf(PHONE, "records", 1, "telefon", "value")], ["PHONE"])
+
+    def test_a_header_value_under_fields_gets_no_second_scan(self):
+        # the wiring of #160 in the detector: no label scan for a list word, one for a field name (the premise)
+        from unittest import mock
+        from maisecrets.detection import fields
+        for name, calls in ((("payload", "headers", 3, "value"), 0), (("customer", "telefon"), 1)):
+            with self.subTest(name=name), mock.patch.object(fields, "added", wraps=fields.added) as added:
+                D.findings(PHONE, channel="tool", fields=[(0, len(PHONE), name)])
+                self.assertEqual(added.call_count, calls)
+
+    def test_a_rule_of_your_own_still_reads_a_list_word_as_a_label(self):
+        # a rule of your own may read `records:` (Gate A of #160): with one, the word stays a field label, and a
+        # Markdown row keeps its first cell as the label in any case
+        from maisecrets.detection import Sources, user_rule
+        rule = user_rule("records-code", "PHONE", r"(?i)records: (rc-[0-9]{6})", keywords=("records",),
+                         secret_group=1)
+
+        class Given(Sources):
+            def user_rules(self):
+                return [rule]
+        det = Detector(regions=Active(regions=("generic",), languages=("en",), source="fields-test"),
+                       sources=Given(), references=NO_REFERENCES, host=Host(user="", year=2026))
+        value = "rc-" + "123456"
+        self.assertEqual(det.findings(value, channel="tool"), [], "the premise: bare it is no hit")
+        for name in (("records",), ("records", 0, "value")):
+            with self.subTest(name=name):
+                got = det.findings(value, channel="tool", fields=[(0, len(value), name)])
+                self.assertEqual([(m.type, m.start, m.end) for m in got], [("PHONE", 0, len(value))])
+        row = f"| Records | {value} |"
+        # a Markdown row adds personal data only: the rule gives a PHONE
+        self.assertEqual([m.type for m in det.findings(row, channel="tool")], ["PHONE"])
+
     def test_a_name_that_cannot_be_a_label_adds_nothing(self):
         for name in ("pass:word", "x\npassword", 'pass"word', "p" * 65 + "password", " ", "12"):
             with self.subTest(n=len(name)):
