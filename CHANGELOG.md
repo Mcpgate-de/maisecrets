@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+## [0.9.49] - 2026-12-05
+
+### Features
+
+- findings_many scans many texts in threads on a free-threaded Python (202e12a)
+
+### Fixes
+
+- findings_many takes an interrupt while it waits on its threads at once (ca928e8)
+- an interrupt of the caller stops findings_many also while it starts its threads (6255f9a)
+- findings_many handles an empty batch, keeps the caller's context and warms a cold detector (6d32f1f)
+- a closed issue of an entry a close cannot take is not opened again, and ids in the merge request are quoted (ef51531)
+- an entry with no regex to judge asks, and a changed rule updates its open issue (09cbe4f)
+- a closed issue decides only its own version of an entry, and a quiet day stays green (f2bb064)
+- the format watch survives a Go call without a literal, keeps the token off the command line, and caps its issues (3a748bb)
+
 ## [0.9.48] - 2026-12-04
 
 ### Features
