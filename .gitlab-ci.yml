@@ -280,6 +280,7 @@ reuse_mr_result:
         - scripts/replay_select.py
         - scripts/lint_plugin.py
         - scripts/build_release_tree.py
+        - scripts/sort_format_watch.py
         - bench/bank/**/*
         - .gitlab-ci.yml
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
@@ -360,6 +361,19 @@ unit_python39:
     - python scripts/no_unexpected_skips.py unit.log "tomllib is Python 3.11+"
     - python scripts/wheel_smoke.py
     - python scripts/ci_reuse.py record
+
+# The detection core on a free-threaded Python (#162): one Detector that many threads share gives each text the
+# findings of one call each, so a host on 3.14t can scan independent texts in parallel. uv brings the build; the test
+# also checks that importing maisecrets leaves the GIL off.
+unit_free_threaded:
+  stage: test
+  extends: .tested_when_changed
+  needs: []
+  script:
+    - pip install --quiet --disable-pip-version-check uv==0.11.14
+    - uv python install 3.14t
+    - uv run --no-project --python 3.14t python -c "import sys; assert not sys._is_gil_enabled(), 'not a free-threaded build'"
+    - uv run --no-project --python 3.14t python -m unittest -v tests.test_one_detector_many_threads tests.test_findings_many tests.test_scan_context
 
 # The beliefs a merge request into next replays: those whose mutated file, runner test file or own file the change
 # touches (scripts/replay_select.py, the selection M1+ of #122). Every belief runs for a change of a shared test
@@ -595,9 +609,11 @@ renovate:
   script:
     - renovate
 
-# The daily watch of the public token-format lists that Renovate does not cover (scripts/watch_formats.py): the
-# GitHub secret scanning types, trufflehog's detectors, betterleaks on main and Google's Veles plugins. A new entry
-# turns the job red, and the failed schedule is the notice; whoever looks adds a rule or updates the snapshot.
+# The daily watch of the public token-format lists that Renovate does not cover (scripts/sort_format_watch.py, #161):
+# the GitHub secret scanning types, trufflehog's detectors, betterleaks on main, Google's Veles plugins, gitleaks,
+# Trivy, noseyparker and nuclei. The job probes each new or changed entry and sorts it; the schedule turns red only for an
+# entry that needs a person (a gap, a prefix rule to draft, a GitHub name), through format_watch_publish on the day
+# that opens its issue. It has no token: it parses upstream data.
 format_watch:
   stage: validate
   interruptible: false
@@ -609,7 +625,41 @@ format_watch:
       when: never
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
-    - python3 scripts/watch_formats.py check
+    - apt-get update -qq >/dev/null && apt-get install -y -qq git >/dev/null
+    # the schedule runs on main; the snapshot and the rules change first on next, so the watch reads next
+    - git fetch -q --depth 1 origin next && git checkout -q --detach FETCH_HEAD
+    - pip install -q pyyaml==6.0.3
+    # 3: an entry needs a person; format_watch_publish opens its issue and is red on that day only
+    - status=0; python3 scripts/sort_format_watch.py --out format-watch --apply || status=$?; [ $status -eq 0 ] || [ $status -eq 3 ]
+    # the commit the snapshot was made on: the second job commits onto it, not onto a next that moved since
+    - git rev-parse HEAD > format-watch/base.sha
+  artifacts:
+    when: always
+    paths: [format-watch/]
+    expire_in: 30 days
+
+# The second half of the watch: from the artifact of format_watch alone (it reads no catalog), one merge request into
+# next with the snapshot of the settled entries (it merges when its baseline_only pipeline is green), and one issue
+# per entry for a person. RENOVATE_TOKEN (environment renovate, see renovate) can open both and merge into next only.
+format_watch_publish:
+  stage: validate
+  interruptible: false
+  needs:
+    - job: format_watch
+      artifacts: true
+  environment:
+    name: renovate
+    action: prepare
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $MAISECRETS_SCHEDULE =~ /^(release-codex|nightly-replay)$/
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+      when: always
+  script:
+    - if [ ! -f format-watch/sorted.json ]; then echo "nothing sorted today"; exit 0; fi
+    - apt-get update -qq >/dev/null && apt-get install -y -qq git >/dev/null
+    - git fetch -q origin next && git checkout -q --detach "$(cat format-watch/base.sha)"
+    - FORMAT_WATCH_TOKEN="$RENOVATE_TOKEN" python3 scripts/sort_format_watch.py --out format-watch --publish
 
 # The weekly drift of the catalog coverage (scripts/coverage_drift.py, on Mondays in the daily schedule): this
 # checkout on the newest commit of six public rule catalogs, rule by rule against docs/coverage-rules.txt. A new
@@ -669,7 +719,7 @@ release:
   rules:
     # not on the release commit itself (pushed with ci.skip anyway), not on tags, not on schedules
     - if: $CI_COMMIT_BRANCH == "main" && $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_MESSAGE !~ /^chore\(release\):/
-  needs: [manifests, plugin_validate, commit_format, no_secrets_in_tree, lint, tree_types, unit, unit_python39, beliefs_can_fail_replay, harness_claude, harness_codex, mirror]
+  needs: [manifests, plugin_validate, commit_format, no_secrets_in_tree, lint, tree_types, unit, unit_python39, beliefs_can_fail_replay, harness_claude, harness_codex, unit_free_threaded, mirror]
   variables:
     GIT_DEPTH: "0"
   script:

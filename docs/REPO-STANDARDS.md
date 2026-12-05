@@ -161,10 +161,11 @@ and OpenAI plugin directories.
   `docs/coverage-rules.txt`. On Mondays the scheduled job `coverage_drift` measures `main` on the newest catalogs and
   turns red on a new catalog rule that maisecrets misses even after a label (docs/DETECTION-COVERAGE.md).
 - **New token formats are watched daily.** Renovate keeps the vendored rule sets current; the scheduled job
-  `format_watch` (`scripts/watch_formats.py check`) compares the GitHub secret scanning types, trufflehog's
-  detectors, betterleaks on `main` and Google's Veles plugins with `docs/format-watch.txt`, and turns red on a new
-  entry. Whoever looks writes a prefix rule with a test when the format has a fixed prefix, then runs
-  `python3 scripts/watch_formats.py update` and commits the snapshot. Why: the Storyblok token `sb_pat_` was in no
+  `format_watch` (`scripts/sort_format_watch.py`, #161) compares the public format lists with
+  `docs/format-watch.txt`, probes each new or changed entry, and sorts it. `format_watch_publish` opens one merge
+  request with the snapshot of the settled entries and one issue per entry for a person, and is red on the day it
+  opens one. Whoever works the issue writes a prefix rule with a test when the format has a fixed prefix, or closes
+  it as no secret and runs `python3 scripts/watch_formats.py update`. Why: the Storyblok token `sb_pat_` was in no
   vendored set, and 97 prefixed formats of the other catalogs were found only after a label (2026-10-22).
   On Mondays the scheduled job `format_intake` (`scripts/format_intake.py`) adds the changed entries (by rule
   fingerprint, `docs/format-watch-fp.txt`), the open "Token format:" reports and the posts about token formats in

@@ -237,7 +237,8 @@ class RuleTests(unittest.TestCase):
                           "CI_MERGE_REQUEST_SOURCE_BRANCH_NAME": source, "CI_MERGE_REQUEST_LABELS": labels}, paths)
 
     SUITES = {"unit", "unit_python39"}
-    LONG = SUITES | {"beliefs_can_fail_replay", "harness_claude", "harness_codex", "windows_macos"}
+    LONG = SUITES | {"beliefs_can_fail_replay", "harness_claude", "harness_codex", "windows_macos",
+                     "unit_free_threaded"}
 
     def test_results_and_the_snapshot_run_baseline_only(self):
         for paths in ([RESULT], [SNAPSHOT], ["bench/HOLDOUT-LOG.md", "docs/coverage.json", RESULT]):

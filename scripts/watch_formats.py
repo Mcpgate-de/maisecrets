@@ -21,7 +21,8 @@ can be in one of them long before it reaches a vendored set, or never (the Story
 A new entry is a reason to look, not a rule: whoever looks writes a prefix rule with a test when the format has a
 fixed prefix (maisecrets/detection/rules/prefixes.txt), or adds the entry to the snapshot with `update`. The
 snapshot is a text file, a `[source]` line and one id per line, so no id list reads as a label and its value. The
-scheduled pipeline runs `check`; a red job is the notice. Standard library only; GITHUB_TOKEN is used when set.
+scheduled pipeline runs scripts/sort_format_watch.py, which sorts the entries this script names (#161). Standard
+library only; GITHUB_TOKEN is used when set.
 
 An entry also has a fingerprint (docs/format-watch-fp.txt): the first 12 hex digits of the sha256 of its rule text
 (a TOML or YAML rule, a Go rule literal, a secret type's entry), or the git object id of its folder or file. A

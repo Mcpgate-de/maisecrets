@@ -31,9 +31,32 @@ bare, after a label, and in the example's own text. The numbers go to `docs/cove
 
 `format_watch` (daily, `scripts/watch_formats.py`) compares the GitHub secret scanning types, trufflehog's detectors,
 betterleaks on `main`, Google's Veles plugins, gitleaks on `master`, Trivy's built-in secret rules, Nosey Parker's
-rule ids and the key templates of nuclei-templates with `docs/format-watch.txt` and turns red on a new entry. It
-also keeps a fingerprint of each entry's rule text (`docs/format-watch-fp.txt`) and turns red when a provider
+rule ids and the key templates of nuclei-templates with `docs/format-watch.txt`. It
+also keeps a fingerprint of each entry's rule text (`docs/format-watch-fp.txt`), so it sees when a provider
 changes a known format, a new length or a second prefix under the same id.
+
+Since #161 the job sorts each new or changed entry by itself (`scripts/sort_format_watch.py`). It probes the entry
+with the catalog's own examples, or with tokens built from the rule's regex (for trufflehog, Veles and Trivy from the
+`regexp.MustCompile` literals of the Go code; a trufflehog entry with test values gets the Go regex that matches
+them). These entries go into the snapshot through a merge request that the job opens and that merges when its
+`baseline_only` pipeline is green:
+
+- an entry that maisecrets finds without a label;
+- an entry that maisecrets finds only after a label, where the regex has no literal start of four characters (no
+  prefix rule could find it alone);
+- a betterleaks rule that is only on `main` (Renovate brings it with the next release);
+- a changed GitHub secret type (GitHub publishes only the name, which was looked at before);
+- an entry whose issue a person closed: that is the decision.
+
+Every other entry gets an issue with the rule id, the regex, the source link and, where the regex starts with a
+literal of four characters or more, the draft line below: a gap, a format that maisecrets finds only after a label
+where a prefix rule would find it alone (the GitBook token of 2026-12-04), a new GitHub secret type, a nuclei
+template, and an entry whose probe failed. Above five such entries on one day, one issue lists them all; a later day updates its list and stays green. The
+issue title names the fingerprint of the rule text, so a closed issue decides only that version; when the rule
+text changes while its issue is open, the job updates that issue. The schedule
+is red on the day an issue opens, and on a day when the merge request of an earlier day is still open or cannot
+merge by itself. The job that parses the catalogs has no token; `format_watch_publish` reads only its artifact,
+takes only a snapshot that parses, and commits onto the commit that the first job read.
 
 A draft comes from `scripts/draft_format_rules.py` (in the weekly `coverage_drift` job, as the artifact
 `format-drafts/`): it takes the
