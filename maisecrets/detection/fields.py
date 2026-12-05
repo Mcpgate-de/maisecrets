@@ -110,9 +110,10 @@ def figma_id(text: str, pos: int, start: int, value: str) -> bool:
                 and _FIGMA_ANSWER_RE.search(text, max(0, start - _FIGMA_WINDOW), start + _FIGMA_WINDOW))
 
 
-def checked(text: str, fields) -> tuple:
+def checked(text: str, fields, containers: bool = True) -> tuple:
     """The fields as ((start, end, label), ...), or () when they add nothing. Raises TypeError or ValueError for a wrong
-    shape; a message names the position of the field and never a part of the text or of a name."""
+    shape; a message names the position of the field and never a part of the text or of a name. With `containers`, a
+    key that names a list of records (headers, items) is no label (#160); a scan with rules of your own keeps it."""
     if fields is None:
         return ()
     if not isinstance(text, str):   # as scan() says it, before a length is read
@@ -135,7 +136,7 @@ def checked(text: str, fields) -> tuple:
         for part in name:
             if not isinstance(part, (str, int)) or isinstance(part, bool):
                 raise TypeError(f"fields[{i}] name parts must be str or int, not {type(part).__name__}")
-        label = _label(name)
+        label = _label(name, containers)
         if label:
             out.append((start, end, label))
     return tuple(out)
@@ -198,7 +199,7 @@ _PHONE_HEADS = _words("phones/phone-keys")
 _PHONE_QUALIFIERS = _words("phones/phone-key-qualifiers")
 
 
-def _part_label(part) -> str | None:
+def _part_label(part, containers: bool = False) -> str | None:
     """The label of one path part, "" when it can give no evidence, None when it is a list index."""
     if isinstance(part, int) or not part.strip() or part.strip().isdigit():
         return None
@@ -208,7 +209,7 @@ def _part_label(part) -> str | None:
     words = label_words(label)
     if is_cursor(words, field=True) or is_handle_key(words):
         return ""
-    if len(words) == 1 and (words[0] in _NO_LABEL_ALONE or words[0] in _CONTAINER_WORDS):
+    if len(words) == 1 and (words[0] in _NO_LABEL_ALONE or containers and words[0] in _CONTAINER_WORDS):
         return ""
     return phone_head(words) or label
 
@@ -239,15 +240,15 @@ def named_key(keys) -> str:
     return phone_head(words) or last
 
 
-def _label(name) -> str:
+def _label(name, containers: bool = False) -> str:
     """The label of a field path: its last part that is no list index, or "" when it can give no evidence. A last
     part that only wraps the value (`value`, `number`) gives the label of the part above it."""
     parts = [p for p in name if _part_label(p) is not None]
     if not parts:
         return ""
-    label = _part_label(parts[-1])
+    label = _part_label(parts[-1], containers)
     if label and len(parts) >= 2 and set(label_words(label)) <= _WRAPPER_WORDS:
-        above = _part_label(parts[-2]) or ""
+        above = _part_label(parts[-2], containers) or ""
         # cell and mobile alone name a spreadsheet cell or a layout as often as a phone: ("cell", "value")
         return "" if label_words(above) in (["cell"], ["mobile"]) else above
     return label or ""

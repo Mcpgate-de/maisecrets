@@ -48,6 +48,7 @@ from bench import gatewaygen as G
 from maisecrets.detection import Active, Detector, Host, NO_SOURCES
 
 from maisecrets.detection.leaves import findings_by_leaf
+from maisecrets.detection.deadline import ScanIncomplete
 r = random.Random(162)
 tok = lambda n: "".join(r.choice(string.ascii_letters + string.digits) for _ in range(n))
 
@@ -64,16 +65,28 @@ def objects():
                                                         {"name": "X-Token", "value": f"glpat-{tok(20)}"}]},
                                "snippet": f"password: {tok(14)}!", "size": 4111111111111111 + i} for i in range(12)]})
     objs.append({"a": "no value at all", "n": [1, 2, 3]})
+    # a card stored as a number (numbers=True reads it), and an object whose deadline has passed (ScanIncomplete)
+    objs.append({"payment": {"card_number": card(), "holder_ref": tok(8)}})
+    objs.append({"late": True, "note": f"password: {tok(14)}!"})
     return objs
+
+def card():
+    digits = [4, 9] + [r.randrange(10) for _ in range(13)]
+    total = sum(d if i % 2 else (d * 2 - 9 if d * 2 > 9 else d * 2) for i, d in enumerate(digits))
+    return int("".join(map(str, digits)) + str(-total % 10))
 
 def found(det, item):
     # every third item also with a far deadline (and a text with a field over all of it): the deadline= and fields=
     # paths; an object is read with its long numbers as text
     third = len(json.dumps(item)) % 3 == 0
     if MODE == "leaf":
-        extra = {"deadline": 1e12} if third else {}
-        return [[list(leaf.path), m.kind, m.type, m.start, m.end]
-                for leaf, m in findings_by_leaf(det, item, channel="tool", numbers=True, **extra)]
+        late = isinstance(item, dict) and item.get("late")
+        extra = {"deadline": 0.0} if late else {"deadline": 1e12} if third else {}
+        try:
+            return [[list(leaf.path), m.kind, m.type, m.start, m.end]
+                    for leaf, m in findings_by_leaf(det, item, channel="tool", numbers=True, **extra)]
+        except ScanIncomplete as e:
+            return [["incomplete", e.reason, len(e.findings), len(e.read or [])]]
     extra = {"fields": [(0, len(item), ("record", "password"))], "deadline": 1e12} if third else {}
     return [[m.kind, m.type, m.start, m.end] for m in det.findings(item, channel="tool", **extra)]
 
@@ -132,6 +145,9 @@ class OneDetectorManyThreadsTests(unittest.TestCase):
     def _same_from_threads(self, mode):
         serial = json.loads(_child("serial", "0", "0", mode))
         self.assertGreater(sum(map(len, serial)), 100, "the corpus must give findings to compare")
+        if mode == "leaf":   # the premises: a card read from a number, and a scan stopped by its deadline
+            self.assertIn("CARD", [f[2] for found in serial for f in found])
+            self.assertIn("incomplete", [f[0] for found in serial for f in found])
         for run in range(COLD_RUNS):
             got = json.loads(_child("threads", str(THREADS), "1e-6" if FREE else "1e-4", mode))
             self.assertEqual(got["errors"], [], f"run {run}: a thread raised")

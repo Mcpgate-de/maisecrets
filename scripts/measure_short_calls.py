@@ -5,13 +5,17 @@
 A gateway calls findings("value: <header value>", fields=[(7, end, path)]) once per header value. The script builds
 a synthetic list (names and addresses at example.com, subjects, dates, message ids), and prints the median time of:
 each value as one call with fields=, the same without fields=, and one call over all values joined by blank lines
-(a lower bound for a batch, not the same findings). --added counts the values where fields= adds a finding. --profile prints the top functions of one run by own time.
-The store is a fresh temp directory; nothing but times and counts is printed.
+(a lower bound for a batch, not the same findings). --added counts the values where fields= adds a finding: since
+#160 the label `headers` is no label, so this count is 0 by design; compare with a base revision for the old label.
+--profile prints the top functions of one run by own time. The store is a fresh temp directory, removed at the end;
+nothing but times and counts is printed.
 """
 from __future__ import annotations
 
 import argparse
+import atexit
 import os
+import shutil
 import random
 import statistics
 import sys
@@ -51,6 +55,7 @@ def main(argv=None) -> int:
     ap.add_argument("--added", action="store_true", help="count the findings that only the fields= scan adds")
     a = ap.parse_args(argv)
     home = tempfile.mkdtemp(prefix="ms-short-")
+    atexit.register(shutil.rmtree, home, True)   # the temp home goes when the run ends
     Path(home, "config.json").write_text('{"backend": "jsonfile", "allow_plaintext_store": true}')
     os.environ["MAISECRETS_HOME"] = home
     sys.path.insert(0, str(ROOT))
