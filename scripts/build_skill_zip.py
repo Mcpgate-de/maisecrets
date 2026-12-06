@@ -27,6 +27,7 @@ DETECTOR = ("maisecrets/__init__.py", "maisecrets/detection/__init__.py", "maise
             "maisecrets/detection/keyword_tail.py", "maisecrets/detection/label_starts.py",
             "maisecrets/detection/label_tables.py", "maisecrets/detection/deadline.py",
             "maisecrets/detection/export_cells.py", "maisecrets/detection/timing.py",
+            "maisecrets/detection/company_numbers.py",
             "maisecrets/detection/presidio_regex.py",
             "maisecrets/detection/card_shape.py", "maisecrets/detection/label_number.py",
             "maisecrets/detection/public_values.py", "maisecrets/detection/wordlists.py",

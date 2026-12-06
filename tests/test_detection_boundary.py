@@ -37,7 +37,7 @@ CORE_PARTS = ("value_checks", "own_rules", "text_index", "encoded_mail", "fields
               "deadline", "export_cells", "presidio_regex", "timing", "phone_forms", "card_shape", "label_number",
               "secret_table", "vendored_patches",
               "holder_line", "role_names", "id_labels", "key_values", "street_forms", "user_forms", "anchor_lines",
-              "label_starts")
+              "label_starts", "company_numbers")
 CORE = frozenset({"__init__", "detect", "detection", "detection.core", "detection.vocabulary", *CORE_MODULES,
                   *(f"detection.{m}" for m in CORE_MODULES + CORE_PARTS)})
 # the modules of the plugin that a plain scan still imports. Each is a later step: the config read for the regions
