@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## [0.9.51] - 2026-12-05
+
+### Features
+
+- a quiet line under the first answer with a lock stars maisecrets on GitHub with one click (7d0bf53)
+
+### Fixes
+
+- the token count of an LLM usage block (total_tokens: <digits>) is no longer masked as a secret (ebc627b)
+- the star uses your github.com login only, and the line stays when nothing happened (eae0ec9)
+
 ## [0.9.50] - 2026-12-05
 
 ### Fixes
