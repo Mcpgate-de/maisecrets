@@ -183,12 +183,13 @@ def detect(request: dict) -> dict:
     d = Detector(regions=Active(regions=request["regions"], languages=request["languages"], source=CONTRACT),
                  sources=NO_SOURCES, references=NO_REFERENCES, host=Host(user="", year=time.gmtime().tm_year))
     found = d.findings(request["text"], channel=request["channel"], path=request["path"], fields=request.get("fields"))
-    rows = sorted({(m.start, m.end, m.type, m.kind) for m in found})
+    rows = sorted({(m.start, m.end, m.type, m.kind, m.label or "") for m in found})
     return {"contract": CONTRACT,
             "engine": {"name": "maisecrets", "version": engine_version(), "ruleset": ruleset(d)},
             "findings": [{"start": s, "end": e, "type": t,
-                          "provenance": {"rule": k, "origin": "builtin", "layer": "deterministic"}}
-                         for s, e, t, k in rows]}
+                          "provenance": {"rule": k, "origin": "builtin", "layer": "deterministic",
+                                         **({"label": lab} if lab else {})}}
+                         for s, e, t, k, lab in rows]}
 
 
 _ORIGINS = (("user:", "user"), ("term:", "term"), ("import:", "import"), ("remote:", "model"))
@@ -201,6 +202,8 @@ def finding(m) -> dict:
            "provenance": {"rule": m.kind, "origin": origin, "layer": "model" if origin == "model" else "deterministic"}}
     if m.score is not None:
         row["score"] = m.score
+    if getattr(m, "label", None) is not None:
+        row["provenance"]["label"] = m.label   # digits after a keyword: "credential", "unknown" or "count" (#169)
     return row
 
 

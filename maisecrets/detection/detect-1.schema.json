@@ -86,7 +86,8 @@
      "properties": {
       "rule": {"type": "string"},
       "origin": {"enum": ["builtin", "user", "term", "import", "model"]},
-      "layer": {"enum": ["deterministic", "model"]}
+      "layer": {"enum": ["deterministic", "model"]},
+      "label": {"enum": ["credential", "unknown", "count"]}
      }
     }
    }

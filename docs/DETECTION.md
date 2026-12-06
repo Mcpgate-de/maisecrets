@@ -621,7 +621,11 @@ response = contract.result_response(detector, result)    # the same as JSON (mai
   remote detector the response is the one of the entry point. The schema has both fields as optional.
 
 These names are **new and provisional**: `RemoteDetector`, `RemoteStatus`, `Result`, `Detector.findings_with`,
-`contract.result_response` and `Match.score` (`None` for a finding of the rules). They are not in `__all__`; a
+`contract.result_response`, `Match.score` (`None` for a finding of the rules) and `Match.label`.
+`Match.label` says what the label of a value of 1 to 19 ASCII digits names, when a keyword rule found it: `credential`
+(`password:`, `access_tokens:`, `access.tokens:`), `unknown` (`estimated_tokens:`: a `tokens` label whose words name
+neither a count nor a credential) or `count`; it is `None` for every other finding. A host that copies a finding into
+other texts can copy only a `credential` one (#169). A response carries it as `provenance.label`. They are not in `__all__`; a
 change to them goes into the changelog under "API" without a deprecation until a minor release makes them stable.
 `tests/test_remote_detector.py` holds the points above against a fake service of each format.
 
