@@ -45,7 +45,7 @@ import sys
 import threading
 import time
 import warnings
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace as _replace
 from pathlib import Path
 
 from . import checksums
@@ -87,7 +87,7 @@ from .value_checks import (  # noqa: F401
     _a_version, _a_dotted_date_time, _LABEL_WORDS_TAIL_RE, _bitlocker_key_ok,
     _re2_to_python, _POSIX_CLASSES, shannon_entropy, ENTROPY_BY_ALPHABET, ENTROPY_BY_ALPHABET_RULES, _B62, _ALPHABETS,
     alphabet_of, _base64_of_text, _entropy_ok, _luhn_ok, IBAN_LENGTH, _iban_ok, _RESOLVER_IPS, _public_ip,
-    _IBAN_GROUP_SEP_UPSTREAM, PRESIDIO_GROUP_SEP, token_count,
+    _IBAN_GROUP_SEP_UPSTREAM, PRESIDIO_GROUP_SEP, token_count, digit_label, more_careful,
     _de_tax_id_ok, _de_social_security_ok, _de_health_insurance_ok, _de_lanr_ok, _de_vat_id_ok, _B64_PEM_PRIVATE_RE,
     _OPENSSH_MAGIC, _pem_body_ok, _B64_LINE_RE, _B64_PEM_STARTS, _b64_needles, _PRIVATE_KEY_NEEDLES, _PEM_END_RE,
     _pem_ended, _base64_wrapped_end, _base64_pem_ok, _pem_banner, _us_ssn_ok, _DS_TEMPLATED, _DS_INDIRECT,
@@ -132,6 +132,8 @@ class Match:
     end: int
     # the score of a model finding (a remote detector, Detector.findings_with); a deterministic finding has none
     score: float | None = field(default=None, compare=False, repr=False)
+    # digits after a keyword: "credential", "unknown" or "count" (value_checks.digit_label, #169)
+    label: str | None = field(default=None, compare=False, repr=False)
 
     def __repr__(self) -> str:
         # never the value: a caller that logs a hit must not write the secret (issue #39)
@@ -2987,7 +2989,8 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
                 if how == "secret":
                     take(Match("ds-basic-auth", "SECRET", text[a:b], a, b), own)
                     continue
-            take(Match(rule.id, rule.type, secret, start, end), own)
+            label = digit_label(text, start, secret) if keyword else None
+            take(Match(rule.id, rule.type, secret, start, end, label=label), own)
     found.sort(key=lambda x: x.start)
     return found
 
@@ -3204,7 +3207,7 @@ def _changed_windows_scan(text: str, norm, enabled, channel: str = "prompt", pat
     out = []
     for wa, wb in windows:
         for m in _scan(copy[wa:wb], enabled, _copy=True, channel=channel, path=path):
-            out.append(Match(m.kind, m.type, m.value, m.start + wa, m.end + wa))
+            out.append(Match(m.kind, m.type, m.value, m.start + wa, m.end + wa, m.score, m.label))
     return out
 
 
@@ -3240,15 +3243,19 @@ def _scan_cleaned_copy(text: str, enabled, found: list, taken_starts: list, take
             lo -= 1
         inside = [by_start[a] for a in taken_starts[lo:bisect.bisect_left(taken_starts, end)]]
         if inside:
-            if not all(start <= f.start and f.end <= end for f in inside) or \
-                    all((f.start, f.end) == (start, end) for f in inside):
+            if all((f.start, f.end) == (start, end) for f in inside):
+                for f in inside:   # the same span: the copy may read the label whole
+                    if f.type == m.type and more_careful(m.label, f.label):
+                        found[found.index(f)] = by_start[f.start] = _replace(f, label=m.label)
+                continue
+            if not all(start <= f.start and f.end <= end for f in inside):
                 continue
             for f in inside:
                 found.remove(f)
                 del by_start[f.start]
                 i = bisect.bisect_left(taken_starts, f.start)
                 del taken_starts[i], taken_ends[i]
-        found.append(Match(m.kind, m.type, text[start:end], start, end))
+        found.append(Match(m.kind, m.type, text[start:end], start, end, m.score, m.label))
         by_start[start] = found[-1]
         i = bisect.bisect_left(taken_starts, start)
         taken_starts.insert(i, start)
@@ -3285,7 +3292,9 @@ def _claim(m: Match, text: str, found: list, starts: list, ends: list) -> None:
     i = bisect.bisect_left(starts, a)
     starts.insert(i, a)
     ends.insert(i, b)
-    found.append(Match(m.kind, hit[0].type, text[a:b], a, b))
+    # a term on exactly the digits keeps their label (#169)
+    label = hit[0].label if len(hit) == 1 and (hit[0].start, hit[0].end) == (a, b) else None
+    found.append(Match(m.kind, hit[0].type, text[a:b], a, b, label=label))
 
 
 _WORD_CHAR_RE = _LazyRx(r"\w")
