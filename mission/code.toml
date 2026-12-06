@@ -62,6 +62,7 @@
 "maisecrets/detection/business.py" = { controls = ["C1"] }
 "maisecrets/detection/card_shape.py" = { controls = ["C1"] }
 "maisecrets/detection/checksums.py" = { controls = ["C1"] }
+"maisecrets/detection/company_numbers.py" = { controls = ["C1"] }
 "maisecrets/detection/contract.py" = { none = "the JSON entry point of the library (docs/DETECTION.md) for other callers; no hook of the plugin runs it" }
 "maisecrets/detection/core.py" = { controls = ["C1", "C2", "C25", "C26", "I4"] }
 "maisecrets/detection/deadline.py" = { none = "a time budget that only a library caller sets (a gateway); a hook of the plugin scans without one" }
