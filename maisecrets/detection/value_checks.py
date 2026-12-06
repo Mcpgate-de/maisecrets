@@ -1257,26 +1257,115 @@ def _unquoted_reserved_word(rule, text: str, start: int, secret: str) -> bool:
 
 # the label right before a value, on its line, that ends in the plural `tokens` (total_tokens, inputTokens,
 # "tokens":): the count of an LLM usage block, not a token (#164, ai-gateway#2376). The words before `tokens` must
-# all name a count (tables/token-count-words: refresh_tokens and access_tokens stay); the singular `token` keeps a
-# digit-only value (a numeric code)
+# all name a count (tables/token-count-words: access_tokens stays); the singular `token` keeps a digit-only value
+# (a numeric code)
 # the label may hold spaces (`api tokens:`): every word before `tokens` must then be a count word too (Gate B)
-_TOKEN_COUNT_LABEL_RE = _LazyRx(r"(?<![\w-])([A-Za-z_ -]*?)[-_ ]?(?:tokens|Tokens|TOKENS)[\"'`]?[ \t]*(?:=>|[:=])"
-                                r"[ \t]*[\"'`]?\Z")
+# a path before the label (`usage.total_tokens`, `/access tokens`): the words of its last part decide, so
+# `access.tokens` reads like `access_tokens` (#168). The whole label is read: a label the search could not start at
+# its head (a cut window, a label sign right before it) is "unknown". A bare `tokens` is a count only at the start
+# of the line or after a space, `{`, `[`, `(`, `,` or a quote; after another sign (access+tokens, oauth:tokens)
+# it is "unknown". In a record on one line (`{"access": {"tokens": 1}}`) the key above a bare `tokens` decides
+# when it names a credential (Gate B of #168)
+_TOKENS_LABEL = (r"(?<![\w./-])([A-Za-z0-9_ ./-]*?)[-_ ./]?{tokens}"
+                 r"[\"'`]?[ \t]*(?:=>|[:=])[ \t]*[\"'`]?\Z")
+# the count exception keeps the three spellings of 0.9.51 (ToKeNs: stays masked); the label reads any case
+_TOKEN_COUNT_LABEL_RE = _LazyRx(_TOKENS_LABEL.replace("{tokens}", "(?:tokens|Tokens|TOKENS)"))
+_TOKENS_ANY_CASE_RE = _LazyRx(_TOKENS_LABEL.replace("{tokens}", "(?i:tokens)"))
+_KEY_ABOVE_RE = _LazyRx(r"[\"'`]?([A-Za-z0-9_-]+)[\"'`]?[ \t]*(?:=>|[:=])[ \t]*\{[ \t]*[\"'`]?\Z")
 _TOKEN_COUNT_WORDS = _words("tables/token-count-words")
+_TOKEN_CREDENTIAL_WORDS = _words("tables/token-credential-words")
 _ASCII_DIGITS_RE = _LazyRx(r"[0-9]{1,19}")       # a count of a usage block; 20 digits and more are no count
+_LABEL_WORD_SPLIT_RE = _LazyRx(r"[-_ ]|(?<=[a-z])(?=[A-Z])")
+_LABEL_CHAR_RE = _LazyRx(r"[\w./-]")
+_BARE_TOKENS_AFTER = " \t{[(,\"'`"
+
+
+def _digits(secret: str) -> bool:
+    return bool(_ASCII_DIGITS_RE.fullmatch(secret.strip("\"'`").rstrip("}]), \t")))
+
+
+def _label_words(label: str) -> list:
+    return [w.lower() for w in _LABEL_WORD_SPLIT_RE.split(label) if w]
+
+
+# words that name a credential when joined to `tokens` (session_tokens), but a scope of a count as a key or a path
+# part above a bare `tokens` ({"user": {"tokens": 12}}, user.tokens: a count per user; Gate B of #169)
+_SCOPE_WORDS = frozenset({"client", "id", "session", "user"})
+
+
+def names_a_credential(label: str, above: bool = False) -> bool:
+    """A word of the label names a credential (tables/token-credential-words): access, api, auth ... With `above` the
+    label is a key or a path part above a bare `tokens`, where user, id, session and client name a scope."""
+    return any(w in _TOKEN_CREDENTIAL_WORDS and not (above and w in _SCOPE_WORDS) for w in _label_words(label))
+
+
+def _tokens_label(before: str, cut: bool, rx=_TOKEN_COUNT_LABEL_RE) -> str | None:
+    """The class of a `tokens` label at the end of `before` (the text of the value's line up to the value); `cut`:
+    the text before `before` goes on in a label."""
+    m = rx.search(before)
+    if not m:
+        return None
+    raw = before[:m.start()]
+    head = raw.rstrip(" \t")
+    if (head and _LABEL_CHAR_RE.fullmatch(head[-1])) or (cut and not head):
+        return "unknown"  # the search started inside a label (équipe.api tokens:) or the window cut it: not read whole
+    parts = [x for x in re.split(r"[./]+", m.group(1)) if x.strip("-_ ")]
+    if not parts:         # a bare `tokens`
+        if (raw and raw[-1] not in _BARE_TOKENS_AFTER) or m.group(0)[:1] in "./":
+            return "unknown"   # access+tokens, oauth:tokens, "access".tokens: a sign joins it to a word before
+        above = _KEY_ABOVE_RE.search(raw)
+        return "credential" if above and names_a_credential(above.group(1), above=True) else "count"
+    words = _label_words(parts[-1])
+    path = m.group(0)[len(m.group(1)):][:1] in "./"     # user.tokens: the last part is a path part above `tokens`
+    if names_a_credential(parts[-1], above=path):
+        return "credential"
+    counts = _TOKEN_COUNT_WORDS | _SCOPE_WORDS if path else _TOKEN_COUNT_WORDS   # session.tokens: a count per session
+    return "count" if all(w in counts for w in words) else "unknown"
+
+
+def _line_label(text: str, end: int, rx) -> str | None:
+    line = text.rfind("\n", 0, end) + 1
+    window = max(line, end - 80)
+    return _tokens_label(text[window:end], window > line and bool(_LABEL_CHAR_RE.fullmatch(text[window - 1])), rx)
+
+
+def token_label(text: str, start: int, secret: str) -> str | None:
+    """What the label of a value of 1 to 19 ASCII digits says, when it ends in the plural `tokens` on the value's
+    line: "count" (all words of its last path part before `tokens` are count words: total_tokens, usage.tokens),
+    "credential" (a word names a credential: access_tokens, access.tokens) or "unknown" (other words:
+    estimated_tokens, or a label that is not read whole). None for any other value or label. A closing bracket of a
+    JSON record after the number (`"total_tokens": 1234}}`) is not part of it."""
+    if not _digits(secret):
+        return None
+    return _line_label(text, start, _TOKEN_COUNT_LABEL_RE)
+
+
+def digit_label(text: str, start: int, secret: str) -> str | None:
+    """Match.label of a keyword finding: for a value of 1 to 19 ASCII digits what its label says ("credential",
+    "unknown" or "count"); a label that does not end in `tokens` (password:, access_token:) is "credential". Here the
+    case of `tokens` does not matter, and a label on the line before the value counts too (`estimated_tokens:` and
+    the digits on the next line); neither changes the count exception. None for any other value (#169)."""
+    if not _digits(secret):
+        return None
+    label = token_label(text, start, secret) or _line_label(text, start, _TOKENS_ANY_CASE_RE)
+    if label is None:
+        p = start
+        while p > 0 and text[p - 1].isspace():
+            p -= 1
+        if "\n" in text[p:start]:
+            label = _line_label(text, p, _TOKENS_ANY_CASE_RE)
+    return label or "credential"
+
+
+# the more careful label wins where two scans found the same span: a host copies a "credential" finding further
+_LABEL_RANK = {"count": 1, "unknown": 2, "credential": 3}
+
+
+def more_careful(new: str | None, old: str | None) -> bool:
+    """`new` is a more careful Match.label than `old` (credential > unknown > count > None)."""
+    return _LABEL_RANK.get(new, 0) > _LABEL_RANK.get(old, 0)
 
 
 def token_count(text: str, start: int, secret: str) -> bool:
-    """A value of 1 to 19 ASCII digits after a label on its line of count words and `tokens`: a count. A closing
-    bracket of a JSON record after the number (`"total_tokens": 1234}}`) is not part of it."""
-    if not _ASCII_DIGITS_RE.fullmatch(secret.strip("\"'`").rstrip("}]), \t")):
-        return False
-    line = text.rfind("\n", 0, start) + 1
-    window = max(line, start - 80)
-    if window > line and (text[window - 1].isalnum() or text[window - 1] in "_-"):
-        return False      # the window cut a label: its head is not read, so it is no count
-    m = _TOKEN_COUNT_LABEL_RE.search(text[window:start])
-    if not m:
-        return False
-    words = [w for w in re.split(r"[-_ ]|(?<=[a-z])(?=[A-Z])", m.group(1)) if w]
-    return all(w.lower() in _TOKEN_COUNT_WORDS for w in words)
+    """A value of 1 to 19 ASCII digits after a label on its line of count words and `tokens`: a count."""
+    return token_label(text, start, secret) == "count"

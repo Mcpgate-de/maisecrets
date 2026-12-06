@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## [0.9.52] - 2026-12-06
+
+### Fixes
+
+- access.tokens masks digits again, and a digit finding says whether its label names a credential (a3b5272)
+
 ## [0.9.51] - 2026-12-05
 
 ### Features
