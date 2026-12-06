@@ -233,12 +233,23 @@ def named_key(keys) -> str:
         return ""
     last = keys[-1]
     words = label_words(last)
+    at = len(keys) - 1
     if len(keys) >= 2 and words and set(words) <= _WRAPPER_WORDS:
         above = keys[-2]
         if label_words(above) in (["cell"], ["mobile"]):
             return ""
-        last, words = above, label_words(above)
-    return phone_head(words) or last
+        at, last, words = at - 1, above, label_words(above)
+    return _credential_above(keys, at, last, words) or phone_head(words) or last
+
+
+def _credential_above(parts, at: int, last: str, words) -> str:
+    """{"access": {"tokens": ...}} reads like access_tokens (#168): a bare `tokens` takes the key above it, when that
+    key names a credential; any other key leaves it bare (a count, as before)."""
+    if "".join(words) != "tokens" or at < 1:
+        return ""         # ToKeNs splits into words: read it as one word
+    from .value_checks import names_a_credential
+    above = parts[at - 1]
+    return f"{above}_{last}" if isinstance(above, str) and names_a_credential(above, above=True) else ""
 
 
 def _label(name, containers: bool = False) -> str:
@@ -247,12 +258,17 @@ def _label(name, containers: bool = False) -> str:
     parts = [p for p in name if _part_label(p) is not None]
     if not parts:
         return ""
+    at = len(parts) - 1
     label = _part_label(parts[-1], containers)
     if label and len(parts) >= 2 and set(label_words(label)) <= _WRAPPER_WORDS:
         above = _part_label(parts[-2], containers) or ""
         # cell and mobile alone name a spreadsheet cell or a layout as often as a phone: ("cell", "value")
-        return "" if label_words(above) in (["cell"], ["mobile"]) else above
-    return label or ""
+        if label_words(above) in (["cell"], ["mobile"]):
+            return ""
+        at, label = at - 1, above
+    if label:
+        return _credential_above([_part_label(p, containers) for p in parts], at, label, label_words(label)) or label
+    return ""
 
 
 def added(text: str, hits: list, spans: tuple, scan, same_scan: bool = False) -> list:

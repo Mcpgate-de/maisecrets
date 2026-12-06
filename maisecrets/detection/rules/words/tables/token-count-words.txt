@@ -21,5 +21,6 @@ reasoning
 rejected
 text
 total
+usage
 used
 write
