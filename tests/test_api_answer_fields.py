@@ -8,6 +8,7 @@ Every value is generated at run time from a seeded generator, so no literal sits
 from __future__ import annotations
 
 import base64
+import json
 import os
 import random
 import sys
@@ -389,6 +390,163 @@ class TokenCountTests(unittest.TestCase):
                                             self.COUNT))
         arabic = "".join(chr(0x0660 + int(d)) for d in self.COUNT)
         self.assertFalse(token_count(f"total_tokens: {arabic}", len("total_tokens: "), arabic))
+
+    def test_a_path_before_a_bare_tokens_label_is_read_like_a_joined_label(self):
+        """#168: `access.tokens` and `access/tokens` (a record scan with dotted paths) read like `access_tokens`; the
+        count part of a path stays a count (`usage.total_tokens`), and a bare `tokens` stays a count."""
+        from maisecrets.detection import NO_SOURCES, Detector
+        det = Detector(sources=NO_SOURCES)
+        c = self.COUNT
+        # a credential path, and a label the search cannot read from its head (Gate A of #168: the search retried
+        # at a bare `tokens` after a sign no label holds, and /access tokens passed in clear)
+        for label in ("access.tokens", "access/tokens", "usage.access.tokens", "data/api.tokens", "auth.tokens",
+                      "/access tokens", "auth//access tokens", "\u00e9quipe.api tokens", "x." * 40 + "tokens"):
+            with self.subTest(label=label):
+                self.assertEqual([m.type for m in det.scan(f"{label}: {c}", channel="tool")], ["SECRET"])
+        for label in ("usage.total_tokens", "usage/input_tokens", "response.usage.output_tokens", "tokens",
+                      "usage.total.tokens", "usage.tokens", "/total_tokens", "usage_tokens"):
+            with self.subTest(label=label):
+                self.assertEqual([m.kind for m in det.scan(f"{label}: {c}", channel="tool")], [])
+        # the premise of each count label: without the count exception it is a finding
+        from unittest import mock
+        with mock.patch("maisecrets.detection.core.token_count", lambda *a: False):
+            for label in ("usage.total_tokens", "usage/input_tokens", "response.usage.output_tokens", "tokens",
+                          "usage.total.tokens", "usage.tokens", "/total_tokens", "usage_tokens"):
+                with self.subTest(premise=label):
+                    self.assertEqual([m.type for m in det.scan(f"{label}: {c}", channel="tool")], ["SECRET"])
+
+    def test_a_bare_tokens_after_a_sign_or_in_mixed_case_is_no_count(self):
+        """Gate B of #168: a bare `tokens` joined to a word by a sign is no count, a record on one line names the key
+        above it, and the count exception keeps its three spellings (ToKeNs: was masked in 0.9.51)."""
+        from maisecrets.detection import NO_SOURCES, Detector
+        det = Detector(sources=NO_SOURCES)
+        c = self.COUNT
+        for text in (f"ToKeNs: {c}", f"tOkEnS: {c}", f"total_ToKeNs: {c}", f"access::tokens = {c}",
+                     f"$access->tokens = {c}", f"oauth:tokens: {c}", f"(access).tokens: {c}", f"access+tokens: {c}",
+                     f"access|tokens: {c}", f'{{"access":{{"tokens":{c}}}}}', f'{{"access": {{"tokens": "{c}"}}}}',
+                     f"{{'api_auth': {{'tokens': {c}}}}}"):
+            with self.subTest(text=text):
+                self.assertEqual([m.type for m in det.scan(text, channel="tool")], ["SECRET"])
+        counts = (f'{{"usage":{{"tokens":{c}}}}}', f'{{"tokens": {c}}}', f"[tokens: {c}]",
+                  f'{{"stats": {{"tokens": {c}}}}}', f"x, tokens: {c}", f"  tokens: {c}",
+                  f'{{"user": {{"tokens": {c}}}}}', f"session.tokens: {c}")
+        for text in counts:
+            with self.subTest(text=text):
+                self.assertEqual([m.kind for m in det.scan(text, channel="tool")], [])
+        from unittest import mock
+        with mock.patch("maisecrets.detection.core.token_count", lambda *a: False):
+            for text in counts:
+                with self.subTest(premise=text):
+                    self.assertEqual([m.type for m in det.scan(text, channel="tool")], ["SECRET"])
+        # a quote before a path sign, and a joined scope word (Gate B round 2)
+        for text, label in ((f'"access".tokens: {c}', "unknown"), (f"'access'.tokens: {c}", "unknown"),
+                            (f"session_tokens: {c}", "credential"), (f"password.tokens: {c}", "credential")):
+            with self.subTest(text=text):
+                self.assertEqual([(m.type, m.label) for m in det.scan(text, channel="tool")], [("SECRET", label)])
+
+    def test_a_nested_record_and_a_field_path_keep_the_key_above_a_bare_tokens(self):
+        """#168: the record scan and `fields=` name the key above a bare `tokens`: {"access": {"tokens": N}} masks
+        (Gate A: the record scan cut the path to `tokens`), {"usage": {"tokens": N}} stays a count."""
+        from maisecrets.detection import NO_SOURCES, Detector, leaves
+        det = Detector(sources=NO_SOURCES)
+        c = self.COUNT
+        self.assertEqual([m.type for _, m in leaves.findings_by_leaf(det, {"access": {"tokens": c}}, channel="tool")],
+                         ["SECRET"])
+        self.assertEqual(leaves.findings_by_leaf(det, {"usage": {"tokens": c}}, channel="tool"), [])
+        self.assertEqual([m.label for m in det.findings(c, channel="tool", fields=[(0, len(c), ("access", "tokens"))])],
+                         ["credential"])
+        self.assertEqual(det.findings(c, channel="tool", fields=[(0, len(c), ("usage", "tokens"))]), [])
+        # Gate B: the key above a wrapper (`value`) and a key above that names no credential (cell, data, a cursor)
+        self.assertEqual([m.label for _, m in leaves.findings_by_leaf(det, {"access": {"tokens": {"value": c}}},
+                                                                      channel="tool")], ["credential"])
+        self.assertEqual([m.label for m in det.findings(c, channel="tool",
+                                                        fields=[(0, len(c), ("access", "tokens", "value"))])],
+                         ["credential"])
+        for obj in ({"usage": {"tokens": {"value": c}}}, {"tokens": {"value": c}}, {"cell": {"tokens": c}},
+                    {"data": {"tokens": c}}, {"stats": {"tokens": c}}, {"nextPageToken": {"tokens": c}}):
+            with self.subTest(obj=str(obj)):
+                self.assertEqual(leaves.findings_by_leaf(det, obj, channel="tool"), [])
+        self.assertEqual([m.label for _, m in leaves.findings_by_leaf(det, {"password": {"ToKeNs": c}},
+                                                                      channel="tool")], ["credential"])
+        self.assertEqual(leaves.findings_by_leaf(det, {"user": {"tokens": c}}, channel="tool"), [])
+        for name in (("data", "tokens"), ("stats", "tokens"), ("usage", "tokens", "value"), ("user", "tokens")):
+            with self.subTest(name=name):
+                self.assertEqual(det.findings(c, channel="tool", fields=[(0, len(c), name)]), [])
+
+
+class DigitLabelTests(unittest.TestCase):
+    """#169 (ai-gateway #2424): a keyword finding of digits says what its label is, so a host can copy a credential
+    finding into other texts and keep an unknown count label to its own field."""
+
+    COUNT = "4821" + "3977"
+
+    def labels(self, text):
+        from maisecrets.detection import NO_SOURCES, Detector
+        return [(m.type, m.label) for m in Detector(sources=NO_SOURCES).scan(text, channel="tool")]
+
+    def test_a_credential_label_and_an_unknown_label_differ(self):
+        c = self.COUNT
+        for text in (f"access_tokens: {c}", f"auth_tokens: {c}", f"session-tokens: {c}", f"access.tokens: {c}",
+                     f"password: {c}", f"api_token: {c}", f"token: {c}", f'{{"secret": "{c}"}}'):
+            with self.subTest(text=text):
+                self.assertEqual(self.labels(text), [("SECRET", "credential")])
+        # the last text is found in a decoded copy (&quot;): the label must survive the copy and the merge; the
+        # case and a line break the keyword rule takes do not make a count label a credential (Gate A)
+        for text in (f"estimated_tokens: {c}", f"measured_tokens: {c}", f'{{"billed_tokens": {c}}}',
+                     f"estimated_ToKeNs: {c}", f"estimated_tokens:\n {c}", f"{{&quot;estimated_tokens&quot;: {c}}}"):
+            with self.subTest(text=text):
+                self.assertEqual(self.labels(text), [("SECRET", "unknown")])
+        # a long line before a whole label: the window cuts other text, not the label
+        self.assertEqual(self.labels("x" * 90 + f" password: {c}"), [("SECRET", "credential")])
+
+    def test_the_same_span_in_the_text_and_in_its_clean_copy_keeps_the_careful_label(self):
+        """Gate A: the text reads `access` and `X_tokens` apart (a zero-width space), the clean copy reads
+        accessX_tokens, a credential; both find the same digits, and the merge keeps the credential."""
+        from maisecrets.detection import NO_SOURCES, Detector
+        from maisecrets.detection import core
+        c = self.COUNT
+        text = f"access\u200bX_tokens: {c}"
+        start = text.index(c)
+        self.assertEqual(core.digit_label(text, start, c), "unknown", "the premise: the text alone")
+        clean = text.replace("\u200b", "")
+        self.assertEqual(core.digit_label(clean, clean.index(c), c), "credential", "the premise: the copy")
+        self.assertEqual(self.labels(text), [("SECRET", "credential")])
+        self.assertEqual([m.start for m in Detector(sources=NO_SOURCES).scan(text, channel="tool")], [start])
+
+    def test_a_term_that_claims_the_digits_keeps_their_label(self):
+        from maisecrets.detection import Detector, Match, Sources
+        c = self.COUNT
+
+        class Terms(Sources):
+            def term_matches(self, text):
+                i = text.find(c)
+                return [Match("term:t1", "SECRET", c, i, i + len(c))] if i >= 0 else []
+
+        found = Detector(sources=Terms()).scan(f"password: {c}", channel="tool")
+        self.assertEqual([(m.kind, m.label) for m in found], [("term:t1", "credential")])
+
+    def test_no_word_is_a_count_word_and_a_credential_word(self):
+        from maisecrets.detection import value_checks
+        self.assertGreater(len(value_checks._TOKEN_CREDENTIAL_WORDS), 10, "the premise: the table is read")
+        self.assertEqual(set(value_checks._TOKEN_CREDENTIAL_WORDS) & set(value_checks._TOKEN_COUNT_WORDS), set())
+
+    def test_a_value_that_is_not_only_digits_has_no_label(self):
+        mixed = "k8" + "Qz4" + "Lm2" + "Vx7" + "Pw9"
+        self.assertEqual(self.labels(f"api_key: {mixed}"), [("SECRET", None)])
+        self.assertEqual(self.labels(f"estimated_tokens: {mixed}"), [("SECRET", None)])
+
+    def test_the_label_reaches_the_response_of_the_contract(self):
+        from maisecrets.detection import NO_SOURCES, Detector, contract
+        det = Detector(sources=NO_SOURCES)
+        for text, label in ((f"access_tokens: {self.COUNT}", "credential"),
+                            (f"estimated_tokens: {self.COUNT}", "unknown")):
+            with self.subTest(text=text):
+                rows = [contract.finding(m) for m in det.scan(text, channel="tool")]
+                self.assertEqual([r["provenance"].get("label") for r in rows], [label])
+                request = {"contract": contract.CONTRACT, "text": text, "regions": [], "languages": [],
+                           "channel": "tool"}
+                answer = contract.detect(contract.parse(json.dumps(request).encode()))
+                self.assertEqual([f["provenance"].get("label") for f in answer["findings"]], [label])
 
 
 if __name__ == "__main__":

@@ -62,13 +62,15 @@ for m in d.findings(text, channel="tool", path="notes.txt"):
 
 The rule tables and the helpers of `core.py` are no API: they change with the rules.
 
-`core.py` keeps nine parts in modules of their own, so that each file stays readable: `value_checks.py` (the
+`core.py` keeps ten parts in modules of their own, so that each file stays readable: `value_checks.py` (the
 checks of a value), `own_rules.py` (`OWN_RULES`, `FALLBACK_RULES`), `text_index.py` (the index of a text and the
 test-code check), `encoded_mail.py` (an address with its @ as %40), `keyword_tail.py` (the vendored keyword
 rules in linear time), `export_cells.py` (the cells of a password export), `presidio_regex.py` (the
 corrections of Presidio's patterns), `deadline.py` (the deadline of a scan and
-`ScanIncomplete`) and `timing.py` (`ScanTiming`). `core.py` imports each of their names, so
-`core.<name>` is the same object. `Detector` inherits `label_names_a_number` from `label_number.py`. A patch of such a name on the core does not reach the functions of the part:
+`ScanIncomplete`), `timing.py` (`ScanTiming`) and `company_numbers.py` (the postcode and the VAT ID of a company's
+address: `_free_company_numbers`, `_VAT_GAP_RE` and the other constants of that check). `core.py` imports each of their
+names, so `core.<name>` is the same object; of `company_numbers.py` it imports only `_free_company_numbers` and
+`COMPANY_NUMBER_TYPES`. `Detector` inherits `label_names_a_number` from `label_number.py`. A patch of such a name on the core does not reach the functions of the part:
 patch the module that defines the name.
 
 ## A label that names a number: `label_names_a_number` (since 0.8.30)
@@ -621,7 +623,11 @@ response = contract.result_response(detector, result)    # the same as JSON (mai
   remote detector the response is the one of the entry point. The schema has both fields as optional.
 
 These names are **new and provisional**: `RemoteDetector`, `RemoteStatus`, `Result`, `Detector.findings_with`,
-`contract.result_response` and `Match.score` (`None` for a finding of the rules). They are not in `__all__`; a
+`contract.result_response`, `Match.score` (`None` for a finding of the rules) and `Match.label`.
+`Match.label` says what the label of a value of 1 to 19 ASCII digits names, when a keyword rule found it: `credential`
+(`password:`, `access_tokens:`, `access.tokens:`), `unknown` (`estimated_tokens:`: a `tokens` label whose words name
+neither a count nor a credential) or `count`; it is `None` for every other finding. A host that copies a finding into
+other texts can copy only a `credential` one (#169). A response carries it as `provenance.label`. They are not in `__all__`; a
 change to them goes into the changelog under "API" without a deprecation until a minor release makes them stable.
 `tests/test_remote_detector.py` holds the points above against a fake service of each format.
 
