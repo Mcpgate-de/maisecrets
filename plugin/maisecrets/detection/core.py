@@ -45,7 +45,7 @@ import sys
 import threading
 import time
 import warnings
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace as _replace
 from pathlib import Path
 
 from . import checksums
@@ -82,12 +82,13 @@ from .own_rules import (  # noqa: F401
     _CJK, _CJK_RANGES, _NOT_CJK_WORD, _CJK_CHAR_RE, _has_cjk, _without_cjk, _is_cjk, _PW_COMPOUND, _SENTENCE_VALUE,
     OWN_RULES, FALLBACK_RULES,
 )
+from .company_numbers import COMPANY_NUMBER_TYPES, _free_company_numbers  # noqa: F401
 from .value_checks import (  # noqa: F401
     RESERVED_WORD_RULES, is_reserved_word, reserved_word_spellings, unquoted_reserved_word, _unquoted_reserved_word,
     _a_version, _a_dotted_date_time, _LABEL_WORDS_TAIL_RE, _bitlocker_key_ok,
     _re2_to_python, _POSIX_CLASSES, shannon_entropy, ENTROPY_BY_ALPHABET, ENTROPY_BY_ALPHABET_RULES, _B62, _ALPHABETS,
     alphabet_of, _base64_of_text, _entropy_ok, _luhn_ok, IBAN_LENGTH, _iban_ok, _RESOLVER_IPS, _public_ip,
-    _IBAN_GROUP_SEP_UPSTREAM, PRESIDIO_GROUP_SEP, token_count,
+    _IBAN_GROUP_SEP_UPSTREAM, PRESIDIO_GROUP_SEP, token_count, digit_label, more_careful,
     _de_tax_id_ok, _de_social_security_ok, _de_health_insurance_ok, _de_lanr_ok, _de_vat_id_ok, _B64_PEM_PRIVATE_RE,
     _OPENSSH_MAGIC, _pem_body_ok, _B64_LINE_RE, _B64_PEM_STARTS, _b64_needles, _PRIVATE_KEY_NEEDLES, _PEM_END_RE,
     _pem_ended, _base64_wrapped_end, _base64_pem_ok, _pem_banner, _us_ssn_ok, _DS_TEMPLATED, _DS_INDIRECT,
@@ -132,6 +133,8 @@ class Match:
     end: int
     # the score of a model finding (a remote detector, Detector.findings_with); a deterministic finding has none
     score: float | None = field(default=None, compare=False, repr=False)
+    # digits after a keyword: "credential", "unknown" or "count" (value_checks.digit_label, #169)
+    label: str | None = field(default=None, compare=False, repr=False)
 
     def __repr__(self) -> str:
         # never the value: a caller that logs a hit must not write the secret (issue #39)
@@ -2987,7 +2990,8 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
                 if how == "secret":
                     take(Match("ds-basic-auth", "SECRET", text[a:b], a, b), own)
                     continue
-            take(Match(rule.id, rule.type, secret, start, end), own)
+            label = digit_label(text, start, secret) if keyword else None
+            take(Match(rule.id, rule.type, secret, start, end, label=label), own)
     found.sort(key=lambda x: x.start)
     return found
 
@@ -3108,68 +3112,8 @@ def _personal_hits(text: str, enabled, found: list, taken_starts: list, taken_en
         found[:] = [f for f in found if id(f) not in gone]
 
 
-# between a company's address and its VAT ID: separators, the country, and a VAT label (USt-IdNr., VAT ID, UID, also
-# the recipient's: Ihre, Kunden-) with at most one line break. Any other text (a second address, a name, the sender's
-# label: Unsere, meine; a value, a blank line) ends the company's block
-_SEP = r"[ \t,;|·\"'()]{0,6}(?:\r?\n[ \t,;|·\"'()]{0,6})?"
-_VAT_GAP_RE = _LazyRx(r"(?i)" + _SEP + r"(?:(?:deutschland|germany)" + _SEP + r")?"
-                         r"(?:(?:(?:ihre|your|kunden|customer|recipient|client|empfänger)[ _-]?)?"
-                         r"(?:ust|vat|umsatzsteuer|uid|mwst)(?:[ ._-]?(?:id|identifikationsnummer|identification"
-                         r"|nummer|number|no|nr)\.?){0,2}[\"']?[ ]?[:#=]?" + _SEP + r")?")
-_COMPANY_REACH = 800
-_CUSTOMER_VALUE_RE = _LazyRx(r"(?i)(?<![\w-])(?:kunde|customer)[\"']?[ \t]{0,3}[:=][ \t\"']{0,3}$")
-COMPANY_NUMBER_TYPES = frozenset({"DE_PLZ", "DE_VAT_ID"})
 # the document numbers whose pattern is a plain digit run: a phone number after a phone word takes such a hit inside it
 PHONE_TAKES_DOCUMENT = frozenset({"US_DRIVER_LICENSE", "US_PASSPORT"})
-
-
-def _free_company_numbers(text: str, found: list, taken_starts: list, taken_ends: list, company: list,
-                          names: list) -> None:
-    """The postcode and the VAT ID follow the company decision of the address rules. An address rule leaves an address
-    as text when a word of a company or a public place stands near it; personal._company_window keeps the addresses
-    whose holder is a company: a legal form (GmbH, AG, Ltd, Inc) ends the company's name right before the address.
-    Its postcode (de-plz) and a German VAT ID right after it are no personal data either. Masked alone, they left
-    the street of the same address in the clear, and that half mask protected nothing (field report, 2026-10-16: an
-    invoice to a GmbH). Each entry of `company` is (lo, legal form, address start, address end, address rule).
-    A name of a person (a personal NAME hit) in the paragraph up to 160 characters before the legal form, or between
-    it and the value, keeps the value masked (tests/test_company_address_window.py); a NAME hit that ends right
-    before the legal form is the company's name (Kunde: Beispiel GmbH). A sole trader has no legal form,
-    so the postcode and the VAT ID of a sole trader stay masked."""
-    drop = set()
-    company = sorted(company, key=lambda c: c[2])
-    starts = [c[2] for c in company]
-    for f in found:
-        if f.type not in COMPANY_NUMBER_TYPES:
-            continue
-        # an address rule's window and value are bounded (a line back of at most 160 characters, a value of at most
-        # a few hundred), so only the addresses that start near the value can hold it: a text of many company
-        # addresses stays linear. An address beyond this reach keeps its postcode masked, never the other way
-        i = bisect.bisect_left(starts, f.start - _COMPANY_REACH)
-        j = bisect.bisect_right(starts, f.start + 1)
-        for lo, form, a, b, _ in company[i:j]:
-            if f.type == "DE_PLZ":
-                if not (a <= f.start and f.end <= b):
-                    continue
-            elif not (b <= f.start and _VAT_GAP_RE.fullmatch(text, b, f.start)):
-                continue
-            para = text.rfind("\n\n", max(0, form - 160), form)
-            g = max(0, form - 160) if para < 0 else para
-            k = bisect.bisect_left(names, (g,))
-            # a name that ends right before the legal form, as the value of a customer key, is the company's own
-            # (Kunde: Beispiel GmbH)
-            while k < len(names) and names[k][0] < f.end and not text[names[k][1]:form].strip(" \t") \
-                    and _CUSTOMER_VALUE_RE.search(text, max(0, names[k][0] - 16), names[k][0]):
-                k += 1
-            if not (k < len(names) and names[k][0] < f.end):
-                drop.add(id(f))
-            break
-    if not drop:
-        return
-    for f in found:
-        if id(f) in drop:
-            i = bisect.bisect_left(taken_starts, f.start)
-            del taken_starts[i], taken_ends[i]
-    found[:] = [f for f in found if id(f) not in drop]
 
 
 _WINDOW_BEFORE = 2048  # context a rule may read before a value: a label 200, a context word 80, an AWS key id up to
@@ -3204,7 +3148,7 @@ def _changed_windows_scan(text: str, norm, enabled, channel: str = "prompt", pat
     out = []
     for wa, wb in windows:
         for m in _scan(copy[wa:wb], enabled, _copy=True, channel=channel, path=path):
-            out.append(Match(m.kind, m.type, m.value, m.start + wa, m.end + wa))
+            out.append(Match(m.kind, m.type, m.value, m.start + wa, m.end + wa, m.score, m.label))
     return out
 
 
@@ -3240,15 +3184,19 @@ def _scan_cleaned_copy(text: str, enabled, found: list, taken_starts: list, take
             lo -= 1
         inside = [by_start[a] for a in taken_starts[lo:bisect.bisect_left(taken_starts, end)]]
         if inside:
-            if not all(start <= f.start and f.end <= end for f in inside) or \
-                    all((f.start, f.end) == (start, end) for f in inside):
+            if all((f.start, f.end) == (start, end) for f in inside):
+                for f in inside:   # the same span: the copy may read the label whole
+                    if f.type == m.type and more_careful(m.label, f.label):
+                        found[found.index(f)] = by_start[f.start] = _replace(f, label=m.label)
+                continue
+            if not all(start <= f.start and f.end <= end for f in inside):
                 continue
             for f in inside:
                 found.remove(f)
                 del by_start[f.start]
                 i = bisect.bisect_left(taken_starts, f.start)
                 del taken_starts[i], taken_ends[i]
-        found.append(Match(m.kind, m.type, text[start:end], start, end))
+        found.append(Match(m.kind, m.type, text[start:end], start, end, m.score, m.label))
         by_start[start] = found[-1]
         i = bisect.bisect_left(taken_starts, start)
         taken_starts.insert(i, start)
@@ -3285,7 +3233,9 @@ def _claim(m: Match, text: str, found: list, starts: list, ends: list) -> None:
     i = bisect.bisect_left(starts, a)
     starts.insert(i, a)
     ends.insert(i, b)
-    found.append(Match(m.kind, hit[0].type, text[a:b], a, b))
+    # a term on exactly the digits keeps their label (#169)
+    label = hit[0].label if len(hit) == 1 and (hit[0].start, hit[0].end) == (a, b) else None
+    found.append(Match(m.kind, hit[0].type, text[a:b], a, b, label=label))
 
 
 _WORD_CHAR_RE = _LazyRx(r"\w")

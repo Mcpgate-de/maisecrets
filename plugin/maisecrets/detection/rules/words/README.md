@@ -194,6 +194,7 @@ Tables, CSV, SQL and JSON: the columns and parents that hold personal data, and 
 | `tables/sql-not-a-column.txt` | less | an SQL word in CREATE TABLE that is no column: primary, key, constraint. |
 | `tables/thing-parents.txt` | less | the parent of a name element that is a thing, not a person: a pom.xml project, a product, a package, and the. |
 | `tables/token-count-words.txt` | less | the words before `tokens` in a label of an LLM usage block: a value of digits only after it is a count (#164). |
+| `tables/token-credential-words.txt` | more (in a host) | the words before `tokens` that name a credential (access_tokens): a digit finding after it has `Match.label` "credential", so a host can choose to mask the digits in its other texts too (#169). No mask in maisecrets changes. |
 | `tables/value-wrappers.txt` | more | a last part that only holds the value of the object above it: {"phone": [{"value": ...}]}, {"phone": {"number" … |
 
 ## usernames/
