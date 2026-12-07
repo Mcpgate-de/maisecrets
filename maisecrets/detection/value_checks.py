@@ -1187,10 +1187,16 @@ _ID_MAIL_DOMAINS = frozenset({"resource.calendar.google.com", "group.calendar.go
 _ICAL_UID_RE = _LazyRx(r"[0-9a-v]{20,1024}(?:_\d{8}(?:t\d{6}z)?)?")
 
 
+_WA_GROUP_RE = _LazyRx(r"[0-9]{18}")         # a WhatsApp group id: 18 ASCII digits (120363…)
+
+
 def _mail_shaped_id(v: str) -> bool:
-    """A calendar resource, a shared calendar, an event's iCalUID or a Gmail Message-ID: an id, not a mailbox."""
+    """A calendar resource, a shared calendar, an event's iCalUID or a Gmail Message-ID: an id, not a mailbox. Also a
+    WhatsApp group id of 18 digits (120363…@g.us, GitHub #39); the old form <phone>-<time>@g.us holds the
+    creator's phone number and stays, as a contact id (…@s.whatsapp.net, …@c.us) does."""
     local, _, d = v.lower().rpartition("@")
-    return d in _ID_MAIL_DOMAINS or (d == "google.com" and bool(_ICAL_UID_RE.fullmatch(local)))
+    return (d in _ID_MAIL_DOMAINS or (d == "google.com" and bool(_ICAL_UID_RE.fullmatch(local)))
+            or (d == "g.us" and _WA_GROUP_RE.fullmatch(local) is not None))
 
 
 _SERVICE_MAILBOXES = _words("emails/service-mailboxes")
@@ -1276,6 +1282,12 @@ _TOKENS_LABEL = (r"(?<![\w./-])([A-Za-z0-9_ ./-]*?)[-_ ./]?{tokens}"
 # the count exception keeps the three spellings of 0.9.51 (ToKeNs: stays masked); the label reads any case
 _TOKEN_COUNT_LABEL_RE = _LazyRx(_TOKENS_LABEL.replace("{tokens}", "(?:tokens|Tokens|TOKENS)"))
 _TOKENS_ANY_CASE_RE = _LazyRx(_TOKENS_LABEL.replace("{tokens}", "(?i:tokens)"))
+# a label that starts with `tokens` and goes on in count words (tokens_used, tokensTotal): a count too (#171)
+# one character class for the rest (no nested repeat: a near miss cannot backtrack); no path before it
+# (access.tokens_used keeps its finding); the rest is split and judged in _tokens_first_label (Gate A of #171)
+_TOKENS_FIRST = (r"(?<![\w./-])({tokens})([-_A-Za-z]{1,40})[\"'`]?[ \t]*(?:=>|[:=])[ \t]*[\"'`]?\Z")
+_TOKENS_FIRST_COUNT_RE = _LazyRx(_TOKENS_FIRST.replace("{tokens}", "(?:tokens|Tokens|TOKENS)"))
+_TOKENS_FIRST_ANY_CASE_RE = _LazyRx(_TOKENS_FIRST.replace("{tokens}", "(?i:tokens)"))
 _KEY_ABOVE_RE = _LazyRx(r"[\"'`]?([A-Za-z0-9_-]+)[\"'`]?[ \t]*(?:=>|[:=])[ \t]*\{[ \t]*[\"'`]?\Z")
 _TOKEN_COUNT_WORDS = _words("tables/token-count-words")
 _TOKEN_CREDENTIAL_WORDS = _words("tables/token-credential-words")
@@ -1285,8 +1297,11 @@ _LABEL_CHAR_RE = _LazyRx(r"[\w./-]")
 _BARE_TOKENS_AFTER = " \t{[(,\"'`"
 
 
-def _digits(secret: str) -> bool:
-    return bool(_ASCII_DIGITS_RE.fullmatch(secret.strip("\"'`").rstrip("}]), \t")))
+def _digits(secret: str, signed: bool = False) -> bool:
+    """`signed`: a sign before the digits is part of the value (password: -<digits>, #171); only for the label, never
+    for the count exception."""
+    v = secret.strip("\"'`").rstrip("}]), \t")
+    return bool(_ASCII_DIGITS_RE.fullmatch(v[1:] if signed and v[:1] in "-+" else v))
 
 
 def _label_words(label: str) -> list:
@@ -1334,6 +1349,46 @@ def _line_label(text: str, end: int, rx) -> str | None:
     return _tokens_label(text[window:end], window > line and bool(_LABEL_CHAR_RE.fullmatch(text[window - 1])), rx)
 
 
+# a YAML key or a TOML table alone on the line above the label (access:, [access]): its parent
+_PARENT_LINE_RE = _LazyRx(r"[ \t]*(?:[\"'`]?([A-Za-z0-9_-]+)[\"'`]?[ \t]*:|\[([A-Za-z0-9_.-]+)\])[ \t]*\r?")
+
+
+def _tokens_first_label(text: str, end: int, rx) -> str | None:
+    """The class of a label right before `end` on its line that starts with `tokens` and goes on in words after a
+    word boundary (`_`, `-` or a capital): "count" when every word is a count word (tokens_used, tokens_total,
+    tokensUsed), "credential" when a word names one, the last word is no count word (tokens_pin, tokens_remaining) or
+    a credential key stands above it ({"access": {"tokens_used": N}}, `access:` or `[access]` on the line before),
+    else "unknown". None without such a label, for a joined rest (tokenssecret) and for a word or a sign before it
+    on its line (access tokens_used, access:tokens_used): those keep the finding of a label that ends otherwise
+    (Gate B of #171)."""
+    line = text.rfind("\n", 0, end) + 1
+    m = rx.search(text, max(line, end - 80), end)
+    if not m:
+        return None
+    head, rest = m.group(1), m.group(2)
+    if not (rest[0] in "-_" or (head.islower() and rest[0].isupper() and rest[1:2].islower())):
+        return None
+    pre = text[line:m.start()].rstrip(" \t\"'`")
+    if pre and pre[-1] not in "{[(,":
+        return None
+    if pre.endswith(",") and not re.search(r"[\"'`\d}\]]$|\b(?:true|false|null)$", pre[:-1].rstrip()):
+        return None           # a comma after a word is prose (password, tokens_used:); after a JSON value a sibling
+    words = _label_words(rest)
+    if not words:
+        return None
+    above = _KEY_ABOVE_RE.search(text, max(line, end - 160), m.start())
+    parent = None
+    if not pre and line > 0:
+        prev = text.rfind("\n", 0, line - 1) + 1
+        pm = _PARENT_LINE_RE.fullmatch(text, prev, line - 1)
+        parent = pm and (pm.group(1) or pm.group(2).rsplit(".", 1)[-1])
+    if (any(w in _TOKEN_CREDENTIAL_WORDS for w in words) or words[-1] not in _TOKEN_COUNT_WORDS
+            or (above and names_a_credential(above.group(1), above=True))
+            or (parent and names_a_credential(parent, above=True))):
+        return "credential"
+    return "count" if all(w in _TOKEN_COUNT_WORDS for w in words) else "unknown"
+
+
 def token_label(text: str, start: int, secret: str) -> str | None:
     """What the label of a value of 1 to 19 ASCII digits says, when it ends in the plural `tokens` on the value's
     line: "count" (all words of its last path part before `tokens` are count words: total_tokens, usage.tokens),
@@ -1342,7 +1397,7 @@ def token_label(text: str, start: int, secret: str) -> str | None:
     JSON record after the number (`"total_tokens": 1234}}`) is not part of it."""
     if not _digits(secret):
         return None
-    return _line_label(text, start, _TOKEN_COUNT_LABEL_RE)
+    return _line_label(text, start, _TOKEN_COUNT_LABEL_RE) or _tokens_first_label(text, start, _TOKENS_FIRST_COUNT_RE)
 
 
 def digit_label(text: str, start: int, secret: str) -> str | None:
@@ -1350,15 +1405,16 @@ def digit_label(text: str, start: int, secret: str) -> str | None:
     "unknown" or "count"); a label that does not end in `tokens` (password:, access_token:) is "credential". Here the
     case of `tokens` does not matter, and a label on the line before the value counts too (`estimated_tokens:` and
     the digits on the next line); neither changes the count exception. None for any other value (#169)."""
-    if not _digits(secret):
+    if not _digits(secret, signed=True):
         return None
-    label = token_label(text, start, secret) or _line_label(text, start, _TOKENS_ANY_CASE_RE)
+    label = (token_label(text, start, secret) or _line_label(text, start, _TOKENS_ANY_CASE_RE)
+             or _tokens_first_label(text, start, _TOKENS_FIRST_ANY_CASE_RE))
     if label is None:
         p = start
         while p > 0 and text[p - 1].isspace():
             p -= 1
         if "\n" in text[p:start]:
-            label = _line_label(text, p, _TOKENS_ANY_CASE_RE)
+            label = _line_label(text, p, _TOKENS_ANY_CASE_RE) or _tokens_first_label(text, p, _TOKENS_FIRST_ANY_CASE_RE)
     return label or "credential"
 
 

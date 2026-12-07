@@ -244,8 +244,9 @@ def named_key(keys) -> str:
 
 def _credential_above(parts, at: int, last: str, words) -> str:
     """{"access": {"tokens": ...}} reads like access_tokens (#168): a bare `tokens` takes the key above it, when that
-    key names a credential; any other key leaves it bare (a count, as before)."""
-    if "".join(words) != "tokens" or at < 1:
+    key names a credential; any other key leaves it bare (a count, as before). So does a key that starts with `tokens`
+    ({"access": {"tokens_used": ...}}, Gate A of #171)."""
+    if not words or ("".join(words) != "tokens" and words[0] != "tokens") or at < 1:
         return ""         # ToKeNs splits into words: read it as one word
     from .value_checks import names_a_credential
     above = parts[at - 1]

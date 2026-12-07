@@ -1441,6 +1441,27 @@ class FalsePositiveCorpusTests(unittest.TestCase):
             with self.subTest(addr=addr):
                 self.assertTrue(pe(addr))
 
+    def test_a_whatsapp_group_id_is_no_email_but_a_contact_id_stays(self):
+        # GitHub #39: the group ids of a WhatsApp routine were masked as addresses and blocked it every 5 minutes
+        at = "@"
+        group = "1203630" + rnd(11, "0123456789") + at + "g.us"
+        for text in (f"send to group {group} now", '{"chatId": "' + group + '", "type": "group"}'):
+            for channel in ("prompt", "tool"):
+                with self.subTest(text=text, channel=channel):
+                    self.assertEqual([m.type for m in scan(text, channel=channel)], [])
+        # the old group id holds the creator's phone number; a contact id is a phone number; a name at g.us
+        # a short number and other digits than ASCII at g.us stay addresses too (Gate A)
+        for addr in ("4917012" + rnd(5, "0123456789") + "-1600000000" + at + "g.us",
+                     "4917012" + rnd(5, "0123456789") + at + "s.whatsapp.net",
+                     "4917012" + rnd(5, "0123456789") + at + "c.us", "jane.roe" + at + "g.us",
+                     "12345" + at + "g.us", "\u0661\u0662\u0660\u0663\u0666\u0663" * 3 + at + "g.us",
+                     "491701" + rnd(9, "0123456789") + at + "g.us"):     # 15 digits: a full phone number (Gate B)
+            text = f"contact {addr} now"
+            for channel in ("prompt", "tool"):
+                with self.subTest(addr=addr, channel=channel):
+                    self.assertEqual([(m.type, text[m.start:m.end]) for m in scan(text, channel=channel)],
+                                     [("EMAIL", addr)])
+
 
 if __name__ == "__main__":
     unittest.main()
