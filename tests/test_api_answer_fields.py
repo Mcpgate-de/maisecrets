@@ -484,6 +484,57 @@ class DigitLabelTests(unittest.TestCase):
         from maisecrets.detection import NO_SOURCES, Detector
         return [(m.type, m.label) for m in Detector(sources=NO_SOURCES).scan(text, channel="tool")]
 
+    def test_a_label_that_starts_with_tokens_and_a_signed_number_171(self):
+        """#171: tokens_used and tokensTotal are counts in both scans (they were "credential"); a label that starts
+        with tokens and goes on in another word keeps the finding; a sign before the digits keeps the label."""
+        import time
+        from maisecrets.detection import NO_SOURCES, Detector, leaves
+        det = Detector(sources=NO_SOURCES)
+        c = self.COUNT
+        for label in ("tokens_used", "tokens_total", "tokensUsed", "TOKENS_USED"):
+            with self.subTest(label=label):
+                self.assertEqual(self.labels(f"{label}: {c}"), [])
+                self.assertEqual(leaves.findings_by_leaf(det, {label: c}, channel="tool"), [])
+        # Gate A: a joined rest, a path before the label and a credential key above keep the finding as before
+        for text, label in ((f"tokens_remaining: {c}", "credential"), (f"tokens_secret: {c}", "credential"),
+                            (f"access_tokens_used: {c}", "credential"), (f"tokenssecret: {c}", "credential"),
+                            (f"TOKENSSecret: {c}", "credential"), (f"tokensfoo: {c}", "credential"),
+                            (f"access.tokens_used: {c}", "credential"), (f"usage.tokens_used: {c}", "credential"),
+                            (f"tokens_remaining:\n{c}", "credential"),
+                            (f"tokens_used:\n{c}", "count"),     # the next line: a finding, the label says count
+                            # Gate B: a word or a sign before the label, a credential noun after tokens, other cases,
+                            # a YAML or TOML parent that names a credential
+                            (f"access tokens_used: {c}", "credential"), (f"access:tokens_used: {c}", "credential"),
+                            (f"API Tokens_Used: {c}", "credential"), (f'"access" tokens_used: {c}', "credential"),
+                            (f"(access)tokens_used: {c}", "credential"), (f"tokens_pin: {c}", "credential"),
+                            (f"tokens_used_pin: {c}", "credential"), (f"TokensUsed: {c}", "credential"),
+                            (f"ToKeNs_used: {c}", "count"), (f"access:\n  tokens_used: {c}", "credential"),
+                            (f"[access]\ntokens_used = {c}", "credential"),
+                            (f"password, tokens_used: {c}", "credential"),
+                            (f"access:\r\n  tokens_used: {c}", "credential"),
+                            (f"[github.auth]\ntokens_used = {c}", "credential"),
+                            ('{"access": {"tokens_used": ' + c + '}}', "credential"),
+                            (f"password: -{c}", "credential"), (f"password: +{c}", "credential")):
+            with self.subTest(text=text):
+                self.assertEqual(self.labels(text), [("SECRET", label)])
+        self.assertEqual([m.label for _, m in leaves.findings_by_leaf(det, {"password": "-" + c}, channel="tool")],
+                         ["credential"])
+        self.assertEqual([m.label for _, m in leaves.findings_by_leaf(det, {"access": {"tokens_used": c}},
+                                                                      channel="tool")], ["credential"])
+        for text in (f"usage:\n  tokens_used: {c}", f"[usage]\ntokens_used = {c}", f"user:\n  tokens_used: {c}",
+                     f'{{"a": 1, "tokens_used": {c}}}', f'["x", {{"b": "y", "tokens_used": {c}}}]',
+                     f'({{"tokens_used": {c}}})',
+                     f'{{"usage": {{"tokens_used": {c}}}}}'):
+            with self.subTest(text=text):
+                self.assertEqual(self.labels(text), [])
+        # the sign is for the label only: a signed number after a count label is still found (no count exception)
+        self.assertEqual([m.type for m in det.scan(f"total_tokens: -{c}", channel="tool")], ["SECRET"])
+        # a near miss of the label rule ends at once (Gate A: a nested repeat took 331 ms per line)
+        text = "\n".join("tokens" + "abcdefghijklmnopqrstu" + f"{i}: {c}" for i in range(200))
+        began = time.perf_counter()
+        det.scan(text, channel="tool")
+        self.assertLess(time.perf_counter() - began, 5.0)
+
     def test_a_credential_label_and_an_unknown_label_differ(self):
         c = self.COUNT
         for text in (f"access_tokens: {c}", f"auth_tokens: {c}", f"session-tokens: {c}", f"access.tokens: {c}",

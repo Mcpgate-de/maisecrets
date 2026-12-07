@@ -1,0 +1,11 @@
+# c1-a-whatsapp-group-id-is-no-email: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c1-a-whatsapp-group-id-is-no-email"
+control = "C1"
+serves = ["M1.3"]
+statement = "Since 0.9.53, a WhatsApp group id (15 to 22 ASCII digits at g.us) is no e-mail address (GitHub #39); the old group id with a phone number, a contact id, a short number and a name at g.us stay addresses."
+runner = ["tests/test_detect_rules.py::FalsePositiveCorpusTests::test_a_whatsapp_group_id_is_no_email_but_a_contact_id_stays"]
+
+[proof]
+file = "maisecrets/detection/value_checks.py"
+find = '''            or (d == "g.us" and _WA_GROUP_RE.fullmatch(local) is not None))'''
+replace = '''            or False)'''

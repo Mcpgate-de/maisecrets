@@ -1071,6 +1071,26 @@ _TITLE_BEFORE_RE = re.compile(r"(?<![\w.-])(?:Herrn?|Frau|Hr|Fr|Mr|Mrs|Ms|Mx|Dr|
 _TITLE_LOOKBACK = 60          # the longest title chain the rule reads before a span
 
 
+_HUMP_RE = re.compile(r"[a-z][A-Z]")
+# the start of an import line up to a name it imports: `import X`, `from x.y import A, B as C`, `import { A, B }`;
+# only names and commas between, so "import the file of …" in prose is no import line (Gate B of #172)
+_IMPORT_HEAD_RE = re.compile(r"(?:^|\n)[ \t]*(?:from[ \t]+[\w.]+[ \t]+)?import[ \t]+[{(]?[ \t]*"
+                             r"(?:[\w.]+(?:[ \t]+as[ \t]+\w+)?[ \t]*,[ \t]*)*\Z")
+# what may follow an imported name: `as` a name, then a comma, a closing bracket or the end of the line
+_IMPORT_TAIL_RE = re.compile(r"[ \t]*(?:as[ \t]+\w+[ \t]*)?(?:[,)}]|\r?\n|\Z)")
+
+
+def is_import_target(text: str, start: int, end: int) -> bool:
+    """Whether the NAME span text[start:end] is a name an import line imports (`from .jira_oauth import
+    JiraOAuthHandler`), one word with two or more changes from a small ASCII letter to a capital. The name service took
+    such class names for persons (#172). A joined name in prose ("Dr. DeLaCruz") stays a name. Public since 0.9.53."""
+    word = text[start:end]
+    if not word or any(c.isspace() for c in word) or len(_HUMP_RE.findall(word)) < 2:
+        return False
+    return (_IMPORT_HEAD_RE.search(text, max(0, start - 300), start) is not None
+            and _IMPORT_TAIL_RE.match(text, end) is not None)
+
+
 def is_no_person_in(text: str, start: int, end: int) -> bool:
     """The whole rule of the remote path for the NAME span text[start:end]: is_no_person, or a context the text
     shows (is_company_name, is_product_tail, is_hook_label_tail, is_tool_in_context, is_path_segment). Public since
@@ -1080,7 +1100,8 @@ def is_no_person_in(text: str, start: int, end: int) -> bool:
         return False
     return (is_no_person(text[start:end]) or is_company_name(text, start, end)
             or is_product_tail(text, start, end) or is_hook_label_tail(text, start, end)
-            or is_tool_in_context(text, start, end) or is_path_segment(text, start, end))
+            or is_tool_in_context(text, start, end) or is_path_segment(text, start, end)
+            or is_import_target(text, start, end))
 
 
 # a legal form that is never a job title, an initial or a short word of another meaning, in its usual spelling, as

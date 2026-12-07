@@ -51,6 +51,27 @@ class SpanRuleTests(unittest.TestCase):
             with self.subTest(span=span):
                 self.assertFalse(rm.is_no_person(span))
 
+    def test_a_class_name_an_import_line_imports_is_no_person_but_a_joined_name_in_prose_stays(self):
+        # #172: class names in an import line were masked as names; Gate A: the shape alone also took joined names
+        for text, word in (("from .jira_oauth import JiraOAuthHandler", "JiraOAuthHandler"),
+                           ("from .oauth import (NotionOAuthHandler, GitLabOAuthHandler)", "GitLabOAuthHandler"),
+                           ("from .oauth import Base as B, JiraOAuthHandler", "JiraOAuthHandler"),
+                           ("import { getElementById } from './dom'", "getElementById"),
+                           ("x = 1\n    import JiraOAuthHandler", "JiraOAuthHandler")):
+            with self.subTest(text=text):
+                at = text.index(word)
+                self.assertTrue(rm.is_no_person_in(text, at, at + len(word)))
+        for text, word in (("Dr. DeLaCruz called.", "DeLaCruz"), ("Thanks, MackenzieMcDonald", "MackenzieMcDonald"),
+                           ("import McDonald", "McDonald"), ("Please import the file of JoDeLaCruz", "JoDeLaCruz"),
+                           ("import the contacts of MaryJaneWatson into the CRM", "MaryJaneWatson"),
+                           ("import data from JoDeLaCruz today", "JoDeLaCruz"),
+                           ("import MaryJaneWatson's notes now", "MaryJaneWatson"),
+                           ("JiraOAuthHandler", "JiraOAuthHandler")):
+            with self.subTest(text=text):
+                at = text.index(word)
+                self.assertFalse(rm.is_no_person_in(text, at, at + len(word)))
+                self.assertFalse(rm.is_no_person(word))
+
     def test_a_short_caps_surname_after_an_initial_or_a_name_with_a_digit_stays_a_name(self):
         # Gate B: a form or a label writes an initial and a surname of 2 to 4 capitals; a name runs into a user name's
         # digit or a footnote mark, and the remote path widens the span over it. Tempo and Jaeger are surnames
@@ -160,6 +181,14 @@ class RemotePathTests(unittest.TestCase):
                            ("Ms A1 B2 is the plan.", "A1 B2")):     # only a product word: a code stays no person
             with self.subTest(text=text):
                 self.assertNotIn(word, self._kept(text, (word,)))
+
+    def test_a_class_name_in_an_import_line_stays_clear_and_a_joined_name_in_prose_stays(self):
+        text = "from .jira_oauth import JiraOAuthHandler\n"
+        self.assertEqual(self._kept(text, ("JiraOAuthHandler",)), [])
+        for text, word in (("Dr. DeLaCruz called.", "DeLaCruz"), ("Ask MackenzieMcDonald today.", "MackenzieMcDonald"),
+                           ("import the contacts of MaryJaneWatson today", "MaryJaneWatson")):
+            with self.subTest(text=text):
+                self.assertEqual(self._kept(text, (word,)), [word])
 
     def test_a_programming_language_in_a_tool_result_stays_clear(self):
         for text, word in (("BUILD SUCCESSFUL: Kotlin 2.0.21, 14 files", "Kotlin"),

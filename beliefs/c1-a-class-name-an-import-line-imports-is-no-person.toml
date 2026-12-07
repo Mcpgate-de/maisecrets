@@ -1,0 +1,11 @@
+# c1-a-class-name-an-import-line-imports-is-no-person: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c1-a-class-name-an-import-line-imports-is-no-person"
+control = "C1"
+serves = ["M1.3"]
+statement = "Since 0.9.53, remote.is_no_person_in drops a NAME span of the name service that an import line imports and that has two or more changes from a small ASCII letter to a capital (from .jira_oauth import JiraOAuthHandler, #172); a joined name in prose (Dr. DeLaCruz, a line that starts with import and goes on in words) stays a name."
+runner = ["tests/test_name_spans_that_are_no_person.py::SpanRuleTests::test_a_class_name_an_import_line_imports_is_no_person_but_a_joined_name_in_prose_stays", "tests/test_name_spans_that_are_no_person.py::RemotePathTests::test_a_class_name_in_an_import_line_stays_clear_and_a_joined_name_in_prose_stays"]
+
+[proof]
+file = "maisecrets/detection/remote.py"
+find = '''            or is_import_target(text, start, end))'''
+replace = '''            )'''

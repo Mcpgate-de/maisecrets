@@ -1,0 +1,11 @@
+# c1-a-loopback-name-is-never-hunted: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c1-a-loopback-name-is-never-hunted"
+control = "C1"
+serves = ["M1.3"]
+statement = "Since 0.9.53, a loopback host name (localhost, …) is never hunted, whoever stored it: a new entry is weak through is_weak, and the session start marks weak a live entry that an older version stored, found by fingerprint with the stored key only (#172). Its placeholder still resolves."
+runner = ["tests/test_loopback_names_never_hunted.py::LoopbackNameEntryTests::test_an_old_loopback_entry_is_no_longer_hunted_after_the_session_start"]
+
+[proof]
+file = "hooks/dispatch.py"
+find = '''        v.weaken_loopback_names()'''
+replace = '''        pass'''

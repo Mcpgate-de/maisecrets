@@ -2599,6 +2599,7 @@ huggingfaceapikey
 jwt
 mistralapikey
 npmjsaccesstoken
+nugetapikey
 onepasswordkeys
 openai
 openrouter
@@ -2610,6 +2611,7 @@ privatekey
 pypiapitoken
 pyxkeyv1
 pyxkeyv2
+qwenpat
 recaptchakey
 rubygemsapikey
 salesforceoauth2access

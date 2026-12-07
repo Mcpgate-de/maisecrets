@@ -1278,6 +1278,35 @@ class FalsePositiveCorpusTests(unittest.TestCase):
             with self.subTest(v=v):
                 self.assertTrue(detect._ds_value_ok(v), v)
 
+    def test_a_nested_type_annotation_after_a_label_is_no_secret(self):
+        # #172: a label rule took the type cut at its comma, and the stored value was hunted in every later result
+        for v in ("List[Dict[str", "list[tuple[str", "typing.Optional[List[Any"):
+            with self.subTest(v=v):
+                self.assertFalse(detect._ds_value_ok(v), v)
+        for text in ("def load(secret: List[Dict[str, Any]]) -> None:\n", "    tokens: list[tuple[str, str]] = []\n",
+                     "    api_key: Optional[Dict[str, str]] = None\n"):
+            with self.subTest(text=text):
+                self.assertEqual(kinds(text), [])
+        tok = "Kx7Qp2" + "Zr9Lm4Wn"
+        self.assertEqual([m.value for m in scan(f"secret: {tok}")], [tok])
+        # Gate A of #172: a password with brackets and digits stays a secret after a label, in both channels
+        for tok in ("Qx7m[Za[" + "F4r9", "A\u00e97[F4r9" + "]]", "Kx7[Qp[" + "Zr9"):
+            for label in ("secret", "token", "api_key"):
+                for channel in ("tool", "prompt"):
+                    with self.subTest(tok=tok, label=label, channel=channel):
+                        self.assertEqual([m.value for m in scan(f"{label}: {tok}\n", channel=channel)], [tok])
+        # Gate B of #172: a password of letters and brackets with no digit stays a secret too, for every rule
+        for tok in ("Xkq[Zrw[" + "FmtpLs", "Correct[Horse[" + "Battery", "Hq_vZ[Kp[" + "WmRtx", "List[Dict[" + "Zrwq"):
+            for line in (f"secret: {tok}", f"token: {tok}", f"api_key: {tok}", f"export API_TOKEN={tok}",
+                         f"mytool --password {tok}"):
+                for channel in ("tool", "prompt"):
+                    with self.subTest(line=line, channel=channel):
+                        self.assertEqual([m.value for m in scan(line + "\n", channel=channel)], [tok])
+        tok = "Xkq[Zrw[" + "Fmtp"
+        for channel in ("tool", "prompt"):
+            with self.subTest(channel=channel):
+                self.assertTrue(scan(f"mytool --password {tok}]\n", channel=channel))
+
     def test_the_label_decides_only_right_before_the_value(self):
         tok = "Kx7Qp2" + "Zr9Lm4Wn"
         # a derived label earlier on the line does not hide the password after it
@@ -1411,6 +1440,27 @@ class FalsePositiveCorpusTests(unittest.TestCase):
         for addr in ("jane.roe" + at + "google.com", "jane.roe" + at + "gmail.com", "jroe" + at + "google.com"):
             with self.subTest(addr=addr):
                 self.assertTrue(pe(addr))
+
+    def test_a_whatsapp_group_id_is_no_email_but_a_contact_id_stays(self):
+        # GitHub #39: the group ids of a WhatsApp routine were masked as addresses and blocked it every 5 minutes
+        at = "@"
+        group = "1203630" + rnd(11, "0123456789") + at + "g.us"
+        for text in (f"send to group {group} now", '{"chatId": "' + group + '", "type": "group"}'):
+            for channel in ("prompt", "tool"):
+                with self.subTest(text=text, channel=channel):
+                    self.assertEqual([m.type for m in scan(text, channel=channel)], [])
+        # the old group id holds the creator's phone number; a contact id is a phone number; a name at g.us
+        # a short number and other digits than ASCII at g.us stay addresses too (Gate A)
+        for addr in ("4917012" + rnd(5, "0123456789") + "-1600000000" + at + "g.us",
+                     "4917012" + rnd(5, "0123456789") + at + "s.whatsapp.net",
+                     "4917012" + rnd(5, "0123456789") + at + "c.us", "jane.roe" + at + "g.us",
+                     "12345" + at + "g.us", "\u0661\u0662\u0660\u0663\u0666\u0663" * 3 + at + "g.us",
+                     "491701" + rnd(9, "0123456789") + at + "g.us"):     # 15 digits: a full phone number (Gate B)
+            text = f"contact {addr} now"
+            for channel in ("prompt", "tool"):
+                with self.subTest(addr=addr, channel=channel):
+                    self.assertEqual([(m.type, text[m.start:m.end]) for m in scan(text, channel=channel)],
+                                     [("EMAIL", addr)])
 
 
 if __name__ == "__main__":

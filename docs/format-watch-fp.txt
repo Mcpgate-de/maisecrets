@@ -2599,6 +2599,7 @@ huggingfaceapikey	ccfc87864d90
 jwt	79ca18731e30
 mistralapikey	b6621239b4e8
 npmjsaccesstoken	c491f0a71784
+nugetapikey	b2308d6cc0bf
 onepasswordkeys	7df08cb65a56
 openai	c9016d51bdb1
 openrouter	46f4ee52f2ae
@@ -2610,6 +2611,7 @@ privatekey	f95f7b266936
 pypiapitoken	0eb7bc4a5247
 pyxkeyv1	2d813b319873
 pyxkeyv2	39eb278154e8
+qwenpat	ce0899bf385c
 recaptchakey	9a1e8ceb1d02
 rubygemsapikey	7fb26ad493f0
 salesforceoauth2access	2ec98ed28fc8
