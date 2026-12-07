@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## [0.9.53] - 2026-12-07
+
+### Fixes
+
+- a WhatsApp group id is no e-mail address, and tokens_used is a count (1650fbd)
+- localhost is never a secret or a name, also where an older version stored it (de15216)
+- a nested type annotation is no secret, and a class name in an import line is no person (f684e2d)
+
 ## [0.9.52] - 2026-12-06
 
 ### Fixes
