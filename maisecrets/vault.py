@@ -246,6 +246,17 @@ CHOSEN_KINDS = ("manual", "term:", "import:")
 OWN_NAME = __name__.split(".")[0].lower()
 
 
+# the loopback host names: on every computer, so never a secret, a user name or a person. An older version stored
+# `localhost` as a user name, and one store masked it 1,892 times in 8 sessions (#172)
+LOOPBACK_NAMES = frozenset({"localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback"})
+
+
+def loopback_spellings() -> list[str]:
+    return sorted({s for n in LOOPBACK_NAMES
+                   for s in (n, n.capitalize(), n.upper(), n[0].upper() + n[1:].replace("host", "Host"),
+                             n.replace("host", "Host"))})
+
+
 def _marks_strict() -> tuple:
     from .deposit import MARKS_STRICT
     return MARKS_STRICT
@@ -260,12 +271,15 @@ def is_weak(kind: str, value: str, tool: bool = False) -> bool:
     a file (tool), an English word (is_dictionary_word); or a name or shape rule's hit that is an English word:
     replaced where it was found, never hunted in other texts. A word the person gives in a prompt after a label is a
     chosen password and stays hunted (is_quiet). The plugin's own name
-    (OWN_NAME, any case) is weak before every other rule, whoever stored it (#53). A gateway reference masked whole is
+    (OWN_NAME, any case) is weak before every other rule, whoever stored it (#53), and so is a loopback host name
+    (LOOPBACK_NAMES, any case, #172). A gateway reference masked whole is
     not weak: a server can put a secret in its id. The exact replacement keeps a trusted reference whole
     (tool_output._replace_outside_references)."""
     from .registry import is_label
     if value.strip().lower() == OWN_NAME:
         return True    # the plugin's own name, even a chosen one (#53)
+    if value.strip().lower() in LOOPBACK_NAMES:
+        return True    # a loopback host name is on every computer: never a secret or a name (#172)
     if kind.startswith("remote:"):
         return True    # a model's finding (remote_layer.py): masked where it was found, never hunted
     if not is_label(kind):
@@ -1872,6 +1886,47 @@ class Vault:
             marked.append(key)
         self._index["own_name_checked"] = True
         return marked
+
+    def weaken_loopback_names(self) -> list[str]:
+        """Mark weak a live entry whose value is a loopback host name (LOOPBACK_NAMES) in its usual spellings, whoever
+        stored it, as weaken_own_name does for the plugin's name (#172): an older version stored `localhost` as a user
+        name, and it was hunted in every later text. A new entry is weak through is_weak. Found by fingerprint with
+        the stored key only: no value is read, no key is made, and nothing is deleted (the placeholder still
+        resolves). Runs at each session start; the index is written only when an entry changes. Returns the keys."""
+        if not any(not m.get("purged") and not m.get("weak") for m in self._index["entries"].values()):
+            return []
+        if self._fpkey_cache is not None:
+            key = self._fpkey_cache
+        else:
+            key_file = getattr(self.backend, "key_file", None)
+            if key_file is not None and not Path(key_file).exists():
+                return []                # the encrypted store would make a new key file on its first read
+            try:
+                raw = (self.backend.get(FP_KEY_ENTRY) or "").strip()
+            except RuntimeError as exc:
+                if is_store_timeout(exc):
+                    raise                # a store that does not answer fails the hook, never a skip
+                from . import incidents
+                incidents.note("store.mark-weak", exc)
+                return []
+            if not re.fullmatch(r"[0-9a-fA-F]{64}", raw):
+                return []                # no key or a damaged one: no fingerprint can match, so nothing to mark
+            key = bytes.fromhex(raw)
+        wanted = {fingerprint(s, key) for s in loopback_spellings()}
+
+        def found(index: dict) -> list:
+            return [k for fp, k in index["by_fingerprint"].items() if fp in wanted
+                    and not index["entries"].get(k, {}).get("purged") and not index["entries"].get(k, {}).get("weak")]
+        if not found(self._index):
+            return []                    # the usual case: no lock, no write
+        return self._mark_weak(found)
+
+    @_mutating
+    def _mark_weak(self, found) -> list[str]:
+        keys = [k for k in found(self._index) if k in self._index["entries"]]
+        for k in keys:
+            self._index["entries"][k]["weak"] = True
+        return keys
 
     def repair(self) -> dict:
         """Rebuild a damaged index from the store: every stored value is deleted (nothing
