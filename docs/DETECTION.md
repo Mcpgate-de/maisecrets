@@ -527,7 +527,13 @@ response = contract.result_response(detector, result)    # the same as JSON (mai
   or a word of `GREETING_ADDRESS_WORDS`, one a greeting: "Hallo Ihr Lieben", "Liebe alle"). On 334,158 gold name
   spans (Nemotron test, Gretel, Mendeley, Privy, DialogPII dev and val) the digit rule drops 3 person spans (Nemotron
   2, Gretel 1) and 498 spans of Gretel's broad `name` label; the other two rules drop none. Since 0.9.23 a word of
-  `ACRONYMS` alone is no person either ("NER", "MCP"): the service took "NER" alone for a name.
+  `ACRONYMS` alone is no person either ("NER", "MCP"): the service took "NER" alone for a name. Since 0.9.53
+  `is_no_person_in` also drops a name that an import line imports (`remote.is_import_target`): one word without
+  white space, with two or more changes from a small ASCII letter to a capital, in the list of names after `import`
+  at the start of its line, with only commas and `as` between (`from .jira_oauth import JiraOAuthHandler`,
+  `import { getElementById }`). The same word in prose stays a name ("Dr. DeLaCruz", "import the contacts of
+  MaryJaneWatson"), and so does a name with one change ("import McDonald"). A line in the form of Python
+  (`from berlin import MaryJaneWatson`) is taken for code; an import over several lines is not read.
 - **A word that is a name somewhere is freed only by its context in the text.** "Code", "Bash", "Edit" and "Home"
   are also surnames or given names. `remote.is_no_person_in(text, start, end)` frees them only in these contexts:
   - a product tail right after a product word, with only spaces between (`is_product_tail`: "Code" in "Claude
