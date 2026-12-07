@@ -1,0 +1,11 @@
+# c1-a-label-that-starts-with-tokens-reads-like-one-that-ends-in-it: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c1-a-label-that-starts-with-tokens-reads-like-one-that-ends-in-it"
+control = "C1"
+serves = ["M1.3"]
+statement = "Since 0.9.53, a label that starts with tokens and goes on in count words after a word boundary (tokens_used) is a count like total_tokens (#171); a credential word or key above gives credential, a joined rest or a path before it keeps the finding, and a sign before the digits keeps the label without widening the count exception."
+runner = ["tests/test_api_answer_fields.py::DigitLabelTests::test_a_label_that_starts_with_tokens_and_a_signed_number_171"]
+
+[proof]
+file = "maisecrets/detection/value_checks.py"
+find = '''    if not (rest[0] in "-_" or (head.islower() and rest[0].isupper() and rest[1:2].islower())):'''
+replace = '''    if False:'''
