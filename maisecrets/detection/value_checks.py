@@ -484,6 +484,11 @@ _ANCHOR_OR_TAG_RE = _LazyRx(r"[&*][a-z_][a-z0-9_-]*|!!?[a-z][a-z0-9_/-]*")
 _PATH_IN_VALUE_RE = _LazyRx(r"(?:^|\s)(?:~|\.{1,2})?/[\w.-]+/[\w.-]+")
 _ESCAPED_TAIL_RE = _LazyRx(r"(?:\\[nrt])+$")
 _SUBSCRIPT_RE = _LazyRx(r"[A-Za-z_][\w.]*\[[\w.,\s]*\]?")
+# a nested Python type of typing names cut at its comma: List[Dict[str (#172: stored and hunted in every later result)
+_TYPE_OPEN = (r"(?:typing\.)?(?:List|Dict|Optional|Union|Tuple|Set|FrozenSet|Sequence|Mapping|MutableMapping|Iterable|"
+              r"Iterator|Callable|Type|Literal|Annotated|Awaitable|Generator|list|dict|tuple|set|frozenset|type)")
+_NESTED_TYPE_RE = _LazyRx(r"(?:" + _TYPE_OPEN + r"\[){2,}(?:str|int|float|bool|bytes|object|Any|None|"
+                          + _TYPE_OPEN + r")")
 _GLOB_RE = _LazyRx(r"[:/._-]\*$|^\*\.\w+$|/\*[/.]")   # token:*, *.py, logs/*.txt; a star inside a value stays
 _NUMBER_RE = _LazyRx(r"\d{1,3}(?:_\d{3})+|\d+(?:_\d+)+")
 _PRIVATE_NAME_RE = _LazyRx(r"_[A-Za-z][A-Za-z_]*")

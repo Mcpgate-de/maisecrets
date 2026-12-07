@@ -83,6 +83,7 @@ from .own_rules import (  # noqa: F401
     OWN_RULES, FALLBACK_RULES,
 )
 from .company_numbers import COMPANY_NUMBER_TYPES, _free_company_numbers  # noqa: F401
+from .value_checks import _NESTED_TYPE_RE
 from .value_checks import (  # noqa: F401
     RESERVED_WORD_RULES, is_reserved_word, reserved_word_spellings, unquoted_reserved_word, _unquoted_reserved_word,
     _a_version, _a_dotted_date_time, _LABEL_WORDS_TAIL_RE, _bitlocker_key_ok,
@@ -247,7 +248,7 @@ def _ds_value_ok(v: str, min_len: int = 8) -> bool:
         return False   # ${REDIS_PASSWORD:?…} cut after its name, a YAML anchor, a command with a path
     if not any(c.isdigit() for c in v) and _DS_REFERENCE.fullmatch(_ESCAPED_TAIL_RE.sub("", v).rstrip("})],;")):
         return False   # process.env.NOTION_CLIENT_SECRET,\n in a JSON string
-    if _SUBSCRIPT_RE.fullmatch(v) or _NUMBER_RE.fullmatch(v) or _GLOB_RE.search(v):
+    if _SUBSCRIPT_RE.fullmatch(v) or _NESTED_TYPE_RE.fullmatch(v) or _NUMBER_RE.fullmatch(v) or _GLOB_RE.search(v):
         return False   # list[str], 1_234_567, chatgpt_access_token:* (the ai-gateway repository, 2026-09-29)
     if not any(c.isdigit() for c in v) and _DS_REFERENCE.fullmatch(v.rstrip("})],;")):
         return False   # a reference before a closing bracket: no-check}

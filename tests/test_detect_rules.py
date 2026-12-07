@@ -1278,6 +1278,35 @@ class FalsePositiveCorpusTests(unittest.TestCase):
             with self.subTest(v=v):
                 self.assertTrue(detect._ds_value_ok(v), v)
 
+    def test_a_nested_type_annotation_after_a_label_is_no_secret(self):
+        # #172: a label rule took the type cut at its comma, and the stored value was hunted in every later result
+        for v in ("List[Dict[str", "list[tuple[str", "typing.Optional[List[Any"):
+            with self.subTest(v=v):
+                self.assertFalse(detect._ds_value_ok(v), v)
+        for text in ("def load(secret: List[Dict[str, Any]]) -> None:\n", "    tokens: list[tuple[str, str]] = []\n",
+                     "    api_key: Optional[Dict[str, str]] = None\n"):
+            with self.subTest(text=text):
+                self.assertEqual(kinds(text), [])
+        tok = "Kx7Qp2" + "Zr9Lm4Wn"
+        self.assertEqual([m.value for m in scan(f"secret: {tok}")], [tok])
+        # Gate A of #172: a password with brackets and digits stays a secret after a label, in both channels
+        for tok in ("Qx7m[Za[" + "F4r9", "A\u00e97[F4r9" + "]]", "Kx7[Qp[" + "Zr9"):
+            for label in ("secret", "token", "api_key"):
+                for channel in ("tool", "prompt"):
+                    with self.subTest(tok=tok, label=label, channel=channel):
+                        self.assertEqual([m.value for m in scan(f"{label}: {tok}\n", channel=channel)], [tok])
+        # Gate B of #172: a password of letters and brackets with no digit stays a secret too, for every rule
+        for tok in ("Xkq[Zrw[" + "FmtpLs", "Correct[Horse[" + "Battery", "Hq_vZ[Kp[" + "WmRtx", "List[Dict[" + "Zrwq"):
+            for line in (f"secret: {tok}", f"token: {tok}", f"api_key: {tok}", f"export API_TOKEN={tok}",
+                         f"mytool --password {tok}"):
+                for channel in ("tool", "prompt"):
+                    with self.subTest(line=line, channel=channel):
+                        self.assertEqual([m.value for m in scan(line + "\n", channel=channel)], [tok])
+        tok = "Xkq[Zrw[" + "Fmtp"
+        for channel in ("tool", "prompt"):
+            with self.subTest(channel=channel):
+                self.assertTrue(scan(f"mytool --password {tok}]\n", channel=channel))
+
     def test_the_label_decides_only_right_before_the_value(self):
         tok = "Kx7Qp2" + "Zr9Lm4Wn"
         # a derived label earlier on the line does not hide the password after it
