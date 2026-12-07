@@ -305,6 +305,7 @@ if len(sys.argv) == 2 and sys.argv[1] == "session-start":
         v.expire(limit=None)
         quieted = v.quiet_code_words()
         v.weaken_own_name()
+        v.weaken_loopback_names()
         v.mark_weak_entries()
         v.weaken_quiet_words()
         v.weaken_word_hits()
