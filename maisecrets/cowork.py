@@ -15,6 +15,9 @@ ENTRYPOINT = "remote_cowork"
 ENTRYPOINTS = frozenset({ENTRYPOINT, "remote_cowork_trigger"})
 
 
+# On 2026-12-04 (desktop app 18.19841.1) the turns of a task before the AI's first tool call ran in a relay
+# (`sdk-cli`, Claude Code 2.1.285) that loads no plugin at all (#158); the measurement below (0.9.46) saw a spare
+# process that did load it. Which path a task takes is not known; docs/PROTECTION-MATRIX.md keeps both.
 # the first turn of a Cowork task runs in a spare Claude Code process that the VM started ahead (`--preload`, its
 # spare socket): no CLAUDE_CODE_ENTRYPOINT in its environment, so Claude Code names itself sdk-cli there (2.1.335);
 # the task's own process (remote_cowork) takes the conversation over after that turn (upgrade_relay_marker). The VM

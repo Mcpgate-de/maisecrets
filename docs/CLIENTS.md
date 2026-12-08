@@ -1,7 +1,8 @@
 # Client coverage: which hook carries which guard
 
 For the reader who wants to know which client maisecrets protects, how well, and why a client is not
-supported yet. The short table is in the [README](../README.md#where-you-can-use-it-today).
+supported yet. The short table is in the [README](../README.md#where-you-can-use-it-today). For each data flow of
+a client, with the proof, its level and the versions: [PROTECTION-MATRIX.md](PROTECTION-MATRIX.md).
 
 ## Client support
 
@@ -41,7 +42,8 @@ hook names, block/rewrite fields). Proven by the harness: Claude Code CLI
 "The mod" in [USING.md](USING.md#handing-a-value-to-claude-on-purpose)) and Codex CLI (same format; output via
 block feedback). Same runtime, seen live but not in the harness: the Claude desktop app
 (a blocked prompt, an MCP resolve with its ask and a redacted Bash output, 2026-09-28; in the Code tab with
-Claude Code 2.1.288 the mod rewrites the prompt, 2026-10-06; Cowork: the mod rewrites, 2026-11-21) and Codex in the
+Claude Code 2.1.288 the mod rewrites the prompt, 2026-10-06; Cowork: the mod rewrites, 2026-11-21, but only after
+the AI's first tool call of a task, #158) and Codex in the
 ChatGPT app (2026-09-27). Same runtime, not measured: the Codex IDE extension. Docs, untested: ChatGPT
 Work mode runs plugin hooks in the Codex runtime. OpenCode: own npm plugin, can
 rewrite the prompt (correction 2026-09-26: the current plugin API lists

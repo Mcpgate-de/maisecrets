@@ -1,7 +1,8 @@
 # Known gaps
 
 For the reader who must know what maisecrets does not protect before relying on it. Each item is a limit that
-was measured or documented. The controls and where each one ends are in [THREAT-MODEL.md](THREAT-MODEL.md).
+was measured or documented. The controls and where each one ends are in [THREAT-MODEL.md](THREAT-MODEL.md); what
+each client protects per data flow, with the proof, is in [PROTECTION-MATRIX.md](PROTECTION-MATRIX.md).
 
 ## Known gaps (measured or documented)
 
@@ -62,7 +63,7 @@ a to-do.
   cleans the transcript on disk, tells the AI not to use it, and shows you a
   line about it. See the threat model, "What is knowingly not defended".
 - **No hook, no protection.** Claude Chat, ChatGPT Chat, the claude.ai chat on the web and the
-  mobile apps run no plugin hooks. Cowork does, Claude Code does, Codex does.
+  mobile apps run no plugin hooks. Cowork does (from the AI's first tool call of a task), Claude Code does, Codex does.
 - **In Cowork a `claude -p` that the AI starts keeps the task's entry point.** maisecrets tells it from
   your prompt by the processes above its hook: a second `claude` there makes it a program's, so it changes
   no setting and starts no login. A run whose parent process ended (`nohup claude -p … &` in a Bash call
@@ -72,7 +73,7 @@ a to-do.
   loads no plugin. Only when the AI first calls a tool does Cowork move the task to Claude Code in the VM
   (`remote_cowork`), where maisecrets runs. So a value in such a message reaches the AI unmasked, and a command such
   as `maisecrets: term add NAME` there does not run. From the first tool call on, each message goes through
-  maisecrets. Measured in the Cowork app on 2026-12-04 with maisecrets 0.9.47: two messages with a synthetic token
+  maisecrets (seen live; see PROTECTION-MATRIX.md for what is proven). Measured in the Cowork app on 2026-12-04 with maisecrets 0.9.47: two messages with a synthetic token
   reached the AI as typed; after one `echo` in Bash the next new token reached it as a placeholder. The task's
   transcript in the VM shows the first turns with the entry point `sdk-cli` and no hook record, then an
   `upgrade_relay_marker`. Until Cowork runs plugins in that process: start a task with a request that needs a tool
@@ -80,8 +81,8 @@ a to-do.
 - **In Cowork and in a cloud session, the prompt you type reaches Anthropic in clear text before maisecrets
   sees it.** The desktop app or the browser sends the text to Anthropic's session service, which passes it to
   Claude Code in the cloud VM. Anthropic stores the session transcript; whether it keeps your original text is not
-  measured. maisecrets runs in that VM: it keeps the value from the model, not from
-  Anthropic's servers. The same holds for a prompt that you type on another device in Remote Control. In Claude
+  measured. maisecrets runs in that VM: from the AI's first tool call on (see the item above) it keeps the value
+  from the model, not from Anthropic's servers. The same holds for a prompt that you type on another device in Remote Control. In Claude
   Code on your own computer the hook rewrites the prompt before it leaves the computer. See the threat model,
   "Network paths".
 - **In the demo, `/compact` and the side requests go to the AI.** The mod answers each model step
