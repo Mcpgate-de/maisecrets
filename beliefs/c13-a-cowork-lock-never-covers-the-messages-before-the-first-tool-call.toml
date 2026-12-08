@@ -2,8 +2,8 @@
 belief = "c13-a-cowork-lock-never-covers-the-messages-before-the-first-tool-call"
 control = "C13"
 serves = ["M5.2"]
-statement = "Since 0.9.55, where the entry point is the one of a Cowork task (remote_cowork), the status has a `task start` note (the messages before the AI's first tool call in this task did not pass maisecrets, #158), and a head line with the lock reads `maisecrets VERSION, from the first tool call, protects ...` (the plain line within the 80 columns of the status; a line with names off or pending results was wider before too); a remote worker that only the guess of cowork.active() takes for Cowork gets no such note."
-runner = ["tests/test_status_verdict.py::CoworkNotesTests::test_a_lock_in_cowork_never_covers_the_messages_before_the_first_tool_call", "tests/test_status_verdict.py::CoworkNotesTests::test_in_cowork_the_task_start_note_says_the_first_messages_passed_without_maisecrets"]
+statement = "Since 0.9.55, where the entry point is the one of a Cowork task (remote_cowork), the status has a `task start` note (maisecrets rewrote no message before the AI's first tool call in this task: it blocks one with a value, and an older app passed them unseen, #158), and a head line with the lock reads `maisecrets VERSION, from the first tool call, protects ...` (the plain line within the 80 columns of the status; a line with names off or pending results was wider before too); a remote worker that only the guess of cowork.active() takes for Cowork gets no such note."
+runner = ["tests/test_status_verdict.py::CoworkNotesTests::test_a_lock_in_cowork_never_covers_the_messages_before_the_first_tool_call", "tests/test_status_verdict.py::CoworkNotesTests::test_in_cowork_the_task_start_note_says_no_message_before_the_first_tool_call_was_rewritten"]
 
 [proof]
 file = "maisecrets/status_verdict.py"

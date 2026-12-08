@@ -63,21 +63,23 @@ a to-do.
   cleans the transcript on disk, tells the AI not to use it, and shows you a
   line about it. See the threat model, "What is knowingly not defended".
 - **No hook, no protection.** Claude Chat, ChatGPT Chat, the claude.ai chat on the web and the
-  mobile apps run no plugin hooks. Cowork does (from the AI's first tool call of a task), Claude Code does, Codex does.
+  mobile apps run no plugin hooks. Cowork does (before the AI's first tool call of a task it was seen to block only), Claude Code does, Codex does.
 - **In Cowork a `claude -p` that the AI starts keeps the task's entry point.** maisecrets tells it from
   your prompt by the processes above its hook: a second `claude` there makes it a program's, so it changes
   no setting and starts no login. A run whose parent process ended (`nohup claude -p … &` in a Bash call
   that returned) hangs under another process and is not seen.
-- **In Cowork, maisecrets does not see the messages of a task before the AI's first tool call.** Cowork answers
-  them in another process, `sdk-cli` with its own Claude Code (2.1.285 on 2026-12-04, older than the mods), which
-  loads no plugin. Only when the AI first calls a tool does Cowork move the task to Claude Code in the VM
-  (`remote_cowork`), where maisecrets runs. So a value in such a message reaches the AI unmasked, and a command such
-  as `maisecrets: term add NAME` there does not run. From the first tool call on, each message goes through
-  maisecrets (seen live; see PROTECTION-MATRIX.md for what is proven). Measured in the Cowork app on 2026-12-04 with maisecrets 0.9.47: two messages with a synthetic token
-  reached the AI as typed; after one `echo` in Bash the next new token reached it as a placeholder. The task's
-  transcript in the VM shows the first turns with the entry point `sdk-cli` and no hook record, then an
-  `upgrade_relay_marker`. Until Cowork runs plugins in that process: start a task with a request that needs a tool
-  (for example "list the files"), and put no value into a message before that.
+- **In Cowork, no message of a task is rewritten before the AI's first tool call.** Seen in the Cowork app on
+  2026-12-08 (desktop app 18.35363.2): the first message of a new task with a synthetic token, and the second message
+  of another task before any tool call, were both blocked; the app showed maisecrets' block notice and the AI did
+  not answer (two tests, no request record). The rewrite was seen only from the AI's first tool call on, when Cowork
+  moves the task to Claude Code in the VM (`remote_cowork`). An older app passed such messages with no check at all: on 2026-12-04 (desktop app
+  18.19841.1, maisecrets 0.9.47) Cowork answered them in a process (`sdk-cli`, Claude Code 2.1.285) that loads no
+  plugin, and two messages with a synthetic token reached the AI as typed (#158). Start a task with a request that
+  needs a tool (for example "list the files"), and put no value into a message before that.
+- **In Cowork, the task title follows your message, also one that maisecrets blocked.** Seen on 2026-12-08
+  (desktop app 18.35363.2): after a blocked message the app named the task after its content ("reversed token
+  characters"), twice. So the content of that message reached the part of the app or of the vendor's service that
+  makes the title, outside maisecrets. Which part, and whether it got the raw text, is not measured.
 - **In Cowork and in a cloud session, the prompt you type reaches Anthropic in clear text before maisecrets
   sees it.** The desktop app or the browser sends the text to Anthropic's session service, which passes it to
   Claude Code in the cloud VM. Anthropic stores the session transcript; whether it keeps your original text is not

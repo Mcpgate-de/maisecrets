@@ -220,12 +220,13 @@ version) show it. An old session that finds nothing and only renews a login is
 not seen. The session start says the same once a day. Restart the sessions
 that started before the time it names.
 
-**The start of a Cowork task.** In Cowork a `task start` note says that the
-messages before the AI's first tool call in this task did not pass maisecrets:
-Cowork answers them in a process that loads no plugin (#158). A head line
+**The start of a Cowork task.** In Cowork a `task start` note says that
+maisecrets rewrote no message before the AI's first tool call in this task: it
+blocks such a message when it holds a value, and an older app answered them in
+a process that loads no plugin (#158). Cowork makes the task title from such a
+message all the same. A head line
 with the lock then reads `maisecrets VERSION, from the first tool call,
-protects ...`, so the lock never covers them. maisecrets cannot tell whether such a message held a
-value: it never saw it.
+protects ...`, so the lock never covers them.
 
 **settings and names in Cowork.** Cowork runs each task in a new VM, and the
 settings and the stored values live in that VM. So in Cowork a `settings` note

@@ -32,11 +32,11 @@ EXPECTED = {
     },
     "Claude desktop app, Code tab": {"all": "not proven"},
     COWORK: {
-        "F1": "not enforceable by the plugin; known unprotected", "F2": "not proven (observed)",
+        "F1": "not proven (observed: blocked, not rewritten)", "F2": "not proven (observed)",
         "F3": "not proven (observed)", "F4": "not proven (observed)", "F5": "not proven", "F6": "not proven",
         "F7": "not proven", "F8": "not proven",
         "F9": "not proven towards the model (observed); known unprotected towards the vendor", "F10": "not proven",
-        "F11": "not proven", "F12": "known unprotected", "F13": "not proven",
+        "F11": "not proven", "F12": "known unprotected", "F13": "known unprotected (observed)",
     },
     CODEX: {"F1": "proven (blocked, no rewrite in Codex)", "F3": "proven", "F4": "proven"},
     "Codex in the ChatGPT desktop app": {"all": "not proven"},
@@ -45,6 +45,23 @@ WORDS = ("proven", "known unprotected", "not enforceable by the plugin", "not pr
 STATUS_RE = re.compile(r"(?:%s)(?: towards the (?:model|vendor))?(?: \([^()]+\))?" % "|".join(
     sorted(map(re.escape, WORDS), key=len, reverse=True)))
 KNOWN_GAPS = {"post_tool_crash_without_mod"}     # scenarios that show a leak: never the proof of "proven"
+# the tests and the evidence of each proven cell (Gate A round 3 of #159: a check of the names alone let a proof of
+# another flow, a known gap or "never run" as the version pass)
+PROVEN = {
+    (CLI, "F1"): ({"prompt_secret", "slash_command_secret", "slash_after_zero_width", "slash_full_width", "screen.py"},
+                  "H-2.1.339, S-2.1.339"),
+    (CLI, "F3"): ({"bash_rehydrate", "bash_rehydrate_quoted", "mcp_rehydrate", "document_gets_the_value",
+                   "code_mode_rehydrate"}, "H-2.1.339"),
+    (CLI, "F4"): ({"bash_echo", "read_env", "code_mode_bash_output", "code_mode_file_text", "code_mode_read_tool",
+                   "post_tool_crash_mod_masks"}, "H-2.1.339"),
+    (CLI, "F5"): ({"bash_failed_output", "failed_output_crash_mod_masks", "failed_output_hook_missing_mod_masks"},
+                  "H-2.1.339"),
+    (CLI, "F8"): ({"mcp_rehydrate"}, "H-2.1.339"),
+    (NO_MOD, "F1"): ({"prompt_secret_rewrite_off"}, "H-2.1.339"),
+    (CODEX, "F1"): ({"prompt_secret"}, "CX-0.171"),
+    (CODEX, "F3"): ({"bash_rehydrate"}, "CX-0.171"),
+    (CODEX, "F4"): ({"bash_echo"}, "CX-0.171"),
+}
 
 
 def _scenarios(path: Path) -> set:
@@ -58,8 +75,9 @@ CODEX_SCENARIOS = _scenarios(ROOT / "harness" / "codex.py")
 SCREENS = {p.name for p in (ROOT / "harness").glob("*screen.py")}
 
 
-def _tables(text: str) -> dict:
-    """{heading: {flow: (status, proof, versions)}} of each `## ` section whose table has five columns."""
+def _tables(text: str, dups: list | None = None) -> dict:
+    """{heading: {flow: (status, proof, versions)}} of each `## ` section whose table has five columns; a second row
+    of the same flow goes to `dups`."""
     out, section = {}, None
     for line in text.splitlines():
         if line.startswith("## "):
@@ -68,7 +86,10 @@ def _tables(text: str) -> dict:
         cells = [c.strip() for c in line.strip().strip("|").split("|")]
         if section and line.startswith("| ") and len(cells) == 5 and cells[0] not in ("Flow", "---"):
             m = re.match(r"(F(?:[1-9]|1[0-3])\b|all$)", cells[0])
-            out.setdefault(section, {})[m.group(1) if m else cells[0]] = (cells[1], cells[2], cells[3])
+            key = m.group(1) if m else cells[0]
+            if key in out.get(section, {}) and dups is not None:
+                dups.append(f"{section} / {key}")
+            out.setdefault(section, {})[key] = (cells[1], cells[2], cells[3])
     return out
 
 
@@ -83,8 +104,9 @@ def _named(proof: str) -> list:
 
 def problems(text: str) -> list:
     """What is wrong with the matrix text; [] when it is sound."""
-    found = []
-    tables = _tables(text)
+    dups: list = []
+    tables = _tables(text, dups)
+    found = [f"{d}: a second row" for d in dups]
     if {c: set(rows) for c, rows in tables.items()} != {c: set(rows) for c, rows in EXPECTED.items()}:
         found.append("the clients or the flows of a table changed")
     pools = {"claude": CLAUDE, "codex": CODEX_SCENARIOS, "screens": SCREENS}
@@ -104,7 +126,10 @@ def problems(text: str) -> list:
             plain = set(re.findall(r"(?<![`\w./-])([a-z0-9]+(?:_[a-z0-9]+)+)(?![`\w])", proof))
             if plain:
                 found.append(f"{where}: a code name without backticks: {sorted(plain)}")
-            if parts[0].startswith("proven"):
+            if (client, flow) in PROVEN or parts[0].startswith("proven"):
+                names, evidence = PROVEN.get((client, flow), (set(), None))
+                if {n for _p, n in named} != names or versions != evidence:
+                    found.append(f"{where}: the proof or the versions of a proven cell changed")
                 if not named:
                     found.append(f"{where}: proven with no named test")
                 if KNOWN_GAPS & {n for _p, n in named}:
@@ -134,8 +159,10 @@ class ProtectionMatrixTests(unittest.TestCase):
             "a status that is no status word": ("| F11 names | not proven (the notice",
                                                 "| F11 names | provenance unknown (the notice"),
             "a heading changed": ("## Codex CLI\n", "### Codex CLI\n"),
-            "the Cowork gap softened": ("| not enforceable by the plugin; known unprotected |", "| not proven |"),
-            "a row with no flow": ("| F13 other requests | not proven | no test |", "| other | not proven | no test |"),
+            "the Cowork title gap softened": ("| F13 other requests | known unprotected (observed) |",
+                                          "| F13 other requests | not proven |"),
+            "a row with no flow": ("| F7 subagent report | not proven | no Cowork test |",
+                                   "| other | not proven | no Cowork test |"),
             "a known unprotected cell made proven": (
                 "| F7 subagent report | known unprotected (by design, the default)", "| F7 subagent report | proven"),
             "a Cowork cell made proven": ("| F2 prompt after it | not proven (observed)",
@@ -146,6 +173,16 @@ class ProtectionMatrixTests(unittest.TestCase):
                                      "| F4 tool output when the hook crashes | proven |"),
             "a row deleted": ("| F2 prompt | not proven | the same hook", "| X2 prompt | not proven | the same hook"),
             "a proven cell with no versions": ("`code_mode_rehydrate` | H-2.1.339 |", "`code_mode_rehydrate` | |"),
+            "a proof of another flow": ("`harness/codex.py` `bash_echo` | CX-0.171",
+                                        "`harness/codex.py` `prompt_secret` | CX-0.171"),
+            "a version that names no evidence": ("`code_mode_rehydrate` | H-2.1.339 |",
+                                                 "`code_mode_rehydrate` | never run |"),
+            "a no-mod scenario in the mod table": ("`code_mode_read_tool`, `post_tool_crash_mod_masks` |",
+                                                   "`code_mode_read_tool`, `post_tool_crash_mod_masks`, "
+                                                   "`mcp_task_result_no_mod` |"),
+            "a second row of a flow": ("| F4 tool output | proven | `harness/codex.py` `bash_echo`",
+                                       "| F4 tool output | not proven | none | | |\n"
+                                       "| F4 tool output | proven | `harness/codex.py` `bash_echo`"),
         }
         for name, (old, new) in cases.items():
             with self.subTest(name):

@@ -762,13 +762,14 @@ class CoworkNotesTests(unittest.TestCase):
         at = out.index(row[0])
         self.assertEqual(out[at + 1], " " * (sv.NAME_COL + 4) + "a new Cowork task starts with the defaults")
 
-    def test_in_cowork_the_task_start_note_says_the_first_messages_passed_without_maisecrets(self):
-        # #158: the messages of a task before the AI's first tool call never reach maisecrets in Cowork
+    def test_in_cowork_the_task_start_note_says_no_message_before_the_first_tool_call_was_rewritten(self):
+        # #158: before the AI's first tool call a message passed unseen (2026-12-04) or was blocked (2026-12-08)
         out = self.run_status({"CLAUDE_CODE_ENTRYPOINT": "remote_cowork"})
         row = [ln for ln in out if ln.startswith(" ! task start ")]
-        self.assertEqual(row, [" ! task start  not seen"])
-        note = " ".join(ln.strip() for ln in out[out.index(row[0]) + 1:out.index(row[0]) + 3])
-        self.assertIn("messages before the AI's first tool call in this task did not pass maisecrets", note)
+        self.assertEqual(row, [" ! task start  not rewritten"])
+        note = " ".join(ln.strip() for ln in out[out.index(row[0]) + 1:out.index(row[0]) + 4])
+        self.assertIn("before the AI's first tool call: blocked or not seen, never rewritten;", note)
+        self.assertIn("the task title follows such a message", note)
 
     def test_a_lock_in_cowork_never_covers_the_messages_before_the_first_tool_call(self):
         ok = sv.Check("ok", "hooks", "ran", None, None)
@@ -782,6 +783,15 @@ class CoworkNotesTests(unittest.TestCase):
         self.assertLessEqual(len(line), sv.WIDTH, line)      # Gate A: the plain lock line of a Cowork task fits
         failed = sv.head_line("9.9.99", [sv.Check("FAIL", "hooks", "did not run", "x", None), start], "claude")
         self.assertNotIn("first tool call", failed)   # no lock, no claim to narrow
+
+    def test_a_codex_session_with_an_inherited_cowork_entry_point_gets_no_task_start_note(self):
+        # Gate A round 3: the note is a claim about a Claude Code task in Cowork
+        self.assertEqual([c for c in self._notes("codex") if c.name == sv.TASK_START], [])
+        self.assertTrue([c for c in self._notes("claude") if c.name == sv.TASK_START], "premise: Claude Code gets it")
+
+    def _notes(self, client):
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_ENTRYPOINT": "remote_cowork"}):
+            return sv.cowork_notes(client)
 
     def test_only_the_measured_cowork_entry_point_gets_the_task_start_note(self):
         # Gate A: cowork.active() also guesses a remote worker that names itself sdk-cli; the note is a claim about

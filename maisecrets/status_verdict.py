@@ -625,7 +625,7 @@ def report(root: Path, claude_dir: Path | None = None, codex_home: Path | None =
     names = names_verdict()
     if names:
         checks.append(names)
-    checks += cowork_notes()
+    checks += cowork_notes(client)
     try:
         mod = mod_verdict(log, sessions, client)
     except Exception:  # noqa: BLE001 - a note that cannot be read is no check
@@ -662,7 +662,7 @@ def names_verdict() -> Check | None:
         return None
 
 
-def cowork_notes() -> list:
+def cowork_notes(client: str | None = "claude") -> list:
     """In Cowork, the notes of a task: the settings hold for this task only (a new task starts a new VM), and, while no
     name source is set, names are off with the reason (cowork.names_off). Outside Cowork none."""
     from . import cowork
@@ -672,12 +672,14 @@ def cowork_notes() -> list:
     # guesses a remote worker that names itself sdk-cli (Gate A). A scheduled task (remote_cowork_trigger) gets no
     # note: whether it has a relay is not measured. The panel (hub.py) does not read these notes: Cowork draws no
     # panel (the watch list in CLAUDE.md names the gate that would turn it on)
-    start = ([Check("warn", TASK_START, "not seen", None,
-                   "Cowork answers the messages of a task before the AI's first tool call in a process that loads no "
-                   "plugin (#158), so a value in them reached the AI as typed; start a task with a request that needs "
-                   "a tool, and type a value only after that",
-                   "messages before the AI's first tool call in this task did not pass maisecrets")]
-             if os.environ.get("CLAUDE_CODE_ENTRYPOINT") == "remote_cowork" else [])
+    start = ([Check("warn", TASK_START, "not rewritten", None,
+                   "before the AI's first tool call of a task maisecrets blocks a message with a value (Cowork app "
+                   "18.35363.2), and an older app answered such messages in a process that loads no plugin (#158); "
+                   "Cowork makes the task title from them all the same; start a task with a request that needs a tool, "
+                   "and type a value only after that",
+                   "before the AI's first tool call: blocked or not seen, never rewritten; the task title "
+                   "follows such a message")]
+             if client != "codex" and os.environ.get("CLAUDE_CODE_ENTRYPOINT") == "remote_cowork" else [])
     notes = start + [Check("warn", "settings", "this task only", None,
                    "Cowork keeps the settings and the stored values in the VM of this task; a new task starts with "
                    "the defaults", "a new Cowork task starts with the defaults")]

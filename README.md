@@ -41,9 +41,9 @@ claude plugin marketplace add Mcpgate-de/maisecrets
 claude plugin install maisecrets@maisecrets     # then start a new session
 ```
 
-In Cowork, maisecrets runs only after the AI's first tool call (start a task with a tool request).
+In Cowork, start each task with a tool request: before the AI's first tool call nothing is rewritten.
 In a cloud Cowork task (Pro, Max, Ultra), Claude Code on the web and Remote Control, the prompt reaches Anthropic
-first; after the first tool call maisecrets masks it for the model. In the terminal it stays on your
+first; after the first tool call the mod rewrites it. In the terminal it stays on your
 computer ([Known gaps](docs/KNOWN-GAPS.md)).
 
 Codex (CLI, IDE extension, and the Codex agent inside the ChatGPT desktop app):

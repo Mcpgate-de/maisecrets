@@ -185,7 +185,7 @@ assumed. Measured 2026-11-21 and 2026-11-22, Claude desktop app 6.28899.6, Claud
 | traffic | Claude Code local | Remote Control | Claude Code on the web | Cowork (cloud task) | Codex local |
 |---|---|---|---|---|---|
 | typed prompt | stays on the computer until the hook or the mod rewrites it (M) | typed in the terminal: as local. Typed in a browser or the phone: to Anthropic first, then to the local session (D) | browser to Anthropic, then streamed to the cloud VM (D); stored as a session event (A) | the desktop app posts it to Anthropic, which streams it to the cloud VM (C; A for the event store) | stays on the computer; a prompt with a value is blocked, not sent (M) |
-| model request | to Anthropic, TLS ends at Anthropic, placeholders only (M) | as local (D) | from the cloud VM to Anthropic (D); placeholders only if the session loads maisecrets (A; not tested) | from the cloud VM to Anthropic; placeholders only from the AI's first tool call of a task, before it the relay sends the text as typed (M, #158) | to OpenAI, TLS ends at OpenAI (D) |
+| model request | to Anthropic, TLS ends at Anthropic, placeholders only (M) | as local (D) | from the cloud VM to Anthropic (D); placeholders only if the session loads maisecrets (A; not tested) | from the cloud VM to Anthropic; placeholders from the AI's first tool call of a task; before it no rewrite: a prompt with a value was blocked in two tests (M, 2026-12-08), and with an older app the relay sent it as typed (M, #158) | to OpenAI, TLS ends at OpenAI (D) |
 | direct MCP server | from the computer to the server, TLS ends at the server (D) | as local (D) | from the cloud VM (A) | a local server runs on the computer: the call goes VM, Anthropic, desktop app, server (M, desktop log; C). maisecrets refuses a stored value in such a call (KNOWN-GAPS) | from the computer to the server (D) |
 | claude.ai connector | through Anthropic's connector proxy, TLS ends there (C; D for cloud sessions); no stored value (KNOWN-GAPS) | as local (C) | through Anthropic's servers, outside the session's network (D, cloud-environments page) | outside the VM, through Anthropic's servers (D); no stored value (KNOWN-GAPS) | not used; a Codex app connector goes through OpenAI's apps gateway (D) |
 | Bash and network egress | from the computer; the Claude Code sandbox proxy is local (D) | as local (D) | through Anthropic's security proxy (D). GitHub and hosts with a network secret: TLS ends at Anthropic (D). Other hosts: TLS end not measured (A) | through a proxy at 127.0.0.1 with an allowlist: some hosts tunnelled (TLS ends at the host), some re-signed by an Anthropic CA (TLS ends at Anthropic) (M) | from the computer (D) |
@@ -197,9 +197,11 @@ Notes:
   API as a JSON event of `type: "user"` (C: `app.asar`, `/v1/code/sessions/{id}/events`, and the first message in
   the create call to `/api/organizations/{org}/cowork/sessions`). Claude Code in the cloud VM reads its events from
   `/v1/code/sessions/{id}/worker/events/stream` (C: SSE). The maisecrets hooks and the mod run in the VM, so the
-  original text reaches Anthropic before maisecrets sees it (KNOWN-GAPS.md). Until the AI makes its first tool call
-  in a task, Cowork answers in a relay process (`sdk-cli`, its own Claude Code) that loads no plugin, so those
-  messages reach the model unmasked (M, 2026-12-04; KNOWN-GAPS.md). Anthropic stores the transcript of a
+  original text reaches Anthropic before maisecrets sees it (KNOWN-GAPS.md). Before the AI makes its first tool call
+  in a task, no message is rewritten. On 2026-12-04 (desktop app 18.19841.1) Cowork answered such messages in a relay
+  process (`sdk-cli`, its own Claude Code) that loads no plugin, and they reached the model unmasked (M). On 2026-12-08
+  (desktop app 18.35363.2) the app showed maisecrets' block notice for two such messages and the model gave no answer
+  (M, a UI observation; no request record). See KNOWN-GAPS.md. Anthropic stores the transcript of a
   cloud session and keeps it by the retention of the account (D). Whether the stored record keeps the original
   prompt or only the rewritten one is not measured (A: it keeps the original event).
 - **What Cowork shows.** After a rewrite, Cowork shows the placeholders in the person's bubble (seen in one

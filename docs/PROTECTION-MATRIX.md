@@ -63,6 +63,10 @@ the client (only a request record can show it), and the raw text reached the mod
 - **CW-0.9.47**: live in the Cowork app, 2026-12-04: desktop app 18.19841.1, Claude Code 2.1.336 in the VM (the
   relay 2.1.285), maisecrets 0.9.47 (#158). Levels E and T (the VM transcript, read by the model in the task, with
   its hook records).
+- **CW-1208**: live in the Cowork app, 2026-12-08: desktop app 18.35363.2, maisecrets as synced into the VM (its
+  version not read). Two new tasks: a synthetic token in the first message, and in the second message after a plain
+  first one, both before any tool call. A UI observation: the app's notice that the maisecrets hook blocked the
+  message, no answer of the model, and task titles that followed the blocked messages' content. No request record.
 - **CX-0.171**: `python3 harness/codex.py`, Codex 0.171.0, 2026-11-23.
 
 ## Claude Code CLI with the mod (Claude Code 2.1.287 and later)
@@ -102,7 +106,7 @@ the client (only a request record can show it), and the raw text reached the mod
 
 | Flow | Status | Proof | Versions, date | Limits |
 |---|---|---|---|---|
-| F1 prompt before the AI's first tool call | not enforceable by the plugin; known unprotected | CW-0.9.47, level E: two synthetic tokens came back from the model as typed; level T: the VM transcript shows the relay `sdk-cli` 2.1.285 with no hook record (#158, anthropics/claude-code#113942) | CW-0.9.47 | Only Anthropic can close it. On 2026-12-03 (0.9.46) a first turn ran in a spare `sdk-cli` process that loaded the plugin (`maisecrets/cowork.py`); on 2026-12-04 the relay loaded none. Which path a task takes is not known. From 0.9.55 the status says it (`task start`). |
+| F1 prompt before the AI's first tool call | not proven (observed: blocked, not rewritten) | CW-1208: the prompt hook blocked a token in the first message and in the second message before any tool call, and the model gave no answer. CW-0.9.47 (an older app), level E: two synthetic tokens came back from the model as typed; level T: the relay `sdk-cli` 2.1.285 had no hook record (#158, anthropics/claude-code#113942) | CW-1208, CW-0.9.47 | No rewrite before the first tool call. Which path an app version takes is not under the plugin's control. From 0.9.55 the status says it (`task start`). |
 | F2 prompt after it | not proven (observed) | CW-0.9.47: after an `echo` in Bash the model repeated a new token as a placeholder; the VM transcript holds the hook records (level T) | CW-0.9.47 | An echo of the placeholder does not show that the model input held no raw value. |
 | F3 tool input | not proven (observed) | CW-0.9.47: a command got a placeholder's value; its length matched | CW-0.9.47 | A length does not show the exact value. |
 | F4 tool output | not proven (observed) | CW-0.9.47 release check: a Bash output came back with a placeholder | CW-0.9.47 | No record of the check is linked. |
@@ -114,7 +118,7 @@ the client (only a request record can show it), and the raw text reached the mod
 | F10 sref | not proven | CW-0.9.47: a device login completed ("logged in"); no resolve was tested | CW-0.9.47 | The login ends with the task. The deposit does not work in Cowork (KNOWN-GAPS). |
 | F11 names | not proven | no test; a name service on the Mac is not reachable from the VM | | |
 | F12 to the vendor | known unprotected | KNOWN-GAPS: the app sends the typed text to Anthropic's session service before maisecrets sees it | | Whether Anthropic keeps it is not measured. |
-| F13 other requests | not proven | no test | | A title made from the first message would pass no plugin, as F1. |
+| F13 other requests | known unprotected (observed) | CW-1208: after a blocked message the app named the task after its content, twice | CW-1208 | Which part makes the title, and whether it gets the raw text, is not measured; maisecrets has no hook on it. Other requests are not tested. |
 
 ## Codex CLI
 
