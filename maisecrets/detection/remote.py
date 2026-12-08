@@ -715,6 +715,9 @@ class _Keeper:
     def add(self, spans: list, deadline: float) -> list:
         """The spans of `spans` that are kept, widened; they are kept for the next call too."""
         kept: list = []
+        # the ends of the service's name spans of this answer and of the spans kept so far: a brand word right after
+        # one is the surname of a full name the service split ("Lena" and "Zoho"; Gate B of #166)
+        name_ends = {e for _s, e, t, _sc in spans if t == "NAME"} | {e for _s, e in self.taken}
         for s, e, type_, score in spans:
             if self.n % 512 == 0 and time.monotonic() > deadline:
                 raise TimeoutError
@@ -724,7 +727,7 @@ class _Keeper:
             s, e = self.words.widen(s, e)
             if s >= e:
                 continue                          # white space only: no word to take
-            if type_ == "NAME" and is_no_person_in(self.text, s, e):
+            if type_ == "NAME" and is_no_person_in(self.text, s, e, brand=not self._after_a_name(s, name_ends)):
                 continue                          # a product, a greeting, a UI label word or a company is no person
             if _overlaps(self.occ, self.ends, s, e):
                 continue
@@ -735,6 +738,15 @@ class _Keeper:
             taken.insert(i, (s, e))
             kept.append((s, e, type_, score))
         return kept
+
+    def _after_a_name(self, s: int, name_ends: set) -> bool:
+        """Whether a name span of the service ends right before `s`, with one to three spaces or tabs between."""
+        gap = 0
+        while gap < 3 and s - gap - 1 >= 0 and self.text[s - gap - 1] in " \t":
+            gap += 1
+            if s - gap in name_ends:
+                return True
+        return False
 
 
 def _cut_at(exc: BaseException, cap: float, deadline: float) -> None:
@@ -795,6 +807,10 @@ def _seconds(value) -> float | None:
 # 141 of 1,670 name spans; Claude and Jenkins most often). Never a word that is also a first name in the data: two
 # such words are real names in DialogPII. A full name that holds one of them as a surname is not touched
 PRODUCT_WORDS = _words("name-service/product-words")
+# brand names (Simple Icons, less names of persons in the labelled data; the file says how it was built) that the
+# name service takes for a person when one stands alone: "Open the Zoho console" (#166). Only the word alone, and
+# not after a title; unlike PRODUCT_WORDS no part of a path, a product name, a street or a role
+BRAND_WORDS = _words("name-service/brand-words")
 
 
 # greetings that the model takes for a person when they stand alone before a name (`Hallo` in "Hallo Lena, …": 88 of
@@ -915,11 +931,11 @@ def is_product_name(span: str) -> bool:
 
 
 def is_no_person(span: str) -> bool:
-    """Whether a NAME span is no person: a product name (is_product_name), a word of GREETING_WORDS, of
-    UI_LABEL_WORDS, of RUNNER_WORDS or of NEVER_A_NAME alone, a hook label (is_hook_label), a path of folder names
-    (is_path_words), a span with a digit, a word of ACRONYMS alone in capitals or after an initial, or a greeting phrase
-    (is_greeting_phrase). Public since 0.9.8: a caller that applies the spans itself drops these, the same rule as the
-    remote path here (#41)."""
+    """Whether a NAME span is no person: a product name (is_product_name), a word of
+    GREETING_WORDS, of UI_LABEL_WORDS, of RUNNER_WORDS or of NEVER_A_NAME alone, a hook label (is_hook_label), a
+    path of folder names (is_path_words), a span with a digit, a word of ACRONYMS alone in capitals or after an
+    initial, or a greeting phrase (is_greeting_phrase). Public since 0.9.8: a caller that applies the spans itself
+    drops these, the same rule as the remote path here (#41)."""
     word = span.strip().lower()
     return (is_product_name(span) or word in GREETING_WORDS or word in UI_LABEL_WORDS
             or word in RUNNER_WORDS or word in NEVER_A_NAME or _is_acronym(span) or is_hook_label(span)
@@ -1091,17 +1107,97 @@ def is_import_target(text: str, start: int, end: int) -> bool:
             and _IMPORT_TAIL_RE.match(text, end) is not None)
 
 
-def is_no_person_in(text: str, start: int, end: int) -> bool:
+def is_no_person_in(text: str, start: int, end: int, brand: bool = True) -> bool:
     """The whole rule of the remote path for the NAME span text[start:end]: is_no_person, or a context the text
-    shows (is_company_name, is_product_tail, is_hook_label_tail, is_tool_in_context, is_path_segment). Public since
-    0.9.15: a caller that applies the spans itself calls this one. A product word right after a title ("Mr Rust",
-    "Herr Jenkins") is a surname: it stays a name."""
+    shows (is_company_name, is_product_tail, is_hook_label_tail, is_tool_in_context, is_path_segment,
+    is_import_target, and with `brand` is_lone_brand). Public since 0.9.15: a caller that applies the spans itself
+    calls this one; a caller that knows another name span of the service ends right before this one passes
+    brand=False (_Keeper does). A product word right after a title ("Mr Claude", "Herr Docker") is a surname: it
+    stays a name."""
     if is_product_name(text[start:end]) and _TITLE_BEFORE_RE.search(text, max(0, start - _TITLE_LOOKBACK), start):
         return False
     return (is_no_person(text[start:end]) or is_company_name(text, start, end)
             or is_product_tail(text, start, end) or is_hook_label_tail(text, start, end)
             or is_tool_in_context(text, start, end) or is_path_segment(text, start, end)
-            or is_import_target(text, start, end))
+            or is_import_target(text, start, end) or (brand and is_lone_brand(text, start, end)))
+
+
+# the titles of a person before a brand word (Gate A and B of #166). A long one in any case; a short one, which is an
+# ordinary word or an abbreviation too (MX, ms, fr, pan, don), only with a dot or in title case. Academic
+# abbreviations with a dot may stand between the title and the brand (Herr Dr. rer. pol., Frau Dipl.-Ing.)
+_BRAND_TITLES_LONG = frozenset((
+    "herr herrn frau prof professor professorin doktor doctor mister missus lady madam madame monsieur mademoiselle "
+    "signor signora signore senhor senhora señor señora senor senora dame sir mevrouw meneer kollege kollegin "
+    "reverend rev").split())
+_BRAND_TITLES_SHORT = frozenset((
+    "mr mrs ms mx miss dr hr fr mme mlle sig sigra sr sra srta don doña dona pan pani bay bayan dhr mevr mag ing di "
+    "dipl m").split())
+_LEAD_TOKEN_RE = re.compile(r"\S+")
+# a first name before a brand: an initial (J. or J), or a word in title case or with a capital inside (JoAnn,
+# McKenna), parts joined by a hyphen or an apostrophe (Lena-Marie, D'Arcy)
+_FIRST_NAME_RE = re.compile(r"[A-Z]\.?|(?=[^a-z]*[a-z])[A-Z][^\W\d_]*(?:[-'\u2019][A-Z]?[^\W\d_]+)*")
+_SENTENCE_END = tuple(".!?:;\"'`([{>*#-")
+_SURNAME_FIRST_RE = re.compile(r",[ \t]+([A-Z][^\W\d_]*[a-z][^\W\d_]*)(?![\w-])")
+
+
+def _title_or_greeting(tokens: list) -> bool:
+    """Whether the tokens right before a brand word, read from the last, hold a title (after academic abbreviations
+    with a dot) or are a greeting ("Hallo Zoho", "Dear Zoho,")."""
+    for i, tok in enumerate(reversed(tokens)):
+        core = tok.rstrip(".")
+        low, dot = core.lower(), tok.endswith(".")
+        if low in _BRAND_TITLES_LONG or (low in _BRAND_TITLES_SHORT and (dot or core.istitle())):
+            return True
+        if i == 0 and low.rstrip(",") in GREETING_WORDS:
+            return True
+        if not (dot and 0 < len(core) <= 12):
+            return False              # no abbreviation of a title chain: the title search ends
+    return False
+
+
+def _first_name_before(tokens: list, cut: bool) -> bool:
+    """Whether the token right before a brand word is a first name of the same person: a name-shaped word that is no
+    brand or product word and does not start the sentence or the line ("Connect Zoho" is a command, "Ask Lena Zoho" a
+    name). `cut`: the tokens do not start at the line start."""
+    if not tokens or not _FIRST_NAME_RE.fullmatch(tokens[-1]):
+        return False
+    word = tokens[-1].rstrip(".").lower()
+    if word in BRAND_WORDS or word in PRODUCT_WORDS:
+        return False
+    if len(tokens) < 2:
+        return cut                    # the first word of the line starts it; one cut by the window does not
+    return not tokens[-2].endswith(_SENTENCE_END)
+
+
+def is_brand_name(span: str) -> bool:
+    """Whether a NAME span is one word of BRAND_WORDS alone ("Zoho", "Figma"). Public since 0.9.54 (#166); the text
+    decides whether such a span is a person (is_lone_brand)."""
+    return span.strip().lower() in BRAND_WORDS
+
+
+def is_lone_brand(text: str, start: int, end: int) -> bool:
+    """Whether the NAME span text[start:end] is a brand word alone where the text shows no person (#166): no title or
+    greeting before it ("Mr Figma", "frau Zoho", "Herr Dr. rer. pol. Zoho", "Hallo Zoho,"), no first name right
+    before it inside a sentence ("Ask Lena Figma", "J. Zoho"; a capital word that starts the sentence, "Connect Zoho",
+    is no name), no first name after a comma ("Zoho, Lena"), and not the login of a home folder (/home/zoho/). A
+    full name that starts a sentence is kept by _Keeper (the service's span of the first name). Public since 0.9.54:
+    a caller that applies the spans itself calls is_no_person_in."""
+    if not is_brand_name(text[start:end]) or _after_home_root(text, start):
+        return False
+    line = text.rfind("\n", 0, start) + 1
+    at = max(line, start - _TITLE_LOOKBACK)
+    lead = text[at:start].replace("\u200b", " ")
+    if lead and not lead[-1].isspace():
+        tokens = []                   # a sign right before the word ("x/Zoho", "(Zoho"): no title or name before it
+    else:
+        tokens = _LEAD_TOKEN_RE.findall(lead)
+        cut = at > line and not text[at - 1].isspace()
+        if cut and tokens and not lead[:1].isspace():
+            tokens = tokens[1:]       # the window cut the first token
+    if _title_or_greeting(tokens) or _first_name_before(tokens, at > line):
+        return False
+    after = _SURNAME_FIRST_RE.match(text, end)
+    return not (after and after.group(1).lower() not in BRAND_WORDS and after.group(1).lower() not in PRODUCT_WORDS)
 
 
 # a legal form that is never a job title, an initial or a short word of another meaning, in its usual spelling, as

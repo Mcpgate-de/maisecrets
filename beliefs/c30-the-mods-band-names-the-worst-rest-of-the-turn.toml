@@ -8,7 +8,7 @@ runner = ["tests/mod.test.ts::a rest shows the share above the prompt; a later r
 
 [proof]
 file = "claude-mod/maisecrets-mod.mjs"
-find = '''  if (m) addRest($, { share: Number(m[1]), mode: m[2], ...(m[3] ? { cause: m[3] } : {}) }, session)
+find = '''  if (m) addRest($, { share: Number(m[1]), mode: m[2], ...(third.startsWith('why:') ? { why: third.slice(4) }
 '''
-replace = '''  if (false) addRest($, { share: Number(m[1]), mode: m[2], ...(m[3] ? { cause: m[3] } : {}) }, session)
+replace = '''  if (false) addRest($, { share: Number(m[1]), mode: m[2], ...(third.startsWith('why:') ? { why: third.slice(4) }
 '''

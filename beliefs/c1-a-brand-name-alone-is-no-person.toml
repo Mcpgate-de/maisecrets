@@ -1,0 +1,11 @@
+# c1-a-brand-name-alone-is-no-person: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c1-a-brand-name-alone-is-no-person"
+control = "C1"
+serves = ["M1.3"]
+statement = "Since 0.9.54, remote.is_no_person_in drops a NAME span of the name service that is one word of name-service/brand-words.txt alone where the text shows no person (#166): it stays a name after a title or a greeting (a long title in any case, a short one with a dot or in title case, academic abbreviations between), after a first name or an initial inside a sentence, before a comma and a first name, as the login of a home folder, and (in _Keeper) right after another name span of the service. The list holds brand names of Simple Icons and gateway connectors, less every word that Wikidata or the name lists name as a person name. is_no_person, which sees the span alone, keeps such a word a name."
+runner = ["tests/test_remote_detector.py::RemoteDetectorTests::test_a_brand_alone_is_no_name_where_the_text_shows_no_person", "tests/test_remote_detector.py::RemoteDetectorTests::test_a_brand_alone_is_dropped_on_the_remote_path_and_a_person_stays", "tests/test_remote_detector.py::RemoteDetectorTests::test_gate_b_titles_greetings_and_first_names_keep_a_brand_a_name", "tests/test_remote_detector.py::RemoteDetectorTests::test_a_full_name_the_service_split_keeps_its_surname_at_a_sentence_start"]
+
+[proof]
+file = "maisecrets/detection/remote.py"
+find = '''            or is_import_target(text, start, end) or (brand and is_lone_brand(text, start, end)))'''
+replace = '''            or is_import_target(text, start, end))'''

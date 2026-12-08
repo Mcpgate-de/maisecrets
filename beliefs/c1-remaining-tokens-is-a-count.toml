@@ -1,0 +1,14 @@
+# c1-remaining-tokens-is-a-count: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c1-remaining-tokens-is-a-count"
+control = "C1"
+serves = ["M1.3"]
+statement = "Since 0.9.54, remaining and limit are count words (tables/token-count-words): remaining_tokens, tokens_remaining and tokensLimit with digits only are a count, no secret (#175); a credential word next to them keeps the finding, and x-ratelimit-remaining-tokens stays unknown."
+runner = ["tests/test_api_answer_fields.py::DigitLabelTests::test_remaining_and_limit_are_count_words_175"]
+
+[proof]
+file = "maisecrets/detection/rules/words/tables/token-count-words.txt"
+find = '''rejected
+remaining
+'''
+replace = '''rejected
+'''

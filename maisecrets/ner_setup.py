@@ -1099,6 +1099,9 @@ def claim_down_note(home, session) -> bool:
 # fallback (akruse-3b, 2026-10-31). /maisecrets:ner shows today's counts and the last lines.
 LOG_MAX = 1_000_000          # bytes; above it the older half goes
 LAST = {"source": ""}        # the source of the last request of this process (hooks._ner_hint reads it)
+# who asked in this process: "" the hooks, "net" the mod's second net (second_net.mask_result). A line of the second
+# net says so, so a case in ner.log can be told apart from the result hook's line of the same call (#176)
+VIA = {"v": ""}
 
 
 def _log_path():
@@ -1129,6 +1132,8 @@ def log(source: str, kind: str, chars: int, names: int, why: str = "", ms: float
         entry["why"] = why
     if share:
         entry["share"] = int(share)
+    if VIA["v"]:
+        entry["via"] = VIA["v"]
     line = json.dumps(entry)
     try:
         with open(path, "a", encoding="utf-8") as f:

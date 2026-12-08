@@ -37,6 +37,9 @@ _SESSION = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _TOOL = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 _KEY = re.compile("\u27e6(" + KEY_RE + ")(?::[^\u27e7\n]{0,80})?\u27e7")
 _AGENT = re.compile(r"[A-Za-z0-9_-]{1,64}")
+# the reasons the mod's band names (claude-mod WHY); another reason sends none, so an older mod (a third word of at
+# most 32 characters) reads every marker (Gate A of #176)
+_WHY = frozenset({"timeout", "busy", "rate_limited", "refused", "network", "unavailable", "answer"})
 # The mod waits RESULT_MS (20 s) for mask_result (claude-mod/maisecrets-mod.mjs). Inside it the name check of a tool
 # result gets the window of a hook (remote_layer.tool_deadline: 10 s of the 16 s window, #105): without one, all
 # pieces of a long text shared the wait of one piece and the text ended `partial` after the first. 16 s leaves 4 s for
@@ -54,6 +57,13 @@ def band() -> dict | None:
     out = {"share": int(b[0]), "mode": str(b[1])}
     if len(b) > 2 and b[2]:
         out["cause"] = str(b[2])
+    elif out == {"share": 0, "mode": "rules"}:
+        # the reason of a service that works but did not answer this result (timeout, busy …): the band names it
+        # (#176). Only for a result with no checked part that went to the AI with the rules; a cause goes first: it
+        # is a state of the session, and its own line names it
+        why = str(remote_layer.NER_DOWN.get("why") or "")
+        if why in _WHY:
+            out["why"] = why
     return out
 
 
@@ -65,15 +75,16 @@ def checked() -> bool:
 
 
 def _rest() -> str:
-    """` rest SHARE MODE[ CAUSE]` for the marker when the name check left a rest, ` rest ok` when the service checked
-    the result, else ""."""
+    """` rest SHARE MODE[ CAUSE | why:REASON]` for the marker when the name check left a rest, ` rest ok` when the
+    service checked the result, else ""."""
     try:
         b = band()
         if not b:
             return " rest ok" if checked() else ""
     except Exception:  # noqa: BLE001 - no band; the marker stands
         return ""
-    return f" rest {b['share']} {b['mode']}" + (f" {b['cause']}" if "cause" in b else "")
+    return f" rest {b['share']} {b['mode']}" + (f" {b['cause']}" if "cause" in b else
+                                                  f" why:{b['why']}" if "why" in b else "")
 
 
 def _make_key(path, replace: bool) -> None:
@@ -380,6 +391,16 @@ def _keys(text: str) -> set:
 
 
 def mask_result(payload: dict) -> dict:
+    """_mask_result, with the ner.log lines of this call marked as the second net's (#176), for this call only."""
+    from . import ner_setup
+    ner_setup.VIA["v"] = "net"
+    try:
+        return _mask_result(payload)
+    finally:
+        ner_setup.VIA["v"] = ""
+
+
+def _mask_result(payload: dict) -> dict:
     """The texts of a result that no tool-result hook of maisecrets marked, masked as hooks.post_tool masks them, with
     the note on unchecked names that post_tool's hook adds. Answers {"texts": [...], "changed": bool, "note": str},
     the texts in the same order, or {"withheld": True} when the name setting withholds an unchecked result. Raises on

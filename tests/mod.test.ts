@@ -2397,6 +2397,30 @@ test('a result too long for one request, and one the service did not answer for:
       'was not checked for names (the name service did not answer); it went to the AI with the rules only')
   })
 
+test('#176: the band names the reason of a result the service did not answer; another word keeps the old text',
+  async ($, on) => {
+    let rest: any = { share: 0, mode: 'rules', why: 'busy' }
+    const files = bandWorld(on, 'band-176', () => resultAnswer({ texts: ['x'], changed: false, rest }))
+    await newTurn($)
+    await receipt(files, { id: 'tu-176-1', session: 'band-176', rest: '0 rules why:timeout' })
+    await $.session.append(resultRow('tu-176-1'))
+    expect(await bandText($)).toBe(ONE +
+      'was not checked for names (the name service did not answer in time); it went to the AI with the rules only')
+    await newTurn($)
+    await $.session.append(resultRow('tu-176-2'))          // the second net's answer, as JSON
+    expect(await bandText($)).toBe(ONE +
+      'was not checked for names (the name service was busy); it went to the AI with the rules only')
+    for (const why of ['constructor', 'not_a_reason', 'Timeout!']) {
+      await newTurn($)
+      rest = { share: 0, mode: 'rules', why }
+      await $.session.append(resultRow(`tu-176-${why}`))
+      expect(await bandText($)).toBe(NOT_ASKED_176)
+    }
+  })
+
+const NOT_ASKED_176 = ONE +
+  'was not checked for names (the name service did not answer); it went to the AI with the rules only'
+
 test('a rest that is no share and mode of its form shows nothing', async ($, on) => {
   const files = bandWorld(on, 'band-6', () => resultAnswer({ texts: [RAW], changed: false, rest: { share: 100, mode: 'rules' } }))
   await newTurn($)

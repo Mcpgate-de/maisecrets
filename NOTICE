@@ -34,6 +34,13 @@ This product includes the English word list of BIP39 (maisecrets/detection/rules
 unchanged from trezor/python-mnemonic, Copyright (c) 2013-2016 Pavol Rusnak, MIT License (see
 maisecrets/detection/rules/LICENSE-bip39). The seed phrase rule uses it.
 
+The brand list maisecrets/detection/rules/words/name-service/brand-words.txt holds one-word brand titles of
+Simple Icons 16.40.0 (https://simpleicons.org, its data under CC0 1.0) and four connector names written here.
+scripts/build_brand_words.py took the names of persons out of it with these inputs, none of which is part of this
+product: Wikidata (CC0 1.0), the US given names of hadley/data-baby-names (from US Social Security data), the
+forenames of sigpwned/popular-names-by-country-dataset (CC0 1.0), the 2010 US census surnames (public domain,
+read through the fivethirtyeight/data copy, CC BY 4.0), and the labelled names of the benchmark data.
+
 The formats of the token rules added in 0.6.20 (maisecrets/detection/rules/prefixes.txt and OWN_RULES in
 maisecrets/detection/core.py) follow GitLab's secret detection rules (MIT License), Kingfisher and Nosey
 Parker (Apache License 2.0), or the vendor's documentation; the regular expressions are written here.

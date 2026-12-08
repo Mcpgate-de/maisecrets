@@ -79,6 +79,7 @@ Words that the name service (NER) takes for a person when they stand alone.
 | File | Effect | What it holds |
 |---|---|---|
 | `name-service/acronyms.txt` | less | technical acronyms, alone (NER) or after an initial in a list label: G. PII, B. MCP. Never a surname. |
+| `name-service/brand-words.txt` | less | brand names (Simple Icons, less names of persons) that are no person alone where the text shows none (scripts/build_brand_words.py). |
 | `name-service/caps-words.txt` | less | common words that are no person alone in capitals: NEUTRAL, WARNING, TODO. Title case keeps the service's answer. Never a surname. |
 | `name-service/greeting-address-words.txt` | less | words that address a group after a greeting: a span of only greetings and these words is no person (Hallo zusammen). |
 | `name-service/greetings.txt` | less | greetings and salutations that are no person alone. |
