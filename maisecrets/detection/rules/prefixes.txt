@@ -460,3 +460,6 @@ azure-apim-gateway-key                      GatewayKey(?:(?<![A-Za-z0-9_-]Gatewa
 # 0.9.48, from the format watch of 2026-12-04 (trufflehog gitbook): a GitBook API token, gb_api_ and 40 letters and
 # digits. The rules that betterleaks has only on main (tuist, composio, infura, tumblr) come with its next release.
 gitbook-api-token                           gb_api_  [A-Za-z0-9]{40}
+# 0.9.54, from the format watch (github lightfield_api_key, #173): a Lightfield API key. Lightfield's API docs write it
+# sk_lf_ and the rest; neither they nor GitHub publish the length, so the rest is 20 or more token characters.
+lightfield-api-key                          sk_lf_  [A-Za-z0-9_-]{20,}
