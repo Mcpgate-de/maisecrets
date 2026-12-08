@@ -670,6 +670,16 @@ class RestWithheldTests(unittest.TestCase):
                 self.assertEqual(got["rest"], {"share": 0, "mode": band[1], "cause": "no_answer"})
                 self.assertNotIn("checked", got)
 
+    def test_a_result_under_load_carries_its_reason_to_the_mod_176(self):
+        # #176, Gate B: the whole path, the service's refusal to the second net's answer, names the reason
+        from maisecrets import second_net
+        from test_remote_detector import Scripted
+        self.svc = Scripted([(503, {"error": "busy", "retry_after": 30}, {}, 0.0)] * 8)
+        self.addCleanup(self.svc.close)
+        self.on(withhold=False)
+        got = second_net.mask_result({"session_id": "S1", "tool_name": "Bash", "texts": ["a short text\n"]})
+        self.assertEqual(got["rest"], {"share": 0, "mode": "rules", "why": "busy"})
+
     def test_a_service_under_load_keeps_the_band_of_the_result_and_gives_no_cause(self):
         # #132, Gate B: too slow, busy or its limit per minute is no state of the session; the band names the result
         from maisecrets import remote_layer as R
