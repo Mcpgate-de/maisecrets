@@ -11,6 +11,7 @@ completion
 creation
 image
 input
+limit
 max
 num
 output
@@ -19,6 +20,7 @@ prompt
 read
 reasoning
 rejected
+remaining
 text
 total
 usage

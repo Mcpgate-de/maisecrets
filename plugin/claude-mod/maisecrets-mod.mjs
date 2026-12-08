@@ -2285,8 +2285,12 @@ async function askResult($, session, cwd, tool, agent, texts) {
 // reference of a server that is not bound yet whole, and the connector that showed it must still be asked)
 function usePassed($, r, now, session) {
   noteUsed(r.id, now)
-  const m = /^(\d{1,2}) (rules|cut|whole|long)(?: (\S{1,32}))?$/.exec(r.rest)
-  if (m) addRest($, { share: Number(m[1]), mode: m[2], ...(m[3] ? { cause: m[3] } : {}) }, session)
+  const m = /^(\d{1,2}) (rules|cut|whole|long)(?: (\S{1,36}))?$/.exec(r.rest)
+  // the third word: a cause of a down state, or `why:WORD`, the reason of a service that works but did not answer
+  // this result in time (#176); an older mod takes `why:…` for no cause (CAUSE) and draws the band as before
+  const third = m?.[3] ?? ''
+  if (m) addRest($, { share: Number(m[1]), mode: m[2], ...(third.startsWith('why:') ? { why: third.slice(4) }
+    : third ? { cause: third } : {}) }, session)
   else if (r.rest === 'ok') namesUp($, session)
   if (r.sref) try { noteReferences({ tool: r.tool }, '\u27e6sref:') } catch { /* no offer */ }
 }
@@ -2357,8 +2361,15 @@ let band = null                // { worst: { share, mode } } of this turn
 const CAUSE = /^[a-z_]{1,32}$/
 const restOf = (r) => (r && typeof r === 'object' && Number.isInteger(r.share) && r.share >= 0 && r.share <= 99 &&
   Object.hasOwn(BAND_RANK, r.mode))
-  ? { share: r.share, mode: r.mode, ...(typeof r.cause === 'string' && CAUSE.test(r.cause) ? { cause: r.cause } : {}) }
+  ? { share: r.share, mode: r.mode, ...(typeof r.cause === 'string' && CAUSE.test(r.cause) ? { cause: r.cause } : {}),
+      ...(typeof r.why === 'string' && CAUSE.test(r.why) ? { why: r.why } : {}) }
   : null
+
+// the reason of a result the service did not answer for, when Python names one (#176); another word keeps the old text
+const WHY = { timeout: 'the name service did not answer in time', busy: 'the name service was busy',
+              rate_limited: 'the limit of name checks per minute was reached', refused: 'no connection to the name service',
+              network: 'no connection to the name service', unavailable: 'the name service was unavailable',
+              answer: 'the name service gave no usable answer' }
 
 const worse = (a, b) => b.share < a.share || (b.share === a.share && BAND_RANK[b.mode] < BAND_RANK[a.mode])
 
@@ -2368,8 +2379,8 @@ function bandWhat(b) {
       'rules only'
   }
   if (b.share > 0) return `was checked for names in part (${b.share} %); ${BAND_REST[b.mode]}`
-  if (b.mode === 'rules') return 'was not checked for names (the name service did not answer); it went to the AI ' +
-    'with the rules only'
+  if (b.mode === 'rules') return `was not checked for names (${Object.hasOwn(WHY, b.why ?? '') ? WHY[b.why] : 'the name service did not answer'}); ` +
+    'it went to the AI with the rules only'
   return 'was not checked for names; it was withheld from the AI'
 }
 
