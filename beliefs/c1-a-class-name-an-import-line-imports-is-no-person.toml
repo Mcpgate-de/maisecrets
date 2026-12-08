@@ -7,5 +7,5 @@ runner = ["tests/test_name_spans_that_are_no_person.py::SpanRuleTests::test_a_cl
 
 [proof]
 file = "maisecrets/detection/remote.py"
-find = '''            or is_import_target(text, start, end))'''
-replace = '''            )'''
+find = '''            or is_import_target(text, start, end) or (brand and is_lone_brand(text, start, end)))'''
+replace = '''            or (brand and is_lone_brand(text, start, end)))'''

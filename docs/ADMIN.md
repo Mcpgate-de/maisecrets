@@ -1119,7 +1119,11 @@ maisecrets does not verify that it is `mcpgate/ner`.
 - **Product names**: the model takes some product and model names for a
   person. A product word that stands alone (Claude, Copilot, GitHub, Jenkins,
   Jira and a few more) is never masked as a name; a full name that holds one
-  is. It can still mark another product name as a person.
+  is. The same holds for about 1,900 brand names (Zoho, Figma, Pipedrive and
+  more, from Simple Icons), less every brand that is also a person's name
+  (Joan, Miro, Hetzner): such a word stays a name after a title or a
+  greeting (Mr, Frau, Dr., Hallo), next to a first name, or as the login of
+  a home folder. It can still mark another product name as a person.
 - **When the service does not answer**, the rules mask the tool result alone,
   as without it, and the AI tells you once per session. `/maisecrets status`
   shows the source and whether it answers.

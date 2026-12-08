@@ -496,11 +496,11 @@ class DigitLabelTests(unittest.TestCase):
                 self.assertEqual(self.labels(f"{label}: {c}"), [])
                 self.assertEqual(leaves.findings_by_leaf(det, {label: c}, channel="tool"), [])
         # Gate A: a joined rest, a path before the label and a credential key above keep the finding as before
-        for text, label in ((f"tokens_remaining: {c}", "credential"), (f"tokens_secret: {c}", "credential"),
+        for text, label in ((f"tokens_secret: {c}", "credential"),
                             (f"access_tokens_used: {c}", "credential"), (f"tokenssecret: {c}", "credential"),
                             (f"TOKENSSecret: {c}", "credential"), (f"tokensfoo: {c}", "credential"),
                             (f"access.tokens_used: {c}", "credential"), (f"usage.tokens_used: {c}", "credential"),
-                            (f"tokens_remaining:\n{c}", "credential"),
+                            (f"tokens_remaining:\n{c}", "count"),     # #175: remaining is a count word
                             (f"tokens_used:\n{c}", "count"),     # the next line: a finding, the label says count
                             # Gate B: a word or a sign before the label, a credential noun after tokens, other cases,
                             # a YAML or TOML parent that names a credential
@@ -534,6 +534,55 @@ class DigitLabelTests(unittest.TestCase):
         began = time.perf_counter()
         det.scan(text, channel="tool")
         self.assertLess(time.perf_counter() - began, 5.0)
+
+    def test_remaining_and_limit_are_count_words_175(self):
+        """#175: remaining_tokens and tokens_remaining (a rate limit's rest) and tokensLimit are counts in both scans; a
+        credential word next to them keeps the finding. The header form x-ratelimit-remaining-tokens stays "unknown":
+        neither x nor ratelimit is a count word."""
+        from maisecrets.detection import NO_SOURCES, Detector, leaves
+        det = Detector(sources=NO_SOURCES)
+        c = self.COUNT
+        for label in ("remaining_tokens", "tokens_remaining", "tokensRemaining", "tokensLimit"):
+            with self.subTest(label=label):
+                self.assertEqual(self.labels(f"{label}: {c}"), [])
+                self.assertEqual(leaves.findings_by_leaf(det, {label: c}, channel="tool"), [])
+        for text, label in ((f"access_remaining_tokens: {c}", "credential"),
+                            (f"tokens_remaining_pin: {c}", "credential"),
+                            ('{"api_key": {"tokens_remaining": ' + c + '}}', "credential"),
+                            (f"x-ratelimit-remaining-tokens: {c}", "unknown")):
+            with self.subTest(text=text):
+                self.assertEqual(self.labels(text), [("SECRET", label)])
+        # the premise: without the count exception the label is a finding
+        from unittest import mock
+        with mock.patch("maisecrets.detection.core.token_count", lambda *a: False):
+            self.assertEqual([m.type for m in det.scan(f"remaining_tokens: {c}", channel="tool")], ["SECRET"])
+        # a joined count label reads no key above it, as total_tokens under a credential key (0.9.53)
+        self.assertEqual(self.labels('{"api_key": {"remaining_tokens": ' + c + '}}'), [])
+
+    def test_a_key_on_the_line_directly_above_a_bare_tokens_names_it_170(self):
+        """#170: a bare `tokens` (as tokens_used in #171) whose line directly above is a YAML key, a TOML table or a
+        JSON key that opens an object takes that key: a credential key makes the digits a credential."""
+        c = self.COUNT
+        for text in (f"access:\n  tokens: {c}", f"[access]\ntokens = {c}", f"  [access]\ntokens_used = {c}",
+                     f'{{\n "access": {{\n  "tokens": {c}\n }}\n}}', f"access:\r\n  tokens: {c}",
+                     f'"api": {{\n  "tokens_used": {c}', f"[github.auth]\ntokens = {c}",
+                     # Gate B: JSON with CRLF, a key line with trailing spaces past 200 characters, a long line
+                     # that ends in a JSON key that opens an object
+                     f'{{\r\n "access": {{\r\n  "tokens": {c}', "access:" + " " * 250 + f"\n  tokens_used: {c}",
+                     "x" * 300 + f' "access": {{\n"tokens": {c}'):
+            with self.subTest(text=text):
+                self.assertEqual(self.labels(text), [("SECRET", "credential")])
+        # a count scope, a plain object, a nested count table and a key line longer than a key line stay counts;
+        # #175: `token`, the singular, names no credential above a usage block
+        for text in (f"usage:\n  tokens: {c}", f"[usage]\ntokens = {c}", f'{{\n "usage": {{\n  "tokens": {c}\n }}\n}}',
+                     f"{{\n  \"tokens\": {c}\n}}", f"[access]\n  [usage]\ntokens = {c}", f"user:\n  tokens: {c}",
+                     '{"token": {"tokens_used": ' + c + '}}', f"tokens: {c}"):
+            with self.subTest(text=text[:40]):
+                self.assertEqual(self.labels(text), [])
+        # the known limit: a sibling between the key and the label hides the key (#170 stays open for it)
+        self.assertEqual(self.labels(f"access:\n  name: x\n  tokens: {c}"), [])
+        # a label on the line before the value: the key above that label names it too
+        self.assertEqual(self.labels(f"access:\n  tokens:\n    {c}"), [("SECRET", "credential")])
 
     def test_a_credential_label_and_an_unknown_label_differ(self):
         c = self.COUNT
