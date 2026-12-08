@@ -607,6 +607,16 @@ class RemoteDetectorTests(unittest.TestCase):
                       "PostToolUse:Bash", "Users/" + NAME.split()[0], "Claude Code"):
             self.assertFalse(rm.is_never_stored_name(value), value)
 
+    def test_cowork_is_no_person_and_never_stored(self):
+        # mcpgate/ner v2.0.4453 took "Cowork" for a person in these two sentences (2026-12-08), and the stored name
+        # then masked the product name in later texts
+        for text in ("It works as a plugin for Claude Code (and Cowork) and for Codex.",
+                     "Cowork runs Claude Code in a Linux VM."):
+            at = text.index("Cowork")
+            with self.subTest(text=text):
+                self.assertTrue(rm.is_no_person_in(text, at, at + len("Cowork")))
+        self.assertTrue(rm.is_never_stored_name("Cowork"))
+
     def test_is_product_tail_and_is_no_person_in_are_the_rule_a_caller_applies_itself(self):
         for text, span in (("Claude Code", "Code"), ("GitHub  Actions", "Actions"), ("Docker Desktop", "Desktop"),
                            ("Claude Code Desktop", "Desktop"), ("Claude Code Desktop", "Code Desktop")):
