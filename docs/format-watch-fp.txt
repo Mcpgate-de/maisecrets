@@ -799,6 +799,7 @@ lark_user_session	3be374eaaf1e
 launchdarkly_access_token	3f3cbe78eff3
 lichess_oauth_access_token	7b5c8a7c0ce2
 lichess_personal_access_token	285b1d35a659
+lightfield_api_key	d28833d29184
 lightspeed_xs_pat	43348476c569
 limbar_token	9171a3d19306
 linear_api_key	8f99999ea128
@@ -2117,6 +2118,7 @@ loggly	6585d51561aa
 loginradius	34cd4581dfa7
 logzio	10926fcd35a8
 lokalisetoken	eca276a195ad
+loops	db35a3ae6038
 loyverse	3400a91328a5
 lunchmoney	25bf52e69f68
 luno	67ee1e134f59
@@ -2208,7 +2210,7 @@ onepagecrm	0001a8b52473
 onesignal	569da06de162
 onfleet	9ef548d2628d
 oopspam	261f1c693a41
-openai	f049f6b76395
+openai	591f8a081958
 openaiadmin	c93813af27b9
 opencagedata	0d0724cc5e5e
 openrouter	77da670401ba
@@ -2272,7 +2274,7 @@ postmark	86aa6861a140
 powrbot	9755a0a6c2f7
 prefect	6b157306b5ce
 privacy	2b61deb47c33
-privatekey	d5aab3883ca9
+privatekey	b7767a42f4c9
 prodpad	c02d1aed7a62
 prospectcrm	899bdeb8b954
 protocolsio	02eb168051f3

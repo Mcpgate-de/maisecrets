@@ -799,6 +799,7 @@ lark_user_session
 launchdarkly_access_token
 lichess_oauth_access_token
 lichess_personal_access_token
+lightfield_api_key
 lightspeed_xs_pat
 limbar_token
 linear_api_key
@@ -2117,6 +2118,7 @@ loggly
 loginradius
 logzio
 lokalisetoken
+loops
 loyverse
 lunchmoney
 luno
