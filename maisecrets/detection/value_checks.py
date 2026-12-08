@@ -1319,9 +1319,10 @@ def names_a_credential(label: str, above: bool = False) -> bool:
     return any(w in _TOKEN_CREDENTIAL_WORDS and not (above and w in _SCOPE_WORDS) for w in _label_words(label))
 
 
-def _tokens_label(before: str, cut: bool, rx=_TOKEN_COUNT_LABEL_RE) -> str | None:
+def _tokens_label(before: str, cut: bool, rx=_TOKEN_COUNT_LABEL_RE, parent=None) -> str | None:
     """The class of a `tokens` label at the end of `before` (the text of the value's line up to the value); `cut`:
-    the text before `before` goes on in a label."""
+    the text before `before` goes on in a label; `parent`: a function that gives the key of the lines above, read
+    for a bare `tokens` that starts its line (#170)."""
     m = rx.search(before)
     if not m:
         return None
@@ -1334,7 +1335,8 @@ def _tokens_label(before: str, cut: bool, rx=_TOKEN_COUNT_LABEL_RE) -> str | Non
         if (raw and raw[-1] not in _BARE_TOKENS_AFTER) or m.group(0)[:1] in "./":
             return "unknown"   # access+tokens, oauth:tokens, "access".tokens: a sign joins it to a word before
         above = _KEY_ABOVE_RE.search(raw)
-        return "credential" if above and names_a_credential(above.group(1), above=True) else "count"
+        key = above.group(1) if above else (parent() if parent and not raw.strip(" \t\"'`") else None)
+        return "credential" if key and names_a_credential(key, above=True) else "count"
     words = _label_words(parts[-1])
     path = m.group(0)[len(m.group(1)):][:1] in "./"     # user.tokens: the last part is a path part above `tokens`
     if names_a_credential(parts[-1], above=path):
@@ -1343,20 +1345,41 @@ def _tokens_label(before: str, cut: bool, rx=_TOKEN_COUNT_LABEL_RE) -> str | Non
     return "count" if all(w in counts for w in words) else "unknown"
 
 
+# a YAML key or a TOML table alone on the line above the label (access:, [access]): its parent
+_PARENT_LINE_RE = _LazyRx(r"[ \t]*(?:[\"'`]?([A-Za-z0-9_-]+)[\"'`]?[ \t]*:|\[([A-Za-z0-9_.-]+)\])[ \t]*\r?")
+_PARENT_ROW_MAX = 200         # the end of a line that _KEY_ABOVE_RE reads for a JSON key that opens an object
+
+
+def _parent_key(text: str, line: int) -> str | None:
+    """The key on the line directly above the label that starts the line at `line` (#170, as #171 read it for
+    tokens_used): a YAML key alone (`access:`), a TOML table (`[access]`, its last part) or a JSON key that opens an
+    object (`"access": {`, read in the last _PARENT_ROW_MAX characters of the line, and only when the line ends in
+    `{`). None for any other line or no line above. A sibling between the key and the label hides the key (a known
+    limit of #170)."""
+    if line <= 0:
+        return None
+    prev = text.rfind("\n", 0, line - 1) + 1
+    pm = _PARENT_LINE_RE.fullmatch(text, prev, line - 1)
+    if pm:
+        return pm.group(1) or pm.group(2).rsplit(".", 1)[-1]
+    row = text[max(prev, line - 1 - _PARENT_ROW_MAX):line - 1].rstrip("\r")
+    if not row.rstrip(" \t\"'`").endswith("{"):
+        return None
+    above = _KEY_ABOVE_RE.search(row)
+    return above.group(1) if above else None
+
+
 def _line_label(text: str, end: int, rx) -> str | None:
     line = text.rfind("\n", 0, end) + 1
     window = max(line, end - 80)
-    return _tokens_label(text[window:end], window > line and bool(_LABEL_CHAR_RE.fullmatch(text[window - 1])), rx)
-
-
-# a YAML key or a TOML table alone on the line above the label (access:, [access]): its parent
-_PARENT_LINE_RE = _LazyRx(r"[ \t]*(?:[\"'`]?([A-Za-z0-9_-]+)[\"'`]?[ \t]*:|\[([A-Za-z0-9_.-]+)\])[ \t]*\r?")
+    return _tokens_label(text[window:end], window > line and bool(_LABEL_CHAR_RE.fullmatch(text[window - 1])), rx,
+                         parent=(lambda: _parent_key(text, line)) if line > 0 and window == line else None)
 
 
 def _tokens_first_label(text: str, end: int, rx) -> str | None:
     """The class of a label right before `end` on its line that starts with `tokens` and goes on in words after a
     word boundary (`_`, `-` or a capital): "count" when every word is a count word (tokens_used, tokens_total,
-    tokensUsed), "credential" when a word names one, the last word is no count word (tokens_pin, tokens_remaining) or
+    tokensUsed), "credential" when a word names one, the last word is no count word (tokens_pin, tokens_secret) or
     a credential key stands above it ({"access": {"tokens_used": N}}, `access:` or `[access]` on the line before),
     else "unknown". None without such a label, for a joined rest (tokenssecret) and for a word or a sign before it
     on its line (access tokens_used, access:tokens_used): those keep the finding of a label that ends otherwise
@@ -1377,11 +1400,7 @@ def _tokens_first_label(text: str, end: int, rx) -> str | None:
     if not words:
         return None
     above = _KEY_ABOVE_RE.search(text, max(line, end - 160), m.start())
-    parent = None
-    if not pre and line > 0:
-        prev = text.rfind("\n", 0, line - 1) + 1
-        pm = _PARENT_LINE_RE.fullmatch(text, prev, line - 1)
-        parent = pm and (pm.group(1) or pm.group(2).rsplit(".", 1)[-1])
+    parent = _parent_key(text, line) if not pre and line > 0 else None
     if (any(w in _TOKEN_CREDENTIAL_WORDS for w in words) or words[-1] not in _TOKEN_COUNT_WORDS
             or (above and names_a_credential(above.group(1), above=True))
             or (parent and names_a_credential(parent, above=True))):

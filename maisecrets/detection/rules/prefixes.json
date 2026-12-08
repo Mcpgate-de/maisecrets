@@ -1566,5 +1566,9 @@
  {
   "id": "gitbook-api-token",
   "regex": "gb_api_(?:(?<![A-Za-z0-9_-]gb_api_)|(?<=\\\\[nrt]gb_api_))[A-Za-z0-9]{40}(?![A-Za-z0-9_-])"
+ },
+ {
+  "id": "lightfield-api-key",
+  "regex": "sk_lf_(?:(?<![A-Za-z0-9_-]sk_lf_)|(?<=\\\\[nrt]sk_lf_))[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])"
  }
 ]

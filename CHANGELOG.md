@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## [0.9.54] - 2026-12-08
+
+### Features
+
+- finds Lightfield API keys (79a3e8c)
+
+### Fixes
+
+- remaining_tokens is a count, and a credential key on a line above a bare tokens label names it (8129450)
+- brand names such as Zoho, Figma or Pipedrive alone are no longer masked as a person's name (807a672)
+- the band says why the name service did not check a result (7dbb6bd)
+
 ## [0.9.53] - 2026-12-07
 
 ### Fixes
