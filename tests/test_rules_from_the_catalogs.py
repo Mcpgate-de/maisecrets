@@ -31,6 +31,7 @@ L = string.ascii_lowercase
 U = string.ascii_uppercase
 AN = string.ascii_letters + D
 HEXL = "0123456789abcdef"
+B58C = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"   # base58
 HEXU = "0123456789ABCDEF"
 B64U = AN + "_-"
 
@@ -171,6 +172,9 @@ TOKENS = {
     "daytona-api-key": lambda r: (J(["dt", "n_"]) + rd(r, 64, HEXL), J(["dt", "n_"]) + rd(r, 63, HEXL)),
     # GitBook: gb_api_ and 40 letters and digits (trufflehog gitbook); the look-alike has 39
     "gitbook-api-token": lambda r: (J(["gb_", "api_"]) + rd(r, 40, AN), J(["gb_", "api_"]) + rd(r, 39, AN)),
+    # Unkey: unkey_, 8 base58, unkeyv1 and 42 base58 (trufflehog unkey, #177); the look-alike has 41 at the end
+    "unkey-api-key": lambda r: (J(["unk", "ey_"]) + rd(r, 8, B58C) + "unkeyv1" + rd(r, 42, B58C),
+                                J(["unk", "ey_"]) + rd(r, 8, B58C) + "unkeyv1" + rd(r, 41, B58C)),
     # Lightfield: sk_lf_ and at least 20 token characters (the docs give no length, #173); the look-alike has 19
     "lightfield-api-key": lambda r: (J(["sk_", "lf_"]) + rd(r, 32, B64U), J(["sk_", "lf_"]) + rd(r, 19, AN)),
     # Composio: oak_ needs a capital and a digit among its 20 characters; the look-alikes have 20 without one
