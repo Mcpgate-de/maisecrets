@@ -336,6 +336,108 @@ class RemoteDetectorTests(unittest.TestCase):
         self.assertEqual(status.state, "ok")
         self.assertEqual([text[s:e] for s, e, _t, _sc in spans], [person, first])
 
+    def test_a_brand_alone_is_no_name_where_the_text_shows_no_person(self):
+        # #166: the name service took the vendor names of instruction steps for persons (mcpgate/ner v2.0.4453: 23 of
+        # 89 vendor names in seven sentences). Gate A: a title in any case and spacing, a first name right before it and
+        # a home folder login keep a brand word a name
+        first = NAME.split()[0]
+        dropped = (("Open the Zoho console and create an app.", "Zoho"), ("Connect Zoho on the page.", "Zoho"),
+                   ("Pipedrive returned an error.", "Pipedrive"), ("I asked Sistrix for it.", "Sistrix"),
+                   ("Öffne Figma und lege eine App an.", "Figma"), ("- Figma: done", "Figma"),
+                   ("It failed. Then Appfollow answered.", "Appfollow"), ("the app needs zoho", "zoho"))
+        kept = (("Ask Mr Figma.", "Figma"), ("ask mr. figma", "figma"), ("Frau\u00a0Zoho schreibt.", "Zoho"),
+                ("Herr Dr. Zoho kommt.", "Zoho"), ("Gracias, Señora Zoho.", "Zoho"), (f"Ask {first} Zoho.", "Zoho"),
+                ("/home/zoho/projects", "zoho"), ("/Users/figma/Library", "figma"), ("C:\\Users\\zoho\\x", "zoho"))
+        for text, word in dropped + kept:
+            start = text.index(word)
+            with self.subTest(text=text):
+                self.assertTrue(rm.is_brand_name(word), "premise: the word is on the list")
+                self.assertEqual(rm.is_no_person_in(text, start, start + len(word)), (text, word) in dropped)
+
+    def test_a_brand_alone_is_dropped_on_the_remote_path_and_a_person_stays(self):
+        person = NAME + " Zoho"
+        text = f"Open the Zoho console, then Figma. Ask Mr Figma and {person}."
+        phrases = (("Zoho", 0), ("Figma", 0), ("Figma", 1), (person, 0))
+
+        def answer(t):
+            out = []
+            for word, nth in phrases:
+                at = -1
+                for _ in range(nth + 1):
+                    at = t.find(word, at + 1)
+                out.append({"entity_group": "PER", "start": at, "end": at + len(word), "score": 0.9, "word": word})
+            return out
+        svc = Service(answer=answer)
+        self.addCleanup(svc.close)
+        spans, status = rm.RemoteDetector(svc.url, timeout=PATIENT).ask(text, [])
+        self.assertEqual(status.state, "ok")
+        kept = [(text[s:e], s) for s, e, _t, _sc in spans]
+        self.assertEqual([w for w, _s in kept], ["Figma", person])
+        self.assertEqual(text[kept[0][1] - 3:kept[0][1]], "Mr ", "the Figma that stays is the one after the title")
+
+    def test_gate_b_titles_greetings_and_first_names_keep_a_brand_a_name(self):
+        # Gate B of #166: academic chains, long titles, a greeting, an initial, joined first names, "surname, first
+        # name"; and the forms that stay a brand: a short title word that is an ordinary word, a brand before a brand
+        first = NAME.split()[0]
+        kept = ("Herr Dr. rer. pol. Zoho", "Frau Dipl.-Ing. Zoho", "Professor Zoho", "Mister Zoho", "Doktor Zoho",
+                "Hallo Zoho, wie geht es?", "Dear Zoho,", "Mr.​Zoho", "Ask J. Zoho", "Ask J Zoho",
+                "Ask Lena-Marie Zoho", "Ask D'Arcy Zoho", "Ask JoAnn Zoho", "Ask McKenna Zoho",
+                f"Zoho, {first} wrote", f"x {first} Zoho")
+        dropped = ("Connect Figma Zoho now", "an MX Zoho record", "the pan Zoho view", "Open Zoho, Slack and Jira",
+                   "Use (Zoho) here", "Then Zoho answered.")
+        for text in kept + dropped:
+            start = text.index("Zoho")
+            with self.subTest(text=text):
+                self.assertEqual(rm.is_no_person_in(text, start, start + 4), text in dropped)
+        # a title as the end of another word is no title; a long line cut by the window keeps no part word
+        for text in ("Ask theMr Zoho", "z" * 20 + "Dr." + " " * 57 + "Zoho"):
+            start = text.index("Zoho")
+            with self.subTest(text=text[-20:]):
+                self.assertTrue(rm.is_no_person_in(text, start, start + 4))
+
+    def test_a_full_name_the_service_split_keeps_its_surname_at_a_sentence_start(self):
+        # Gate B of #166: "Lena Zoho wrote" at the start of a line, a quote, a list item: the service's span of the
+        # first name ends right before the brand word, so the brand word is the surname
+        first = NAME.split()[0]
+        for lead in ("", "Thanks. ", '"', "(", "- ", "**", "Owner: "):
+            text = f"{lead}{first} Zoho wrote it."
+
+            def answer(t, first=first):
+                a = t.find(first)
+                b = t.find("Zoho")
+                return [{"entity_group": "PER", "start": a, "end": a + len(first), "score": 0.9, "word": first},
+                        {"entity_group": "PER", "start": b, "end": b + 4, "score": 0.9, "word": "Zoho"}]
+            svc = Service(answer=answer)
+            self.addCleanup(svc.close)
+            spans, status = rm.RemoteDetector(svc.url, timeout=PATIENT).ask(text, [])
+            with self.subTest(lead=lead):
+                self.assertEqual(status.state, "ok")
+                self.assertIn("Zoho", [text[s:e] for s, e, _t, _sc in spans])
+        # without the first name's span the same brand word at a line start is a brand: dropped
+        text = "Zoho wrote it."
+        svc = Service(answer=lambda t: [{"entity_group": "PER", "start": 0, "end": 4, "score": 0.9, "word": "Zoho"}])
+        self.addCleanup(svc.close)
+        spans, status = rm.RemoteDetector(svc.url, timeout=PATIENT).ask(text, [])
+        self.assertEqual((status.state, spans), ("ok", []))
+
+    def test_a_span_alone_keeps_a_brand_a_name_for_a_caller_without_the_text(self):
+        # Gate A of #166: a caller that passes the span alone (is_no_person) cannot see a title, so the brand rule
+        # is only in is_no_person_in
+        for span in ("Zoho", "Figma", "Pipedrive"):
+            self.assertTrue(rm.is_brand_name(span), span)
+            self.assertFalse(rm.is_no_person(span), span)
+        for span in ("", "Zoho Mail", NAME):
+            self.assertFalse(rm.is_brand_name(span), span)
+
+    def test_the_brand_list_holds_no_name_the_review_found_and_no_product_word(self):
+        self.assertGreater(len(rm.BRAND_WORDS), 1000, "premise: the list loads")
+        self.assertFalse(rm.BRAND_WORDS & rm.PRODUCT_WORDS)
+        odd = [w for w in rm.BRAND_WORDS if not (w.isascii() and w.isalpha() and w.islower() and len(w) >= 4)]
+        self.assertEqual(odd, [])
+        # names of persons that the first list held (Gate A of #166), and given names of the probe
+        for word in ("xing", "rossmann", "conan", "lada", "zorin", "joan", "miro", "bing", "hetzner"):
+            self.assertNotIn(word, rm.BRAND_WORDS, word)
+
     def test_is_product_name_is_the_rule_a_caller_applies_itself(self):
         # the gateway applies the spans itself and asks this function (public since 0.8.15)
         for span in ("Claude", " claude code ", "GitHub Actions", "Docker Desktop", "Claude Opus", "GitHub Copilot"):

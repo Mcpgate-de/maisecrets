@@ -548,6 +548,11 @@ response = contract.result_response(detector, result)    # the same as JSON (mai
     name, also as "Users/" and the login name, and also when it is a folder name ("Home" in /Users/Home/).
   A caller that applies the spans itself calls `remote.is_no_person_in(text, start, end)`, the whole rule of the
   remote path (since 0.9.15; `is_no_person` since 0.9.8, `is_product_name` since 0.8.15).
+  - since 0.9.54, a brand word alone where the text shows no person (`is_lone_brand`: a word of `BRAND_WORDS`, built
+    by `scripts/build_brand_words.py` from Simple Icons less every word that Wikidata or a name list names as a
+    person's name; not after a title or a greeting, not next to a first name or a name span of the service, not a
+    home folder login).
+    `is_no_person`, which sees the span alone, keeps such a word a name (#166).
 - **A word that is never a name is never stored.** A NAME of the service made only of `NEVER_A_NAME` words (one
   word, a hook label or a path, `remote.is_never_stored_name`) is masked where it stands, as `⟦NAME⟧`, and never
   goes into the store (`Vault.put_many`), whatever the filters before let through. A word that is a name somewhere
