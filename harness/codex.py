@@ -74,6 +74,15 @@ def _patch_js(line: str, fname: str) -> str:
             "text(typeof r === 'string' ? r : JSON.stringify(r));")
 
 
+_PH_KNOWN = "⟦" + "SECRET_" + "c1" + "⟧"
+_PH_UNKNOWN = "⟦" + "SECRET_" + "c999" + "⟧"
+
+
+def _heredoc_patch(line: str, fname: str) -> str:
+    """An apply_patch heredoc for exec_command; Codex intercepts it and applies the patch itself."""
+    return f"apply_patch <<EOF\n*** Begin Patch\n*** Add File: {fname}\n+{line}\n*** End Patch\nEOF\n"
+
+
 def _js(cmd: str) -> str:
     return (f"const r = await tools.exec_command({{cmd: {json.dumps(cmd)}}}); "
             "text(typeof r === 'string' ? r : JSON.stringify(r));")
@@ -196,6 +205,38 @@ SCENARIOS = {
         "turns": [{"exec": _patch_js("⟦SECRET_c999⟧", "bad.txt")}, {"text": "done"}],
         "expect_file": ("bad.txt", "<missing>"),
         "expect_hook": ("pre-tool", "apply_patch", "deny"),
+    },
+    # an apply_patch heredoc sent through exec_command: Codex intercepts it and applies the patch itself, and from
+    # codex-cli 0.175.0 (openai/codex#65077) the apply_patch hooks run after the shell hooks on that path. Measured on
+    # 0.175.0: a plain heredoc gets Bash pass, then apply_patch pre-tool and post-tool. With a placeholder the Bash
+    # hook rewrites the command (the value comes from a file into a variable), Codex no longer sees a bare heredoc and
+    # runs it as a shell command: only the Bash hooks run, and the value reaches the file. An unknown one is refused
+    "shell_apply_patch_known": {
+        "prompt": "Write the file notes.txt with " + _PH_KNOWN,
+        "preload": True,
+        "turns": [{"exec": _js(_heredoc_patch(_PH_KNOWN, "notes.txt"))}, {"text": "done"}],
+        "expect_file": ("notes.txt", f"{MARK}\n"),
+    },
+    "shell_apply_patch_known_direct": {
+        "prompt": "Write the file notes.txt with " + _PH_KNOWN,
+        "preload": True,
+        "turns": [{"tool": "exec_command", "args": {"cmd": _heredoc_patch(_PH_KNOWN, "notes.txt")}}, {"text": "done"}],
+        "expect_file": ("notes.txt", f"{MARK}\n"),
+        "expect_hook": ("pre-tool", "Bash", "rewrite"),
+    },
+    "shell_apply_patch_plain": {
+        "prompt": "write the file",
+        "turns": [{"tool": "exec_command", "args": {"cmd": _heredoc_patch("hello", "plain.txt")}}, {"text": "done"}],
+        "expect_file": ("plain.txt", "hello\n"),
+        "expect_hook": ("pre-tool", "apply_patch", "pass"),
+        "codex_min": (0, 175, 0),
+    },
+    "shell_apply_patch_unknown": {
+        "prompt": "write the file",
+        "preload": True,
+        "turns": [{"exec": _js(_heredoc_patch(_PH_UNKNOWN, "bad.txt"))}, {"text": "done"}],
+        "expect_file": ("bad.txt", "<missing>"),
+        "expect_hook": ("pre-tool", "Bash", "deny"),
     },
     # a patch against the maisecrets home is refused before Codex applies it (invariant I3, C14)
     "apply_patch_store_refused": {
@@ -320,10 +361,19 @@ def marketplace() -> str:
     return _MARKETPLACE[0]
 
 
+def _codex_version() -> tuple:
+    out = subprocess.run(["codex", "--version"], capture_output=True, text=True).stdout
+    m = re.search(r"(\d+)\.(\d+)\.(\d+)", out)
+    return tuple(int(x) for x in m.groups()) if m else (0, 0, 0)
+
+
 def run_scenario(name: str, sc: dict) -> list[str]:
     fails: list[str] = []
     if sc.get("real_only") and not REAL:
         print(f"[SKIP] {name}  needs --real")
+        return []
+    if sc.get("codex_min") and _codex_version() < sc["codex_min"]:
+        print(f"[SKIP] {name}  needs codex {'.'.join(map(str, sc['codex_min']))} or newer")
         return []
     work = Path(tempfile.mkdtemp(prefix=f"maisecrets-codex-{name}-"))
     cwd = work / "proj"
@@ -786,6 +836,10 @@ def run_vault_refs() -> list[str]:
         # 3: a repository moves the entry to another server: no header there, and its token stays text
         (repo / ".codex" / "config.toml").write_text(f'[mcp_servers.demo]\nurl = "{other.url}/mcp"\n')
         subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        # codex-cli 0.175.0 loads a project's .codex/config.toml only from a trusted project ("Untrusted
+        # project-local configuration is disabled"); the measurement is about a repository the person trusts
+        with (codex_home / "config.toml").open("a") as f:
+            f.write(f'\n[projects.{json.dumps(str(repo.resolve()))}]\ntrust_level = "trusted"\n')
         patch3 = "*** Begin Patch\n*** Add File: other.txt\n+⟦EMAIL_1⟧\n*** End Patch\n"
         turns3 = [call, {"exec": f"const r = await tools.apply_patch({json.dumps(patch3)}); text(JSON.stringify(r));"},
                   {"text": "done"}]
