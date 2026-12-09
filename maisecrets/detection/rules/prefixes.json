@@ -1570,5 +1570,9 @@
  {
   "id": "lightfield-api-key",
   "regex": "sk_lf_(?:(?<![A-Za-z0-9_-]sk_lf_)|(?<=\\\\[nrt]sk_lf_))[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])"
+ },
+ {
+  "id": "unkey-api-key",
+  "regex": "unkey_(?:(?<![A-Za-z0-9_-]unkey_)|(?<=\\\\[nrt]unkey_))[1-9A-HJ-NP-Za-km-z]{8}unkeyv1[1-9A-HJ-NP-Za-km-z]{42}(?![A-Za-z0-9_-])"
  }
 ]
