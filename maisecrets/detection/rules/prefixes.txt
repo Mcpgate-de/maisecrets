@@ -463,3 +463,6 @@ gitbook-api-token                           gb_api_  [A-Za-z0-9]{40}
 # 0.9.54, from the format watch (github lightfield_api_key, #173): a Lightfield API key. Lightfield's API docs write it
 # sk_lf_ and the rest; neither they nor GitHub publish the length, so the rest is 20 or more token characters.
 lightfield-api-key                          sk_lf_  [A-Za-z0-9_-]{20,}
+# 0.9.55, from the format watch (trufflehog unkey, #177): an Unkey root key, unkey_, 8 base58 characters, unkeyv1 and
+# 42 base58 characters (the structure of trufflehog's regex).
+unkey-api-key                               unkey_  [1-9A-HJ-NP-Za-km-z]{8}unkeyv1[1-9A-HJ-NP-Za-km-z]{42}

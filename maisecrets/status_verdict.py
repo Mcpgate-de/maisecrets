@@ -25,6 +25,8 @@ RECENT = 120         # the tool-call hook of this very command ran within this m
 NAMES = ("hooks", "version", "codex", "store", "incidents", "self-test")
 MARK = {"ok": "\u2713", "warn": "!", "FAIL": "\u2717", "n/a": "\u2013"}   # one column wide each
 NAME_COL = 11
+TASK_START = "task start"   # the Cowork note on the messages before the AI's first tool call (#158)
+COWORK_FROM = ", from the first tool call,"   # the lock of a Cowork task covers no message before it (#158)
 FACT_COL = 20        # every fact of a warn or FAIL line fits here, so all arrows stand in one column
 WIDTH = 80           # no check line wider than this with realistic facts (tests/test_status_verdict.py)
 
@@ -623,7 +625,7 @@ def report(root: Path, claude_dir: Path | None = None, codex_home: Path | None =
     names = names_verdict()
     if names:
         checks.append(names)
-    checks += cowork_notes()
+    checks += cowork_notes(client)
     try:
         mod = mod_verdict(log, sessions, client)
     except Exception:  # noqa: BLE001 - a note that cannot be read is no check
@@ -660,13 +662,25 @@ def names_verdict() -> Check | None:
         return None
 
 
-def cowork_notes() -> list:
+def cowork_notes(client: str | None = "claude") -> list:
     """In Cowork, the notes of a task: the settings hold for this task only (a new task starts a new VM), and, while no
     name source is set, names are off with the reason (cowork.names_off). Outside Cowork none."""
     from . import cowork
     if not cowork.active():
         return []
-    notes = [Check("warn", "settings", "this task only", None,
+    # the task start note only where the entry point is the measured one of a Cowork task: cowork.active() also
+    # guesses a remote worker that names itself sdk-cli (Gate A). A scheduled task (remote_cowork_trigger) gets no
+    # note: whether it has a relay is not measured. The panel (hub.py) does not read these notes: Cowork draws no
+    # panel (the watch list in CLAUDE.md names the gate that would turn it on)
+    start = ([Check("warn", TASK_START, "not rewritten", None,
+                   "before the AI's first tool call of a task maisecrets blocks a message with a value (Cowork app "
+                   "18.35363.2), and an older app answered such messages in a process that loads no plugin (#158); "
+                   "Cowork makes the task title from them all the same; start a task with a request that needs a tool, "
+                   "and type a value only after that",
+                   "before the AI's first tool call: blocked or not seen, never rewritten; the task title "
+                   "follows such a message")]
+             if client != "codex" and os.environ.get("CLAUDE_CODE_ENTRYPOINT") == "remote_cowork" else [])
+    notes = start + [Check("warn", "settings", "this task only", None,
                    "Cowork keeps the settings and the stored values in the VM of this task; a new task starts with "
                    "the defaults", "a new Cowork task starts with the defaults")]
     try:
@@ -706,7 +720,16 @@ def _plural(n: int, word: str) -> str:
 
 def head_line(version: str, checks: list, client: str | None) -> str:
     """The lock only for a session that was checked: 🔒 with no FAIL, ⚠️ with one (an open
-    lock looked like the closed one); outside a session no claim."""
+    lock looked like the closed one); outside a session no claim. In Cowork a lock never covers the messages before
+    the AI's first tool call of the task (#158): the line says so right after the version."""
+    line = _head_line(version, checks, client)
+    if line.startswith("\U0001F512") and any(c.name == TASK_START for c in checks):
+        lead = f"\U0001F512 maisecrets {version}"
+        line = lead + COWORK_FROM + line[len(lead):]
+    return line
+
+
+def _head_line(version: str, checks: list, client: str | None) -> str:
     fails = sum(c.state == "FAIL" for c in checks)
     warns = sum(c.state == "warn" for c in checks)
     tail = (f" · {_plural(fails, 'failure')}" if fails else f" · {_plural(warns, 'note')}" if warns else "")
