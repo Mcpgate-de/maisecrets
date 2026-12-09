@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## [0.9.55] - 2026-12-09
+
+### Features
+
+- finds Unkey root keys (0d8bb51)
+
+### Fixes
+
+- in Cowork the lock no longer covers the messages before the AI's first tool call (5b64d70)
+- "Cowork" is no longer masked as a person's name (f96e7b0)
+
 ## [0.9.54] - 2026-12-08
 
 ### Features
