@@ -2492,6 +2492,7 @@ typetalk
 ubidots
 uclassify
 unifyid
+unkey
 unplugg
 unsplash
 upcdatabase
@@ -2574,6 +2575,7 @@ azurestorageaccountaccesskey
 azuretoken
 bitwardenoauth2access
 circleci
+clojarsdeploytoken
 cloudflareapitoken
 common
 cratesioapitoken
