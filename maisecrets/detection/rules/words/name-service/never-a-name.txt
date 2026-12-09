@@ -6,6 +6,7 @@ anthropic
 chatgpt
 codex
 copilot
+cowork
 github
 gitlab
 kubernetes

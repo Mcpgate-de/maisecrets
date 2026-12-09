@@ -41,10 +41,10 @@ claude plugin marketplace add Mcpgate-de/maisecrets
 claude plugin install maisecrets@maisecrets     # then start a new session
 ```
 
-When Cowork runs in the cloud (a new task on Pro, Max and Ultra) or you use Claude Code on the web or Remote Control,
-the prompt you type reaches Anthropic before maisecrets runs: maisecrets keeps the value from the model there, not
-from Anthropic's servers. In Claude Code on your own computer, the value does not leave it
-([Known gaps](docs/KNOWN-GAPS.md)).
+In Cowork, start each task with a tool request: before the AI's first tool call nothing is rewritten.
+In a cloud Cowork task (Pro, Max, Ultra), Claude Code on the web and Remote Control, the prompt reaches Anthropic
+first; after the first tool call the mod rewrites it. In the terminal it stays on your
+computer ([Known gaps](docs/KNOWN-GAPS.md)).
 
 Codex (CLI, IDE extension, and the Codex agent inside the ChatGPT desktop app):
 
