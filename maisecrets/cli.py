@@ -1706,7 +1706,7 @@ def cmd_sref(args: list[str]) -> int:
                 print(f"maisecrets: {server}: {note}.")
         elif note or sref_client.discovery_failed():
             failed.append(f"{server} ({note or sref_client.DISCOVERY.get('why')})")
-            if sref_client.DISCOVERY.get("cert"):
+            if sref_client.DISCOVERY.get("cert_issuer"):
                 cert_failed.add(failed[-1])
             # a step with no time for a request (NO_TIME) sent none: it keeps its own answer
             if quick and action == "login" and len(servers) == 1 \

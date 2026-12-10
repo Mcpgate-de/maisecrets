@@ -99,7 +99,7 @@ def _prefetch(cfg: dict, url: str, deadline: float, patient: bool):
             return None
         if box[0][1] is not None:
             raise box[0][1]
-        for k in ("why", "cert", "error"):
+        for k in ("why", "cert", "cert_issuer", "error"):
             if k in rec:
                 DISCOVERY[k] = rec[k]
         if rec.get("status") is not None:     # no answer: the status of the first document stays, as in a row
@@ -121,6 +121,9 @@ def _get_json(cfg: dict, url: str, deadline: float, patient: bool = False, rec: 
         # a certificate the handshake refused: no outage that passes by itself (#133). The error's class name only
         # (fixed text of Python), so "no connection" says which failure it was
         rec["cert"] = isinstance(exc, _cert_error())
+        # #183: only an issuer this computer does not know is fixed by a CA; an expired certificate or one for another
+        # name is not
+        rec["cert_issuer"] = rec["cert"] and getattr(exc, "verify_code", None) in UNKNOWN_ISSUER_CODES
         rec["error"] = type(exc).__name__
         return None
     rec["status"] = status
@@ -164,7 +167,7 @@ def discover(cfg: dict, mcp_url: str, deadline: float | None = None, patient: bo
     only the deadline bounds each request (vault_refs._request). `parallel`: both documents are asked for at once
     (one round trip; the second request goes out also when the first names no resolver)."""
     deadline = deadline if deadline is not None else time.monotonic() + BUDGET
-    DISCOVERY.update(why="", status=None, named=False, cert=False, error="")
+    DISCOVERY.update(why="", status=None, named=False, cert=False, cert_issuer=False, error="")
     origin = origin_of(mcp_url)
     if not origin:
         DISCOVERY["why"] = "absent"
@@ -286,6 +289,9 @@ def _seconds(budgets: list) -> str:
 
 
 NO_TIME = "not checked: no time left"
+# OpenSSL verify codes of an issuer this computer does not trust: unable to get the issuer (2), a self-signed leaf (18),
+# a self-signed certificate in the chain (19), no local issuer (20), the leaf alone cannot be verified (21)
+UNKNOWN_ISSUER_CODES = (2, 18, 19, 20, 21)
 
 
 def discover_typed(cfg: dict, mcp_url: str, budget: float = TYPED_BUDGET, tries: int = TYPED_TRIES,
@@ -305,7 +311,7 @@ def discover_typed(cfg: dict, mcp_url: str, budget: float = TYPED_BUDGET, tries:
         if left < 1.0:
             if budgets:
                 break                              # no time left for one more try
-            DISCOVERY.update(why="", status=None, named=False)
+            DISCOVERY.update(why="", status=None, named=False, cert=False, cert_issuer=False, error="")
             return None, NO_TIME
         budgets.append(left)
         found = discover(cfg, mcp_url, time.monotonic() + left, True, **({"parallel": True} if parallel else {}))
@@ -325,6 +331,8 @@ def discover_typed(cfg: dict, mcp_url: str, budget: float = TYPED_BUDGET, tries:
                         f"used the discovery from {when}")
     if timeout:
         return None, f"the gateway did not answer within {_seconds(budgets)}"
+    if DISCOVERY.get("cert") and not DISCOVERY.get("cert_issuer"):
+        return None, "this computer refused the gateway's certificate (it is not valid: expired, or made for another name)"
     if DISCOVERY.get("cert"):
         return None, ("this computer refused the gateway's certificate (a proxy that inspects TLS, or a missing "
                       "certificate authority)")

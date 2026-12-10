@@ -107,15 +107,36 @@ class _Policy(ConnectionError):
 SYSTEM_CA_FILES = ("/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt")
 
 
+def _no_cas_of_its_own(ctx) -> bool:
+    """This Python trusts no CA: POSIX (Windows loads its own store), neither SSL_CERT_FILE nor SSL_CERT_DIR set (a
+    person's choice, also an empty one, stays), no CA loaded, no CA file, and no CA folder with an OpenSSL hash entry
+    (an empty folder counts as none)."""
+    import os
+    import re
+    import ssl
+    if os.name != "posix" or os.environ.get("SSL_CERT_FILE") or os.environ.get("SSL_CERT_DIR"):
+        return False
+    if ctx.cert_store_stats().get("x509_ca"):
+        return False
+    paths = ssl.get_default_verify_paths()
+    if paths.cafile is not None:
+        return False
+    if paths.capath is None:
+        return True
+    try:
+        return not any(re.fullmatch(r"[0-9a-f]{8}\.[0-9]+", n) for n in os.listdir(paths.capath))
+    except OSError:
+        return True
+
+
 def tls_context(cafile: str | None = None):
     """The client context for a gateway: the system roots, then `cafile` besides them (#183: create_default_context
-    with cafile= loaded that file only). If this Python has no CA file and no CA folder, the first CA bundle of the
-    operating system stands in for them."""
+    with cafile= loaded that file only). If this Python trusts no CA at all (_no_cas_of_its_own), the first CA bundle
+    of the operating system stands in for its roots."""
     import os
     import ssl
     ctx = ssl.create_default_context()
-    paths = ssl.get_default_verify_paths()
-    if paths.cafile is None and paths.capath is None:
+    if _no_cas_of_its_own(ctx):
         bundle = next((f for f in SYSTEM_CA_FILES if os.path.isfile(f)), None)
         if bundle:
             ctx.load_verify_locations(bundle)
