@@ -941,8 +941,13 @@ class GatewaySetAnswerTests(unittest.TestCase):
     def answer(self, client: str = "") -> str:
         from unittest import mock
         from maisecrets import settings
-        # Codex review round 2: the answer reads no store (a keychain dialog for an advisory sentence)
-        with mock.patch.object(S, "_load", side_effect=AssertionError("the answer reads no store")):
+        # Codex review rounds 2 and 3: the answer reads no store (a keychain dialog for an advisory sentence): every
+        # backend of the vault and the login reader refuse
+        no_store = AssertionError("the answer reads no store")
+        with mock.patch.object(S, "_load", side_effect=no_store), \
+                mock.patch("maisecrets.vault.make_backend", side_effect=no_store), \
+                mock.patch("maisecrets.vault.KeychainBackend.get", side_effect=no_store), \
+                mock.patch("maisecrets.vault.JsonFileBackend.get", side_effect=no_store):
             ok, text = settings.apply_typed("remote_detector", "ner:gateway:" + self.URL, client=client)
         self.assertTrue(ok, text)
         return text
@@ -973,11 +978,15 @@ class GatewaySetAnswerTests(unittest.TestCase):
         from maisecrets import ner_view
         conf = ner_setup.updated({}, "gateway:" + self.URL)
         self.assertEqual(ner_view._source_fact(conf, "codex"), "gateway (tool results; prompts: the rules (Codex))")
-        with mock.patch("maisecrets.home.load_config", return_value={"rewrite_prompts": True}):
-            self.assertEqual(ner_view._source_fact(conf), "gateway (tool results and prompts)")
-        with mock.patch("maisecrets.home.load_config", return_value={"rewrite_prompts": False}):
-            self.assertEqual(ner_view._source_fact(conf),
+        # Codex review round 3: only the mod's rewrite sends a prompt, and the view reads no config of its own
+        with mock.patch("maisecrets.home.load_config", side_effect=AssertionError("no second config read")):
+            self.assertEqual(ner_view._source_fact(conf, "claude"),
+                             "gateway (tool results; prompts with the maisecrets mod)")
+            self.assertEqual(ner_view._source_fact(conf, "claude", False),
                              "gateway (tool results; prompts: the rules (rewrite_prompts off))")
+            with mock.patch.object(ner_setup, "report", return_value=(0, [])):
+                _code, lines = ner_view.render(conf, 0.0, False, "claude", False)
+        self.assertTrue(any("prompts: the rules (rewrite_prompts off)" in ln for ln in lines), lines)
 
 
 if __name__ == "__main__":

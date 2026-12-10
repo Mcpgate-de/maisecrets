@@ -1265,7 +1265,9 @@ def cmd_ner(args: list[str]) -> int:
         client = status_verdict.client_of(HOME / "hooks.log", selftest.sessions_of_this_command())
     except Exception:  # noqa: BLE001 - without a client both forms are right enough
         client = None
-    code, lines = ner_view.render(load_config().get("remote_detector"), wait, "all" in args, client)
+    cfg = load_config()
+    code, lines = ner_view.render(cfg.get("remote_detector"), wait, "all" in args, client,
+                                  cfg.get("rewrite_prompts") is not False)
     print("\n".join(lines))
     return code
 

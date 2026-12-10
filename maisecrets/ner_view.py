@@ -42,16 +42,14 @@ def _kind(conf: dict) -> str:
     return "local" if str(conf.get("url") or "").rstrip("/") == ner_setup.LOCAL_URL.rstrip("/") else "url"
 
 
-def _source_fact(conf: dict, client=None) -> str:
-    """The source and what it reads, short."""
-    # a set source reads prompts too; "prompts": false is left only by a machine policy (home.load_config). Codex
-    # cannot rewrite a prompt and a name never blocks one, so there the prompts keep the rules (field case 2026-12-10)
-    from .home import load_config
-    rewrite = load_config().get("rewrite_prompts") is not False      # only the mod's rewrite sends a prompt
+def _source_fact(conf: dict, client=None, rewrite: bool = True) -> str:
+    """The source and what it reads, short. `rewrite`: the caller's rewrite_prompts."""
+    # "prompts": false is left only by a machine policy (home.load_config). Only the mod's rewrite in Claude Code
+    # sends a prompt; Codex cannot rewrite one and a name never blocks one (field case 2026-12-10)
     reads = ("tool results; prompts: the rules (Codex)" if client == "codex"
              else "tool results; prompts: policy" if conf.get("prompts") is False
              else "tool results; prompts: the rules (rewrite_prompts off)" if not rewrite
-             else "tool results and prompts")
+             else "tool results; prompts with the maisecrets mod")
     fact = f"{_kind(conf)} ({reads})"
     fb = conf.get("fallback") if isinstance(conf.get("fallback"), dict) else {}
     if fb.get("url"):
@@ -226,8 +224,9 @@ def check_lines(checks: list, client=None) -> list:
 _SAID = ("start: ", "login: ", "Until it answers, ")
 
 
-def render(conf, wait: float = 0.0, show_all: bool = False, client=None) -> tuple:
-    """(exit code, lines) of /maisecrets ner, and with show_all the details of /maisecrets ner all."""
+def render(conf, wait: float = 0.0, show_all: bool = False, client=None, rewrite: bool = True) -> tuple:
+    """(exit code, lines) of /maisecrets ner, and with show_all the details of /maisecrets ner all. `rewrite`: the
+    caller's rewrite_prompts (from the config it already read)."""
     facts: dict = {}
     code, details = ner_setup.report(conf, wait, facts)
     every = "/maisecrets ner all"
@@ -244,7 +243,7 @@ def render(conf, wait: float = 0.0, show_all: bool = False, client=None) -> tupl
         checks = _local_checks(facts, code)
     else:
         checks = _url_checks(facts)
-    checks = [Check("ok", "source", _source_fact(conf, client), None, None)] + checks + [today_check()]
+    checks = [Check("ok", "source", _source_fact(conf, client, rewrite), None, None)] + checks + [today_check()]
     lines = [_head(conf, facts, code), ""] + check_lines(checks, client)
     if show_all:
         lines += ["", "Details"] + [x for x in details if not x.startswith(_SAID)]

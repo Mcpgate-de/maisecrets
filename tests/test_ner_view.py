@@ -104,7 +104,7 @@ class ViewTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(lines, [
             "names: gateway gw.example.com · answers (202 ms) with your login", "",
-            " ✓ source      gateway (tool results and prompts)",
+            " ✓ source      gateway (tool results; prompts with the maisecrets mod)",
             " ✓ login       has the name scope",
             " ✓ quota       58 of 60 requests this minute",
             " ✓ today       40 of 42 texts checked by the service, 2 rules alone", "",
@@ -182,7 +182,7 @@ class ViewTests(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertEqual(lines[:6], [
                 "names: local 127.0.0.1:8765 · answers (12 ms)", "",
-                " ✓ source      local (tool results and prompts)",
+                " ✓ source      local (tool results; prompts with the maisecrets mod)",
                 " ✓ service     answers, proves its secret",
                 " ! image       v2.0.3800, behind the pin  →  a new session updates it",
                 " ✓ load        4 workers, 25 % in use"])
@@ -207,7 +207,7 @@ class ViewTests(unittest.TestCase):
             code, lines = self.render(conf)
         self.assertEqual(code, 0)
         self.assertEqual(lines[:4], ["names: url 10.0.0.5:8765 · answers (9 ms)", "",
-                                     " ✓ source      url (tool results and prompts)",
+                                     " ✓ source      url (tool results; prompts with the maisecrets mod)",
                                      " ✓ reachable   answers (9 ms)"])
         with mock.patch.object(ner_setup, "probe", return_value=(False, "the service: does not answer (URLError)")):
             code, lines = self.render(conf)
@@ -281,7 +281,11 @@ class ArgumentTests(unittest.TestCase):
             with self.subTest(text=text):
                 _reset()
                 out = _prompt(text, client)
-                self.assertIn("the gateway https://gw.example.com", json.dumps(out))
+                said = json.dumps(out)
+                self.assertIn("maisecrets: done. Names are now found by the gateway gw.example.com.", said)
+                # the client of the prompt decides what the answer says about typed prompts (field case 2026-12-10)
+                self.assertIn("in Codex the prompts you type keep the rules alone" if client is CODEX
+                              else "in Claude Code with the maisecrets mod, each prompt you type", said)
                 self.assertEqual(_conf()["gateway"], GW)
                 self.assertEqual(_conf()["gateway_url"], GW + "/mcp")
 
