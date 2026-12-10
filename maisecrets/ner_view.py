@@ -42,11 +42,13 @@ def _kind(conf: dict) -> str:
     return "local" if str(conf.get("url") or "").rstrip("/") == ner_setup.LOCAL_URL.rstrip("/") else "url"
 
 
-def _source_fact(conf: dict) -> str:
+def _source_fact(conf: dict, client=None) -> str:
     """The source and what it reads, short."""
-    # a set source reads prompts too; "prompts": false is left only by a machine policy (home.load_config)
-    fact = f"{_kind(conf)} (" + ("tool results; prompts: policy" if conf.get("prompts") is False
-                                 else "tool results and prompts") + ")"
+    # a set source reads prompts too; "prompts": false is left only by a machine policy (home.load_config). Codex
+    # cannot rewrite a prompt and a name never blocks one, so there the prompts keep the rules (field case 2026-12-10)
+    reads = ("tool results; prompts: the rules (Codex)" if client == "codex"
+             else "tool results; prompts: policy" if conf.get("prompts") is False else "tool results and prompts")
+    fact = f"{_kind(conf)} ({reads})"
     fb = conf.get("fallback") if isinstance(conf.get("fallback"), dict) else {}
     if fb.get("url"):
         fact += f"; fallback {_host(str(fb['url']))}"
@@ -238,7 +240,7 @@ def render(conf, wait: float = 0.0, show_all: bool = False, client=None) -> tupl
         checks = _local_checks(facts, code)
     else:
         checks = _url_checks(facts)
-    checks = [Check("ok", "source", _source_fact(conf), None, None)] + checks + [today_check()]
+    checks = [Check("ok", "source", _source_fact(conf, client), None, None)] + checks + [today_check()]
     lines = [_head(conf, facts, code), ""] + check_lines(checks, client)
     if show_all:
         lines += ["", "Details"] + [x for x in details if not x.startswith(_SAID)]

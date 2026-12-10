@@ -114,7 +114,7 @@ def _no_cas_of_its_own(ctx) -> bool:
     import os
     import re
     import ssl
-    if os.name != "posix" or os.environ.get("SSL_CERT_FILE") or os.environ.get("SSL_CERT_DIR"):
+    if os.name != "posix" or "SSL_CERT_FILE" in os.environ or "SSL_CERT_DIR" in os.environ:
         return False
     if ctx.cert_store_stats().get("x509_ca"):
         return False

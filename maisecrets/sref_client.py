@@ -332,7 +332,8 @@ def discover_typed(cfg: dict, mcp_url: str, budget: float = TYPED_BUDGET, tries:
     if timeout:
         return None, f"the gateway did not answer within {_seconds(budgets)}"
     if DISCOVERY.get("cert") and not DISCOVERY.get("cert_issuer"):
-        return None, "this computer refused the gateway's certificate (it is not valid: expired, or made for another name)"
+        return None, ("this computer refused the gateway's certificate (it is not valid, for example expired or made "
+                      "for another name)")
     if DISCOVERY.get("cert"):
         return None, ("this computer refused the gateway's certificate (a proxy that inspects TLS, or a missing "
                       "certificate authority)")

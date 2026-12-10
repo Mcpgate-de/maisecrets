@@ -1774,6 +1774,7 @@ class StatusWithoutReferencesTests(unittest.TestCase):
                 self.assertEqual(code, 1, text)
                 self.assertNotIn("client_vault_cafile", text)
                 self.assertIn("not valid", text)
+                self.assertNotIn("Check that the server answers", text)
 
     def test_a_failed_server_next_to_a_working_one_is_named_and_exits_1(self):
         import io
@@ -2548,9 +2549,19 @@ class DeviceLoginTests(unittest.TestCase):
         self.assertEqual(len(self.srv.device_clients), clients, "no new registration")
 
 
+def _cert_file_replaces_the_store() -> bool:
+    """SSL_CERT_FILE replaces the CA store of this Python (OpenSSL). LibreSSL (Apple's /usr/bin/python3) ignores it."""
+    empty = tempfile.NamedTemporaryFile(suffix=".pem", delete=False)
+    empty.close()
+    try:
+        with mock.patch.dict(os.environ, {"SSL_CERT_FILE": empty.name}):
+            return ssl.create_default_context().cert_store_stats().get("x509_ca", 1) == 0
+    finally:
+        os.unlink(empty.name)
+
+
 @unittest.skipUnless(HAS_OPENSSL and os.name != "nt", "openssl on POSIX")
-@unittest.skipUnless(ssl.get_default_verify_paths().openssl_cafile_env == "SSL_CERT_FILE",
-                     "a Python whose system roots SSL_CERT_FILE can stand in for")
+@unittest.skipUnless(_cert_file_replaces_the_store(), "a Python whose system roots SSL_CERT_FILE can stand in for")
 class OwnCaFileAddsToTheSystemRootsTests(unittest.TestCase):
     """#183: client_vault_cafile for one gateway (a company CA, a test gateway) made every other gateway fail with
     "this computer refused the gateway's certificate": ssl.create_default_context(cafile=...) loads that file only,
@@ -2598,7 +2609,9 @@ class APythonWithoutCasUsesTheSystemBundleTests(unittest.TestCase):
         self.srv = SrefServer(cert=_cert()).__enter__()
         self.addCleanup(self.srv.__exit__)
         none = ssl.DefaultVerifyPaths(None, None, "SSL_CERT_FILE", "/nowhere/cert.pem", "SSL_CERT_DIR", "/nowhere")
-        for p in (mock.patch("ssl.get_default_verify_paths", return_value=none),
+        env = {k: v for k, v in os.environ.items() if k not in ("SSL_CERT_FILE", "SSL_CERT_DIR")}
+        for p in (mock.patch.dict(os.environ, env, clear=True),
+                  mock.patch("ssl.get_default_verify_paths", return_value=none),
                   mock.patch("ssl.SSLContext.load_default_certs", lambda self, purpose=None: None)):
             p.start()
             self.addCleanup(p.stop)
@@ -2656,8 +2669,16 @@ class WhenAPythonHasNoCasOfItsOwnTests(unittest.TestCase):
     def test_a_set_ssl_cert_variable_stays_the_persons_choice(self):
         from maisecrets.detection.remote import _no_cas_of_its_own
         for var in ("SSL_CERT_FILE", "SSL_CERT_DIR"):
-            with self.subTest(var=var), mock.patch.dict(os.environ, {var: "/nowhere/ca"}), self.paths():
-                self.assertFalse(_no_cas_of_its_own(self.empty_ctx()))
+            for value in ("/nowhere/ca", ""):            # Gate B: an empty value is a choice too
+                with self.subTest(var=var, value=value), mock.patch.dict(os.environ, {var: value}), self.paths():
+                    self.assertFalse(_no_cas_of_its_own(self.empty_ctx()))
+
+    def test_a_ca_folder_that_cannot_be_read_counts_as_none(self):
+        from maisecrets.detection.remote import _no_cas_of_its_own
+        env = {k: v for k, v in os.environ.items() if k not in ("SSL_CERT_FILE", "SSL_CERT_DIR")}
+        with mock.patch.dict(os.environ, env, clear=True), self.paths(capath="/nowhere/certs"), \
+                mock.patch("os.listdir", side_effect=PermissionError("denied")):
+            self.assertTrue(_no_cas_of_its_own(self.empty_ctx()))
 
     def test_a_context_with_loaded_cas_or_a_ca_file_has_its_own(self):
         from maisecrets.detection.remote import _no_cas_of_its_own

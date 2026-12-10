@@ -472,8 +472,10 @@ def _proves(conf) -> bool:
 def _info(conf) -> dict:
     """GET /info of the source, or {} when it cannot be read."""
     import urllib.request
+    from .detection.remote import tls_context
     try:
-        with urllib.request.urlopen(str(conf.get("url")).rstrip("/") + "/info", timeout=2) as r:
+        with urllib.request.urlopen(str(conf.get("url")).rstrip("/") + "/info", timeout=2,
+                                    context=tls_context()) as r:
             doc = json.loads(r.read(65536).decode("utf-8"))
         return doc if isinstance(doc, dict) else {}
     except (OSError, urllib.error.URLError, ValueError, AttributeError):
@@ -1018,6 +1020,45 @@ def gateway_server(conf: dict) -> str:
 
 
 # ------------------------------------------------- what a source reads --
+def login_has_name_scope(cfg: dict, conf: dict):
+    """True or False when this computer knows it: the login record of the gateway against the name scope of its cached
+    discovery. None when one of them is not known here (no request is made: the answer of a typed command)."""
+    from . import ner_gateway, sref_client
+    from .vault import make_backend
+    try:
+        origin = ner_gateway.origin_of(conf)
+        scope = ((ner_gateway._cached(origin) or {}).get("ner") or {}).get("scope")
+        rec = sref_client._load(make_backend(cfg), origin, time.monotonic() + 2.0)
+    except Exception:  # noqa: BLE001 - a help for the answer, never an error of the change
+        return None
+    granted = str(rec.get("scope") or "").split()
+    if not granted:
+        return False
+    return (scope in granted) if scope else None
+
+
+def gateway_set_line(cfg: dict, conf: dict, codex: bool = False) -> str:
+    """The answer when the person sets the gateway as the name source (field case 2026-12-10: the old line read like an
+    error under the client's "Prompt dropped by a hook")."""
+    from urllib.parse import urlsplit
+    host = urlsplit(str(conf.get("gateway") or "")).hostname or str(conf.get("gateway") or "the gateway")
+    if codex:
+        # Codex cannot rewrite a prompt, only block it, and a name never blocks one (remote_layer)
+        prompts = "Each tool result goes there for the check (in Codex the prompts you type keep the rules alone)"
+    elif conf.get("prompts") is False:
+        prompts = "Each tool result goes there for the check (your prompts: the policy decides)"
+    else:
+        prompts = "Each prompt you type and each tool result go there for the check"
+    head = (f"maisecrets: done. Names are now found by the gateway {host}. {prompts}; maisecrets takes your "
+            "stored values and its other findings out first.")
+    has = login_has_name_scope(cfg, conf)
+    if has is True:
+        return head + " Your login allows it."
+    if has is False:
+        return head + " Your login does not allow it yet: send /maisecrets sref login once."
+    return head + " If the gateway asks for a login, send /maisecrets sref login once. /maisecrets ner shows the state."
+
+
 SENT_NOTE = ("The text of each tool result and of each prompt you type goes to {where}, with the findings of the "
              "rules and your stored values replaced by filler.")
 LOCAL_NOTE = "It checks each tool result and each prompt you type, on this computer."
