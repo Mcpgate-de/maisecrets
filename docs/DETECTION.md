@@ -614,6 +614,10 @@ response = contract.result_response(detector, result)    # the same as JSON (mai
   A host name is looked up at each request: without `allow_network` every address must be loopback, and the
   connected peer is checked again before a byte is sent, so a `localhost` that a hosts file sends elsewhere is
   refused.
+- **TLS trust.** An `https` service is checked against the system roots; `cafile=` adds a CA file besides them
+  (before 0.9.56 it replaced them). A Python that trusts no CA at all (python.org's macOS build before "Install
+  Certificates"), with neither `SSL_CERT_FILE` nor `SSL_CERT_DIR` set, takes the CA bundle of the operating system
+  (`remote.tls_context()`).
 - **The deadline holds for the whole request.** Name lookup, connect, send and the answer run in a thread that the
   caller leaves at the deadline, so a service that sends its answer a byte at a time cannot hold the caller. A wrong
   setting (`classes`, `min_score`, `timeout`, `max_chars`) raises `ValueError` when the detector is made.

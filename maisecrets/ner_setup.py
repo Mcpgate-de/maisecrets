@@ -472,8 +472,10 @@ def _proves(conf) -> bool:
 def _info(conf) -> dict:
     """GET /info of the source, or {} when it cannot be read."""
     import urllib.request
+    from .detection.remote import tls_context
     try:
-        with urllib.request.urlopen(str(conf.get("url")).rstrip("/") + "/info", timeout=2) as r:
+        with urllib.request.urlopen(str(conf.get("url")).rstrip("/") + "/info", timeout=2,
+                                    context=tls_context()) as r:
             doc = json.loads(r.read(65536).decode("utf-8"))
         return doc if isinstance(doc, dict) else {}
     except (OSError, urllib.error.URLError, ValueError, AttributeError):
@@ -1018,6 +1020,31 @@ def gateway_server(conf: dict) -> str:
 
 
 # ------------------------------------------------- what a source reads --
+def gateway_set_line(cfg: dict, conf: dict, codex: bool = False) -> str:
+    """The answer when the person sets the gateway as the name source (field case 2026-12-10: the old line read like an
+    error under the client's "Prompt dropped by a hook"). No store read and no request (Codex review): /maisecrets ner
+    checks the login live."""
+    from urllib.parse import urlsplit
+    host = urlsplit(str(conf.get("gateway") or "")).hostname or str(conf.get("gateway") or "the gateway")
+    return (f"maisecrets: done. Names are now found by the gateway {host}. Each tool result goes there for the check "
+            f"({prompts_of(cfg, conf, codex)}); maisecrets takes your stored values and its other findings out first. "
+            "/maisecrets ner checks that your login allows it; without that permission, send /maisecrets sref login "
+            "once.")
+
+
+def prompts_of(cfg: dict, conf: dict, codex: bool = False) -> str:
+    """What happens to the prompts a person types, for a set name source. Only the mod's rewrite in Claude Code
+    sends them (remote_layer.prompt_names); Codex cannot rewrite a prompt, and a name never blocks one."""
+    if codex:
+        return "in Codex the prompts you type keep the rules alone"
+    if conf.get("prompts") is False:
+        return "your prompts: the policy decides"
+    if cfg.get("rewrite_prompts") is False:
+        return "the prompts you type keep the rules alone: rewrite_prompts is off"
+    # not "each": the mod sends no command of maisecrets and no prompt it blocks (Codex review round 4)
+    return "and the prompts you type, where the maisecrets mod rewrites them in Claude Code"
+
+
 SENT_NOTE = ("The text of each tool result and of each prompt you type goes to {where}, with the findings of the "
              "rules and your stored values replaced by filler.")
 LOCAL_NOTE = "It checks each tool result and each prompt you type, on this computer."

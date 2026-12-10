@@ -1042,7 +1042,7 @@ test('the output of /maisecrets:sref has a login button per server; a press star
   expect(st.fills.length).toBe(before)                // the box keeps what the person typed
   // one wait of 60 ms: the login's pane takes the keys; a fill of the box would plan a second one
   expect(st.afters.filter(ms => ms === 60).length).toBe(waits + 1)
-  expect(await until(() => st.toasts.some(t => t.includes('opens your browser')))).toBe(true)
+  expect(await until(() => st.toasts.some(t => t.includes('Your browser opens')))).toBe(true)
   expect(st.downstream).toBe(0)
 })
 
@@ -1075,7 +1075,8 @@ test('the login: the status line waits for the consent and clears; the end is a 
   const r = await $.prompt.submit({ text: '/maisecrets:sref login team-gw', wait: false, origin: { kind: 'composer' } })
   // the hook returns while the login still waits: the box is free at once
   expect(Date.now() - t0).toBeLessThan(1000)
-  expect(r.drop).toBe('maisecrets: /maisecrets sref login opens your browser; the status line shows the wait.')
+  expect(r.drop).toBe('maisecrets: /maisecrets sref login runs now, without the AI. Your browser opens: log in and ' +
+    'give the consent there. The status line shows the wait.')
   expect(await until(() => st.spawns.length === 1)).toBe(true)
   expect(st.spawns[0].argv).toEqual(['python3', 'hooks/dispatch.py', 'sref', '--args-stdin'])
   expect(st.spawns[0].input).toBe('login team-gw')

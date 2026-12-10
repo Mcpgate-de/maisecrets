@@ -698,7 +698,8 @@ def user_prompt(payload: dict) -> dict:
             return {"decision": "block", "reason": "maisecrets: this settings command carries a value that "
                     "maisecrets masks (a secret or personal data). Nothing was changed; this prompt was not sent.",
                     "hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "suppressOriginalPrompt": True}}
-        changed, reason = settings_mod.apply_typed(*change, route=route, cwd=str(payload.get("cwd") or "")) if typed \
+        changed, reason = settings_mod.apply_typed(*change, route=route, cwd=str(payload.get("cwd") or ""),
+                                                   client=client_of(payload)) if typed \
             else (False, settings_mod.not_typed_reason(payload))
         if changed and change[0] == "clean_dirs" and change[1].startswith("add:"):
             from . import file_reads
