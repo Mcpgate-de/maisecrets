@@ -46,8 +46,12 @@ def _source_fact(conf: dict, client=None) -> str:
     """The source and what it reads, short."""
     # a set source reads prompts too; "prompts": false is left only by a machine policy (home.load_config). Codex
     # cannot rewrite a prompt and a name never blocks one, so there the prompts keep the rules (field case 2026-12-10)
+    from .home import load_config
+    rewrite = load_config().get("rewrite_prompts") is not False      # only the mod's rewrite sends a prompt
     reads = ("tool results; prompts: the rules (Codex)" if client == "codex"
-             else "tool results; prompts: policy" if conf.get("prompts") is False else "tool results and prompts")
+             else "tool results; prompts: policy" if conf.get("prompts") is False
+             else "tool results; prompts: the rules (rewrite_prompts off)" if not rewrite
+             else "tool results and prompts")
     fact = f"{_kind(conf)} ({reads})"
     fb = conf.get("fallback") if isinstance(conf.get("fallback"), dict) else {}
     if fb.get("url"):

@@ -924,9 +924,6 @@ class TokenTests(unittest.TestCase):
         self.assertNotIn(good, str(caught.exception))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class GatewaySetAnswerTests(unittest.TestCase):
     """Field case 2026-12-10: setting the gateway as the name source answered "names from a service: the gateway ...
@@ -941,51 +938,47 @@ class GatewaySetAnswerTests(unittest.TestCase):
         self.addCleanup(lambda: home.CONFIG.write_bytes(before) if before is not None
                         else home.CONFIG.unlink(missing_ok=True))
 
-    def answer(self, has, client: str = "") -> str:
+    def answer(self, client: str = "") -> str:
         from unittest import mock
         from maisecrets import settings
-        with mock.patch.object(ner_setup, "login_has_name_scope", return_value=has):
+        # Codex review round 2: the answer reads no store (a keychain dialog for an advisory sentence)
+        with mock.patch.object(S, "_load", side_effect=AssertionError("the answer reads no store")):
             ok, text = settings.apply_typed("remote_detector", "ner:gateway:" + self.URL, client=client)
         self.assertTrue(ok, text)
         return text
 
     def test_the_answer_says_done_first_in_plain_words(self):
-        text = self.answer(True)
+        text = self.answer()
         self.assertTrue(text.startswith("maisecrets: done. Names are now found by the gateway gw.example.com."), text)
-        self.assertIn("Your login allows it.", text)
+        self.assertIn("/maisecrets ner checks that your login allows it", text)
         for jargon in ("filler", "name scope", "0.9.25", "An older login"):
             self.assertNotIn(jargon, text)
 
-    def test_only_the_login_case_that_holds_is_named(self):
-        self.assertIn("Your login does not allow it yet: send /maisecrets sref login once.", self.answer(False))
-        unknown = self.answer(None)
-        self.assertIn("If the gateway asks for a login, send /maisecrets sref login once.", unknown)
-        self.assertNotIn("allows it", unknown)
-
-    def test_the_login_is_read_against_the_name_scope_of_the_gateway(self):
-        from unittest import mock
-        conf = ner_setup.updated({}, "gateway:" + self.URL)
-        cached = {"ner": {"scope": "sensitive-references.ner"}}
-        for record, cache, want in (({"scope": "sensitive-references.resolve sensitive-references.ner"}, cached, True),
-                                    ({"scope": "sensitive-references.resolve"}, cached, False),
-                                    ({}, cached, False),
-                                    ({"scope": "sensitive-references.resolve"}, None, None)):
-            with self.subTest(record=record, cache=bool(cache)), \
-                    mock.patch.object(ner_gateway, "_cached", return_value=cache), \
-                    mock.patch.object(S, "_load", return_value=record):
-                self.assertIs(ner_setup.login_has_name_scope({"backend": "jsonfile"}, conf), want)
-        with mock.patch.object(S, "_load", side_effect=RuntimeError("locked")):
-            self.assertIsNone(ner_setup.login_has_name_scope({"backend": "jsonfile"}, conf), "a store error is unknown")
-
     def test_in_codex_the_answer_says_that_prompts_keep_the_rules(self):
         # Codex cannot rewrite a prompt and a name never blocks one: a typed name stays (field case 2026-12-10)
-        text = self.answer(True, client="codex")
+        text = self.answer(client="codex")
         self.assertIn("in Codex the prompts you type keep the rules alone", text)
-        self.assertNotIn("Each prompt you type and", text)
-        self.assertIn("Each prompt you type and each tool result", self.answer(True, client="claude"))
+        self.assertNotIn("each prompt you type", text)
+        self.assertIn("in Claude Code with the maisecrets mod, each prompt you type", self.answer(client="claude"))
 
-    def test_the_ner_view_names_the_prompts_of_codex_as_the_rules(self):
+    def test_with_rewrite_prompts_off_the_prompts_keep_the_rules(self):
+        # Codex review round 2: only the mod's rewrite sends a prompt to the service
+        conf = ner_setup.updated({}, "gateway:" + self.URL)
+        text = ner_setup.gateway_set_line({"rewrite_prompts": False}, conf)
+        self.assertIn("the prompts you type keep the rules alone: rewrite_prompts is off", text)
+        self.assertNotIn("each prompt you type", text)
+
+    def test_the_ner_view_names_what_the_prompts_get(self):
+        from unittest import mock
         from maisecrets import ner_view
         conf = ner_setup.updated({}, "gateway:" + self.URL)
         self.assertEqual(ner_view._source_fact(conf, "codex"), "gateway (tool results; prompts: the rules (Codex))")
-        self.assertEqual(ner_view._source_fact(conf), "gateway (tool results and prompts)")
+        with mock.patch("maisecrets.home.load_config", return_value={"rewrite_prompts": True}):
+            self.assertEqual(ner_view._source_fact(conf), "gateway (tool results and prompts)")
+        with mock.patch("maisecrets.home.load_config", return_value={"rewrite_prompts": False}):
+            self.assertEqual(ner_view._source_fact(conf),
+                             "gateway (tool results; prompts: the rules (rewrite_prompts off))")
+
+
+if __name__ == "__main__":
+    unittest.main()

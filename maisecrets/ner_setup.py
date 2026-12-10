@@ -1020,43 +1020,27 @@ def gateway_server(conf: dict) -> str:
 
 
 # ------------------------------------------------- what a source reads --
-def login_has_name_scope(cfg: dict, conf: dict):
-    """True or False when this computer knows it: the login record of the gateway against the name scope of its cached
-    discovery. None when one of them is not known here (no request is made: the answer of a typed command)."""
-    from . import ner_gateway, sref_client
-    from .vault import make_backend
-    try:
-        origin = ner_gateway.origin_of(conf)
-        scope = ((ner_gateway._cached(origin) or {}).get("ner") or {}).get("scope")
-        rec = sref_client._load(make_backend(cfg), origin, time.monotonic() + 2.0)
-    except Exception:  # noqa: BLE001 - a help for the answer, never an error of the change
-        return None
-    granted = str(rec.get("scope") or "").split()
-    if not granted:
-        return False
-    return (scope in granted) if scope else None
-
-
 def gateway_set_line(cfg: dict, conf: dict, codex: bool = False) -> str:
     """The answer when the person sets the gateway as the name source (field case 2026-12-10: the old line read like an
-    error under the client's "Prompt dropped by a hook")."""
+    error under the client's "Prompt dropped by a hook"). No store read and no request (Codex review): /maisecrets ner
+    checks the login live."""
     from urllib.parse import urlsplit
     host = urlsplit(str(conf.get("gateway") or "")).hostname or str(conf.get("gateway") or "the gateway")
+    return (f"maisecrets: done. Names are now found by the gateway {host}. Each tool result goes there for the check "
+            f"({prompts_of(cfg, conf, codex)}); maisecrets takes your stored values and its other findings out first. "
+            "/maisecrets ner checks that your login allows it; if it does not, send /maisecrets sref login once.")
+
+
+def prompts_of(cfg: dict, conf: dict, codex: bool = False) -> str:
+    """What happens to the prompts a person types, for a set name source. Only the mod's rewrite in Claude Code
+    sends them (remote_layer.prompt_names); Codex cannot rewrite a prompt, and a name never blocks one."""
     if codex:
-        # Codex cannot rewrite a prompt, only block it, and a name never blocks one (remote_layer)
-        prompts = "Each tool result goes there for the check (in Codex the prompts you type keep the rules alone)"
-    elif conf.get("prompts") is False:
-        prompts = "Each tool result goes there for the check (your prompts: the policy decides)"
-    else:
-        prompts = "Each prompt you type and each tool result go there for the check"
-    head = (f"maisecrets: done. Names are now found by the gateway {host}. {prompts}; maisecrets takes your "
-            "stored values and its other findings out first.")
-    has = login_has_name_scope(cfg, conf)
-    if has is True:
-        return head + " Your login allows it."
-    if has is False:
-        return head + " Your login does not allow it yet: send /maisecrets sref login once."
-    return head + " If the gateway asks for a login, send /maisecrets sref login once. /maisecrets ner shows the state."
+        return "in Codex the prompts you type keep the rules alone"
+    if conf.get("prompts") is False:
+        return "your prompts: the policy decides"
+    if cfg.get("rewrite_prompts") is False:
+        return "the prompts you type keep the rules alone: rewrite_prompts is off"
+    return "and, in Claude Code with the maisecrets mod, each prompt you type"
 
 
 SENT_NOTE = ("The text of each tool result and of each prompt you type goes to {where}, with the findings of the "
