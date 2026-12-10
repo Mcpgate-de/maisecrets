@@ -191,7 +191,7 @@ def pane_ner() -> dict:
     servers = sorted(n for n, u in ner_setup._servers().items()
                      if re.fullmatch(r"[\w.-]{1,64}", n) and str(u).lower().startswith("https://"))
     try:
-        code, lines = ner_view.render(conf, 0.0, False, "claude")
+        code, lines = ner_view.render(conf, 0.0, False, "claude", cfg.get("rewrite_prompts") is not False)
     except Exception as exc:  # noqa: BLE001 - the view shows the failure, never a traceback
         code, lines = 1, [f"the check failed ({type(exc).__name__})"]
     lines = [ln for ln in lines if not ln.startswith(("all details:", "to turn it on:"))]

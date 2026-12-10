@@ -102,6 +102,49 @@ class _Policy(ConnectionError):
     """A connection this detector refuses to make (an address it may not use): reason `policy`."""
 
 
+# a CA bundle of the operating system, for a Python that brings none: python.org's macOS build reads its own
+# etc/openssl/cert.pem, which exists only after "Install Certificates.command" (#183, field case 2026-12-10)
+SYSTEM_CA_FILES = ("/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt")
+
+
+def _no_cas_of_its_own(ctx) -> bool:
+    """This Python trusts no CA: POSIX (Windows loads its own store), neither SSL_CERT_FILE nor SSL_CERT_DIR set (a
+    person's choice, also an empty one, stays), no CA loaded, no CA file, and no CA folder with an OpenSSL hash entry
+    (an empty folder counts as none)."""
+    import os
+    import re
+    import ssl
+    if os.name != "posix" or "SSL_CERT_FILE" in os.environ or "SSL_CERT_DIR" in os.environ:
+        return False
+    if ctx.cert_store_stats().get("x509_ca"):
+        return False
+    paths = ssl.get_default_verify_paths()
+    if paths.cafile is not None:
+        return False
+    if paths.capath is None:
+        return True
+    try:
+        return not any(re.fullmatch(r"[0-9a-f]{8}\.[0-9]+", n) for n in os.listdir(paths.capath))
+    except OSError:
+        return True
+
+
+def tls_context(cafile: str | None = None):
+    """The client context for a gateway: the system roots, then `cafile` besides them (#183: create_default_context
+    with cafile= loaded that file only). If this Python trusts no CA at all (_no_cas_of_its_own), the first CA bundle
+    of the operating system stands in for its roots."""
+    import os
+    import ssl
+    ctx = ssl.create_default_context()
+    if _no_cas_of_its_own(ctx):
+        bundle = next((f for f in SYSTEM_CA_FILES if os.path.isfile(f)), None)
+        if bundle:
+            ctx.load_verify_locations(bundle)
+    if cafile:
+        ctx.load_verify_locations(cafile)
+    return ctx
+
+
 def _private(addr: str) -> bool:
     """A loopback, private (RFC 1918, ULA), link-local or shared (100.64.0.0/10, the range of carrier NAT and of
     Tailscale) address: plain http to it does not cross the internet."""
@@ -155,10 +198,7 @@ def _connection_classes() -> dict:
                 if not self._allow and not _loopback(s.getpeername()[0]):
                     raise ConnectionError("not a loopback peer")
                 if self._tls:
-                    import ssl
-                    ctx = (ssl.create_default_context(cafile=self._cafile) if self._cafile
-                           else ssl.create_default_context())
-                    s = ctx.wrap_socket(s, server_hostname=self.host)
+                    s = tls_context(self._cafile).wrap_socket(s, server_hostname=self.host)
             except BaseException:
                 s.close()
                 raise

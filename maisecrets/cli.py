@@ -1265,7 +1265,9 @@ def cmd_ner(args: list[str]) -> int:
         client = status_verdict.client_of(HOME / "hooks.log", selftest.sessions_of_this_command())
     except Exception:  # noqa: BLE001 - without a client both forms are right enough
         client = None
-    code, lines = ner_view.render(load_config().get("remote_detector"), wait, "all" in args, client)
+    cfg = load_config()
+    code, lines = ner_view.render(cfg.get("remote_detector"), wait, "all" in args, client,
+                                  cfg.get("rewrite_prompts") is not False)
     print("\n".join(lines))
     return code
 
@@ -1682,6 +1684,7 @@ def cmd_sref(args: list[str]) -> int:
         # the discovery of a login step leaves the time of a registration and its store write (#134)
         phase_end = min(phase_end, step_end - sref_client.AFTER_ANSWER - 1.0)
     found, failed, live, slow = {}, [], set(), None
+    cert_failed: dict = {}
     if quick and action == "login" and len(servers) == 1:
         # #134: a step of a device login in Cowork goes on from the discovery of an earlier step of this task (younger
         # than the longest code; a Cowork task starts with an empty home), so the steps make progress on a slow
@@ -1705,6 +1708,8 @@ def cmd_sref(args: list[str]) -> int:
                 print(f"maisecrets: {server}: {note}.")
         elif note or sref_client.discovery_failed():
             failed.append(f"{server} ({note or sref_client.DISCOVERY.get('why')})")
+            if sref_client.DISCOVERY.get("cert"):
+                cert_failed[failed[-1]] = "issuer" if sref_client.DISCOVERY.get("cert_issuer") else "invalid"
             # a step with no time for a request (NO_TIME) sent none: it keeps its own answer
             if quick and action == "login" and len(servers) == 1 \
                     and sref_client.DISCOVERY.get("why") == "timeout":
@@ -1716,6 +1721,17 @@ def cmd_sref(args: list[str]) -> int:
         return 1
     for server in failed:
         # each failure is said, also next to a server that works: a status that hid it exited 0 (Gate A)
+        if cert_failed.get(server) == "issuer":
+            # #183: the server answered; what is missing is the trust in its certificate on this computer
+            print(f"maisecrets: the discovery of Sensitive References failed for {server}. If a proxy inspects "
+                  "TLS here, or the server has a certificate authority of its own, put that CA into a file and "
+                  "set client_vault_cafile to it, then send this command again.")
+            continue
+        if cert_failed.get(server) == "invalid":
+            # Gate B: a certificate that is not valid is no outage and no missing CA; its operator must replace it
+            print(f"maisecrets: the discovery of Sensitive References failed for {server}. The server answered, but "
+                  "its certificate is not valid; tell the team that runs it. Also check the clock of this computer.")
+            continue
         print(f"maisecrets: the discovery of Sensitive References failed for {server}. Check that the server answers, "
               "then send this command again.")
     if not found:

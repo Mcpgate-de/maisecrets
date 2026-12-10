@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## [0.9.56] - 2026-12-10
+
+### Fixes
+
+- the gateway answer names the prompts the mod rewrites, not each prompt (ca9dfb5)
+- /maisecrets ner says that prompts go to the name service only with the maisecrets mod (f87426a)
+- the name-source answer reads no store and says what really happens to your prompts (1aa449e)
+- clearer answers when you log in or set the gateway as the name source (4392f00)
+- the CA fallback respects a person's choice, and only an unknown issuer asks for a CA (ae92613)
+- a Python without CA certificates takes the CA bundle of the system (042eb39)
+- an own CA file adds to the system roots and no longer replaces them (0655910)
+
 ## [0.9.55] - 2026-12-09
 
 ### Features

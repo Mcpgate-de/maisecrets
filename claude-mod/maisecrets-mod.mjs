@@ -1949,7 +1949,8 @@ async function loginFromPane($, id, name) {
 }
 
 const startedLine = (run, title) => run.long
-  ? `maisecrets: ${title} opens your browser; the status line shows the wait.`
+  ? `maisecrets: ${title} runs now, without the AI. Your browser opens: log in and give the consent there. The ` +
+    'status line shows the wait.'
   : run.view === 'panel' ? 'maisecrets: the panel opens. Esc closes it.'
     : run.view === 'lines' ? `maisecrets: ${title} runs without the AI; its answer shows above the prompt.`
       : `maisecrets: ${title} runs without the AI; its output opens in a panel.`
