@@ -2576,3 +2576,39 @@ class OwnCaFileAddsToTheSystemRootsTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"SSL_CERT_FILE": self.cfg["client_vault_cafile"]}):
             found = S.discover({"client_vault_cafile": self.srv.cert}, self.srv.url + "/mcp")
         self.assertIsNotNone(found, S.DISCOVERY)
+
+
+@unittest.skipUnless(HAS_OPENSSL and os.name != "nt", "openssl on POSIX")
+class APythonWithoutCasUsesTheSystemBundleTests(unittest.TestCase):
+    """#183, field case 2026-12-10: python.org's macOS Python before "Install Certificates.command" has no CA file
+    and no CA folder; every gateway failed with "this computer refused the gateway's certificate" while curl worked.
+    Such a Python takes the first CA bundle of the operating system. Here the bundle is the test CA."""
+
+    def setUp(self) -> None:
+        self.srv = SrefServer(cert=_cert()).__enter__()
+        self.addCleanup(self.srv.__exit__)
+        none = ssl.DefaultVerifyPaths(None, None, "SSL_CERT_FILE", "/nowhere/cert.pem", "SSL_CERT_DIR", "/nowhere")
+        for p in (mock.patch("ssl.get_default_verify_paths", return_value=none),
+                  mock.patch("ssl.SSLContext.load_default_certs", lambda self, purpose=None: None)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_the_bundle_of_the_system_stands_in(self):
+        from maisecrets.detection import remote
+        with mock.patch.object(remote, "SYSTEM_CA_FILES", ("/nowhere/a.pem", self.srv.cert)):
+            found = S.discover({}, self.srv.url + "/mcp")
+        self.assertIsNotNone(found, S.DISCOVERY)
+
+    def test_without_a_bundle_the_certificate_is_refused_as_before(self):
+        from maisecrets.detection import remote
+        with mock.patch.object(remote, "SYSTEM_CA_FILES", ("/nowhere/a.pem",)):
+            found = S.discover({}, self.srv.url + "/mcp")
+        self.assertIsNone(found)
+        self.assertTrue(S.DISCOVERY.get("cert"), S.DISCOVERY)
+
+    def test_a_python_with_its_own_cas_does_not_take_the_bundle(self):
+        from maisecrets.detection import remote
+        with mock.patch("ssl.get_default_verify_paths",
+                        return_value=ssl.DefaultVerifyPaths("/x/cert.pem", None, "", "", "", "")), \
+                mock.patch.object(remote, "SYSTEM_CA_FILES", (self.srv.cert,)):
+            self.assertIsNone(S.discover({}, self.srv.url + "/mcp"), "the bundle is only for a Python without CAs")

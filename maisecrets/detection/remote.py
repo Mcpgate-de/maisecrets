@@ -102,6 +102,28 @@ class _Policy(ConnectionError):
     """A connection this detector refuses to make (an address it may not use): reason `policy`."""
 
 
+# a CA bundle of the operating system, for a Python that brings none: python.org's macOS build reads its own
+# etc/openssl/cert.pem, which exists only after "Install Certificates.command" (#183, field case 2026-12-10)
+SYSTEM_CA_FILES = ("/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt")
+
+
+def tls_context(cafile: str | None = None):
+    """The client context for a gateway: the system roots, then `cafile` besides them (#183: create_default_context
+    with cafile= loaded that file only). If this Python has no CA file and no CA folder, the first CA bundle of the
+    operating system stands in for them."""
+    import os
+    import ssl
+    ctx = ssl.create_default_context()
+    paths = ssl.get_default_verify_paths()
+    if paths.cafile is None and paths.capath is None:
+        bundle = next((f for f in SYSTEM_CA_FILES if os.path.isfile(f)), None)
+        if bundle:
+            ctx.load_verify_locations(bundle)
+    if cafile:
+        ctx.load_verify_locations(cafile)
+    return ctx
+
+
 def _private(addr: str) -> bool:
     """A loopback, private (RFC 1918, ULA), link-local or shared (100.64.0.0/10, the range of carrier NAT and of
     Tailscale) address: plain http to it does not cross the internet."""
@@ -155,11 +177,7 @@ def _connection_classes() -> dict:
                 if not self._allow and not _loopback(s.getpeername()[0]):
                     raise ConnectionError("not a loopback peer")
                 if self._tls:
-                    import ssl
-                    ctx = ssl.create_default_context()
-                    if self._cafile:
-                        ctx.load_verify_locations(self._cafile)   # #183: besides the system roots
-                    s = ctx.wrap_socket(s, server_hostname=self.host)
+                    s = tls_context(self._cafile).wrap_socket(s, server_hostname=self.host)
             except BaseException:
                 s.close()
                 raise

@@ -1173,7 +1173,6 @@ def _send(cfg: dict, method: str, url: str, headers: dict, body: bytes | None, d
     MAX_ANSWER_BYTES + 1, so a longer body is seen as too long. An error before the first byte of the request (no
     time, the connection, the handshake, peer_check, `ready`) carries `not_sent` True."""
     import http.client
-    import ssl
     parts = urlsplit(url)
     conn = None
     bounded = True                  # the caller's deadline, not CONNECT_TIMEOUT, bounds the connection
@@ -1182,9 +1181,8 @@ def _send(cfg: dict, method: str, url: str, headers: dict, body: bytes | None, d
         if left <= 0.2:
             raise TimeoutError("no time left")
         bounded = patient or left < CONNECT_TIMEOUT
-        ctx = ssl.create_default_context()
-        if _cafile(cfg):
-            ctx.load_verify_locations(_cafile(cfg))   # #183: besides the system roots; cafile= alone replaced them
+        from .detection.remote import tls_context
+        ctx = tls_context(_cafile(cfg))
         conn = http.client.HTTPSConnection(parts.hostname, 443 if parts.port is None else parts.port,
                                            timeout=left if patient else min(CONNECT_TIMEOUT, left),
                                            context=ctx)
