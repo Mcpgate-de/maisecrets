@@ -5,6 +5,7 @@ abuseipdb-api-key.1
 adafruit-api-key
 adobe-client-id
 adobe-client-secret
+adobe-client-secret-identifier
 age-secret-key
 aikido-ci-token
 aikido-client-id
