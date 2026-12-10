@@ -941,8 +941,8 @@ class GatewaySetAnswerTests(unittest.TestCase):
     def answer(self, client: str = "") -> str:
         from unittest import mock
         from maisecrets import settings
-        # Codex review rounds 2 and 3: the answer reads no store (a keychain dialog for an advisory sentence): every
-        # backend of the vault and the login reader refuse
+        # Codex review rounds 2 to 4: the answer reads no store (a keychain dialog for an advisory sentence): a new
+        # backend, the login reader and the keychain and JSON-file reads refuse
         no_store = AssertionError("the answer reads no store")
         with mock.patch.object(S, "_load", side_effect=no_store), \
                 mock.patch("maisecrets.vault.make_backend", side_effect=no_store), \
@@ -963,15 +963,16 @@ class GatewaySetAnswerTests(unittest.TestCase):
         # Codex cannot rewrite a prompt and a name never blocks one: a typed name stays (field case 2026-12-10)
         text = self.answer(client="codex")
         self.assertIn("in Codex the prompts you type keep the rules alone", text)
-        self.assertNotIn("each prompt you type", text)
-        self.assertIn("in Claude Code with the maisecrets mod, each prompt you type", self.answer(client="claude"))
+        self.assertNotIn("where the maisecrets mod rewrites them", text)
+        self.assertIn("the prompts you type, where the maisecrets mod rewrites them in Claude Code",
+                      self.answer(client="claude"))
 
     def test_with_rewrite_prompts_off_the_prompts_keep_the_rules(self):
         # Codex review round 2: only the mod's rewrite sends a prompt to the service
         conf = ner_setup.updated({}, "gateway:" + self.URL)
         text = ner_setup.gateway_set_line({"rewrite_prompts": False}, conf)
         self.assertIn("the prompts you type keep the rules alone: rewrite_prompts is off", text)
-        self.assertNotIn("each prompt you type", text)
+        self.assertNotIn("where the maisecrets mod rewrites them", text)
 
     def test_the_ner_view_names_what_the_prompts_get(self):
         from unittest import mock
@@ -987,6 +988,21 @@ class GatewaySetAnswerTests(unittest.TestCase):
             with mock.patch.object(ner_setup, "report", return_value=(0, [])):
                 _code, lines = ner_view.render(conf, 0.0, False, "claude", False)
         self.assertTrue(any("prompts: the rules (rewrite_prompts off)" in ln for ln in lines), lines)
+
+    def test_the_command_and_the_pane_pass_rewrite_prompts_to_the_view(self):
+        # Codex review round 4: both callers pass the rewrite_prompts of the config they read
+        import io
+        from contextlib import redirect_stdout
+        from unittest import mock
+        from maisecrets import cli, hub
+        conf = ner_setup.updated({}, "gateway:" + self.URL)
+        cfg = {"remote_detector": conf, "rewrite_prompts": False}
+        with mock.patch.object(ner_setup, "report", return_value=(0, [])):
+            with mock.patch.object(cli, "load_config", return_value=cfg), redirect_stdout(io.StringIO()) as out:
+                cli.cmd_ner([])
+            self.assertIn("prompts: the rules (rewrite_prompts off)", out.getvalue())
+            with mock.patch.object(hub, "load_config", return_value=cfg):
+                self.assertIn("prompts: the rules (rewrite_prompts off)", json.dumps(hub.pane_ner()))
 
 
 if __name__ == "__main__":

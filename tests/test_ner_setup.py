@@ -183,8 +183,9 @@ class SetTests(unittest.TestCase):
                 ("/maisecrets:ner url http://127.0.0.1:9000/", ner_setup.LOCAL_NOTE),
                 ("/maisecrets:ner url http://10.0.0.5:8765/",
                  ner_setup.SENT_NOTE.format(where="that service")),
+                # the gateway's own answer (field case 2026-12-10, tests/test_ner_gateway.py GatewaySetAnswerTests)
                 ("/maisecrets:ner gateway https://gw.example.com/mcp",
-                 ner_setup.SENT_NOTE.format(where="this gateway"))):
+                 "the prompts you type, where the maisecrets mod rewrites them in Claude Code")):
             with self.subTest(text=text):
                 out = json.dumps(_prompt(text), ensure_ascii=False)
                 self.assertIn(want, out)

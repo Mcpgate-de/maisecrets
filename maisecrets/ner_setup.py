@@ -1028,7 +1028,8 @@ def gateway_set_line(cfg: dict, conf: dict, codex: bool = False) -> str:
     host = urlsplit(str(conf.get("gateway") or "")).hostname or str(conf.get("gateway") or "the gateway")
     return (f"maisecrets: done. Names are now found by the gateway {host}. Each tool result goes there for the check "
             f"({prompts_of(cfg, conf, codex)}); maisecrets takes your stored values and its other findings out first. "
-            "/maisecrets ner checks that your login allows it; if it does not, send /maisecrets sref login once.")
+            "/maisecrets ner checks that your login allows it; without that permission, send /maisecrets sref login "
+            "once.")
 
 
 def prompts_of(cfg: dict, conf: dict, codex: bool = False) -> str:
@@ -1040,7 +1041,8 @@ def prompts_of(cfg: dict, conf: dict, codex: bool = False) -> str:
         return "your prompts: the policy decides"
     if cfg.get("rewrite_prompts") is False:
         return "the prompts you type keep the rules alone: rewrite_prompts is off"
-    return "and, in Claude Code with the maisecrets mod, each prompt you type"
+    # not "each": the mod sends no command of maisecrets and no prompt it blocks (Codex review round 4)
+    return "and the prompts you type, where the maisecrets mod rewrites them in Claude Code"
 
 
 SENT_NOTE = ("The text of each tool result and of each prompt you type goes to {where}, with the findings of the "

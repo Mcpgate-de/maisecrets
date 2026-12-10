@@ -284,8 +284,9 @@ class ArgumentTests(unittest.TestCase):
                 said = json.dumps(out)
                 self.assertIn("maisecrets: done. Names are now found by the gateway gw.example.com.", said)
                 # the client of the prompt decides what the answer says about typed prompts (field case 2026-12-10)
-                self.assertIn("in Codex the prompts you type keep the rules alone" if client is CODEX
-                              else "in Claude Code with the maisecrets mod, each prompt you type", said)
+                want = ("in Codex the prompts you type keep the rules alone" if client is CODEX
+                        else "the prompts you type, where the maisecrets mod rewrites them in Claude Code")
+                self.assertIn(want, said)
                 self.assertEqual(_conf()["gateway"], GW)
                 self.assertEqual(_conf()["gateway_url"], GW + "/mcp")
 
