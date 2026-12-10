@@ -1754,6 +1754,17 @@ class StatusWithoutReferencesTests(unittest.TestCase):
                 self.assertEqual(code, 1, text)
                 self.assertIn("discovery of Sensitive References failed for some-mcp", text)
 
+    def test_a_refused_certificate_names_the_ca_file_and_not_the_server(self):
+        # #183: the server answered; "check that the server answers" sent the person to the wrong place
+        code, text = self.status(ssl.SSLCertVerificationError("refused"))
+        self.assertEqual(code, 1, text)
+        self.assertIn("discovery of Sensitive References failed for some-mcp", text)
+        self.assertIn("set client_vault_cafile", text)
+        self.assertNotIn("Check that the server answers", text)
+        code, text = self.status(ConnectionRefusedError())
+        self.assertIn("Check that the server answers", text)
+        self.assertNotIn("client_vault_cafile", text)
+
     def test_a_failed_server_next_to_a_working_one_is_named_and_exits_1(self):
         import io
         from contextlib import redirect_stdout
@@ -2525,3 +2536,43 @@ class DeviceLoginTests(unittest.TestCase):
         self.srv.device_answer = None
         S.device_start(self.cfg, self.backend, self.found, self.deadline())
         self.assertEqual(len(self.srv.device_clients), clients, "no new registration")
+
+
+@unittest.skipUnless(HAS_OPENSSL and os.name != "nt", "openssl on POSIX")
+@unittest.skipUnless(ssl.get_default_verify_paths().openssl_cafile_env == "SSL_CERT_FILE",
+                     "a Python whose system roots SSL_CERT_FILE can stand in for")
+class OwnCaFileAddsToTheSystemRootsTests(unittest.TestCase):
+    """#183: client_vault_cafile for one gateway (a company CA, a test gateway) made every other gateway fail with
+    "this computer refused the gateway's certificate": ssl.create_default_context(cafile=...) loads that file only,
+    not the system roots. SSL_CERT_FILE stands in for the system roots: the server's CA is there, and the CA file
+    names a second, unrelated CA."""
+
+    def setUp(self) -> None:
+        self.srv = SrefServer(cert=_cert()).__enter__()
+        self.addCleanup(self.srv.__exit__)
+        other = make_cert(tempfile.mkdtemp(prefix="sref-other-ca-"), ca_name="another test CA")[0]
+        self.cfg = {"client_vault_cafile": other}
+        env = mock.patch.dict(os.environ, {"SSL_CERT_FILE": self.srv.cert})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_a_gateway_the_system_trusts_is_found_with_an_own_ca_file_set(self):
+        found = S.discover(self.cfg, self.srv.url + "/mcp")
+        self.assertIsNotNone(found, S.DISCOVERY)
+        self.assertEqual(found["resolve"], self.srv.url + "/sensitive-references/resolve")
+
+    def test_the_name_service_connection_trusts_the_system_roots_with_an_own_ca_file_set(self):
+        import socket
+        from maisecrets.detection import remote
+        conn_cls = remote._connection_classes()["_PinnedConnection"]
+        host, port = "127.0.0.1", int(self.srv.url.rsplit(":", 1)[1].split("/")[0])
+        addr = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)[0]
+        conn = conn_cls("localhost", port, addr, 5.0, True, False, self.cfg["client_vault_cafile"])
+        self.addCleanup(conn.close)
+        conn.connect()
+        self.assertIsNotNone(conn.sock.getpeercert())
+
+    def test_the_own_ca_file_still_counts(self):
+        with mock.patch.dict(os.environ, {"SSL_CERT_FILE": self.cfg["client_vault_cafile"]}):
+            found = S.discover({"client_vault_cafile": self.srv.cert}, self.srv.url + "/mcp")
+        self.assertIsNotNone(found, S.DISCOVERY)

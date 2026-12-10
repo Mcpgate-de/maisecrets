@@ -1182,7 +1182,9 @@ def _send(cfg: dict, method: str, url: str, headers: dict, body: bytes | None, d
         if left <= 0.2:
             raise TimeoutError("no time left")
         bounded = patient or left < CONNECT_TIMEOUT
-        ctx = ssl.create_default_context(cafile=_cafile(cfg))
+        ctx = ssl.create_default_context()
+        if _cafile(cfg):
+            ctx.load_verify_locations(_cafile(cfg))   # #183: besides the system roots; cafile= alone replaced them
         conn = http.client.HTTPSConnection(parts.hostname, 443 if parts.port is None else parts.port,
                                            timeout=left if patient else min(CONNECT_TIMEOUT, left),
                                            context=ctx)

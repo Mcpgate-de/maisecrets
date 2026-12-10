@@ -156,8 +156,9 @@ def _connection_classes() -> dict:
                     raise ConnectionError("not a loopback peer")
                 if self._tls:
                     import ssl
-                    ctx = (ssl.create_default_context(cafile=self._cafile) if self._cafile
-                           else ssl.create_default_context())
+                    ctx = ssl.create_default_context()
+                    if self._cafile:
+                        ctx.load_verify_locations(self._cafile)   # #183: besides the system roots
                     s = ctx.wrap_socket(s, server_hostname=self.host)
             except BaseException:
                 s.close()
