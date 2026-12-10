@@ -1042,7 +1042,7 @@ test('the output of /maisecrets:sref has a login button per server; a press star
   expect(st.fills.length).toBe(before)                // the box keeps what the person typed
   // one wait of 60 ms: the login's pane takes the keys; a fill of the box would plan a second one
   expect(st.afters.filter(ms => ms === 60).length).toBe(waits + 1)
-  expect(await until(() => st.toasts.some(t => t.includes('opens your browser')))).toBe(true)
+  expect(await until(() => st.toasts.some(t => t.includes('Your browser opens')))).toBe(true)
   expect(st.downstream).toBe(0)
 })
 
