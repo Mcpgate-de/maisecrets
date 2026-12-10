@@ -924,5 +924,86 @@ class TokenTests(unittest.TestCase):
         self.assertNotIn(good, str(caught.exception))
 
 
+
+class GatewaySetAnswerTests(unittest.TestCase):
+    """Field case 2026-12-10: setting the gateway as the name source answered "names from a service: the gateway ...
+    (its login; ...; the findings of the rules go there as filler) ... An older login needs one new consent". Under the
+    client's "Prompt dropped by a hook" a person read it as an error, although it had worked."""
+
+    URL = "https://gw.example.com/mcp"
+
+    def setUp(self) -> None:
+        from maisecrets import home
+        before = home.CONFIG.read_bytes() if home.CONFIG.exists() else None
+        self.addCleanup(lambda: home.CONFIG.write_bytes(before) if before is not None
+                        else home.CONFIG.unlink(missing_ok=True))
+
+    def answer(self, client: str = "") -> str:
+        from unittest import mock
+        from maisecrets import settings
+        # Codex review rounds 2 to 4: the answer reads no store (a keychain dialog for an advisory sentence): a new
+        # backend, the login reader and the keychain and JSON-file reads refuse
+        no_store = AssertionError("the answer reads no store")
+        with mock.patch.object(S, "_load", side_effect=no_store), \
+                mock.patch("maisecrets.vault.make_backend", side_effect=no_store), \
+                mock.patch("maisecrets.vault.KeychainBackend.get", side_effect=no_store), \
+                mock.patch("maisecrets.vault.JsonFileBackend.get", side_effect=no_store):
+            ok, text = settings.apply_typed("remote_detector", "ner:gateway:" + self.URL, client=client)
+        self.assertTrue(ok, text)
+        return text
+
+    def test_the_answer_says_done_first_in_plain_words(self):
+        text = self.answer()
+        self.assertTrue(text.startswith("maisecrets: done. Names are now found by the gateway gw.example.com."), text)
+        self.assertIn("/maisecrets ner checks that your login allows it", text)
+        for jargon in ("filler", "name scope", "0.9.25", "An older login"):
+            self.assertNotIn(jargon, text)
+
+    def test_in_codex_the_answer_says_that_prompts_keep_the_rules(self):
+        # Codex cannot rewrite a prompt and a name never blocks one: a typed name stays (field case 2026-12-10)
+        text = self.answer(client="codex")
+        self.assertIn("in Codex the prompts you type keep the rules alone", text)
+        self.assertNotIn("where the maisecrets mod rewrites them", text)
+        self.assertIn("the prompts you type, where the maisecrets mod rewrites them in Claude Code",
+                      self.answer(client="claude"))
+
+    def test_with_rewrite_prompts_off_the_prompts_keep_the_rules(self):
+        # Codex review round 2: only the mod's rewrite sends a prompt to the service
+        conf = ner_setup.updated({}, "gateway:" + self.URL)
+        text = ner_setup.gateway_set_line({"rewrite_prompts": False}, conf)
+        self.assertIn("the prompts you type keep the rules alone: rewrite_prompts is off", text)
+        self.assertNotIn("where the maisecrets mod rewrites them", text)
+
+    def test_the_ner_view_names_what_the_prompts_get(self):
+        from unittest import mock
+        from maisecrets import ner_view
+        conf = ner_setup.updated({}, "gateway:" + self.URL)
+        self.assertEqual(ner_view._source_fact(conf, "codex"), "gateway (tool results; prompts: the rules (Codex))")
+        # Codex review round 3: only the mod's rewrite sends a prompt, and the view reads no config of its own
+        with mock.patch("maisecrets.home.load_config", side_effect=AssertionError("no second config read")):
+            self.assertEqual(ner_view._source_fact(conf, "claude"),
+                             "gateway (tool results; prompts with the maisecrets mod)")
+            self.assertEqual(ner_view._source_fact(conf, "claude", False),
+                             "gateway (tool results; prompts: the rules (rewrite_prompts off))")
+            with mock.patch.object(ner_setup, "report", return_value=(0, [])):
+                _code, lines = ner_view.render(conf, 0.0, False, "claude", False)
+        self.assertTrue(any("prompts: the rules (rewrite_prompts off)" in ln for ln in lines), lines)
+
+    def test_the_command_and_the_pane_pass_rewrite_prompts_to_the_view(self):
+        # Codex review round 4: both callers pass the rewrite_prompts of the config they read
+        import io
+        from contextlib import redirect_stdout
+        from unittest import mock
+        from maisecrets import cli, hub
+        conf = ner_setup.updated({}, "gateway:" + self.URL)
+        cfg = {"remote_detector": conf, "rewrite_prompts": False}
+        with mock.patch.object(ner_setup, "report", return_value=(0, [])):
+            with mock.patch.object(cli, "load_config", return_value=cfg), redirect_stdout(io.StringIO()) as out:
+                cli.cmd_ner([])
+            self.assertIn("prompts: the rules (rewrite_prompts off)", out.getvalue())
+            with mock.patch.object(hub, "load_config", return_value=cfg):
+                self.assertIn("prompts: the rules (rewrite_prompts off)", json.dumps(hub.pane_ner()))
+
+
 if __name__ == "__main__":
     unittest.main()

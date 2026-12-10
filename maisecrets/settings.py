@@ -601,7 +601,8 @@ def loosens(key: str, before, after) -> bool:
     return False
 
 
-def apply_typed(key: str, word: str, route: str = "typed prompt", cwd: str = "") -> tuple[bool, str]:
+def apply_typed(key: str, word: str, route: str = "typed prompt", cwd: str = "",
+                client: str = "") -> tuple[bool, str]:
     """Write one change the person typed into config.json, keep every other key, and say what happened: (changed,
     text). Only the prompt hook calls this, for a prompt whose source is the person (TYPED_SOURCES). It is the
     only writer, under one name that a tool call is refused for (IN_A_COMMAND_RE)."""
@@ -686,9 +687,7 @@ def apply_typed(key: str, word: str, route: str = "typed prompt", cwd: str = "")
         why = ner_setup.check_url(gw) or ("" if gw.lower().startswith("https://") else "a gateway is https only")
         if why:
             return False, f"maisecrets: the address is not used ({why}). Nothing was changed."
-        note = (" " + ner_setup.SENT_NOTE.format(where="this gateway")
-                + " A login of maisecrets 0.9.25 or later holds the name scope. An older login needs one new "
-                "consent: /maisecrets sref login. /maisecrets ner shows which one you have.")
+        note = ""
     if key == "read_pdf" and word == "convert":
         from .file_reads import INSTALL, pdftotext
         if not pdftotext():
@@ -806,6 +805,8 @@ def apply_typed(key: str, word: str, route: str = "typed prompt", cwd: str = "")
         return True, f"maisecrets: {ner_setup.unavailable_line(after.get(key) or {})}"
     if ner_change and word.startswith("ner:updates:"):
         return True, f"maisecrets: {ner_setup.updates_line(after.get(key) or {})}"
+    if ner_change and word.startswith("ner:gateway:"):
+        return True, ner_setup.gateway_set_line(after, after.get(key) or {}, codex=client == "codex")
     if ner_change:
         return True, f"maisecrets: {ner_setup.describe(after.get(key))}.{note}"
     shown = (TTL_LABELS.get(ttl_word(after.get(key)) or "", _shown(after.get(key), key)) if key == "ttl_seconds"
