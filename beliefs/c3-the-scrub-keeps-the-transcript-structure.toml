@@ -2,10 +2,10 @@
 belief = "c3-the-scrub-keeps-the-transcript-structure"
 control = "C3"
 serves = ["M2.1"]
-statement = "The transcript scrub masks a value in the content of a record, never in a key, an id, a kind, a role, a tool's name or a tool definition, so the client can build its next request from the transcript (#187)."
-runner = ["tests/test_scrub_keeps_structure.py::ScrubKeepsTheStructureTests::test_a_value_equal_to_a_tool_name_keeps_the_tool_definition_and_the_call"]
+statement = "The transcript scrub masks a value in the content of a record, never in the client's own structure (outside a tool's input and output: a key, an id, a kind, a role, a tool's name, the keys, names and types of a tool definition), so the client can build its next request from the transcript (#187)."
+runner = ["tests/test_scrub_keeps_structure.py::ScrubKeepsTheStructureTests::test_a_value_equal_to_a_tool_name_keeps_each_place_that_names_the_tool"]
 
 [proof]
 file = "maisecrets/json_lines.py"
-find = "                if done[4] and done[3] not in _TOOL_KINDS and not done[2]:\n"
-replace = "                if done[4] and not done[2]:\n"
+find = "            if done[4] and done[3] not in _TOOL_KINDS:\n"
+replace = "            if done[4]:\n"

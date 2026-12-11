@@ -2,7 +2,7 @@
 belief = "c3-the-transcript-scrub-masks-every-form"
 control = "C3"
 serves = ["M2.1"]
-statement = "Every byte form of a value in the transcript is masked in place and each JSONL record stays valid."
+statement = "Every byte form of a value in the content of the transcript is masked in place and each JSONL record stays valid."
 runner = ["tests/test_gates.py::FailClosedTests::test_transcript_scrub_keeps_every_record_valid_json"]
 
 [proof]

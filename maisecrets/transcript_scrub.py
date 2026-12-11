@@ -1,5 +1,5 @@
-"""The scrub of the client's transcript: every form of a value is masked in place, now and by a detached child
-that waits for the record. Moved from hooks.py (release file size limit); hooks.<name> stays the same object."""
+"""The scrub of the client's transcript: every form of a value is masked in place in the content of each record
+(never in its structure, json_lines.content_spans), now and by a detached child that waits for the record. Moved from hooks.py (release file size limit); hooks.<name> stays the same object."""
 from __future__ import annotations
 
 import json
@@ -63,9 +63,19 @@ def _scrub_transcript_later(path: str, values: list[str], refs: list[str], secon
         "                seen, done = None, None      # replaced or gone: read it all again\n"
         "        time.sleep(0.2)\n"
         "elif spec['path']:\n"
+        "    # a pass only when the file changed: a value that stands only in the structure stays, and each pass\n"
+        "    # would read the whole file again for 15 s (#187)\n"
+        "    seen = None\n"
         "    while time.time() < deadline:\n"
-        "        if _scrub_transcript(spec['path'], spec['values'], spec['refs']):\n"
-        "            _debug('scrub-later: done'); break\n"
+        "        try:\n"
+        "            st = os.stat(spec['path'])\n"
+        "            now = (st.st_ino, st.st_size, st.st_mtime_ns)\n"
+        "        except OSError:\n"
+        "            now = None\n"
+        "        if now is None or now != seen:\n"
+        "            if _scrub_transcript(spec['path'], spec['values'], spec['refs']):\n"
+        "                _debug('scrub-later: done'); break\n"
+        "            seen = now\n"
         "        time.sleep(0.2)\n"
         "    else:\n"
         "        _debug('scrub-later: gave up')\n"

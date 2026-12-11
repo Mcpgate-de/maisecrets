@@ -1,0 +1,11 @@
+# c3-the-data-of-a-tool-is-scrubbed-whole: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c3-the-data-of-a-tool-is-scrubbed-whole"
+control = "C3"
+serves = ["M2.1"]
+statement = "Below a tool's input and output in a transcript record every string is content: a value there is masked also as a key, an id, a hash or a name (#187)."
+runner = ["tests/test_scrub_keeps_structure.py::ScrubKeepsTheStructureTests::test_the_data_of_a_tool_is_content_its_keys_ids_and_names_too"]
+
+[proof]
+file = "maisecrets/json_lines.py"
+find = "                if mode == _STRUCTURE and top[0] and k in _DATA_KEYS:\n                    mode = _DATA\n"
+replace = "                if False:\n                    mode = _DATA\n"
