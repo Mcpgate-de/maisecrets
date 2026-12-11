@@ -192,15 +192,19 @@ def _resume_at(path: str, size: int) -> int:
 
 
 def _by_line(fd: int, needles: list[bytes], mask, limit: int | None = None, tail_waits: bool = False,
-             start_at: int = 0) -> int:
+             start_at: int = 0, until: float | None = None) -> int:
     """Run mask(line, needles) -> (line, hits) on each whole line that holds a needle, however long the line, up to
     `limit` bytes (the size when the pass began: a record the client appends meanwhile waits for the next pass), and
     write a changed line back at its own offset (the same length). A last line without its line break is a record
     the client may still write: with tail_waits it is masked only when it is complete JSON already (a mask in the
-    middle of a tool name the client then finishes would stay, #187); the watcher's last pass masks it anyway."""
+    middle of a tool name the client then finishes would stay, #187); the watcher's last pass masks it anyway.
+    `until` (a time.monotonic() value) ends the pass early: the watcher reads the whole file after it."""
+    import time
     hits, pos, buf, read = 0, start_at, b"", start_at
     os.lseek(fd, start_at, os.SEEK_SET)
     while True:
+        if until is not None and time.monotonic() > until:
+            return hits
         want = 1 << 20 if limit is None else min(1 << 20, limit - read)
         data = os.read(fd, want) if want > 0 else b""
         read += len(data)
@@ -227,13 +231,18 @@ def _by_line(fd: int, needles: list[bytes], mask, limit: int | None = None, tail
         buf = buf[start:]
 
 
+INLINE_SECONDS = 3.0
+
+
 def _scrub_transcript(path: str, values: list[str], refs: list[str]) -> bool:
-    """Whether a pass masked anything (_scrub_pass)."""
-    return bool(_scrub_pass(path, values, refs))
+    """Whether a pass masked anything (_scrub_pass). It runs inside a hook, whose watchdog blocks the prompt after
+    7 s: on a long session it stops after INLINE_SECONDS, and the watcher every caller starts reads the whole file."""
+    import time
+    return bool(_scrub_pass(path, values, refs, until=time.monotonic() + INLINE_SECONDS))
 
 
 def _scrub_pass(path: str, values: list[str], refs: list[str], tail_waits: bool = True,
-                start_at: int = 0) -> int | None:
+                start_at: int = 0, until: float | None = None) -> int | None:
     """The number of masked occurrences, or None when the pass could not run (a watcher then tries again).
     With tail_waits (the default: the client may still write it; a watcher follows each pass) a last line that is
     no complete record yet waits for a later pass; the watcher's last pass masks it as plain bytes. start_at, a line
@@ -265,9 +274,9 @@ def _scrub_pass(path: str, values: list[str], refs: list[str], tail_waits: bool 
             size = os.fstat(fd).st_size
             # one whole line at a time, and only in the content of a record: a key, an id, a role or a tool name
             # keeps its bytes (#187: a stored `Read` made the tool `****` in the request the client built again)
-            hits = _by_line(fd, forms, mask_in_content, size, tail_waits, start_at) if forms else 0
+            hits = _by_line(fd, forms, mask_in_content, size, tail_waits, start_at, until) if forms else 0
             if digits:
-                hits += _by_line(fd, digits, mask_digits_in_content, size, tail_waits, start_at)
+                hits += _by_line(fd, digits, mask_digits_in_content, size, tail_waits, start_at, until)
             if hits:
                 os.fsync(fd)
         finally:

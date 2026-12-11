@@ -463,6 +463,19 @@ class ScrubKeepsTheStructureTests(unittest.TestCase):
                          (hist[0]["name"], hist[0]["call_id"], hist[0]["arguments"], hist[1]["output"],
                           out["message"]))
 
+    def test_the_inline_pass_ends_at_its_time_and_leaves_the_rest_to_the_watcher(self):
+        from unittest import mock
+        from maisecrets import transcript_scrub as ts
+        rec = json.dumps({"type": "user", "message": {"content": "a Read"}}) + "\n"
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d, "t.jsonl")
+            path.write_text(rec, encoding="utf-8")
+            with mock.patch.object(ts, "INLINE_SECONDS", -1.0):
+                hooks._scrub_transcript(str(path), [TOOL], [])
+            self.assertEqual(rec, path.read_text(encoding="utf-8"), "a hook never waits past its time")
+            hooks._scrub_transcript(str(path), [TOOL], [])
+            self.assertIn("a ****", path.read_text(encoding="utf-8"))
+
     def test_a_kept_name_spelled_with_an_escape_does_not_hide_the_value_in_the_content(self):
         raw = ('{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "R\\u0065ad",'
                ' "input": {"x": "c Read"}}]}}\n')
