@@ -396,6 +396,30 @@ class ScrubKeepsTheStructureTests(unittest.TestCase):
             path.write_bytes(b'{"a": 1}\n{"b"')
             self.assertIsNone(ts._wait_for_line_end(str(path), 0.3))
 
+    def test_the_line_end_is_read_at_the_offset_measured_not_at_a_newer_end(self):
+        import io
+        from unittest import mock
+        grown = b'{"a": 1}\n{"b": 2}\n'                # the client ended the line between the two seeks
+
+        class Late(io.BytesIO):
+            def seek(self, pos, whence=0):
+                if whence == os.SEEK_END and pos == 0:
+                    super().seek(0, os.SEEK_END)
+                    return 12                           # measured inside the second line
+                return super().seek(pos, whence)
+
+        with mock.patch("builtins.open", lambda *a, **k: Late(grown)):
+            self.assertIsNone(ts._wait_for_line_end("t.jsonl", 0.3), "12 is no line end")
+
+    def test_a_started_watcher_is_recorded_for_its_transcript(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d, "t.jsonl")
+            path.write_text("{}\n", encoding="utf-8")
+            self.addCleanup(ts._HANDED.discard, str(path))
+            child = hooks._scrub_transcript_later(str(path), [TOOL], [], seconds=0.2)
+            self.assertIn(str(path), ts._HANDED)
+            child.wait(timeout=15)
+
     def test_a_key_twice_keeps_nothing_below_it(self):
         raw = ('{"type": "api-request-shape", "shape": {"tools": [{"name": "Bash", "input_schema": {"properties": '
                '{"a****": {"type": "Read value"}, "a****": {"type": "string"}}}}]}}\n')
