@@ -7,5 +7,5 @@ runner = ["tests/test_scrub_keeps_structure.py::ScrubKeepsTheStructureTests::tes
 
 [proof]
 file = "maisecrets/json_lines.py"
-find = "            if starts[k] and starts[k + len(f)]:\n"
+find = "            if k not in inside and k + len(f) not in inside:\n"
 replace = "            if True:\n"
