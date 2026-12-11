@@ -94,6 +94,8 @@ class ScrubKeepsTheStructureTests(unittest.TestCase):
         self.assertEqual({"cmd": "**** it"}, json.loads(codex["payload"]["arguments"]))
         self.assertEqual("**** files", record["attachment"]["entries"][0]["description"])
         self.assertEqual("**** the note: the word **** twice.", text["message"]["content"])
+        part = {"type": "assistant", "message": {"content": [{"type": "text", "name": TOOL, "text": "x"}]}}
+        self.assertEqual("****", json.loads(self.scrub([part], [TOOL])[0])["message"]["content"][0]["name"])
         other = {"type": "attachment", "attachment": {"type": "note", "person": {"name": TOOL}}}
         self.assertEqual({"name": "****"}, json.loads(self.scrub([other], [TOOL])[0])["attachment"]["person"])
 
@@ -205,7 +207,8 @@ class ScrubKeepsTheStructureTests(unittest.TestCase):
 
     def test_invalid_json_gives_no_spans(self):
         for bad in (b'{"a": "b"} x', b'{"a": "b"', b'{"id" "w"}', b'{"id": "w",}', b'{"id": "w"}{}',
-                    b'{"a": "\\q"}', b'[1 2]', b'{"a": tru}'):
+                    b'{"a": "\\q"}', b'[1 2]', b'{"a": tru}',
+                    b'{"a":: "b"}', b'[1,,2]', b'["a" "b"]'):
             self.assertIsNone(content_spans(bad), bad)
         self.assertIsNotNone(content_spans(b'{"a": [1, -2.5e3, true, null, {}], "b": "\\u00e9"}'))
 

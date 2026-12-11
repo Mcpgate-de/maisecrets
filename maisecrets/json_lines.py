@@ -105,9 +105,6 @@ _NAMES = _paths("tools.[]", "attachment.tools.[].name", "attachment.surfacedDefi
                                                   "replacedNames", "wireHiddenNames", "surfacedNames",
                                                   "loadedBeforeSummaryNames", "toolsUsedDelta")))
 _OWN, _DEFINITION, _CONTENT = 0, 1, 2
-# the containers on the way to a listed path are the client's too (the array `message.content`, ...)
-_ON_THE_WAY = frozenset(p[:i] for group in (_OWN_OBJECTS, _DEFINITIONS, _IDS, _ENCODED, _NAMES_OF_A_KIND, _NAMES)
-                        for p in group for i in range(len(p)))
 
 
 def _key(raw: bytes) -> bytes:
@@ -123,9 +120,7 @@ def _child_mode(mode: int, path: tuple, key) -> int:
         return _CONTENT
     if mode == _DEFINITION:
         return _CONTENT if key in _SCHEMA_VALUES else _DEFINITION
-    if path in _DEFINITIONS:
-        return _DEFINITION
-    return _OWN if path in _OWN_OBJECTS or path in _ON_THE_WAY else _CONTENT
+    return _DEFINITION if path in _DEFINITIONS else _OWN       # outside a definition only exact paths keep bytes
 
 
 def _kept(mode: int, path: tuple, key, text: bytes) -> str:
@@ -170,11 +165,7 @@ def content_spans(line: bytes) -> list[tuple[int, int]] | None:
         end = m.end()
         t = m.group()
         top = stack[-1] if stack else None
-        if state == "done":
-            return None
         if t[:1] == b'"':
-            if not m.group(2):
-                return None                                    # an open string or an escape JSON does not know
             text, span = m.group(1), (m.start(1), m.end(1))
             if top is None:
                 return None
