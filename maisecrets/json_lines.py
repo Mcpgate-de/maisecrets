@@ -71,13 +71,15 @@ _BLANK = b" \t\r\n"                                           # the white space 
 _ID = re.compile(r"[A-Za-z0-9_./:-]{1,128}")
 _TOOL_NAME = re.compile(r"[A-Za-z0-9_-]{1,128}")             # the API's own pattern for a tool name
 _ENCODED = re.compile(r"[A-Za-z0-9+/=_-]{16,}")
-_REF = re.compile(r"#(?:/[A-Za-z0-9_.$~-]+)*")                # a local JSON Schema reference
+_REF = re.compile(r"#(?:/(?:[A-Za-z0-9_.$~-]|%[0-9A-Fa-f]{2})+)*")   # a local JSON Schema reference (RFC 6901)
 _KEY = re.compile(r"[A-Za-z_$][A-Za-z0-9_]{0,63}")
 
 _TOOL_KINDS = frozenset(("tool_use", "server_tool_use", "mcp_tool_use", "function_call", "custom_tool_call",
                          "local_shell_call", "function_call_output", "custom_tool_call_output"))
 _TOP_IDS = ("type", "subtype", "uuid", "parentUuid", "logicalParentUuid", "sessionId", "agentId", "requestId",
             "promptId", "timestamp", "version", "shapeHash")
+_RECORD_KINDS = frozenset(("user", "assistant", "attachment", "system", "api-request", "api-request-blob",
+                           "api-request-shape", "tools-used", "response_item"))
 _NAME_LISTS = ("addedNames", "addedLines", "removedNames", "readdedNames", "replacedNames", "wireHiddenNames",
                "surfacedNames", "loadedBeforeSummaryNames", "toolsUsedDelta")
 _TOOL_ATTACHMENTS = frozenset(("deferred_tools_delta", "deferred_tools_record", "queued_command",
@@ -87,6 +89,8 @@ _SCHEMA_MAPS = frozenset(("properties", "patternProperties", "$defs", "definitio
 _SCHEMA_ONE = frozenset(("items", "additionalProperties", "not", "if", "then", "else", "contains", "propertyNames",
                          "unevaluatedItems", "unevaluatedProperties", "additionalItems"))
 _SCHEMA_LIST = frozenset(("anyOf", "oneOf", "allOf", "prefixItems", "items"))
+# the subschemas that apply to the same instance as their parent (its properties count for their `required`)
+_SAME_PLACE = frozenset(("anyOf", "oneOf", "allOf", "not", "if", "then", "else"))
 
 
 class _Keep:
@@ -120,11 +124,15 @@ def _tool(k: _Keep, p: tuple, d) -> None:
     for key in ("input_schema", "parameters", "schema"):
         if isinstance(d.get(key), dict):
             (_tool if key == "schema" and "name" in d[key] else _schema)(k, p + (key,), d[key])
+    if d.get("type") == "namespace" and isinstance(d.get("tools"), list):     # a Codex group of tools
+        for i, sub in enumerate(d["tools"]):
+            _tool(k, p + ("tools", i), sub)
 
 
-def _schema(k: _Keep, p: tuple, s) -> None:
+def _schema(k: _Keep, p: tuple, s, outer: frozenset = frozenset()) -> None:
     """A JSON Schema node: its keywords, types, formats, local references, and the required entries that name one of
-    its properties keep their bytes; the value of every other keyword (description, enum, default, ...) is content."""
+    its properties (or of the node it applies with: `outer`) keep their bytes; the value of every other keyword
+    (description, enum, default, ...) is content."""
     if not isinstance(s, dict):
         return
     k.keys_of(p, s, names_only=False)
@@ -135,7 +143,7 @@ def _schema(k: _Keep, p: tuple, s) -> None:
         k.value(p, s, "type", _ID)
     k.value(p, s, "format", _ID)
     k.value(p, s, "$ref", _REF)
-    props = s.get("properties") if isinstance(s.get("properties"), dict) else {}
+    props = outer | frozenset(s["properties"] if isinstance(s.get("properties"), dict) else ())
     if isinstance(s.get("required"), list):
         k.values.update(p + ("required", i) for i, v in enumerate(s["required"]) if isinstance(v, str) and v in props)
     for key, v in s.items():
@@ -144,10 +152,10 @@ def _schema(k: _Keep, p: tuple, s) -> None:
             for name, sub in v.items():
                 _schema(k, p + (key, name), sub)
         elif key in _SCHEMA_ONE and isinstance(v, dict):
-            _schema(k, p + (key,), v)
+            _schema(k, p + (key,), v, props if key in _SAME_PLACE else frozenset())
         elif key in _SCHEMA_LIST and isinstance(v, list):
             for i, sub in enumerate(v):
-                _schema(k, p + (key, i), sub)
+                _schema(k, p + (key, i), sub, props if key in _SAME_PLACE else frozenset())
 
 
 def _part(k: _Keep, p: tuple, part) -> None:
@@ -156,9 +164,11 @@ def _part(k: _Keep, p: tuple, part) -> None:
         return
     k.keys_of(p, part)
     kind = part.get("type")
-    for key in ("type", "id", "tool_use_id"):
-        k.value(p, part, key, _ID)
+    k.value(p, part, "type", _ID)
+    if isinstance(kind, str) and kind.endswith("tool_result"):
+        k.value(p, part, "tool_use_id", _ID)
     if kind in _TOOL_KINDS:
+        k.value(p, part, "id", _ID)
         k.value(p, part, "name", _TOOL_NAME)
     elif kind == "thinking":
         k.value(p, part, "signature", _ENCODED)
@@ -244,6 +254,8 @@ def _payload(k: _Keep, p: tuple, pl) -> None:
     if kind in _TOOL_KINDS:
         k.value(p, pl, "name", _TOOL_NAME)
         k.value(p, pl, "namespace", _TOOL_NAME)
+    if kind in ("tool_search_call", "tool_search_output"):
+        k.value(p, pl, "execution", _ID)
     if kind == "tool_search_output" and isinstance(pl.get("tools"), list):
         for i, d in enumerate(pl["tools"]):
             _tool(k, p + ("tools", i), d)
@@ -252,8 +264,8 @@ def _payload(k: _Keep, p: tuple, pl) -> None:
 def _classify(rec) -> _Keep:
     """The places of a decoded record that are the client's structure, by the kind of the record and its parts."""
     k = _Keep()
-    if not isinstance(rec, dict):
-        return k
+    if not isinstance(rec, dict) or rec.get("type") not in _RECORD_KINDS:
+        return k                                     # a record of another kind is content, its keys and ids too
     k.keys_of((), rec)
     for key in _TOP_IDS:
         k.value((), rec, key, _ID)
@@ -292,10 +304,16 @@ def _classify(rec) -> _Keep:
 def _no_twice(pairs):
     d = {}
     for key, v in pairs:
-        if key in d:
-            raise ValueError("a key twice")      # two kinds in one record: no structure is trusted
+        # two kinds in one record: no structure is trusted. A key of masks only is the scrub's own work (two masked
+        # keys of one length); the next pass must not take that line for a broken one and mask its structure
+        if key in d and key.strip("*"):
+            raise ValueError("a key twice")
         d[key] = v
     return d
+
+
+def _no_constant(name: str):
+    raise ValueError(f"{name} is no JSON")
 
 
 def _text(raw: bytes) -> str:
@@ -305,14 +323,15 @@ def _text(raw: bytes) -> str:
     return json.loads(b'"' + raw + b'"')
 
 
-def content_spans(line: bytes) -> list[tuple[int, int]] | None:
+def content_spans(line: bytes, numbers: list | None = None) -> list[tuple[int, int]] | None:
     """The byte spans of the strings in one JSON line that are content, or None when the line is no valid JSON
     object or array, or has a key twice in one object (the caller then masks everywhere). The client's structure
-    keeps its bytes only at the places _classify names for the decoded record; every other string is content."""
+    keeps its bytes only at the places _classify names for the decoded record; every other string is content.
+    The spans of its numbers go into `numbers` when it is a list."""
     if not line.lstrip(_BLANK).startswith((b"{", b"[")):
         return None
     try:
-        rec = json.loads(line, object_pairs_hook=_no_twice)
+        rec = json.loads(line, object_pairs_hook=_no_twice, parse_constant=_no_constant)
     except (ValueError, RecursionError):
         return None
     keep = _classify(rec)
@@ -322,8 +341,14 @@ def content_spans(line: bytes) -> list[tuple[int, int]] | None:
     end = 0
     for m in _TOKEN_RE.finditer(line):
         top = stack[-1] if stack else None
-        if top is not None and not top[0] and line[end:m.start()].strip(_BLANK):
-            top[2] += 1                                        # a number or a literal is an element too
+        gap = line[end:m.start()]
+        literal = gap.strip(_BLANK)
+        if literal:
+            if top is not None and not top[0]:
+                top[2] += 1                                    # a number or a literal is an element too
+            if numbers is not None and literal[:1] in b"-0123456789":
+                a = end + len(gap) - len(gap.lstrip(_BLANK))
+                numbers.append((a, a + len(literal)))
         end = m.end()
         t = m.group()
         if t[:1] == b'"':
@@ -359,9 +384,9 @@ def content_spans(line: bytes) -> list[tuple[int, int]] | None:
     return sorted(spans)
 
 
-def _safe_spans(line: bytes) -> list[tuple[int, int]] | None:
+def _safe_spans(line: bytes, numbers: list | None = None) -> list[tuple[int, int]] | None:
     try:
-        return content_spans(line)
+        return content_spans(line, numbers)
     except Exception:  # noqa: BLE001 - a line the reader cannot follow is masked everywhere, never left alone
         return None
 
@@ -396,7 +421,8 @@ def _mask_segment(seg: bytes, forms: list[bytes]) -> tuple[bytes, int]:
 def mask_in_content(line: bytes, forms: list[bytes]) -> tuple[bytes, int]:
     """Mask each form (longest first, as given) with `*` of the same length, only in the content of one JSON line
     (content_spans); a line that is no valid JSON is masked wherever a form stands."""
-    spans = _safe_spans(line)
+    numbers: list = []
+    spans = _safe_spans(line, numbers)
     if spans is None:                     # no valid JSON: every occurrence, as plain bytes
         hits = 0
         for f in forms:
@@ -414,6 +440,10 @@ def mask_in_content(line: bytes, forms: list[bytes]) -> tuple[bytes, int]:
         if n:
             hits += n
             buf[a:b] = new
+    for a, b in numbers:                  # a value written as a JSON number: a 0 of the same width keeps it valid
+        if any(f in line[a:b] for f in forms):
+            buf[a:b] = b"0" + b" " * (b - a - 1)
+            hits += 1
     return bytes(buf), hits
 
 

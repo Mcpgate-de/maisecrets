@@ -33,7 +33,7 @@ def _scrub_transcript_later(path: str, values: list[str], refs: list[str], secon
         "import glob,json,os,sys,time\n"
         "sys.path.insert(0, sys.argv[1])\n"
         "from maisecrets.hooks import _mask_hidden_in_transcript, _debug\n"
-        "from maisecrets.transcript_scrub import _scrub_pass\n"
+        "from maisecrets.transcript_scrub import _resume_at, _scrub_pass\n"
         "spec = json.load(sys.stdin)\n"
         "def paths():\n"
         "    if spec['path']: return [spec['path']]\n"
@@ -67,7 +67,7 @@ def _scrub_transcript_later(path: str, values: list[str], refs: list[str], secon
         "elif spec['path']:\n"
         "    # a pass only when the file changed, and the state kept only after a pass that ran: a value that\n"
         "    # stands only in the structure stays, and each pass would read the whole file again for 15 s (#187)\n"
-        "    seen, hits = None, 0\n"
+        "    seen, hits, done = None, 0, None\n"
         "    while time.time() < deadline:\n"
         "        try:\n"
         "            st = os.stat(spec['path'])\n"
@@ -75,18 +75,20 @@ def _scrub_transcript_later(path: str, values: list[str], refs: list[str], secon
         "        except OSError:\n"
         "            now = None\n"
         "        if now is not None and now != seen:\n"
-        "            n = _scrub_pass(spec['path'], spec['values'], spec['refs'], tail_waits=True)\n"
+        "            # only the lines after the last pass: a tool name that keeps its bytes would match every time\n"
+        "            start = done[1] if done and done[0] == now[0] and now[1] >= done[1] else 0\n"
+        "            n = _scrub_pass(spec['path'], spec['values'], spec['refs'], True, start)\n"
         "            if n is not None:\n"
-        "                seen, hits = now, hits + n\n"
+        "                seen, hits, done = now, hits + n, (now[0], _resume_at(spec['path'], now[1]))\n"
         "        time.sleep(0.2)\n"
         "    # the whole window: the record may come after an older hit; at its end an open last line is masked too\n"
-        "    hits += _scrub_pass(spec['path'], spec['values'], spec['refs']) or 0\n"
+        "    hits += _scrub_pass(spec['path'], spec['values'], spec['refs'], False) or 0\n"
         "    _debug('scrub-later: done' if hits else 'scrub-later: gave up')\n"
         "else:\n"
         "    # by session id (the mod): an older record of the value may come first, and the client may write\n"
         "    # the typed text more than once, so the child watches the whole window and reads a file again\n"
         "    # only when it grew\n"
-        "    seen = {}\n"
+        "    seen, done = {}, {}\n"
         "    while time.time() < deadline:\n"
         "        for p in paths():\n"
         "            try:\n"
@@ -96,12 +98,15 @@ def _scrub_transcript_later(path: str, values: list[str], refs: list[str], secon
         "            # inode, size and mtime before the pass: a write during the pass, a same-size overwrite or a\n"
         "            # replaced file all differ next time; a pass that masked something changes mtime once more\n"
         "            sig = (st.st_ino, st.st_size, st.st_mtime_ns)\n"
-        "            n = None if seen.get(p) == sig else _scrub_pass(p, spec['values'], spec['refs'], True)\n"
-        "            if n is not None:\n"
-        "                seen[p] = sig\n"
+        "            if seen.get(p) == sig:\n"
+        "                continue\n"
+        "            d = done.get(p)\n"
+        "            start = d[1] if d and d[0] == sig[0] and sig[1] >= d[1] else 0\n"
+        "            if _scrub_pass(p, spec['values'], spec['refs'], True, start) is not None:\n"
+        "                seen[p], done[p] = sig, (sig[0], _resume_at(p, sig[1]))\n"
         "        time.sleep(0.2)\n"
         "    for p in paths():\n"
-        "        _scrub_pass(p, spec['values'], spec['refs'])\n"
+        "        _scrub_pass(p, spec['values'], spec['refs'], False)\n"
         "    _debug('scrub-later: window closed')\n"
     )
     try:
@@ -145,14 +150,33 @@ def _scrub_digits_by_line(fd: int, digits: list[bytes]) -> int:
     return _by_line(fd, digits, mask_digits_in_content)
 
 
-def _by_line(fd: int, needles: list[bytes], mask, limit: int | None = None, tail_waits: bool = False) -> int:
+def _resume_at(path: str, size: int) -> int:
+    """The offset after the last line break in the first `size` bytes: a later pass starts there, so an open last
+    line is read again and the lines before it are not (0 when it cannot tell)."""
+    try:
+        with open(path, "rb") as f:
+            at = size
+            while at > 0:
+                step = min(1 << 16, at)
+                f.seek(at - step)
+                k = f.read(step).rfind(b"\n")
+                if k >= 0:
+                    return at - step + k + 1
+                at -= step
+    except OSError:
+        pass
+    return 0
+
+
+def _by_line(fd: int, needles: list[bytes], mask, limit: int | None = None, tail_waits: bool = False,
+             start_at: int = 0) -> int:
     """Run mask(line, needles) -> (line, hits) on each whole line that holds a needle, however long the line, up to
     `limit` bytes (the size when the pass began: a record the client appends meanwhile waits for the next pass), and
     write a changed line back at its own offset (the same length). A last line without its line break is a record
     the client may still write: with tail_waits it is masked only when it is complete JSON already (a mask in the
     middle of a tool name the client then finishes would stay, #187); the watcher's last pass masks it anyway."""
-    hits, pos, buf, read = 0, 0, b"", 0
-    os.lseek(fd, 0, os.SEEK_SET)
+    hits, pos, buf, read = 0, start_at, b"", start_at
+    os.lseek(fd, start_at, os.SEEK_SET)
     while True:
         want = 1 << 20 if limit is None else min(1 << 20, limit - read)
         data = os.read(fd, want) if want > 0 else b""
@@ -185,10 +209,12 @@ def _scrub_transcript(path: str, values: list[str], refs: list[str]) -> bool:
     return bool(_scrub_pass(path, values, refs))
 
 
-def _scrub_pass(path: str, values: list[str], refs: list[str], tail_waits: bool = False) -> int | None:
+def _scrub_pass(path: str, values: list[str], refs: list[str], tail_waits: bool = True,
+                start_at: int = 0) -> int | None:
     """The number of masked occurrences, or None when the pass could not run (a watcher then tries again).
-    With tail_waits (a watcher inside its window) a last line that is no complete record yet waits for a later pass;
-    otherwise it is masked as plain bytes.
+    With tail_waits (the default: the client may still write it; a watcher follows each pass) a last line that is
+    no complete record yet waits for a later pass; the watcher's last pass masks it as plain bytes. start_at, a line
+    start, skips the lines a pass of the same watcher read already.
     Best effort: overwrite every occurrence of a value in the transcript IN PLACE with a
     mask of the same byte length. Same inode and same mode: a writer that keeps the file open
     keeps writing into it (os.replace lost every later record and turned 0600 into 0644;
@@ -216,9 +242,9 @@ def _scrub_pass(path: str, values: list[str], refs: list[str], tail_waits: bool 
             size = os.fstat(fd).st_size
             # one whole line at a time, and only in the content of a record: a key, an id, a role or a tool name
             # keeps its bytes (#187: a stored `Read` made the tool `****` in the request the client built again)
-            hits = _by_line(fd, forms, mask_in_content, size, tail_waits) if forms else 0
+            hits = _by_line(fd, forms, mask_in_content, size, tail_waits, start_at) if forms else 0
             if digits:
-                hits += _by_line(fd, digits, mask_digits_in_content, size, tail_waits)
+                hits += _by_line(fd, digits, mask_digits_in_content, size, tail_waits, start_at)
             if hits:
                 os.fsync(fd)
         finally:

@@ -280,19 +280,75 @@ class ScrubKeepsTheStructureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d, "t.jsonl")
             head = json.dumps({"type": "user", "message": {"content": "a Read"}}) + "\n"
-            path.write_text(head + '{"type": "user", "message": {"content": "b Read', encoding="utf-8")
+            tail = '{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Read",'
+            path.write_text(head + tail, encoding="utf-8")
             child = hooks._scrub_transcript_later(str(path), [TOOL], [], seconds=4.0)
             self.assertIsInstance(child, subprocess.Popen)
             deadline = time.time() + 3
             while time.time() < deadline and "a Read" in path.read_text(encoding="utf-8"):
                 time.sleep(0.05)
+            time.sleep(0.5)
+            self.assertTrue(path.read_text(encoding="utf-8").endswith(tail), "the open record waits")
             with open(path, "a", encoding="utf-8") as f:
-                f.write('"}}\n')
-            deadline = time.time() + 3
-            while time.time() < deadline and TOOL in path.read_text(encoding="utf-8"):
-                time.sleep(0.05)
+                f.write(' "input": {"x": "c Read"}}]}}\n')
             child.wait(timeout=10)
-            self.assertNotIn(TOOL, path.read_text(encoding="utf-8"))
+            last = json.loads(path.read_text(encoding="utf-8").splitlines()[1])["message"]["content"][0]
+            self.assertEqual((TOOL, "c ****"), (last["name"], last["input"]["x"]))
+
+    def test_the_inline_pass_leaves_an_open_record_for_the_watcher(self):
+        tail = '{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Read",'
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d, "t.jsonl")
+            path.write_text(tail, encoding="utf-8")
+            hooks._scrub_transcript(str(path), [TOOL], [])
+            self.assertEqual(tail, path.read_text(encoding="utf-8"))
+
+    def test_a_second_pass_keeps_what_the_first_one_kept(self):
+        rec = {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": TOOL,
+                                                             "input": {TOOL: 1, "****": 2}}]}}
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d, "t.jsonl")
+            path.write_text(json.dumps(rec) + "\n", encoding="utf-8")
+            _scrub_pass(str(path), [TOOL], [])
+            _scrub_pass(str(path), [TOOL], [])
+            line = path.read_text(encoding="utf-8")
+            self.assertEqual(TOOL, json.loads(line)["message"]["content"][0]["name"])
+            self.assertEqual(2, line.count('"****": '))
+
+    def test_a_record_of_another_kind_and_a_text_part_keep_no_id(self):
+        mark = "Wq8" + "Lm4Np2Rs8TzX"
+        recs = [{"type": "unknown", "uuid": mark, mark: 0},
+                {"type": "assistant", "message": {"content": [{"type": "text", "id": mark, "text": "x"}]}}]
+        for line in self.scrub(recs, [mark]):
+            self.assertNotIn(mark, line)
+
+    def test_a_codex_tool_group_keeps_its_names(self):
+        rec = {"type": "response_item", "payload": {"type": "tool_search_output", "execution": "client",
+               "tools": [{"type": "namespace", "name": "calendar", "description": "Read events", "tools": [
+                   {"type": "function", "name": TOOL, "description": "Read one", "parameters": {}}]}]}}
+        out = json.loads(self.scrub([rec], [TOOL, "client"])[0])["payload"]
+        inner = out["tools"][0]["tools"][0]
+        self.assertEqual(("client", TOOL, "**** one", "**** events"),
+                         (out["execution"], inner["name"], inner["description"], out["tools"][0]["description"]))
+
+    def test_a_value_written_as_a_number_is_masked_and_the_record_stays_valid(self):
+        rec = {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Bash",
+                                                             "input": {"amount": -9876.54, "list": [1, -9876.54]}}]}}
+        line = self.scrub([rec], ["-9876.54"])[0]
+        self.assertNotIn("9876", line)
+        self.assertEqual({"amount": 0, "list": [1, 0]}, json.loads(line)["message"]["content"][0]["input"])
+
+    def test_a_reference_with_an_escaped_space_and_a_required_entry_of_a_composed_schema(self):
+        schema = {"type": "object", "$defs": {TOOL + " file": {"type": "string"}},
+                  "properties": {TOOL: {"$ref": "#/$defs/Read%20file"}}, "allOf": [{"required": [TOOL]}]}
+        rec = {"type": "api-request-shape", "shape": {"tools": [{"name": "Bash", "input_schema": schema}]}}
+        out = json.loads(self.scrub([rec], [TOOL])[0])["shape"]["tools"][0]["input_schema"]
+        self.assertEqual(("#/$defs/Read%20file", [TOOL]),
+                         (out["properties"][TOOL]["$ref"], out["allOf"][0]["required"]))
+
+    def test_a_constant_that_is_no_json_makes_the_line_invalid(self):
+        for c in ("NaN", "Infinity", "-Infinity"):
+            self.assertIsNone(content_spans(('{"type": "tools-used", "tools": [%s, "Read"]}' % c).encode()), c)
 
     def test_the_kinds_decide_whatever_their_order_and_never_from_the_wrong_owner(self):
         after = {"attachment": {"entries": [{"name": TOOL}], "type": "deferred_tools_record"}, "type": "attachment"}
