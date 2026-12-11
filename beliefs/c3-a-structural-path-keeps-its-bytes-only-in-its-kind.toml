@@ -7,5 +7,5 @@ runner = ["tests/test_scrub_keeps_structure.py::ScrubKeepsTheStructureTests::tes
 
 [proof]
 file = "maisecrets/json_lines.py"
-find = "    return len(stack) >= back and stack[-back][3] in kinds\n"
-replace = "    return True\n"
+find = "    elif kind == \"thinking\":\n"
+replace = "    elif True:\n"

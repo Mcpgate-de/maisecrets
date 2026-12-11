@@ -7,5 +7,5 @@ runner = ["tests/test_scrub_keeps_structure.py::ScrubKeepsTheStructureTests::tes
 
 [proof]
 file = "maisecrets/json_lines.py"
-find = "            if done[4] and done[3] not in _TOOL_KINDS:\n"
-replace = "            if done[4]:\n"
+find = "            if top[1] + (top[2],) not in keep.values:\n"
+replace = "            if True:\n"
