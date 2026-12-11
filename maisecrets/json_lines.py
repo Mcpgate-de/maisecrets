@@ -72,9 +72,8 @@ _ID = re.compile(r"[A-Za-z0-9_./:-]{1,128}")
 _TOOL_NAME = re.compile(r"[A-Za-z0-9_-]{1,128}")             # the API's own pattern for a tool name
 _ENCODED = re.compile(r"[A-Za-z0-9+/=_-]{16,}")
 _REF = re.compile(r"#(?:/(?:[A-Za-z0-9_.$~-]|%[0-9A-Fa-f]{2})+)*")   # a local JSON Schema reference (RFC 6901)
-_PROPERTY = re.compile(r"(?s).{1,128}")                       # a property name, as the schema map's keys
+_PROPERTY = re.compile(r"(?s).+")                             # a property name, as the schema map's keys
 _PATTERN = re.compile(r"(?s).{1,1024}")                       # a regular expression: a mask makes it invalid
-_DATA_URL = re.compile(r"data:[a-z]+/[A-Za-z0-9.+-]{1,64};base64,[A-Za-z0-9+/=]{16,}")
 _KEY = re.compile(r"[A-Za-z_$][A-Za-z0-9_]{0,63}")
 
 _TOOL_KINDS = frozenset(("tool_use", "server_tool_use", "mcp_tool_use", "function_call", "custom_tool_call",
@@ -281,6 +280,20 @@ def _attachment(k: _Keep, p: tuple, a) -> None:
                     _tool(k, q + ("definition",), s.get("definition"))
 
 
+# the fields of a content item of Codex (a message's content, a tool's structured output); other keys are content
+_ITEM_FIELDS = frozenset(("type", "text", "image_url", "detail"))
+
+
+def _picture(k: _Keep, p: tuple, c: dict) -> None:
+    """An inline picture of Codex keeps its bytes when it is a whole image (a data URL whose body decodes to a file
+    of its declared type); any other URL is content."""
+    if c.get("type") == "input_image" and isinstance(c.get("image_url"), str):
+        from .tool_output import _is_image_data_uri
+        if _is_image_data_uri(c["image_url"]):
+            k.values.add(p + ("image_url",))
+            k.texts.append(c["image_url"])
+
+
 def _payload(k: _Keep, p: tuple, pl) -> None:
     """A Codex rollout item."""
     if not isinstance(pl, dict):
@@ -292,17 +305,15 @@ def _payload(k: _Keep, p: tuple, pl) -> None:
     if isinstance(pl.get("content"), list):
         for i, c in enumerate(pl["content"]):
             if isinstance(c, dict):
-                k.keys_of(p + ("content", i), c)
+                k.keys_of(p + ("content", i), c, only=_ITEM_FIELDS)
                 k.value(p + ("content", i), c, "type", _ID)
-                if c.get("type") == "input_image":
-                    k.value(p + ("content", i), c, "image_url", _DATA_URL)   # an inline picture; a URL is content
+                _picture(k, p + ("content", i), c)
     if kind in _TOOL_KINDS and isinstance(pl.get("output"), list):
         for i, c in enumerate(pl["output"]):                                 # a tool's structured output
             if isinstance(c, dict):
-                k.keys_of(p + ("output", i), c)
+                k.keys_of(p + ("output", i), c, only=_ITEM_FIELDS)
                 k.value(p + ("output", i), c, "type", _ID)
-                if c.get("type") == "input_image":
-                    k.value(p + ("output", i), c, "image_url", _DATA_URL)
+                _picture(k, p + ("output", i), c)
     if kind in ("reasoning", "compaction"):
         k.value(p, pl, "encrypted_content", _ENCODED)
     if kind in _TOOL_KINDS:

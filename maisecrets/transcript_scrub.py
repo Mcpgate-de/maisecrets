@@ -16,6 +16,9 @@ from .lazy_regex import LazyRx as _LazyRx
 _SESSION_ID_RE = _LazyRx(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
 
 
+_HANDED: set = set()     # the transcripts whose watcher this process started
+
+
 def _scrub_transcript_later(path: str, values: list[str], refs: list[str], seconds: float = 15.0,
                             session: str | None = None, hidden: bool = False):
     """Claude Code 2.1.283 writes the blocked prompt's transcript record AFTER the hook returned
@@ -119,6 +122,7 @@ def _scrub_transcript_later(path: str, values: list[str], refs: list[str], secon
         child.stdin.write(json.dumps({"path": path, "values": values, "refs": refs, "seconds": seconds,
                                       "bases": bases, "session": session or "", "hidden": hidden}).encode())
         child.stdin.close()
+        _HANDED.add(path or session or "")
         return child          # the tests wait for it; the hooks never do
     except (OSError, ValueError) as exc:
         _debug("scrub-later: could not start")
@@ -166,13 +170,27 @@ def _wait_for_line_end(path: str, seconds: float = 5.0) -> int | None:
                 end = f.seek(0, os.SEEK_END)
                 if end == 0:
                     return 0
-                f.seek(-1, os.SEEK_END)
+                f.seek(end - 1)                  # the byte at the offset just measured, not the newest end
                 if f.read(1) == b"\n":
                     return end
         except OSError:
             return None
         time.sleep(0.2)
     return None
+
+
+def _lock_by(fd: int, until: float) -> bool:
+    """Take the lock before `until` (time.monotonic()), trying again every 50 ms."""
+    import fcntl
+    import time
+    while time.monotonic() < until:
+        time.sleep(0.05)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            pass
+    return False
 
 
 def _resume_at(path: str, size: int) -> int:
@@ -278,8 +296,10 @@ def _scrub_pass(path: str, values: list[str], refs: list[str], tail_waits: bool 
             except ImportError:
                 pass
             except BlockingIOError:
-                _debug("scrub: the transcript is busy, the watcher scrubs it")
-                return 0
+                # busy: the watcher this caller started reads the file after it; with none, wait up to the time
+                if path in _HANDED or not _lock_by(fd, until):
+                    _debug("scrub: the transcript is busy, the watcher scrubs it")
+                    return 0
             size = os.fstat(fd).st_size if upto is None else min(upto, os.fstat(fd).st_size)
             # one whole line at a time, and only in the content of a record: a key, an id, a role or a tool name
             # keeps its bytes (#187: a stored `Read` made the tool `****` in the request the client built again)

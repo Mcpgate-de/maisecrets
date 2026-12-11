@@ -22,6 +22,7 @@ import _isolate  # noqa: E402,F401  first: a temp vault home, never the real one
 
 from maisecrets import hooks  # noqa: E402
 from maisecrets.json_lines import content_spans  # noqa: E402
+from maisecrets import transcript_scrub as ts  # noqa: E402
 from maisecrets.transcript_scrub import _scrub_pass  # noqa: E402
 
 TOOL = "Read"
@@ -380,6 +381,21 @@ class ScrubKeepsTheStructureTests(unittest.TestCase):
                          (out["required"], out["properties"]["p"]["pattern"], out["properties"]["p"]["enum"],
                           out["description"]))
 
+    def test_a_long_property_name_keeps_its_bytes_in_the_map_and_in_required(self):
+        name = TOOL + "_" + "x" * 200
+        schema = {"type": "object", "properties": {name: {"type": "string"}}, "required": [name]}
+        rec = {"type": "api-request-shape", "shape": {"tools": [{"name": "Bash", "input_schema": schema}]}}
+        out = json.loads(self.scrub([rec], [TOOL])[0])["shape"]["tools"][0]["input_schema"]
+        self.assertEqual(([name], [name]), (list(out["properties"]), out["required"]))
+
+    def test_the_line_end_wait_gives_the_size_or_none(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d, "t.jsonl")
+            path.write_bytes(b'{"a": 1}\n')
+            self.assertEqual(9, ts._wait_for_line_end(str(path), 0.3))
+            path.write_bytes(b'{"a": 1}\n{"b"')
+            self.assertIsNone(ts._wait_for_line_end(str(path), 0.3))
+
     def test_a_key_twice_keeps_nothing_below_it(self):
         raw = ('{"type": "api-request-shape", "shape": {"tools": [{"name": "Bash", "input_schema": {"properties": '
                '{"a****": {"type": "Read value"}, "a****": {"type": "string"}}}}]}}\n')
@@ -388,7 +404,10 @@ class ScrubKeepsTheStructureTests(unittest.TestCase):
         self.assertIn('"name": "Bash"', line)
 
     def test_codex_keeps_an_inline_picture_and_masks_the_text_beside_it(self):
-        url = "data:image/png;base64,iVBORw0KGgo" + TOOL + "AbCdEfGh"
+        import base64
+        raw = b"\x89PNG\r\n\x1a\n" + b"\x00" + base64.b64decode(TOOL) + b"IEND\xaeB`\x82"
+        url = "data:image/png;base64," + base64.b64encode(raw).decode()
+        self.assertIn(TOOL, url)
         rec = {"type": "response_item", "payload": {"type": "message", "role": "user", "content": [
             {"type": "input_image", "image_url": url}, {"type": "input_text", "text": "a Read"},
             {"type": "input_image", "image_url": "https://example.com/Read.png"}]}}
@@ -399,6 +418,14 @@ class ScrubKeepsTheStructureTests(unittest.TestCase):
             {"type": "input_image", "image_url": url}, {"type": "input_text", "text": "b Read"}]}}
         out = json.loads(self.scrub([call], [TOOL])[0])["payload"]["output"]
         self.assertEqual((url, "b ****"), (out[0]["image_url"], out[1]["text"]))
+        other = {"type": "response_item", "payload": {"type": "function_call_output", "call_id": "c1", "output": [
+            {"type": "input_image", "image_url": "data:text/plain;base64,ReadABCDEFGHIJKL"},
+            {"type": "input_image", "image_url": url[:-4] + "AAAA"},
+            {"type": "input_text", "text": "x", "Read": 1}]}}
+        out = json.loads(self.scrub([other], [TOOL])[0])["payload"]["output"]
+        self.assertEqual(("data:text/plain;base64,****ABCDEFGHIJKL", ["type", "text", "****"]),
+                         (out[0]["image_url"], list(out[2])))
+        self.assertNotIn(TOOL, out[1]["image_url"], "a body that is no whole image is content")
 
     def test_the_inline_pass_stops_between_two_lines_when_its_time_ends(self):
         from unittest import mock
@@ -413,6 +440,7 @@ class ScrubKeepsTheStructureTests(unittest.TestCase):
             self.assertEqual(("0 ****", lines[1], lines[2]),
                              (json.loads(out[0])["message"]["content"], out[1], out[2]))
 
+    @unittest.skipIf(sys.platform == "win32", "flock is POSIX only")
     def test_the_inline_pass_never_waits_on_a_busy_transcript(self):
         import fcntl
         import threading
@@ -421,6 +449,8 @@ class ScrubKeepsTheStructureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d, "t.jsonl")
             path.write_text(rec, encoding="utf-8")
+            ts._HANDED.add(str(path))                      # the caller started its watcher
+            self.addCleanup(ts._HANDED.discard, str(path))
             with open(path, "rb") as held:
                 fcntl.flock(held, fcntl.LOCK_EX)
                 started = time.monotonic()
@@ -442,6 +472,20 @@ class ScrubKeepsTheStructureTests(unittest.TestCase):
             self.assertEqual(("a ****", started), (json.loads(text.splitlines()[0])["message"]["content"],
                                                    text.splitlines()[1]))
 
+    @unittest.skipIf(sys.platform == "win32", "flock is POSIX only")
+    def test_a_hook_whose_watcher_did_not_start_waits_for_the_lock_within_its_time(self):
+        import fcntl
+        import threading
+        rec = json.dumps({"type": "user", "message": {"content": "a Read"}}) + "\n"
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d, "t.jsonl")
+            path.write_text(rec, encoding="utf-8")
+            held = open(path, "rb")
+            fcntl.flock(held, fcntl.LOCK_EX)
+            threading.Timer(0.4, held.close).start()       # the other pass ends
+            hooks._scrub_transcript(str(path), [TOOL], [])
+            self.assertIn("a ****", path.read_text(encoding="utf-8"))
+
     def test_every_caller_starts_the_watcher_before_its_own_pass(self):
         # the pass in the hook may stop at its time; the values must already be with the watcher (round 7)
         import re
@@ -450,11 +494,11 @@ class ScrubKeepsTheStructureTests(unittest.TestCase):
         for f in sorted(root.glob("*.py")):
             lines = f.read_text(encoding="utf-8").splitlines()
             for i, line in enumerate(lines):
-                if re.search(r"\b_scrub_transcript\(", line) and "def " not in line and f.name != "selftest.py":
+                if re.search(r"\b_scrub_transcript\(", line) and "def " not in line:
                     seen += 1
                     self.assertTrue(any("_scrub_transcript_later(" in x for x in lines[max(0, i - 4):i]),
                                     f"{f.name}:{i + 1} scrubs before it hands its values to the watcher")
-        self.assertGreaterEqual(seen, 7)
+        self.assertGreaterEqual(seen, 9)
 
     def test_redacted_thinking_keeps_its_data_and_another_part_does_not(self):
         blob = "ReadAlphaBetaGamma"

@@ -2738,7 +2738,8 @@ def post_tool_failure(payload: dict) -> dict:
     else:
         later = _scrub_transcript_later(path, values, refs) is not None
         now = _scrub_transcript(path, values, refs)
-        scrub = ("maisecrets cleans the transcript on disk now and again shortly after" if later else
+        scrub = ("maisecrets cleaned the transcript on disk now and cleans it again shortly after" if later and now
+                 else "maisecrets cleans the transcript on disk shortly after" if later else
                  "maisecrets cleaned the transcript on disk now, but could not start the later pass" if now else
                  "maisecrets could not clean the transcript on disk")
     unkeyed = max(0, len(dict.fromkeys(values)) - len(refs)) if matches else 0

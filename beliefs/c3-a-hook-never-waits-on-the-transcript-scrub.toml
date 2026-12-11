@@ -2,7 +2,7 @@
 belief = "c3-a-hook-never-waits-on-the-transcript-scrub"
 control = "C3"
 serves = ["M2.1"]
-statement = "The transcript scrub inside a hook hands its values to the watcher first, never waits on a busy transcript, and stops between two lines when its time ends, so the hook's watchdog never blocks the prompt for it; the watcher reads the whole file (#187)."
+statement = "The transcript scrub inside a hook hands its values to the watcher first, does not wait on a busy transcript its watcher will read, and checks its time between two lines, so the hook's watchdog does not block the prompt for a long session; the watcher reads the whole file (#187)."
 runner = ["tests/test_scrub_keeps_structure.py::ScrubKeepsTheStructureTests::test_the_inline_pass_ends_at_its_time_and_leaves_the_rest_to_the_watcher", "tests/test_scrub_keeps_structure.py::ScrubKeepsTheStructureTests::test_the_inline_pass_stops_between_two_lines_when_its_time_ends", "tests/test_scrub_keeps_structure.py::ScrubKeepsTheStructureTests::test_every_caller_starts_the_watcher_before_its_own_pass", "tests/test_scrub_keeps_structure.py::ScrubKeepsTheStructureTests::test_the_inline_pass_never_waits_on_a_busy_transcript"]
 
 [proof]
