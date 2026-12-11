@@ -54,8 +54,8 @@ replace = "        buf = data\n"
 [[proof]]
 path = "the blocked prompt's scrub before the answer"
 file = "maisecrets/hooks.py"
-find = "        _scrub_transcript(payload.get(\"transcript_path\", \"\"), values, refs)\n        _scrub_transcript_later(payload.get(\"transcript_path\", \"\"), values, refs)"
-replace = "        _scrub_transcript_later(payload.get(\"transcript_path\", \"\"), values, refs)"
+find = "        _scrub_transcript_later(payload.get(\"transcript_path\", \"\"), values, refs)\n        _scrub_transcript(payload.get(\"transcript_path\", \"\"), values, refs)\n"
+replace = "        _scrub_transcript_later(payload.get(\"transcript_path\", \"\"), values, refs)\n"
 
 [[proof]]
 path = "the Codex rollout after a redaction"
