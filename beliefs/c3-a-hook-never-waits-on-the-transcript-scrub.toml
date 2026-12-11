@@ -1,0 +1,11 @@
+# c3-a-hook-never-waits-on-the-transcript-scrub: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c3-a-hook-never-waits-on-the-transcript-scrub"
+control = "C3"
+serves = ["M2.1"]
+statement = "The transcript scrub inside a hook ends after a fixed time on a long session, so the hook's watchdog never blocks the prompt for it; the watcher every caller starts reads the whole file (#187)."
+runner = ["tests/test_scrub_keeps_structure.py::ScrubKeepsTheStructureTests::test_the_inline_pass_ends_at_its_time_and_leaves_the_rest_to_the_watcher"]
+
+[proof]
+file = "maisecrets/transcript_scrub.py"
+find = "        if until is not None and time.monotonic() > until:\n"
+replace = "        if False:\n"
