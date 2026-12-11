@@ -1,5 +1,6 @@
 """The scrub of the client's transcript: every form of a value is masked in place in the content of each record
-(never in its structure, json_lines.content_spans), now and by a detached child that waits for the record. Moved from hooks.py (release file size limit); hooks.<name> stays the same object."""
+(never in its structure, json_lines.content_spans), now and by a detached child that waits for the record. Moved
+from hooks.py (release file size limit); hooks.<name> stays the same object."""
 from __future__ import annotations
 
 import json
@@ -9,7 +10,7 @@ import sys
 
 from . import incidents
 from .debug_log import _debug
-from .json_lines import _mask_digits_in_strings, mask_in_content
+from .json_lines import _mask_digits_in_strings, content_spans, mask_in_content
 from .lazy_regex import LazyRx as _LazyRx
 
 _SESSION_ID_RE = _LazyRx(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
@@ -31,7 +32,8 @@ def _scrub_transcript_later(path: str, values: list[str], refs: list[str], secon
     code = (
         "import glob,json,os,sys,time\n"
         "sys.path.insert(0, sys.argv[1])\n"
-        "from maisecrets.hooks import _scrub_transcript, _mask_hidden_in_transcript, _debug\n"
+        "from maisecrets.hooks import _mask_hidden_in_transcript, _debug\n"
+        "from maisecrets.transcript_scrub import _scrub_pass\n"
         "spec = json.load(sys.stdin)\n"
         "def paths():\n"
         "    if spec['path']: return [spec['path']]\n"
@@ -63,8 +65,8 @@ def _scrub_transcript_later(path: str, values: list[str], refs: list[str], secon
         "                seen, done = None, None      # replaced or gone: read it all again\n"
         "        time.sleep(0.2)\n"
         "elif spec['path']:\n"
-        "    # a pass only when the file changed: a value that stands only in the structure stays, and each pass\n"
-        "    # would read the whole file again for 15 s (#187)\n"
+        "    # a pass only when the file changed, and the state kept only after a pass that ran: a value that\n"
+        "    # stands only in the structure stays, and each pass would read the whole file again for 15 s (#187)\n"
         "    seen = None\n"
         "    while time.time() < deadline:\n"
         "        try:\n"
@@ -72,10 +74,12 @@ def _scrub_transcript_later(path: str, values: list[str], refs: list[str], secon
         "            now = (st.st_ino, st.st_size, st.st_mtime_ns)\n"
         "        except OSError:\n"
         "            now = None\n"
-        "        if now is None or now != seen:\n"
-        "            if _scrub_transcript(spec['path'], spec['values'], spec['refs']):\n"
+        "        if now is not None and now != seen:\n"
+        "            n = _scrub_pass(spec['path'], spec['values'], spec['refs'])\n"
+        "            if n:\n"
         "                _debug('scrub-later: done'); break\n"
-        "            seen = now\n"
+        "            if n is not None:\n"
+        "                seen = now\n"
         "        time.sleep(0.2)\n"
         "    else:\n"
         "        _debug('scrub-later: gave up')\n"
@@ -93,8 +97,7 @@ def _scrub_transcript_later(path: str, values: list[str], refs: list[str], secon
         "            # inode, size and mtime before the pass: a write during the pass, a same-size overwrite or a\n"
         "            # replaced file all differ next time; a pass that masked something changes mtime once more\n"
         "            sig = (st.st_ino, st.st_size, st.st_mtime_ns)\n"
-        "            if seen.get(p) != sig:\n"
-        "                _scrub_transcript(p, spec['values'], spec['refs'])\n"
+        "            if seen.get(p) != sig and _scrub_pass(p, spec['values'], spec['refs']) is not None:\n"
         "                seen[p] = sig\n"
         "        time.sleep(0.2)\n"
         "    _debug('scrub-later: window closed')\n"
@@ -140,13 +143,18 @@ def _scrub_digits_by_line(fd: int, digits: list[bytes]) -> int:
     return _by_line(fd, digits, _mask_digits_in_strings)
 
 
-def _by_line(fd: int, needles: list[bytes], mask) -> int:
-    """Run mask(line, needles) -> (line, hits) on each whole line that holds a needle, however long the line, and
-    write a changed line back at its own offset (the same length)."""
-    hits, pos, buf = 0, 0, b""
+def _by_line(fd: int, needles: list[bytes], mask, limit: int | None = None) -> int:
+    """Run mask(line, needles) -> (line, hits) on each whole line that holds a needle, however long the line, up to
+    `limit` bytes (the size when the pass began: a record the client appends meanwhile waits for the next pass), and
+    write a changed line back at its own offset (the same length). A last line without its line break is a record
+    the client may still write: it is masked only when it is complete JSON already; a mask in the middle of a tool
+    name the client then finishes would stay (#187)."""
+    hits, pos, buf, read = 0, 0, b"", 0
     os.lseek(fd, 0, os.SEEK_SET)
     while True:
-        data = os.read(fd, 1 << 20)
+        want = 1 << 20 if limit is None else min(1 << 20, limit - read)
+        data = os.read(fd, want) if want > 0 else b""
+        read += len(data)
         buf += data
         start = 0
         while True:
@@ -154,7 +162,8 @@ def _by_line(fd: int, needles: list[bytes], mask) -> int:
             if nl < 0 and data:
                 break
             line = buf[start:] if nl < 0 else buf[start:nl]
-            if line and any(d in line for d in needles):
+            last = nl < 0
+            if line and any(d in line for d in needles) and (not last or content_spans(line) is not None):
                 masked, n = mask(line, needles)
                 if n:
                     here = os.lseek(fd, 0, os.SEEK_CUR)      # os.pwrite is POSIX only (Windows has none)
@@ -162,7 +171,7 @@ def _by_line(fd: int, needles: list[bytes], mask) -> int:
                     os.write(fd, masked)
                     os.lseek(fd, here, os.SEEK_SET)
                     hits += n
-            if nl < 0:
+            if last:
                 return hits
             pos += nl + 1 - start
             start = nl + 1
@@ -170,7 +179,13 @@ def _by_line(fd: int, needles: list[bytes], mask) -> int:
 
 
 def _scrub_transcript(path: str, values: list[str], refs: list[str]) -> bool:
-    """Best effort: overwrite every occurrence of a value in the transcript IN PLACE with a
+    """Whether a pass masked anything (_scrub_pass)."""
+    return bool(_scrub_pass(path, values, refs))
+
+
+def _scrub_pass(path: str, values: list[str], refs: list[str]) -> int | None:
+    """The number of masked occurrences, or None when the pass could not run (a watcher then tries again).
+    Best effort: overwrite every occurrence of a value in the transcript IN PLACE with a
     mask of the same byte length. Same inode and same mode: a writer that keeps the file open
     keeps writing into it (os.replace lost every later record and turned 0600 into 0644;
     review 2026-09-26). The reference is not written, its length differs; the block notice
@@ -180,11 +195,11 @@ def _scrub_transcript(path: str, values: list[str], refs: list[str]) -> bool:
     try:
         if not path or not os.path.exists(path):
             _debug(f"scrub: skipped, path={'missing' if not path else 'absent'}")
-            return False
+            return None
         forms = _scrub_forms(values)
         digits = sorted({v.encode() for v in values if v and v.isdigit() and len(v) >= 6}, key=len, reverse=True)
         if not forms and not digits:
-            return False
+            return 0
         # binary on Windows: text mode turns \r\n into \n on read, and the in-place write lands at the wrong
         # offset (the GitHub Windows runner, 2026-09-28: the scrubbed records were no longer valid JSON)
         fd = os.open(path, os.O_RDWR | getattr(os, "O_BINARY", 0))
@@ -197,14 +212,14 @@ def _scrub_transcript(path: str, values: list[str], refs: list[str]) -> bool:
             size = os.fstat(fd).st_size
             # one whole line at a time, and only in the content of a record: a key, an id, a role or a tool name
             # keeps its bytes (#187: a stored `Read` made the tool `****` in the request the client built again)
-            hits = _by_line(fd, forms, mask_in_content) if forms else 0
+            hits = _by_line(fd, forms, mask_in_content, size) if forms else 0
             if digits:
-                hits += _scrub_digits_by_line(fd, digits)
+                hits += _by_line(fd, digits, _mask_digits_in_strings, size)
             if hits:
                 os.fsync(fd)
         finally:
             os.close(fd)
         _debug(f"scrub: {os.path.basename(path)} {size} bytes, {hits} value hits")
-        return hits > 0
+        return hits
     except OSError:
-        return False
+        return None

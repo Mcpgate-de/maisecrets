@@ -153,15 +153,61 @@ class ScrubKeepsTheStructureTests(unittest.TestCase):
         long = {"type": "user", "message": {"content": "x" * (3 << 20) + " Read"}}
         self.assertTrue(json.loads(self.scrub([long], [TOOL])[0])["message"]["content"].endswith(" ****"))
 
-    def test_content_spans_leave_out_the_keys_outside_the_data_of_a_tool(self):
-        line = json.dumps({k: v for k, v in CALL.items()} | {"extra": {"x": "y"}}).encode()
-        spans = content_spans(line)
-        self.assertTrue(spans)
-        for a, b in spans:
-            if line[b + 1:b + 2] == b":":
-                self.assertEqual(b"file_path", line[a:b])   # the one key in a tool's input
-        self.assertIsNone(content_spans(b'{"a": "b"} x'))
-        self.assertIsNone(content_spans(b'{"a": "b"'))
+    def test_content_spans_give_the_keys_of_a_tool_input_and_of_an_unknown_part_only(self):
+        line = json.dumps(dict(CALL, extra={"x": "y"})).encode()
+        keys = [line[a:b] for a, b in content_spans(line) if line[b + 1:b + 2] == b":"]
+        self.assertEqual([b"file_path", b"x"], keys)
+
+    def test_an_unknown_part_of_a_record_is_content_whatever_its_field_names(self):
+        mark = "Wq8" + "Lm4Np2Rs8TzX"
+        recs = [{"type": "attachment", "attachment": {"type": "file", "file": {
+                    "id": mark, "data": mark + "AbCdEfGhIjKl", mark: 1, "entries": [{"name": mark}]}}},
+                {"type": "file-history-snapshot", "snapshot": {"trackedFileBackups": {mark: {"backupFileName": "x"}}}}]
+        for line in self.scrub(recs, [mark]):
+            self.assertNotIn(mark, line)
+
+    def test_a_schema_keyword_value_is_content_also_as_an_object(self):
+        mark = "Wq8" + "Lm4Np2Rs8TzX"
+        schema = {"type": "object", "properties": {"a": {"enum": [{"name": mark, mark: True}],
+                                                         "default": {"type": mark}}}}
+        rec = {"type": "api-request-shape", "shape": {"tools": [{"name": "Bash", "input_schema": schema}]}}
+        self.assertNotIn(mark, self.scrub([rec], [mark])[0])
+
+    def test_codex_names_and_a_local_reference_keep_their_bytes(self):
+        call = {"type": "response_item", "payload": {"type": "function_call", "namespace": TOOL, "name": TOOL,
+                                                     "call_id": "c1", "arguments": "{}"}}
+        out = {"type": "response_item", "payload": {"type": "function_call_output", "name": TOOL,
+                                                    "call_id": "c1", "output": "Read done"}}
+        ref = {"type": "api-request-shape", "shape": {"tools": [{"name": "Bash", "input_schema": {
+            "$defs": {TOOL: {"type": "string"}}, "properties": {"a": {"$ref": "#/$defs/" + TOOL}}}}]}}
+        call2, out2, ref2 = map(json.loads, self.scrub([call, out, ref], [TOOL]))
+        self.assertEqual((TOOL, TOOL), (call2["payload"]["namespace"], call2["payload"]["name"]))
+        self.assertEqual((TOOL, "**** done"), (out2["payload"]["name"], out2["payload"]["output"]))
+        schema = ref2["shape"]["tools"][0]["input_schema"]
+        self.assertEqual(("#/$defs/" + TOOL, [TOOL]), (schema["properties"]["a"]["$ref"], list(schema["$defs"])))
+
+    def test_an_escaped_key_is_read_as_the_client_reads_it(self):
+        raw = '{"message": {"content": [{"type": "tool_use", "id": "t1", "na\\u006de": "Read", "input": {}}]}}\n'
+        self.assertEqual(TOOL, json.loads(self.scrub([], [TOOL], raw=raw)[0])["message"]["content"][0]["name"])
+
+    def test_a_mask_never_cuts_an_escape(self):
+        raw = '{"type": "user", "message": {"content": "\\ud83d\\ude00 d83d"}}\n'
+        line = self.scrub([], ["d83d"], raw=raw)[0]
+        self.assertEqual("\U0001F600 ****", json.loads(line)["message"]["content"])
+
+    def test_an_open_last_record_waits_for_its_end_and_a_complete_one_is_masked(self):
+        done = json.dumps({"type": "user", "message": {"content": "a Read"}})
+        lines = self.scrub([], [TOOL], raw=done + "\n" + '{"type": "assistant", "message": {"content": [{"type": '
+                           '"tool_use", "name": "Read",')
+        self.assertIn("a ****", lines[0])
+        self.assertTrue(lines[1].endswith('"name": "Read",'), lines[1])
+        self.assertEqual("a ****", json.loads(self.scrub([], [TOOL], raw=done)[0])["message"]["content"])
+
+    def test_invalid_json_gives_no_spans(self):
+        for bad in (b'{"a": "b"} x', b'{"a": "b"', b'{"id" "w"}', b'{"id": "w",}', b'{"id": "w"}{}',
+                    b'{"a": "\\q"}', b'[1 2]', b'{"a": tru}'):
+            self.assertIsNone(content_spans(bad), bad)
+        self.assertIsNotNone(content_spans(b'{"a": [1, -2.5e3, true, null, {}], "b": "\\u00e9"}'))
 
 
 if __name__ == "__main__":

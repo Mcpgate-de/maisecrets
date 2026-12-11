@@ -46,129 +46,240 @@ def _mask_digits_in_strings(data: bytes, digits: list[bytes]) -> tuple[bytes, in
     return bytes(buf), hits
 
 
-# one JSON string (its inner bytes in group 1, the closing quote in group 2) or one sign of the structure
-_TOKEN_RE = re.compile(rb'"([^"\\]*(?:\\.[^"\\]*)*)("?)|[{}\[\]:,]', re.S)
-# what may stand between two tokens of valid JSON: a number or a literal
-_GAP_RE = re.compile(rb"-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null")
-# below these keys stand the data of a tool (its input, its output): all of it is content, keys and ids too (#187)
-_DATA_KEYS = frozenset((b"input", b"toolUseResult", b"mcpMeta", b"structuredContent", b"output", b"result",
-                        b"arguments"))
-# the tool definitions the client writes and sends again: a request shape, a prompt snapshot, a deferred tool
-_DEFINITION_KEYS = frozenset((b"tools", b"input_schema", b"inputSchema", b"definition", b"schema", b"entries",
-                              b"surfacedDefinitions"))
-# in a definition only these stay; its description, title, enum and default are content
-_DEFINITION_KEEP = frozenset((b"name", b"tool_name", b"type", b"required", b"$ref", b"format", b"tools"))
-# lists of tool names in the client's own records (deferred tools, the tools used, a compaction)
-_NAME_LISTS = frozenset((b"addedNames", b"addedLines", b"removedNames", b"readdedNames", b"replacedNames",
-                         b"wireHiddenNames", b"surfacedNames", b"loadedBeforeSummaryNames",
-                         b"preCompactDiscoveredTools", b"toolsUsedDelta"))
-# the values the client reads as structure, never as text: ids, kinds, roles, hashes, times
-_STRUCTURE_KEYS = frozenset((b"id", b"tool_use_id", b"call_id", b"type", b"subtype", b"role", b"uuid", b"parentUuid",
-                             b"logicalParentUuid", b"sessionId", b"agentId", b"requestId", b"promptId", b"hash",
-                             b"shapeHash", b"model", b"version", b"timestamp", b"media_type", b"stop_reason"))
-# a signature or an encoded body that goes back to the API: a word in its letters is chance
-_ENCODED_KEYS = frozenset((b"signature", b"encrypted_content", b"data"))
-# the shapes of what the clients write as structure; a key, an id or a name of another shape is content
-_KEY_SHAPE = re.compile(rb"[A-Za-z_$][A-Za-z0-9_]{0,63}")
+
+
+# ---------------------------------------------------------------- the structure of a record (#187) --
+# A stored word that was the name of a tool was masked in the tool definitions the client keeps in the transcript,
+# the client built its next request from them, and the API refused the tool `****`. So the scrub masks a value only
+# in the content of a record. The client's own structure keeps its bytes, and only at the paths listed here, as
+# measured in Claude Code 2.1.341 and Codex 0.175 transcripts; every other place is content, its keys too.
+
+# one JSON string with valid escapes only (its inner bytes in group 1, the closing quote in group 2), or one sign
+_TOKEN_RE = re.compile(rb'"((?:[^"\\\x00-\x1f]|\\["\\/bfnrt]|\\u[0-9a-fA-F]{4})*)("?)|[{}\[\]:,]')
+_LITERAL_RE = re.compile(rb"-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null")
+_ESCAPE_RE = re.compile(rb"\\u[0-9a-fA-F]{4}|\\.")
+
 _ID_SHAPE = re.compile(rb"[A-Za-z0-9_./:-]{1,128}")
 _TOOL_NAME_SHAPE = re.compile(rb"[A-Za-z0-9_-]{1,128}")     # the API's own pattern for a tool name
 _ENCODED_SHAPE = re.compile(rb"[A-Za-z0-9+/=_-]{16,}")
-# the kinds of a part that calls or names a tool: its "name" or "tool_name" is the tool's, and the API checks it
+_REF_SHAPE = re.compile(rb"#(?:/[A-Za-z0-9_.$~-]+)*")         # a local JSON Schema reference
+_KEY_SHAPE = re.compile(rb"[A-Za-z_$][A-Za-z0-9_]{0,63}")
+
 _TOOL_KINDS = frozenset((b"tool_use", b"server_tool_use", b"mcp_tool_use", b"tool_reference", b"function_call",
-                         b"custom_tool_call", b"local_shell_call"))
-_STRUCTURE, _DATA, _DEFINITION = 0, 1, 2
+                         b"custom_tool_call", b"local_shell_call", b"function_call_output", b"custom_tool_call_output"))
+_A = b"[]"   # an element of an array, in a path
+
+
+def _paths(*paths: str) -> frozenset:
+    return frozenset(tuple(_A if p == "[]" else p.encode() for p in path.split(".")) if path else ()
+                     for path in paths)
+
+
+# the objects of the client whose keys are its own (a key of a name's shape keeps its bytes there)
+_OWN_OBJECTS = _paths("", "message", "message.content.[]", "message.content.[].content.[]",
+                      "message.content.[].source", "message.content.[].tool", "shape", "shape.system.[]",
+                      "attachment", "attachment.tools.[]", "attachment.surfacedDefinitions.[]", "compactMetadata",
+                      "payload", "payload.content.[]")
+# the roots of a tool definition: inside, the keys keep their bytes, and so do names, types, required fields, $ref
+_DEFINITIONS = _paths("shape.tools", "attachment.entries", "attachment.tools.[].schema",
+                      "attachment.surfacedDefinitions.[].definition", "message.content.[].tool.definition")
+# in a definition: the value of a schema keyword is the tool's data, all content
+_SCHEMA_VALUES = frozenset((b"enum", b"default", b"const", b"examples", b"description", b"title"))
+# the values of the client's structure, by their shape
+_IDS = _paths("type", "subtype", "uuid", "parentUuid", "logicalParentUuid", "sessionId", "agentId", "requestId",
+              "promptId", "timestamp", "version", "hash", "shapeHash",
+              "message.role", "message.model", "message.id", "message.type", "message.stop_reason",
+              "message.content.[].type", "message.content.[].id", "message.content.[].tool_use_id",
+              "message.content.[].content.[].type", "message.content.[].content.[].tool_use_id",
+              "message.content.[].source.type", "message.content.[].source.media_type",
+              "message.content.[].tool.type", "shape.system.[].type", "attachment.type",
+              "payload.type", "payload.role", "payload.id", "payload.call_id", "payload.status",
+              "payload.content.[].type")
+_ENCODED = _paths("message.content.[].signature", "message.content.[].source.data", "payload.encrypted_content")
+# a tool's name, kept only in an object of a tool kind (decided when the object closes)
+_NAMES_OF_A_KIND = _paths("message.content.[].name", "message.content.[].content.[].tool_name", "payload.name")
+# a tool's name, always
+_NAMES = _paths("tools.[]", "attachment.tools.[].name", "attachment.surfacedDefinitions.[].name",
+                "compactMetadata.preCompactDiscoveredTools.[]", "payload.namespace",
+                *(f"attachment.{k}.[]" for k in ("addedNames", "addedLines", "removedNames", "readdedNames",
+                                                  "replacedNames", "wireHiddenNames", "surfacedNames",
+                                                  "loadedBeforeSummaryNames", "toolsUsedDelta")))
+_OWN, _DEFINITION, _CONTENT = 0, 1, 2
+# the containers on the way to a listed path are the client's too (the array `message.content`, ...)
+_ON_THE_WAY = frozenset(p[:i] for group in (_OWN_OBJECTS, _DEFINITIONS, _IDS, _ENCODED, _NAMES_OF_A_KIND, _NAMES)
+                        for p in group for i in range(len(p)))
+
+
+def _key(raw: bytes) -> bytes:
+    """A key as the client reads it: escapes decoded (`na\\u006de` is `name`)."""
+    if b"\\" not in raw:
+        return raw
+    import json
+    return json.loads(b'"' + raw + b'"').encode("utf-8")
+
+
+def _child_mode(mode: int, path: tuple, key) -> int:
+    if mode == _CONTENT:
+        return _CONTENT
+    if mode == _DEFINITION:
+        return _CONTENT if key in _SCHEMA_VALUES else _DEFINITION
+    if path in _DEFINITIONS:
+        return _DEFINITION
+    return _OWN if path in _OWN_OBJECTS or path in _ON_THE_WAY else _CONTENT
+
+
+def _kept(mode: int, path: tuple, key, text: bytes) -> str:
+    """'' (content), 'kept', or 'kind' (a tool's name, kept when its object is of a tool kind)."""
+    if mode == _DEFINITION:
+        if key in (b"name", b"tool_name", b"type", b"format") and _ID_SHAPE.fullmatch(text):
+            return "kept"
+        if key == b"$ref" and _REF_SHAPE.fullmatch(text):
+            return "kept"
+        # an entry of `required` or of a list of types
+        return "kept" if path[-2:-1] in ((b"required",), (b"type",)) and _ID_SHAPE.fullmatch(text) else ""
+    if mode != _OWN:
+        return ""
+    if path in _IDS and _ID_SHAPE.fullmatch(text) or path in _ENCODED and _ENCODED_SHAPE.fullmatch(text):
+        return "kept"
+    if path in _NAMES and _TOOL_NAME_SHAPE.fullmatch(text):
+        return "kept"
+    return "kind" if path in _NAMES_OF_A_KIND and _TOOL_NAME_SHAPE.fullmatch(text) else ""
 
 
 def content_spans(line: bytes) -> list[tuple[int, int]] | None:
     """The byte spans of the strings in one JSON line that are content, or None when the line is no valid JSON
-    object or array (then the caller masks everywhere). Below a data key (_DATA_KEYS: a tool's input and output)
-    every string is content, its keys too. Elsewhere these keep their bytes: a key of a name's shape, the value of a
-    structural key of an id's shape, an encoded signature, a tool's name in a part of a tool kind or in a list of
-    tool names, and in a tool definition its keys, names, types and required fields. A mask there broke the request
-    the client builds again from the transcript: a stored word that was a tool's name made the tool `****`, and the
-    API refused it (#187)."""
+    object or array (the caller then masks everywhere). The client's structure keeps its bytes only at the paths
+    above (_OWN_OBJECTS, _DEFINITIONS, _IDS, _ENCODED, _NAMES, _NAMES_OF_A_KIND), each value by its shape; every
+    other string is content, a key outside the client's own objects too."""
     if not line.lstrip().startswith((b"{", b"[")):
         return None
     spans: list[tuple[int, int]] = []
-    stack: list[list] = []          # [is object, its own key, mode, its type, its name spans]
-    expect_key, key, end = False, None, 0
+    stack: list[list] = []          # [is object, path, mode, type, kind name spans, current key]
+    state = "value"                  # value, value_or_end, key_or_end, key, colon, after, done
+    end = 0
+
+    def literal_ok(gap: bytes) -> bool:
+        return bool(_LITERAL_RE.fullmatch(gap))
+
     for m in _TOKEN_RE.finditer(line):
         gap = line[end:m.start()].strip()
-        if gap and not _GAP_RE.fullmatch(gap):
-            return None
+        if gap:
+            if state not in ("value", "value_or_end") or not stack or not literal_ok(gap):
+                return None
+            state = "after"
         end = m.end()
         t = m.group()
         top = stack[-1] if stack else None
-        if top is None and t not in (b"{", b"["):
-            return None                           # a token outside the record
+        if state == "done":
+            return None
         if t[:1] == b'"':
+            if not m.group(2):
+                return None                                    # an open string or an escape JSON does not know
             text, span = m.group(1), (m.start(1), m.end(1))
-            mode = top[2]
-            if top[0] and expect_key:
-                key, expect_key = text, False
-                if mode == _DATA or (mode == _STRUCTURE and not _KEY_SHAPE.fullmatch(text)):
-                    spans.append(span)
-                continue
-            k = key if top[0] else top[1]
-            if mode == _DATA:
-                spans.append(span)
-            elif mode == _DEFINITION:
-                if not (k in _DEFINITION_KEEP and _ID_SHAPE.fullmatch(text)):
-                    spans.append(span)
-            elif not top[0]:
-                if not (k in _NAME_LISTS and _TOOL_NAME_SHAPE.fullmatch(text)):
-                    spans.append(span)
-            elif k in _STRUCTURE_KEYS and _ID_SHAPE.fullmatch(text):
-                if k == b"type":
-                    top[3] = text
-            elif k in _ENCODED_KEYS and _ENCODED_SHAPE.fullmatch(text):
-                pass
-            elif k in (b"name", b"tool_name") and _TOOL_NAME_SHAPE.fullmatch(text):
-                top[4].append(span)               # decided when the object closes: by its type
-            else:
-                spans.append(span)
-        elif t in (b"{", b"["):
             if top is None:
-                mode, k = _STRUCTURE, None
+                return None
+            if state in ("key", "key_or_end"):
+                key = _key(text)
+                top[5] = key
+                own = top[2] == _OWN and top[1] in _OWN_OBJECTS and _KEY_SHAPE.fullmatch(key)
+                if not (top[2] == _DEFINITION or own):
+                    spans.append(span)
+                state = "colon"
+                continue
+            if state not in ("value", "value_or_end"):
+                return None
+            key = top[5] if top[0] else _A
+            path = top[1] + (key,)
+            kept = _kept(top[2], path, key, text)
+            if kept == "kind":
+                top[4].append(span)
+            elif not kept:
+                spans.append(span)
+            if top[0] and key == b"type" and kept:
+                top[3] = text
+            state = "after"
+        elif t in (b"{", b"["):
+            if state not in ("value", "value_or_end"):
+                return None
+            if top is None:
+                path, mode = (), _OWN
             else:
-                k = key if top[0] else top[1]
-                mode = top[2]
-                if mode == _STRUCTURE and top[0] and k in _DATA_KEYS:
-                    mode = _DATA
-                elif mode == _STRUCTURE and top[0] and k in _DEFINITION_KEYS:
-                    mode = _DEFINITION
-            stack.append([t == b"{", k, mode, None, []])
-            expect_key, key = t == b"{", None
+                key = top[5] if top[0] else _A
+                path = top[1] + (key,)
+                mode = _child_mode(top[2], path, key)
+            stack.append([t == b"{", path, mode, None, [], None])
+            state = "key_or_end" if t == b"{" else "value_or_end"
         elif t in (b"}", b"]"):
-            if not stack or stack[-1][0] != (t == b"}"):
+            if top is None or top[0] != (t == b"}"):
+                return None
+            if state not in ("after", "key_or_end" if t == b"}" else "value_or_end"):
                 return None
             done = stack.pop()
             if done[4] and done[3] not in _TOOL_KINDS:
                 spans.extend(done[4])
-            expect_key, key = False, None
+            state = "after" if stack else "done"
+        elif t == b":":
+            if state != "colon":
+                return None
+            state = "value"
         elif t == b",":
-            expect_key = bool(top is not None and top[0])
-    if stack or line[end:].strip():
-        return None                               # an open record or string, or bytes after the record
+            if state != "after" or top is None:
+                return None
+            state = "key" if top[0] else "value"
+    if state != "done" or line[end:].strip():
+        return None                                            # an open record, or bytes after the record
     return sorted(spans)
+
+
+def _mask_segment(seg: bytes, forms: list[bytes]) -> tuple[bytes, int]:
+    """Mask each form in one string's inner bytes, but never a part of an escape: `\\ud83d` stays valid JSON when a
+    value is `d83d`. A form that holds whole escapes (its escaped form) is masked."""
+    if b"\\" not in seg:
+        n_all = 0
+        for f in forms:
+            n = seg.count(f)
+            if n:
+                n_all += n
+                seg = seg.replace(f, b"*" * len(f))
+        return seg, n_all
+    starts = bytearray(len(seg) + 1)     # 1 where an occurrence may start or end: not inside an escape
+    for i in range(len(seg) + 1):
+        starts[i] = 1
+    for e in _ESCAPE_RE.finditer(seg):
+        for i in range(e.start() + 1, e.end()):
+            starts[i] = 0
+    buf, hits = bytearray(seg), 0
+    for f in forms:
+        k = bytes(buf).find(f)
+        while k >= 0:
+            if starts[k] and starts[k + len(f)]:
+                buf[k:k + len(f)] = b"*" * len(f)
+                hits += 1
+                k = bytes(buf).find(f, k + len(f))
+            else:
+                k = bytes(buf).find(f, k + 1)
+    return bytes(buf), hits
 
 
 def mask_in_content(line: bytes, forms: list[bytes]) -> tuple[bytes, int]:
     """Mask each form (longest first, as given) with `*` of the same length, only in the content of one JSON line
-    (content_spans); a line that is no JSON is masked wherever a form stands."""
+    (content_spans); a line that is no valid JSON is masked wherever a form stands."""
     spans = content_spans(line)
-    if spans is None:
-        spans = [(0, len(line))]
+    if spans is None:                     # no valid JSON: every occurrence, as plain bytes
+        hits = 0
+        for f in forms:
+            n = line.count(f)
+            if n:
+                hits += n
+                line = line.replace(f, b"*" * len(f))
+        return line, hits
     buf, hits = bytearray(line), 0
     for a, b in spans:
         seg = line[a:b]
-        n_seg = 0
-        for f in forms:
-            n = seg.count(f)
-            if n:
-                n_seg += n
-                seg = seg.replace(f, b"*" * len(f))
-        if n_seg:
-            hits += n_seg
-            buf[a:b] = seg
+        if not any(f in seg for f in forms):
+            continue
+        new, n = _mask_segment(seg, forms)
+        if n:
+            hits += n
+            buf[a:b] = new
     return bytes(buf), hits
