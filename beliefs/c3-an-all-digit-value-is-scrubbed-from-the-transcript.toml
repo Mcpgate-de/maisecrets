@@ -7,5 +7,5 @@ runner = ["tests/test_hooks_paths.py::TranscriptScrubTests::test_an_all_digit_va
 
 [proof]
 file = "maisecrets/transcript_scrub.py"
-find = "            if digits:\n                hits += _scrub_digits_by_line(fd, digits)\n"
-replace = "            if False:\n                hits += _scrub_digits_by_line(fd, digits)\n"
+find = "            if digits:\n                hits += _by_line(fd, digits, _mask_digits_in_strings, size)\n"
+replace = "            if False:\n                hits += _by_line(fd, digits, _mask_digits_in_strings, size)\n"
