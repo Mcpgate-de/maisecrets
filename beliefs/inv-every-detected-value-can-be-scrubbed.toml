@@ -35,11 +35,9 @@ file = "maisecrets/transcript_scrub.py"
 find = "        cands = [json.dumps(esc_a)[1:-1], json.dumps(esc_u, ensure_ascii=False)[1:-1], esc_a, esc_u, v]"
 replace = "        cands = [json.dumps(esc_u, ensure_ascii=False)[1:-1], esc_u, v]"
 
-[[proof]]
-path = "the escaped forms before the plain one"
-file = "maisecrets/transcript_scrub.py"
-find = "    forms.sort(key=len, reverse=True)\n"
-replace = "    forms.sort(key=len)\n"
+# "the escaped forms before the plain one" is no proof since #187: inside a JSON string json_lines._mask_segment never
+# masks a part of an escape, so the order of the forms no longer decides whether a record stays valid
+# (tests/test_scrub_keeps_structure.py test_a_mask_never_cuts_an_escape guards that)
 
 [[proof]]
 path = "a value of digits only"
