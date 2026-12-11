@@ -33,7 +33,7 @@ def _scrub_transcript_later(path: str, values: list[str], refs: list[str], secon
         "import glob,json,os,sys,time\n"
         "sys.path.insert(0, sys.argv[1])\n"
         "from maisecrets.hooks import _mask_hidden_in_transcript, _debug\n"
-        "from maisecrets.transcript_scrub import _resume_at, _scrub_pass\n"
+        "from maisecrets.transcript_scrub import _resume_at, _scrub_pass, _wait_for_line_end\n"
         "spec = json.load(sys.stdin)\n"
         "def paths():\n"
         "    if spec['path']: return [spec['path']]\n"
@@ -83,6 +83,7 @@ def _scrub_transcript_later(path: str, values: list[str], refs: list[str], secon
         "                seen, hits, done = now, hits + n, (now[0], now[1], _resume_at(spec['path'], now[1]))\n"
         "        time.sleep(0.2)\n"
         "    # the whole window: the record may come after an older hit; at its end an open last line is masked too\n"
+        "    _wait_for_line_end(spec['path'])\n"
         "    hits += _scrub_pass(spec['path'], spec['values'], spec['refs'], False) or 0\n"
         "    _debug('scrub-later: done' if hits else 'scrub-later: gave up')\n"
         "else:\n"
@@ -108,6 +109,7 @@ def _scrub_transcript_later(path: str, values: list[str], refs: list[str], secon
         "                seen[p], done[p] = sig, (sig[0], sig[1], _resume_at(p, sig[1]))\n"
         "        time.sleep(0.2)\n"
         "    for p in paths():\n"
+        "        _wait_for_line_end(p)\n"
         "        _scrub_pass(p, spec['values'], spec['refs'], False)\n"
         "    _debug('scrub-later: window closed')\n"
     )
@@ -150,6 +152,25 @@ def _scrub_digits_by_line(fd: int, digits: list[bytes]) -> int:
     that started in the previous window had no opening quote, and a value after it stayed (Codex review,
     2026-09-28). A changed line is written back at its own offset."""
     return _by_line(fd, digits, mask_digits_in_content)
+
+
+def _wait_for_line_end(path: str, seconds: float = 5.0) -> None:
+    """Before the last pass masks an open last line as plain bytes: give the client up to `seconds` to finish it
+    (a long record such as the tool definitions is written in parts; a mask in its tool name is #187 again)."""
+    import time
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        try:
+            with open(path, "rb") as f:
+                f.seek(0, os.SEEK_END)
+                if f.tell() == 0:
+                    return
+                f.seek(-1, os.SEEK_END)
+                if f.read(1) == b"\n":
+                    return
+        except OSError:
+            return
+        time.sleep(0.2)
 
 
 def _resume_at(path: str, size: int) -> int:

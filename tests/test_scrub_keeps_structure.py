@@ -389,8 +389,92 @@ class ScrubKeepsTheStructureTests(unittest.TestCase):
             path = Path(d, "t.jsonl")
             path.write_text('{"type": "user", "message": {"content": "b Read', encoding="utf-8")
             child = hooks._scrub_transcript_later(str(path), [TOOL], [], seconds=1.0)
-            child.wait(timeout=10)
+            child.wait(timeout=15)
             self.assertNotIn(TOOL, path.read_text(encoding="utf-8"))
+
+    def test_the_last_pass_lets_the_client_finish_the_record(self):
+        import time
+        tail = '{"type": "attachment", "attachment": {"type": "deferred_tools_delta", "addedNames": ["Read",'
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d, "t.jsonl")
+            path.write_text(tail, encoding="utf-8")
+            child = hooks._scrub_transcript_later(str(path), [TOOL], [], seconds=0.5)
+            time.sleep(1.5)                                    # the window is over, the last pass waits
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(' "Bash"], "note": "a Read"}}\n')
+            child.wait(timeout=15)
+            rec = json.loads(path.read_text(encoding="utf-8"))["attachment"]
+            self.assertEqual(([TOOL, "Bash"], "a ****"), (rec["addedNames"], rec["note"]))
+
+    def test_a_grown_file_is_read_from_the_open_line_on(self):
+        import time
+        tail = '{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Re'
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d, "t.jsonl")
+            path.write_text(json.dumps({"type": "user", "message": {"content": "a Read"}}) + "\n" + tail,
+                            encoding="utf-8")
+            child = hooks._scrub_transcript_later(str(path), [TOOL], [], seconds=4.0)
+            deadline = time.time() + 3
+            while time.time() < deadline and "a Read" in path.read_text(encoding="utf-8"):
+                time.sleep(0.05)
+            with open(path, "a", encoding="utf-8") as f:
+                f.write('ad", "input": {"x": "c Read"}}]}}\n')
+            deadline = time.time() + 2.5
+            while time.time() < deadline and "c Read" in path.read_text(encoding="utf-8"):
+                time.sleep(0.05)
+            self.assertIsNone(child.poll(), "checked inside the window, not by the last pass")
+            last = json.loads(path.read_text(encoding="utf-8").splitlines()[1])["message"]["content"][0]
+            self.assertEqual((TOOL, "c ****"), (last["name"], last["input"]["x"]))
+            child.wait(timeout=15)
+
+    def test_round_six_places(self):
+        mark = "Wq8" + "Lm4Np2Rs8TzX"
+        schema = {"type": "object", mark: {"type": "string"}, "properties": {"a": {"type": "string"}}}
+        recs = [{"type": "api-request-shape", "shape": {"tools": [{"name": "Bash", "input_schema": schema,
+                                                                   mark: 1}]}},
+                {"type": "user", "message": {"content": [{"type": "other_tool_result", "tool_use_id": mark}]}},
+                {"type": "attachment", "attachment": {"type": "mcp_instructions_delta", "addedLines": [mark]}}]
+        for line in self.scrub(recs, [mark]):
+            self.assertNotIn(mark, line)
+        blob = "iVBORw0KGgo" + TOOL + "AbCdEfGh"
+        nested = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": [
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": blob}},
+            {"type": "text", "text": "a Read"}]}]}}
+        inner = json.loads(self.scrub([nested], [TOOL])[0])["message"]["content"][0]["content"]
+        self.assertEqual((blob, "a ****"), (inner[0]["source"]["data"], inner[1]["text"]))
+        enc = "EncAbCdEfGhIjKl" + TOOL + "Zz"
+        search = {"type": "assistant", "message": {"content": [
+            {"type": "web_search_tool_result", "tool_use_id": "s1", "content": [
+                {"type": "web_search_result", "url": "https://example.com", "encrypted_content": enc}]},
+            {"type": "text", "text": "x", "citations": [{"type": "web_search_result_location",
+                                                          "encrypted_index": enc, "cited_text": "a Read"}]}]}}
+        parts = json.loads(self.scrub([search], [TOOL])[0])["message"]["content"]
+        self.assertEqual((enc, enc, "a ****"), (parts[0]["content"][0]["encrypted_content"],
+                                                parts[1]["citations"][0]["encrypted_index"],
+                                                parts[1]["citations"][0]["cited_text"]))
+
+    def test_codex_keeps_the_names_of_a_compacted_history(self):
+        rec = {"type": "compacted", "payload": {"message": "summary of Read", "replacement_history": [
+            {"type": "function_call", "name": TOOL, "call_id": "c1", "arguments": "{\"p\": \"Read\"}"},
+            {"type": "function_call_output", "call_id": "c1", "output": "Read done"}]}}
+        out = json.loads(self.scrub([rec], [TOOL])[0])["payload"]
+        hist = out["replacement_history"]
+        self.assertEqual((TOOL, "c1", "{\"p\": \"****\"}", "**** done", "summary of ****"),
+                         (hist[0]["name"], hist[0]["call_id"], hist[0]["arguments"], hist[1]["output"],
+                          out["message"]))
+
+    def test_two_keys_that_mask_alike_keep_the_tool_name_in_the_next_pass(self):
+        rec = {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": TOOL,
+                                                             "input": {"k Read": 1, "k Bash": 2, "Read_a": 3,
+                                                                       "****_a": 4}}]}}
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d, "t.jsonl")
+            path.write_text(json.dumps(rec) + "\n", encoding="utf-8")
+            for _ in range(2):
+                _scrub_pass(str(path), [TOOL, "Bash"], [])
+            line = path.read_text(encoding="utf-8")
+            self.assertEqual(TOOL, json.loads(line)["message"]["content"][0]["name"])
+            self.assertEqual(2, line.count('"k ****"'))
 
     def test_a_gate_keeps_a_place_only_for_its_own_kind(self):
         blob = "ReadAlphaBetaGamma"
