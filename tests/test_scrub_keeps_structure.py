@@ -328,6 +328,40 @@ class ScrubKeepsTheStructureTests(unittest.TestCase):
         parts = json.loads(self.scrub([rec], [TOOL])[0])["message"]["content"]
         self.assertEqual((blob, "****AlphaBetaGamma"), (parts[0]["data"], parts[1]["data"]))
 
+    def test_the_watcher_masks_an_open_record_at_the_end_of_its_window(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d, "t.jsonl")
+            path.write_text('{"type": "user", "message": {"content": "b Read', encoding="utf-8")
+            child = hooks._scrub_transcript_later(str(path), [TOOL], [], seconds=1.0)
+            child.wait(timeout=10)
+            self.assertNotIn(TOOL, path.read_text(encoding="utf-8"))
+
+    def test_a_gate_keeps_a_place_only_for_its_own_kind(self):
+        blob = "ReadAlphaBetaGamma"
+        recs = [{"type": "progress", "message": {"role": "user", "content": [
+                    {"type": "tool_use", "id": "t9", "name": TOOL, "input": {}}]}},
+                {"type": "response_item", "payload": {"type": "message", "name": TOOL, "namespace": TOOL,
+                                                      "tools": [{"name": TOOL}]}},
+                {"type": "user", "message": {"content": [{"type": "image", "source": {"type": "url",
+                                                                                      "data": blob}}]}}]
+        for line in self.scrub(recs, [TOOL]):
+            self.assertNotIn(TOOL, line)
+        image = {"type": "user", "message": {"content": [{"type": "image", "source": {"type": "base64",
+                                                                                      "media_type": "image/png",
+                                                                                      "data": blob}}]}}
+        self.assertEqual(blob, json.loads(self.scrub([image], [TOOL])[0])["message"]["content"][0]["source"]["data"])
+
+    def test_a_number_in_an_array_counts_as_an_element(self):
+        rec = {"type": "tools-used", "tools": [3, None, TOOL]}
+        self.assertEqual([3, None, TOOL], json.loads(self.scrub([rec], [TOOL])[0])["tools"])
+
+    def test_a_list_of_types_and_a_key_beyond_ascii_keep_their_bytes(self):
+        schema = {"type": "object", "properties": {"Größe": {"type": [TOOL, "null"], "description": "Read"}}}
+        rec = {"type": "api-request-shape", "shape": {"tools": [{"name": "Bash", "input_schema": schema}]}}
+        line = self.scrub([], [TOOL], raw=json.dumps(rec, ensure_ascii=False) + "\n")[0]
+        prop = json.loads(line)["shape"]["tools"][0]["input_schema"]["properties"]["Größe"]
+        self.assertEqual(([TOOL, "null"], "****"), (prop["type"], prop["description"]))
+
     def test_invalid_json_gives_no_spans(self):
         for bad in (b'{"a": "b"} x', b'{"a": "b"', b'{"id" "w"}', b'{"id": "w",}', b'{"id": "w"}{}',
                     b'{"a": "\\q"}', b'[1 2]', b'{"a": tru}',
