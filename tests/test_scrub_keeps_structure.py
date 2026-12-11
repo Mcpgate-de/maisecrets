@@ -402,6 +402,7 @@ class ScrubKeepsTheStructureTests(unittest.TestCase):
 
     def test_the_inline_pass_never_waits_on_a_busy_transcript(self):
         import fcntl
+        import threading
         import time
         rec = json.dumps({"type": "user", "message": {"content": "a Read"}}) + "\n"
         with tempfile.TemporaryDirectory() as d:
@@ -410,9 +411,12 @@ class ScrubKeepsTheStructureTests(unittest.TestCase):
             with open(path, "rb") as held:
                 fcntl.flock(held, fcntl.LOCK_EX)
                 started = time.monotonic()
-                hooks._scrub_transcript(str(path), [TOOL], [])
+                t = threading.Thread(target=hooks._scrub_transcript, args=(str(path), [TOOL], []), daemon=True)
+                t.start()
+                t.join(timeout=2.0)                       # a pass that waits on the lock must not hang the suite
+                self.assertFalse(t.is_alive(), "the hook waited on the watcher's lock")
                 self.assertLess(time.monotonic() - started, 1.0)
-            self.assertEqual(rec, path.read_text(encoding="utf-8"), "the watcher scrubs it, not the hook")
+                self.assertEqual(rec, path.read_text(encoding="utf-8"), "the watcher scrubs it, not the hook")
 
     def test_the_last_pass_reads_only_up_to_the_line_end_it_waited_for(self):
         done = json.dumps({"type": "user", "message": {"content": "a Read"}}) + "\n"
