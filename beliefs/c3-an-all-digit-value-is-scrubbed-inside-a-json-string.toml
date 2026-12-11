@@ -7,5 +7,5 @@ runner = ["tests/test_invariant_transcript_scrub.py::ThroughTheHooksTests::test_
 
 [proof]
 file = "maisecrets/json_lines.py"
-find = "                            buf[start + k:start + k + len(d)] = b\"*\" * len(d)"
-replace = "                            pass"
+find = "                    buf[start + k:start + k + len(d)] = b\"*\" * len(d)"
+replace = "                    pass"

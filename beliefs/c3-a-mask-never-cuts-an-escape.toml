@@ -1,0 +1,11 @@
+# c3-a-mask-never-cuts-an-escape: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c3-a-mask-never-cuts-an-escape"
+control = "C3"
+serves = ["M2.1"]
+statement = "The transcript scrub never masks a part of a JSON escape, so a record stays valid JSON when a value is also the hex of an escape (#187)."
+runner = ["tests/test_scrub_keeps_structure.py::ScrubKeepsTheStructureTests::test_a_mask_never_cuts_an_escape"]
+
+[proof]
+file = "maisecrets/json_lines.py"
+find = "            if not inside[k] and not inside[k + len(f)]:\n"
+replace = "            if True:\n"

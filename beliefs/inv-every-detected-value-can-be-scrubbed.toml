@@ -3,7 +3,7 @@ belief = "inv-every-detected-value-can-be-scrubbed"
 kind = "invariant"
 control = "I4"
 serves = ["M2.1"]
-statement = "Every value the detector finds is masked in a transcript in every record shape Claude Code and Codex write, in a UTF-8 and an ASCII JSON writer, escaped once and twice, across the scrub's read window, and through the hooks that own the scrub; every line stays valid JSON, the rest of each record stays, and the file keeps its size and inode."
+statement = "Every value the detector finds is masked in the content of a transcript (not at the client's structural paths, C3) in every record shape Claude Code and Codex write, in a UTF-8 and an ASCII JSON writer, escaped once and twice, across the scrub's read window, and through the hooks that own the scrub; every line stays valid JSON, the rest of each record stays, and the file keeps its size and inode."
 runner = [
   "tests/test_invariant_transcript_scrub.py::ScrubTests::test_the_population_covers_every_placeholder_type_and_the_hard_shapes",
   "tests/test_invariant_transcript_scrub.py::ScrubTests::test_every_detected_value_is_scrubbed_from_every_record_and_writer",
@@ -13,15 +13,15 @@ runner = [
 
 [[proof]]
 path = "the mask itself"
-file = "maisecrets/transcript_scrub.py"
-find = "                        data = data.replace(b, b\"*\" * len(b))\n"
-replace = "                        pass\n"
+file = "maisecrets/json_lines.py"
+find = "                seg = seg.replace(f, b\"*\" * len(f))\n"
+replace = "                pass\n"
 
 [[proof]]
 path = "the mask keeps the byte length (in place)"
-file = "maisecrets/transcript_scrub.py"
-find = "                        data = data.replace(b, b\"*\" * len(b))\n"
-replace = "                        data = data.replace(b, b\"*\")\n"
+file = "maisecrets/json_lines.py"
+find = "                seg = seg.replace(f, b\"*\" * len(f))\n"
+replace = "                seg = seg.replace(f, b\"*\")\n"
 
 [[proof]]
 path = "a value escaped twice (the hook's stdout, a function-call argument)"
@@ -35,11 +35,9 @@ file = "maisecrets/transcript_scrub.py"
 find = "        cands = [json.dumps(esc_a)[1:-1], json.dumps(esc_u, ensure_ascii=False)[1:-1], esc_a, esc_u, v]"
 replace = "        cands = [json.dumps(esc_u, ensure_ascii=False)[1:-1], esc_u, v]"
 
-[[proof]]
-path = "the escaped forms before the plain one"
-file = "maisecrets/transcript_scrub.py"
-find = "    forms.sort(key=len, reverse=True)\n"
-replace = "    forms.sort(key=len)\n"
+# "the escaped forms before the plain one" is no proof since #187: inside a JSON string json_lines._mask_segment never
+# masks a part of an escape, so the order of the forms no longer decides whether a record stays valid
+# (tests/test_scrub_keeps_structure.py test_a_mask_never_cuts_an_escape guards that)
 
 [[proof]]
 path = "a value of digits only"
@@ -48,16 +46,16 @@ find = "        digits = sorted({v.encode() for v in values if v and v.isdigit()
 replace = "        digits = []"
 
 [[proof]]
-path = "the read window ends at a record boundary"
+path = "a line longer than one read is read whole"
 file = "maisecrets/transcript_scrub.py"
-find = "                if cut > 0:\n"
-replace = "                if False:\n"
+find = "        buf += data\n"
+replace = "        buf = data\n"
 
 [[proof]]
 path = "the blocked prompt's scrub before the answer"
 file = "maisecrets/hooks.py"
-find = "        _scrub_transcript(payload.get(\"transcript_path\", \"\"), values, refs)\n        _scrub_transcript_later(payload.get(\"transcript_path\", \"\"), values, refs)"
-replace = "        _scrub_transcript_later(payload.get(\"transcript_path\", \"\"), values, refs)"
+find = "        _scrub_transcript_later(payload.get(\"transcript_path\", \"\"), values, refs)\n        _scrub_transcript(payload.get(\"transcript_path\", \"\"), values, refs)\n"
+replace = "        _scrub_transcript_later(payload.get(\"transcript_path\", \"\"), values, refs)\n"
 
 [[proof]]
 path = "the Codex rollout after a redaction"

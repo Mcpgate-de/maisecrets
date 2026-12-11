@@ -176,9 +176,9 @@ class ScrubTests(unittest.TestCase):
         self.assertEqual(bad, [], f"{len(bad)} problems:\n" + "\n".join(bad[:20]))
 
     def test_a_value_across_the_read_window_is_scrubbed(self):
-        # The scrub reads windows of 8 MiB plus an overlap of the longest form and ends each window
-        # at its last newline. A value is placed exactly across the mark 8 MiB + overlap, where a
-        # window that did not end at a newline would cut it in two.
+        # The scrub reads blocks of 1 MiB and joins them into whole lines (#187); before, it read
+        # windows of 8 MiB plus an overlap. A value is placed exactly across the mark 8 MiB + overlap,
+        # which is also across a block of 1 MiB, where a pass that did not join the blocks cuts it.
         # The value is fixed and plain, so the overlap is its length; a value taken from the
         # population moved when the population changed, and the test stopped reaching the edge.
         value = "Wz" + "k4R9" * 6 + "Qe"

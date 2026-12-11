@@ -1,0 +1,11 @@
+# c3-the-fast-path-skips-only-a-line-whose-every-place-is-kept: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c3-the-fast-path-skips-only-a-line-whose-every-place-is-kept"
+control = "C3"
+serves = ["M2.1"]
+statement = "The scrub skips the walk of a line only when each occurrence of a value lies in a kept structural place; a value in the content of the same line is masked (#187)."
+runner = ["tests/test_scrub_keeps_structure.py::ScrubKeepsTheStructureTests::test_the_content_around_a_tool_name_is_masked"]
+
+[proof]
+file = "maisecrets/json_lines.py"
+find = "            if n > sum(t.count(s) for t in texts if s in t):\n"
+replace = "            if n > 2 * sum(t.count(s) for t in texts if s in t):\n"

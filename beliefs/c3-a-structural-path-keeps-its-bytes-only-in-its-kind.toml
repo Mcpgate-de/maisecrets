@@ -1,0 +1,11 @@
+# c3-a-structural-path-keeps-its-bytes-only-in-its-kind: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c3-a-structural-path-keeps-its-bytes-only-in-its-kind"
+control = "C3"
+serves = ["M2.1"]
+statement = "A path of the client's structure keeps its bytes only in a record or part of the kind that holds it (a signature in a thinking part, tool names in a tool attachment, the links of a saved request); in another kind, or before its kind is known, the same path is content (#187)."
+runner = ["tests/test_scrub_keeps_structure.py::ScrubKeepsTheStructureTests::test_a_structural_path_in_a_part_of_another_kind_is_content", "tests/test_scrub_keeps_structure.py::ScrubKeepsTheStructureTests::test_a_saved_request_keeps_its_links_to_the_blobs"]
+
+[proof]
+file = "maisecrets/json_lines.py"
+find = "    elif kind == \"thinking\":\n"
+replace = "    elif True:\n"

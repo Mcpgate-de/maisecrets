@@ -7,5 +7,5 @@ runner = ["tests/test_failed_output.py::FailedOutputTests::test_a_value_in_a_fai
 
 [proof]
 file = "maisecrets/hooks.py"
-find = "        now = _scrub_transcript(path, values, refs)\n        later = _scrub_transcript_later(path, values, refs) is not None\n"
+find = "        later = _scrub_transcript_later(path, values, refs) is not None\n        now = _scrub_transcript(path, values, refs)\n"
 replace = "        now = False\n        later = True\n"

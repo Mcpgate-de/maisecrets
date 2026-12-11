@@ -8,7 +8,7 @@ ends = "A transcript of a client maisecrets does not scrub; a record written aft
 
 [[part]]
 id = "M2.1"
-says = "A detected value is masked in the transcript in every record shape the clients write."
+says = "A detected value is masked in the content of the transcript in every record shape the clients write; the client's own structure (C3) keeps its bytes."
 
 [measure]
 none = "the scrub is all or nothing per record shape; invariant I4 checks every detected value in every shape"

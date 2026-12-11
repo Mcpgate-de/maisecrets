@@ -1304,8 +1304,8 @@ def command_answer(payload: dict, cmd: tuple, typed: bool, cfg: dict) -> dict:
     scrub = list(dict.fromkeys(scrub + [x for x in extra if x]))
     if cfg.get("scrub_transcript", True) and scrub:
         path = payload.get("transcript_path", "")
-        _scrub_transcript(path, scrub, [])
         _scrub_transcript_later(path, scrub, [], session=payload.get("session_id"))
+        _scrub_transcript(path, scrub, [])
     if client_of(payload) == "codex":
         return {"decision": "block", "reason": reason}
     return {"decision": "block", "reason": reason,

@@ -37,6 +37,7 @@ Path(os.environ["MAISECRETS_HOME"]).mkdir(parents=True, exist_ok=True)
 Path(os.environ["MAISECRETS_HOME"], "config.json").write_text(JSONFILE_CFG)
 
 from maisecrets import hooks  # noqa: E402
+from maisecrets.transcript_scrub import _scrub_pass  # noqa: E402
 from maisecrets.vault import HOME, ConfigError, Vault  # noqa: E402
 import _hygiene  # noqa: E402
 from _hygiene import CLAUDE  # noqa: E402
@@ -426,7 +427,8 @@ class TranscriptScrubTests(unittest.TestCase):
         # mid-string without its opening quote, and the value stayed
         recs = [{"a": "x" * (9 * 1024 * 1024) + " id 123456 end", "n": 123456}, {"k": "tail 123456"}]
         self.path.write_text("\n".join(json.dumps(r) for r in recs) + "\n", encoding="utf-8")
-        self.assertTrue(hooks._scrub_transcript(str(self.path), ["123456"], ["⟦X⟧"]))
+        # a line over 1 MiB is the watcher's (a hook leaves it, #187): its pass has no time limit
+        self.assertTrue(_scrub_pass(str(self.path), ["123456"], ["⟦X⟧"]))
         got = [json.loads(line) for line in self.path.read_text(encoding="utf-8").splitlines()]
         self.assertTrue(got[0]["a"].endswith(" id ****** end"))
         self.assertEqual(got[0]["n"], 123456)
@@ -456,7 +458,7 @@ class TranscriptScrubTests(unittest.TestCase):
         self.assertEqual((head + line).index(PLAIN), chunk - 10)
         huge = json.dumps({"type": "tool", "content": "w" * (2 * 1024 * 1024) + PLAIN}) + "\n"
         self.path.write_text(head + line + huge + rec, encoding="utf-8")
-        self.assertTrue(hooks._scrub_transcript(str(self.path), [PLAIN], ["⟦X⟧"]))
+        self.assertTrue(_scrub_pass(str(self.path), [PLAIN], ["⟦X⟧"]))   # the watcher's pass reads the long line
         data = self.path.read_bytes()
         self.assertNotIn(PLAIN.encode(), data)
         for raw in data.splitlines():
@@ -485,11 +487,11 @@ class TranscriptScrubTests(unittest.TestCase):
                 time.sleep(0.1)
             self.assertNotIn(PLAIN, late.read_text(encoding="utf-8"))
             self.assertNotIn(PLAIN, " ".join(argvs[0]), "the value never is an argument")
-            deadline = time.time() + 3
+            deadline = time.time() + 8      # the child watches its whole window (#187), then says done
             while time.time() < deadline and "scrub-later: done" not in (dbg.read_text() if dbg.exists() else ""):
                 time.sleep(0.1)
             self.assertIn("scrub-later: done", dbg.read_text())
-            self.assertEqual(children[0].wait(timeout=5), 0, "the child ends once the record is scrubbed")
+            self.assertEqual(children[0].wait(timeout=5), 0, "the child ends with its window")
             with mock.patch.object(hooks.subprocess, "Popen", side_effect=OSError("no fork")):
                 hooks._scrub_transcript_later(str(late), [PLAIN], ["⟦X⟧"])
             self.assertIn("scrub-later: could not start", dbg.read_text())
