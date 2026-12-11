@@ -13,15 +13,15 @@ runner = [
 
 [[proof]]
 path = "the mask itself"
-file = "maisecrets/transcript_scrub.py"
-find = "                        data = data.replace(b, b\"*\" * len(b))\n"
-replace = "                        pass\n"
+file = "maisecrets/json_lines.py"
+find = "                seg = seg.replace(f, b\"*\" * len(f))\n"
+replace = "                pass\n"
 
 [[proof]]
 path = "the mask keeps the byte length (in place)"
-file = "maisecrets/transcript_scrub.py"
-find = "                        data = data.replace(b, b\"*\" * len(b))\n"
-replace = "                        data = data.replace(b, b\"*\")\n"
+file = "maisecrets/json_lines.py"
+find = "                seg = seg.replace(f, b\"*\" * len(f))\n"
+replace = "                seg = seg.replace(f, b\"*\")\n"
 
 [[proof]]
 path = "a value escaped twice (the hook's stdout, a function-call argument)"
@@ -48,10 +48,10 @@ find = "        digits = sorted({v.encode() for v in values if v and v.isdigit()
 replace = "        digits = []"
 
 [[proof]]
-path = "the read window ends at a record boundary"
+path = "a line longer than one read is read whole"
 file = "maisecrets/transcript_scrub.py"
-find = "                if cut > 0:\n"
-replace = "                if False:\n"
+find = "        buf += data\n"
+replace = "        buf = data\n"
 
 [[proof]]
 path = "the blocked prompt's scrub before the answer"
