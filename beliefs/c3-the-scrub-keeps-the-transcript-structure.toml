@@ -1,0 +1,11 @@
+# c3-the-scrub-keeps-the-transcript-structure: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c3-the-scrub-keeps-the-transcript-structure"
+control = "C3"
+serves = ["M2.1"]
+statement = "The transcript scrub masks a value in the content of a record, never in the client's own structure (outside a tool's input and output: a key, an id, a kind, a role, a tool's name, the keys, names and types of a tool definition), so the client can build its next request from the transcript (#187)."
+runner = ["tests/test_scrub_keeps_structure.py::ScrubKeepsTheStructureTests::test_a_value_equal_to_a_tool_name_keeps_each_place_that_names_the_tool"]
+
+[proof]
+file = "maisecrets/json_lines.py"
+find = "            if top[1] + (top[2],) not in keep.values:\n"
+replace = "            if True:\n"

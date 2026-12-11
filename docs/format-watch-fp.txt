@@ -2,9 +2,10 @@
 1password-secret-key	451c84ffcae1
 1password-service-account-token	c483ac876f4e
 abuseipdb-api-key.1	dcb5db14894c
-adafruit-api-key	a653b851aebd
+adafruit-api-key	ba176e6743d1
 adobe-client-id	cabda331daa9
-adobe-client-secret	43cf72d88a1f
+adobe-client-secret	cad017070456
+adobe-client-secret-identifier	e6943201785b
 age-secret-key	04004f32a0f8
 aikido-ci-token	e9f2594a5123
 aikido-client-id	7a6b2d174bd6
@@ -673,7 +674,7 @@ databricks_scoped_internal_token	33a03862b43b
 databricks_token	e33bef463159
 databricks_workspace_session_token	b96fd31d0b78
 datadog_api_key	c18ffeabcf10
-datadog_app_key	85977732a457
+datadog_app_key	6209d3180487
 datadog_pat	92e42f2258fb
 datadog_rcm	4853982f739c
 datadog_sat	196859b4eb8d
@@ -954,7 +955,7 @@ shopify_merchant_token	11e31299eb05
 shopify_partner_api_token	06bbdcf6b963
 shopify_private_app_password	256abbc886c7
 siemens_api_token	51e159dff935
-siemens_code_token	fd01f7143f0d
+siemens_code_token	72c40f0fbfa2
 sindri_api_key	1a49eb462ed8
 slack_api_token	869fbbcb4c63
 slack_incoming_webhook_url	72f70bf44d3e
