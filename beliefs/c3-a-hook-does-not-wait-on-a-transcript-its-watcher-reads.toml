@@ -1,0 +1,11 @@
+# c3-a-hook-does-not-wait-on-a-transcript-its-watcher-reads: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c3-a-hook-does-not-wait-on-a-transcript-its-watcher-reads"
+control = "C3"
+serves = ["M2.1"]
+statement = "Inside a hook the scrub takes the transcript's lock without waiting when its watcher started, so a pass of another watcher never holds the hook past its watchdog (#187)."
+runner = ["tests/test_scrub_keeps_structure.py::ScrubKeepsTheStructureTests::test_the_inline_pass_never_waits_on_a_busy_transcript"]
+
+[proof]
+file = "maisecrets/transcript_scrub.py"
+find = "                if path in _HANDED or not _lock_by(fd, until):\n"
+replace = "                if not _lock_by(fd, until + 5):\n"

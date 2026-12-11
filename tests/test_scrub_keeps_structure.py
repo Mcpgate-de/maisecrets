@@ -420,6 +420,28 @@ class ScrubKeepsTheStructureTests(unittest.TestCase):
             self.assertIn(str(path), ts._HANDED)
             child.wait(timeout=15)
 
+    def test_a_server_tool_search_keeps_the_tool_names_it_found(self):
+        rec = {"type": "assistant", "message": {"content": [{"type": "tool_search_tool_result", "tool_use_id": "s1",
+                                                             "content": {"type": "tool_search_tool_search_result",
+                                                                         "tool_references": [
+                                                                             {"type": "tool_reference",
+                                                                              "tool_name": TOOL}],
+                                                                         "note": "a Read"}}]}}
+        c = json.loads(self.scrub([rec], [TOOL])[0])["message"]["content"][0]["content"]
+        self.assertEqual((TOOL, "a ****"), (c["tool_references"][0]["tool_name"], c["note"]))
+
+    def test_a_hook_leaves_a_long_line_to_the_watcher(self):
+        from unittest import mock
+        rec = json.dumps({"type": "user", "message": {"content": "a Read " + "x" * 400}}) + "\n"
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d, "t.jsonl")
+            path.write_text(rec, encoding="utf-8")
+            with mock.patch.object(ts, "INLINE_LINE_BYTES", 100):
+                hooks._scrub_transcript(str(path), [TOOL], [])
+                self.assertEqual(rec, path.read_text(encoding="utf-8"), "the hook skips it")
+                _scrub_pass(str(path), [TOOL], [])                   # the watcher has no time limit
+            self.assertIn("a ****", path.read_text(encoding="utf-8"))
+
     def test_a_key_twice_keeps_nothing_below_it(self):
         raw = ('{"type": "api-request-shape", "shape": {"tools": [{"name": "Bash", "input_schema": {"properties": '
                '{"a****": {"type": "Read value"}, "a****": {"type": "string"}}}}]}}\n')

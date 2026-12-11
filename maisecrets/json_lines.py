@@ -214,6 +214,18 @@ def _part(k: _Keep, p: tuple, part) -> None:
         k.value(p + ("tool",), tool, "name", _TOOL_NAME)
         if kind == "tool_addition":
             _tool(k, p + ("tool", "definition"), tool.get("definition"))
+    if kind == "tool_search_tool_result" and isinstance(part.get("content"), dict):
+        # the server's tool search: the client sends the tools it found back in the next request
+        c = part["content"]
+        k.keys_of(p + ("content",), c)
+        k.value(p + ("content",), c, "type", _ID)
+        if isinstance(c.get("tool_references"), list):
+            for i, r in enumerate(c["tool_references"]):
+                if isinstance(r, dict):
+                    q = p + ("content", "tool_references", i)
+                    k.keys_of(q, r)
+                    k.value(q, r, "type", _ID)
+                    k.value(q, r, "tool_name", _TOOL_NAME)
     if kind in _RESULT_KINDS and isinstance(part.get("content"), list):
         for i, inner in enumerate(part["content"]):
             if isinstance(inner, dict):

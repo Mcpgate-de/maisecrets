@@ -238,6 +238,8 @@ def _by_line(fd: int, needles: list[bytes], mask, limit: int | None = None, tail
                 return hits
             line = buf[start:] if nl < 0 else buf[start:nl]
             last = nl < 0
+            if until is not None and len(line) > INLINE_LINE_BYTES:
+                line = b""                       # its decode can outlast the hook's watchdog: the watcher reads it
             if line and any(d in line for d in needles) and not (last and tail_waits and _safe_spans(line) is None):
                 masked, n = mask(line, needles)
                 if n:
@@ -254,6 +256,7 @@ def _by_line(fd: int, needles: list[bytes], mask, limit: int | None = None, tail
 
 
 INLINE_SECONDS = 3.0
+INLINE_LINE_BYTES = 1 << 20     # a longer line is left to the watcher: decoding it in a hook can take seconds
 
 
 def _scrub_transcript(path: str, values: list[str], refs: list[str]) -> bool:
