@@ -52,6 +52,11 @@ _TOKEN_RE = re.compile(rb'"((?:[^"\\]|\\.)*)("?)|[{}\[\]:,]', re.S)
 _STRUCTURE_KEYS = frozenset((b"id", b"tool_use_id", b"call_id", b"type", b"subtype", b"role", b"uuid", b"parentUuid",
                              b"logicalParentUuid", b"sessionId", b"agentId", b"requestId", b"promptId", b"hash",
                              b"shapeHash", b"model", b"version", b"timestamp"))
+# the shapes of what the clients write as structure; a key, an id or a name of another shape is content (an address
+# as a key, an e-mail as an id) and is masked
+_KEY_SHAPE = re.compile(rb"[A-Za-z_][A-Za-z0-9_]{0,63}")
+_ID_SHAPE = re.compile(rb"[A-Za-z0-9_.:-]{1,128}")
+_TOOL_NAME_SHAPE = re.compile(rb"[A-Za-z0-9_-]{1,128}")     # the API's own pattern for a tool name
 # the kinds of a part that calls or names a tool: its "name" or "tool_name" is the tool's, and the API checks it
 _TOOL_KINDS = frozenset((b"tool_use", b"server_tool_use", b"mcp_tool_use", b"tool_reference", b"function_call",
                          b"custom_tool_call", b"local_shell_call"))
@@ -59,8 +64,9 @@ _TOOL_KINDS = frozenset((b"tool_use", b"server_tool_use", b"mcp_tool_use", b"too
 
 def content_spans(line: bytes) -> list[tuple[int, int]] | None:
     """The byte spans of the strings in one JSON line that are content, or None when the line is no JSON object or
-    array. Never content: a key, the value of a structural key (_STRUCTURE_KEYS), the name of a tool in a part of a
-    tool kind (_TOOL_KINDS), and everything in a tool definition (`shape.tools` of a request shape, `input_schema`).
+    array. Never content: a key of a name's shape, the value of a structural key (_STRUCTURE_KEYS) of an id's shape,
+    the name of a tool in a part of a tool kind (_TOOL_KINDS), and everything in a tool definition (`shape.tools` of
+    a request shape, `input_schema`).
     A mask there broke the request the client builds from the transcript: a stored `Read` made the tool `****`, and
     the API refused it (#187). A name whose object does not close on the line stays content (masked)."""
     if not line.lstrip().startswith((b"{", b"[")):
@@ -74,16 +80,18 @@ def content_spans(line: bytes) -> list[tuple[int, int]] | None:
         if t[:1] == b'"':
             if top is not None and top[0] and expect_key:
                 key, expect_key = m.group(1), False
+                if not _KEY_SHAPE.fullmatch(key):
+                    spans.append((m.start(1), m.end(1)))
                 continue
             span = (m.start(1), m.end(1))
             k = key if top is not None and top[0] else None
             if top is not None and top[2]:
                 continue
-            if k in _STRUCTURE_KEYS:
+            if k in _STRUCTURE_KEYS and _ID_SHAPE.fullmatch(m.group(1)):
                 if k == b"type":
                     top[3] = m.group(1)
                 continue
-            if k in (b"name", b"tool_name"):
+            if k in (b"name", b"tool_name") and _TOOL_NAME_SHAPE.fullmatch(m.group(1)):
                 top[4].append(span)
                 continue
             spans.append(span)

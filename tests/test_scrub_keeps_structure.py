@@ -77,6 +77,17 @@ class ScrubKeepsTheStructureTests(unittest.TestCase):
         self.assertEqual("user", text["type"])
         self.assertEqual("user", text["message"]["role"])
 
+    def test_a_key_an_id_or_a_name_of_another_shape_is_content_and_masked(self):
+        mail = "ann.lee@example.org"
+        rec = {"type": "user", "toolUseResult": {"members": {mail: {"role": "admin"}}, "id": mail,
+                                                  "part": {"type": "tool_use", "name": mail + " tool"}}}
+        out = self.scrub([rec], [mail])[0]
+        self.assertNotIn(mail, out)
+        got = json.loads(out)["toolUseResult"]
+        self.assertEqual(["*" * len(mail)], list(got["members"]))
+        self.assertEqual("*" * len(mail), got["id"])
+        self.assertEqual("*" * len(mail) + " tool", got["part"]["name"])
+
     def test_a_line_that_is_no_json_and_a_line_longer_than_a_read_are_masked(self):
         long = {"type": "user", "message": {"content": "x" * (3 << 20) + " Read"}}
         lines = self.scrub([long], ["Read"], raw="plain Read line\n")
