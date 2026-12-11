@@ -10,7 +10,7 @@ import sys
 
 from . import incidents
 from .debug_log import _debug
-from .json_lines import _mask_digits_in_strings, content_spans, mask_in_content
+from .json_lines import _safe_spans, mask_digits_in_content, mask_in_content
 from .lazy_regex import LazyRx as _LazyRx
 
 _SESSION_ID_RE = _LazyRx(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
@@ -33,7 +33,7 @@ def _scrub_transcript_later(path: str, values: list[str], refs: list[str], secon
         "import glob,json,os,sys,time\n"
         "sys.path.insert(0, sys.argv[1])\n"
         "from maisecrets.hooks import _mask_hidden_in_transcript, _debug\n"
-        "from maisecrets.transcript_scrub import _scrub_pass\n"
+        "from maisecrets.transcript_scrub import _ends_whole, _scrub_pass\n"
         "spec = json.load(sys.stdin)\n"
         "def paths():\n"
         "    if spec['path']: return [spec['path']]\n"
@@ -76,7 +76,7 @@ def _scrub_transcript_later(path: str, values: list[str], refs: list[str], secon
         "            now = None\n"
         "        if now is not None and now != seen:\n"
         "            n = _scrub_pass(spec['path'], spec['values'], spec['refs'])\n"
-        "            if n:\n"
+        "            if n and _ends_whole(spec['path'], now[1]):\n"
         "                _debug('scrub-later: done'); break\n"
         "            if n is not None:\n"
         "                seen = now\n"
@@ -140,7 +140,7 @@ def _scrub_digits_by_line(fd: int, digits: list[bytes]) -> int:
     """The all-digit pass, one whole JSONL line at a time, however long: inside an 8 MiB window a record
     that started in the previous window had no opening quote, and a value after it stayed (Codex review,
     2026-09-28). A changed line is written back at its own offset."""
-    return _by_line(fd, digits, _mask_digits_in_strings)
+    return _by_line(fd, digits, mask_digits_in_content)
 
 
 def _by_line(fd: int, needles: list[bytes], mask, limit: int | None = None) -> int:
@@ -163,7 +163,7 @@ def _by_line(fd: int, needles: list[bytes], mask, limit: int | None = None) -> i
                 break
             line = buf[start:] if nl < 0 else buf[start:nl]
             last = nl < 0
-            if line and any(d in line for d in needles) and (not last or content_spans(line) is not None):
+            if line and any(d in line for d in needles) and (not last or _safe_spans(line) is not None):
                 masked, n = mask(line, needles)
                 if n:
                     here = os.lseek(fd, 0, os.SEEK_CUR)      # os.pwrite is POSIX only (Windows has none)
@@ -176,6 +176,20 @@ def _by_line(fd: int, needles: list[bytes], mask, limit: int | None = None) -> i
             pos += nl + 1 - start
             start = nl + 1
         buf = buf[start:]
+
+
+def _ends_whole(path: str, size: int) -> bool:
+    """Whether the file still has the size a pass began with and ends with a line break: then no record waits for a
+    later pass (_by_line leaves a last line without its break until it is complete)."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            if size == 0 or f.tell() != size:
+                return False
+            f.seek(size - 1)
+            return f.read(1) == b"\n"
+    except OSError:
+        return False
 
 
 def _scrub_transcript(path: str, values: list[str], refs: list[str]) -> bool:
@@ -214,7 +228,7 @@ def _scrub_pass(path: str, values: list[str], refs: list[str]) -> int | None:
             # keeps its bytes (#187: a stored `Read` made the tool `****` in the request the client built again)
             hits = _by_line(fd, forms, mask_in_content, size) if forms else 0
             if digits:
-                hits += _by_line(fd, digits, _mask_digits_in_strings, size)
+                hits += _by_line(fd, digits, mask_digits_in_content, size)
             if hits:
                 os.fsync(fd)
         finally:

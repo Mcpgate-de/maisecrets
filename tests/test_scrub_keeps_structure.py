@@ -205,6 +205,86 @@ class ScrubKeepsTheStructureTests(unittest.TestCase):
         self.assertTrue(lines[1].endswith('"name": "Read",'), lines[1])
         self.assertEqual("a ****", json.loads(self.scrub([], [TOOL], raw=done)[0])["message"]["content"])
 
+    def test_a_key_with_a_lone_surrogate_does_not_stop_the_scrub(self):
+        raw = ('{"type": "user", "extra": {"\\ud800": "a Read"}}\n'
+               + json.dumps({"type": "user", "message": {"content": "b Read"}}) + "\n")
+        lines = self.scrub([], [TOOL], raw=raw)
+        self.assertNotIn(TOOL, lines[0])
+        self.assertEqual("b ****", json.loads(lines[1])["message"]["content"])
+
+    def test_a_structural_path_in_a_part_of_another_kind_is_content(self):
+        mark = "Wq8" + "Lm4Np2Rs8TzX"
+        file_part = {"type": "attachment", "attachment": {"type": "file", "entries": [{"name": TOOL}],
+                                                          "tools": [{"name": TOOL}], "addedNames": [TOOL]}}
+        text = {"type": "assistant", "message": {"content": [{"type": "text", "text": "x",
+                                                              "signature": mark + "AbCdEfGh"}]}}
+        late = {"attachment": {"entries": [{"name": TOOL}]}, "type": "attachment"}     # its kind after the path
+        array_key = {"type": "assistant", "message": {"content": {"[]": {"type": "tool_use", "name": TOOL}}}}
+        lines = self.scrub([file_part, text, late, array_key], [TOOL, mark])
+        for line in lines:
+            self.assertNotIn(TOOL, line)
+        self.assertNotIn(mark, lines[1])
+
+    def test_a_codex_tool_search_output_keeps_its_tool_definitions(self):
+        rec = {"type": "response_item", "payload": {"type": "tool_search_output", "call_id": "c2", "status": "ok",
+               "tools": [{"type": "function", "name": TOOL, "description": "Read a file",
+                          "parameters": {"type": "object", "properties": {TOOL: {"type": "string"}}}}]}}
+        tool = json.loads(self.scrub([rec], [TOOL])[0])["payload"]["tools"][0]
+        self.assertEqual((TOOL, "**** a file", [TOOL]),
+                         (tool["name"], tool["description"], list(tool["parameters"]["properties"])))
+
+    def test_an_all_digit_value_keeps_a_tool_name_and_is_masked_in_the_output(self):
+        digits = "31415926"
+        call = {"type": "response_item", "payload": {"type": "function_call", "name": digits, "call_id": "c3",
+                                                     "arguments": "{}"}}
+        out = {"type": "response_item", "payload": {"type": "function_call_output", "call_id": "c3",
+                                                    "output": "id " + digits}}
+        call2, out2 = map(json.loads, self.scrub([call, out], [digits]))
+        self.assertEqual((digits, "id ********"), (call2["payload"]["name"], out2["payload"]["output"]))
+
+    def test_a_property_named_like_a_keyword_is_a_schema(self):
+        schema = {"type": "object", "$defs": {TOOL: {"type": "string"}},
+                  "properties": {"default": {"$ref": "#/$defs/" + TOOL}, "enum": {"type": "string"}},
+                  "x-extra": {"name": TOOL}}
+        rec = {"type": "api-request-shape", "shape": {"tools": [{"name": "Bash", "input_schema": schema}]}}
+        out = json.loads(self.scrub([rec], [TOOL])[0])["shape"]["tools"][0]["input_schema"]
+        self.assertEqual("#/$defs/" + TOOL, out["properties"]["default"]["$ref"])
+        self.assertEqual("string", out["properties"]["enum"]["type"])
+
+    def test_a_saved_request_keeps_its_links_to_the_blobs(self):
+        link = "Rd" + "Read" + "0f3a"
+        req = {"type": "api-request", "id": link, "base": link, "tail": [link]}
+        blob = {"type": "api-request-blob", "hash": link, "message": {"role": "user", "content": "x Read"}}
+        req2, blob2 = map(json.loads, self.scrub([req, blob], [TOOL]))
+        self.assertEqual((link, link, [link], link), (req2["id"], req2["base"], req2["tail"], blob2["hash"]))
+        other = {"type": "user", "id": link, "tail": [link]}
+        self.assertNotIn(TOOL, self.scrub([other], [TOOL])[0])
+
+    def test_a_string_without_its_end_is_no_valid_json(self):
+        for raw in (b'{"uuid":"Read\t}', b'{"uuid":"x"}\x0b', b'{"uuid":\x0c"x"}'):
+            self.assertIsNone(content_spans(raw), raw)
+        self.assertNotIn(TOOL, self.scrub([], [TOOL], raw='{"uuid":"Read\t}\n')[0])
+
+    def test_the_watcher_waits_for_an_open_record_after_a_hit(self):
+        import subprocess
+        import time
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d, "t.jsonl")
+            head = json.dumps({"type": "user", "message": {"content": "a Read"}}) + "\n"
+            path.write_text(head + '{"type": "user", "message": {"content": "b Read', encoding="utf-8")
+            child = hooks._scrub_transcript_later(str(path), [TOOL], [], seconds=4.0)
+            self.assertIsInstance(child, subprocess.Popen)
+            deadline = time.time() + 3
+            while time.time() < deadline and "a Read" in path.read_text(encoding="utf-8"):
+                time.sleep(0.05)
+            with open(path, "a", encoding="utf-8") as f:
+                f.write('"}}\n')
+            deadline = time.time() + 3
+            while time.time() < deadline and TOOL in path.read_text(encoding="utf-8"):
+                time.sleep(0.05)
+            child.wait(timeout=10)
+            self.assertNotIn(TOOL, path.read_text(encoding="utf-8"))
+
     def test_invalid_json_gives_no_spans(self):
         for bad in (b'{"a": "b"} x', b'{"a": "b"', b'{"id" "w"}', b'{"id": "w",}', b'{"id": "w"}{}',
                     b'{"a": "\\q"}', b'[1 2]', b'{"a": tru}',
