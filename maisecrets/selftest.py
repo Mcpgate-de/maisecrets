@@ -229,8 +229,8 @@ def after(payload: dict, result: dict, codex: bool) -> dict:
             from .hooks import _scrub_transcript, _scrub_transcript_later
             path = str(payload.get("transcript_path") or "")
             if path:
-                _scrub_transcript(path, [value], [])
                 _scrub_transcript_later(path, [value], [])
+                _scrub_transcript(path, [value], [])
         except Exception:  # noqa: BLE001 - the answer stands; a resumed session could read the test value
             pass
     else:
@@ -331,8 +331,8 @@ def _scrub(payload: dict, value: str, prompt: str) -> None:
         from .hooks import _scrub_failed_prompt, _scrub_transcript, _scrub_transcript_later
         path = str(payload.get("transcript_path") or "")
         if path:
-            _scrub_transcript(path, [value], [])
             _scrub_transcript_later(path, [value], [])
+            _scrub_transcript(path, [value], [])
             if " ".join(prompt.replace(value, " ").split()):
                 _scrub_failed_prompt("user-prompt", payload)
     except Exception:  # noqa: BLE001 - the block stands either way

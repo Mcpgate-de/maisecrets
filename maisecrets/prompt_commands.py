@@ -104,8 +104,8 @@ def check_answer(payload: dict, groups: list) -> dict:
         raw = payload.get("prompt") if isinstance(payload.get("prompt"), str) else ""
         forms = check_value.scrub_forms(raw, [v for v, _exact in groups])
         scrub = [x for x in dict.fromkeys(forms + list(values)) if x]
-        h._scrub_transcript(payload.get("transcript_path", ""), scrub, [])
         h._scrub_transcript_later(payload.get("transcript_path", ""), scrub, [], session=session)
+        h._scrub_transcript(payload.get("transcript_path", ""), scrub, [])
     from . import events
     events.record("UserPromptSubmit", h.client_of(payload), entries, outcome="ms:( check")   # key, type, rule: no value
     if codex:

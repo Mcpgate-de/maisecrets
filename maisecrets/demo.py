@@ -448,9 +448,9 @@ def _hook_text(payload: dict, cfg: dict, typed: bool, codex: bool) -> str:
     entries, values = inline + entries, inline_values + values
     if values and cfg.get("scrub_transcript", True):
         path = str(payload.get("transcript_path") or "")
-        hooks._scrub_transcript(path, values, [e.ref for e in entries])
         # without a path (the mod's drop) the child finds the transcript by the session id, as the mod's rewrite does
         hooks._scrub_transcript_later(path, values, [e.ref for e in entries], session=session)
+        hooks._scrub_transcript(path, values, [e.ref for e in entries])
     events.record("UserPromptSubmit", hooks.client_of(payload), entries, outcome="demo")
     return rewritten
 

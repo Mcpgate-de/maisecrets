@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+## [0.9.57] - 2026-12-11
+
+### Fixes
+
+- the transcript patterns compile at first use; a locked transcript no longer holds the hook (5783f79)
+- a server tool search keeps the tool names it found; a hook leaves a line over 1 MiB to the watcher (698fb43)
+- Codex keeps only whole inline images and its item fields; the last pass checks the line end at the offset it measured; a hook without a watcher waits for the lock within its time (c627bc4)
+- a hook hands its values to the watcher before it scrubs and never waits on the lock; schema patterns, required entries and Codex inline pictures keep their bytes (7a5a8f0)
+- the pass inside a hook ends after 3 s; the watcher reads the rest (acd7e41)
+- schema and tool keys from their own vocabulary; Codex compactions, nested pictures and search results keep their structure; the last pass lets the client finish a record (b2c97a8)
+- a watcher reads only the lines a grown transcript added (50f2a55)
+- a record of an unknown kind is content; an open record always waits for the watcher (5b4fd99)
+- the decoded record decides which places are structure; a watcher keeps its whole window (a85136b)
+- a structural path keeps its bytes only in a part of its kind; a broken key never stops the scrub (d32cd07)
+- only the client's measured paths keep their bytes; an unknown part of a record is content (91069a3)
+- a tool's input and output stay content; more places of a tool name keep it (8204473)
+- a key, an id or a name of another shape stays content (4a717bb)
+- a stored word no longer breaks a tool name in the session log (4b94d7d)
+
 ## [0.9.56] - 2026-12-10
 
 ### Fixes
