@@ -9,7 +9,7 @@ import sys
 
 from . import incidents
 from .debug_log import _debug
-from .json_lines import _mask_digits_in_strings
+from .json_lines import _mask_digits_in_strings, mask_in_content
 from .lazy_regex import LazyRx as _LazyRx
 
 _SESSION_ID_RE = _LazyRx(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
@@ -127,18 +127,25 @@ def _scrub_digits_by_line(fd: int, digits: list[bytes]) -> int:
     """The all-digit pass, one whole JSONL line at a time, however long: inside an 8 MiB window a record
     that started in the previous window had no opening quote, and a value after it stayed (Codex review,
     2026-09-28). A changed line is written back at its own offset."""
+    return _by_line(fd, digits, _mask_digits_in_strings)
+
+
+def _by_line(fd: int, needles: list[bytes], mask) -> int:
+    """Run mask(line, needles) -> (line, hits) on each whole line that holds a needle, however long the line, and
+    write a changed line back at its own offset (the same length)."""
     hits, pos, buf = 0, 0, b""
     os.lseek(fd, 0, os.SEEK_SET)
     while True:
         data = os.read(fd, 1 << 20)
         buf += data
+        start = 0
         while True:
-            nl = buf.find(b"\n")
+            nl = buf.find(b"\n", start)
             if nl < 0 and data:
                 break
-            line = buf if nl < 0 else buf[:nl]
-            if line and any(d in line for d in digits):
-                masked, n = _mask_digits_in_strings(line, digits)
+            line = buf[start:] if nl < 0 else buf[start:nl]
+            if line and any(d in line for d in needles):
+                masked, n = mask(line, needles)
                 if n:
                     here = os.lseek(fd, 0, os.SEEK_CUR)      # os.pwrite is POSIX only (Windows has none)
                     os.lseek(fd, pos, os.SEEK_SET)
@@ -147,8 +154,9 @@ def _scrub_digits_by_line(fd: int, digits: list[bytes]) -> int:
                     hits += n
             if nl < 0:
                 return hits
-            pos += nl + 1
-            buf = buf[nl + 1:]
+            pos += nl + 1 - start
+            start = nl + 1
+        buf = buf[start:]
 
 
 def _scrub_transcript(path: str, values: list[str], refs: list[str]) -> bool:
@@ -156,8 +164,9 @@ def _scrub_transcript(path: str, values: list[str], refs: list[str]) -> bool:
     mask of the same byte length. Same inode and same mode: a writer that keeps the file open
     keeps writing into it (os.replace lost every later record and turned 0600 into 0644;
     review 2026-09-26). The reference is not written, its length differs; the block notice
-    named it. The file is read in chunks with an overlap of the longest form, so a long
-    session is scrubbed too (a 50 MB cap skipped it silently before)."""
+    named it. The file is read one whole line at a time, so a long session is scrubbed too
+    (a 50 MB cap skipped it silently before). Only the content of a record is masked, never
+    its structure (json_lines.content_spans, #187)."""
     try:
         if not path or not os.path.exists(path):
             _debug(f"scrub: skipped, path={'missing' if not path else 'absent'}")
@@ -166,8 +175,6 @@ def _scrub_transcript(path: str, values: list[str], refs: list[str]) -> bool:
         digits = sorted({v.encode() for v in values if v and v.isdigit() and len(v) >= 6}, key=len, reverse=True)
         if not forms and not digits:
             return False
-        overlap = max((len(b) for b in forms), default=0)
-        chunk = 8 * 1024 * 1024
         # binary on Windows: text mode turns \r\n into \n on read, and the in-place write lands at the wrong
         # offset (the GitHub Windows runner, 2026-09-28: the scrubbed records were no longer valid JSON)
         fd = os.open(path, os.O_RDWR | getattr(os, "O_BINARY", 0))
@@ -178,29 +185,9 @@ def _scrub_transcript(path: str, values: list[str], refs: list[str]) -> bool:
             except ImportError:
                 pass
             size = os.fstat(fd).st_size
-            hits = 0
-            pos = 0
-            while pos < size:
-                os.lseek(fd, pos, os.SEEK_SET)
-                data = os.read(fd, chunk + overlap)
-                if not data:
-                    break
-                # a JSONL record never spans a newline: end the window at the last one, so no
-                # escape sequence is cut between two windows (review, 2026-09-26)
-                cut = data.rfind(b"\n", 0, chunk) if len(data) > chunk else -1
-                if cut > 0:
-                    data = data[:cut + 1]
-                n_here = 0
-                for b in forms:
-                    n = data.count(b)
-                    if n:
-                        n_here += n
-                        data = data.replace(b, b"*" * len(b))
-                if n_here:
-                    hits += n_here
-                    os.lseek(fd, pos, os.SEEK_SET)
-                    os.write(fd, data)
-                pos += len(data)
+            # one whole line at a time, and only in the content of a record: a key, an id, a role or a tool name
+            # keeps its bytes (#187: a stored `Read` made the tool `****` in the request the client built again)
+            hits = _by_line(fd, forms, mask_in_content) if forms else 0
             if digits:
                 hits += _scrub_digits_by_line(fd, digits)
             if hits:
