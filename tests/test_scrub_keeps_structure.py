@@ -400,6 +400,19 @@ class ScrubKeepsTheStructureTests(unittest.TestCase):
         out = json.loads(self.scrub([call], [TOOL])[0])["payload"]["output"]
         self.assertEqual((url, "b ****"), (out[0]["image_url"], out[1]["text"]))
 
+    def test_the_inline_pass_stops_between_two_lines_when_its_time_ends(self):
+        from unittest import mock
+        lines = [json.dumps({"type": "user", "message": {"content": f"{i} Read"}}) + "\n" for i in range(3)]
+        clock = iter([0.0, 0.0, 0.0] + [100.0] * 50)      # the deadline, the block, the first line; then late
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d, "t.jsonl")
+            path.write_text("".join(lines), encoding="utf-8")
+            with mock.patch("time.monotonic", side_effect=lambda: next(clock)):
+                hooks._scrub_transcript(str(path), [TOOL], [])
+            out = path.read_text(encoding="utf-8").splitlines(keepends=True)
+            self.assertEqual(("0 ****", lines[1], lines[2]),
+                             (json.loads(out[0])["message"]["content"], out[1], out[2]))
+
     def test_the_inline_pass_never_waits_on_a_busy_transcript(self):
         import fcntl
         import threading
