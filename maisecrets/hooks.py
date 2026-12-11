@@ -830,8 +830,8 @@ def user_prompt(payload: dict) -> dict:
         refs = [e.ref for e in entries] + [r for v, r in _resolved_values(vault, session) if v in values]
         # the inline scrub can hit an OLDER record of the same value; the record of this prompt
         # is written after the hook returns, so the delayed child always starts (review, 2026-09-26)
-        _scrub_transcript(payload.get("transcript_path", ""), values, refs)
         _scrub_transcript_later(payload.get("transcript_path", ""), values, refs)
+        _scrub_transcript(payload.get("transcript_path", ""), values, refs)
     codex = client_of(payload) == "codex"
     lines = peer_notice(entries, peer) if peer else block_notice(entries, rewritten, copied, codex, cfg, vault,
                                                                  stored["n"], report)
@@ -2491,8 +2491,8 @@ def post_tool(payload: dict) -> dict:
             text = file_reads.as_text(new_response)
         if cfg.get("scrub_transcript", True):
             path = payload.get("transcript_path", "")
-            _scrub_transcript(path, values, refs)
             _scrub_transcript_later(path, values, refs)
+            _scrub_transcript(path, values, refs)
         return {"decision": "block",
                 "reason": (f"[maisecrets: the command ran and finished; this is not an error.\n"
                            f"{hit['n']} value(s) in its output are replaced by placeholders.\n"
@@ -2736,8 +2736,8 @@ def post_tool_failure(payload: dict) -> dict:
     elif not path or not os.path.exists(path):
         scrub = "the transcript file was not found, so it was not cleaned"
     else:
-        now = _scrub_transcript(path, values, refs)
         later = _scrub_transcript_later(path, values, refs) is not None
+        now = _scrub_transcript(path, values, refs)
         scrub = ("maisecrets cleans the transcript on disk now and again shortly after" if later else
                  "maisecrets cleaned the transcript on disk now, but could not start the later pass" if now else
                  "maisecrets could not clean the transcript on disk")
@@ -2969,18 +2969,18 @@ def _scrub_failed_prompt_now(prompt: str, path: str) -> None:
             # ms:(…): the value often has no shape, so the detector below finds nothing. The prompt as typed goes
             # first, and it needs neither the store nor the detector (Gate A and Gate B, round 1)
             values = check_value.scrub_forms(prompt, [v for v, _exact in checked])
-            _scrub_transcript(path, values, [])
             # the record comes after the hook answered, and the detector below can outlast this child's 30 s on a
             # huge paste: the late scrub of the check starts first (Gate B, round 2)
             _scrub_transcript_later(path, list(values), [])
+            _scrub_transcript(path, values, [])
         try:
             values += [m.value for m in detect.findings(prompt)]
         except Exception:  # noqa: BLE001 - the forms of a check are masked already; the detector failed after them
             if not values:
                 raise
         if values:
-            _scrub_transcript(path, values, [])
             _scrub_transcript_later(path, values, [])
+            _scrub_transcript(path, values, [])
     except Exception:  # noqa: BLE001 - the block stands either way
         _debug("scrub-failed-prompt: could not finish")
         incidents.write_marker("scrub.write")      # this runs in the scrub child: a marker, not the record

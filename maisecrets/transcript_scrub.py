@@ -83,8 +83,8 @@ def _scrub_transcript_later(path: str, values: list[str], refs: list[str], secon
         "                seen, hits, done = now, hits + n, (now[0], now[1], _resume_at(spec['path'], now[1]))\n"
         "        time.sleep(0.2)\n"
         "    # the whole window: the record may come after an older hit; at its end an open last line is masked too\n"
-        "    _wait_for_line_end(spec['path'])\n"
-        "    hits += _scrub_pass(spec['path'], spec['values'], spec['refs'], False) or 0\n"
+        "    hits += _scrub_pass(spec['path'], spec['values'], spec['refs'], False,\n"
+        "                        upto=_wait_for_line_end(spec['path'])) or 0\n"
         "    _debug('scrub-later: done' if hits else 'scrub-later: gave up')\n"
         "else:\n"
         "    # by session id (the mod): an older record of the value may come first, and the client may write\n"
@@ -109,8 +109,7 @@ def _scrub_transcript_later(path: str, values: list[str], refs: list[str], secon
         "                seen[p], done[p] = sig, (sig[0], sig[1], _resume_at(p, sig[1]))\n"
         "        time.sleep(0.2)\n"
         "    for p in paths():\n"
-        "        _wait_for_line_end(p)\n"
-        "        _scrub_pass(p, spec['values'], spec['refs'], False)\n"
+        "        _scrub_pass(p, spec['values'], spec['refs'], False, upto=_wait_for_line_end(p))\n"
         "    _debug('scrub-later: window closed')\n"
     )
     try:
@@ -154,23 +153,26 @@ def _scrub_digits_by_line(fd: int, digits: list[bytes]) -> int:
     return _by_line(fd, digits, mask_digits_in_content)
 
 
-def _wait_for_line_end(path: str, seconds: float = 5.0) -> None:
+def _wait_for_line_end(path: str, seconds: float = 5.0) -> int | None:
     """Before the last pass masks an open last line as plain bytes: give the client up to `seconds` to finish it
-    (a long record such as the tool definitions is written in parts; a mask in its tool name is #187 again)."""
+    (a long record such as the tool definitions is written in parts; a mask in its tool name is #187 again).
+    The size at which the file ended with a line break: the last pass reads no further, so a record the client
+    starts after this check is not masked half written. None: the tail stayed open, the pass masks it."""
     import time
     deadline = time.time() + seconds
     while time.time() < deadline:
         try:
             with open(path, "rb") as f:
-                f.seek(0, os.SEEK_END)
-                if f.tell() == 0:
-                    return
+                end = f.seek(0, os.SEEK_END)
+                if end == 0:
+                    return 0
                 f.seek(-1, os.SEEK_END)
                 if f.read(1) == b"\n":
-                    return
+                    return end
         except OSError:
-            return
+            return None
         time.sleep(0.2)
+    return None
 
 
 def _resume_at(path: str, size: int) -> int:
@@ -214,6 +216,8 @@ def _by_line(fd: int, needles: list[bytes], mask, limit: int | None = None, tail
             nl = buf.find(b"\n", start)
             if nl < 0 and data:
                 break
+            if until is not None and time.monotonic() > until:
+                return hits
             line = buf[start:] if nl < 0 else buf[start:nl]
             last = nl < 0
             if line and any(d in line for d in needles) and not (last and tail_waits and _safe_spans(line) is None):
@@ -242,7 +246,7 @@ def _scrub_transcript(path: str, values: list[str], refs: list[str]) -> bool:
 
 
 def _scrub_pass(path: str, values: list[str], refs: list[str], tail_waits: bool = True,
-                start_at: int = 0, until: float | None = None) -> int | None:
+                start_at: int = 0, until: float | None = None, upto: int | None = None) -> int | None:
     """The number of masked occurrences, or None when the pass could not run (a watcher then tries again).
     With tail_waits (the default: the client may still write it; a watcher follows each pass) a last line that is
     no complete record yet waits for a later pass; the watcher's last pass masks it as plain bytes. start_at, a line
@@ -268,10 +272,15 @@ def _scrub_pass(path: str, values: list[str], refs: list[str], tail_waits: bool 
         try:
             try:
                 import fcntl
-                fcntl.flock(fd, fcntl.LOCK_EX)
+                # inside a hook (until): never wait on a watcher's pass; the watcher this caller started first
+                # reads the file after it
+                fcntl.flock(fd, fcntl.LOCK_EX | (fcntl.LOCK_NB if until is not None else 0))
             except ImportError:
                 pass
-            size = os.fstat(fd).st_size
+            except BlockingIOError:
+                _debug("scrub: the transcript is busy, the watcher scrubs it")
+                return 0
+            size = os.fstat(fd).st_size if upto is None else min(upto, os.fstat(fd).st_size)
             # one whole line at a time, and only in the content of a record: a key, an id, a role or a tool name
             # keeps its bytes (#187: a stored `Read` made the tool `****` in the request the client built again)
             hits = _by_line(fd, forms, mask_in_content, size, tail_waits, start_at, until) if forms else 0

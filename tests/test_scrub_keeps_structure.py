@@ -370,12 +370,74 @@ class ScrubKeepsTheStructureTests(unittest.TestCase):
                                             out["properties"]["type"]["title"]))
         self.assertEqual({"name": "****", "type": "****"}, out["x-extra"])
 
-    def test_a_required_entry_stays_with_the_property_it_names(self):
-        name = TOOL + " File"
-        schema = {"type": "object", "properties": {name: {"type": "string"}}, "required": [name, "Read other"]}
+    def test_a_schema_keeps_its_required_entries_and_patterns_and_masks_its_text(self):
+        # a masked pattern is an invalid regex, and two masked required entries a schema the API refuses (round 7)
+        schema = {"type": "object", "required": [TOOL, "Bash"], "description": "a Read tool",
+                  "properties": {"p": {"type": "string", "pattern": "^Read$", "enum": ["Read"]}}}
         rec = {"type": "api-request-shape", "shape": {"tools": [{"name": "Bash", "input_schema": schema}]}}
-        out = json.loads(self.scrub([rec], [TOOL])[0])["shape"]["tools"][0]["input_schema"]
-        self.assertEqual(([name], [name, "**** other"]), (list(out["properties"]), out["required"]))
+        out = json.loads(self.scrub([rec], [TOOL, "Bash"])[0])["shape"]["tools"][0]["input_schema"]
+        self.assertEqual(([TOOL, "Bash"], "^Read$", ["****"], "a **** tool"),
+                         (out["required"], out["properties"]["p"]["pattern"], out["properties"]["p"]["enum"],
+                          out["description"]))
+
+    def test_a_key_twice_keeps_nothing_below_it(self):
+        raw = ('{"type": "api-request-shape", "shape": {"tools": [{"name": "Bash", "input_schema": {"properties": '
+               '{"a****": {"type": "Read value"}, "a****": {"type": "string"}}}}]}}\n')
+        line = self.scrub([], [TOOL], raw=raw)[0]
+        self.assertNotIn("Read value", line)
+        self.assertIn('"name": "Bash"', line)
+
+    def test_codex_keeps_an_inline_picture_and_masks_the_text_beside_it(self):
+        url = "data:image/png;base64,iVBORw0KGgo" + TOOL + "AbCdEfGh"
+        rec = {"type": "response_item", "payload": {"type": "message", "role": "user", "content": [
+            {"type": "input_image", "image_url": url}, {"type": "input_text", "text": "a Read"},
+            {"type": "input_image", "image_url": "https://example.com/Read.png"}]}}
+        out = json.loads(self.scrub([rec], [TOOL])[0])["payload"]["content"]
+        self.assertEqual((url, "a ****", "https://example.com/****.png"),
+                         (out[0]["image_url"], out[1]["text"], out[2]["image_url"]))
+        call = {"type": "response_item", "payload": {"type": "function_call_output", "call_id": "c1", "output": [
+            {"type": "input_image", "image_url": url}, {"type": "input_text", "text": "b Read"}]}}
+        out = json.loads(self.scrub([call], [TOOL])[0])["payload"]["output"]
+        self.assertEqual((url, "b ****"), (out[0]["image_url"], out[1]["text"]))
+
+    def test_the_inline_pass_never_waits_on_a_busy_transcript(self):
+        import fcntl
+        import time
+        rec = json.dumps({"type": "user", "message": {"content": "a Read"}}) + "\n"
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d, "t.jsonl")
+            path.write_text(rec, encoding="utf-8")
+            with open(path, "rb") as held:
+                fcntl.flock(held, fcntl.LOCK_EX)
+                started = time.monotonic()
+                hooks._scrub_transcript(str(path), [TOOL], [])
+                self.assertLess(time.monotonic() - started, 1.0)
+            self.assertEqual(rec, path.read_text(encoding="utf-8"), "the watcher scrubs it, not the hook")
+
+    def test_the_last_pass_reads_only_up_to_the_line_end_it_waited_for(self):
+        done = json.dumps({"type": "user", "message": {"content": "a Read"}}) + "\n"
+        started = '{"type": "attachment", "attachment": {"type": "deferred_tools_delta", "addedNames": ["Read'
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d, "t.jsonl")
+            path.write_text(done + started, encoding="utf-8")
+            _scrub_pass(str(path), [TOOL], [], False, upto=len(done.encode()))
+            text = path.read_text(encoding="utf-8")
+            self.assertEqual(("a ****", started), (json.loads(text.splitlines()[0])["message"]["content"],
+                                                   text.splitlines()[1]))
+
+    def test_every_caller_starts_the_watcher_before_its_own_pass(self):
+        # the pass in the hook may stop at its time; the values must already be with the watcher (round 7)
+        import re
+        root = Path(__file__).resolve().parent.parent / "maisecrets"
+        seen = 0
+        for f in sorted(root.glob("*.py")):
+            lines = f.read_text(encoding="utf-8").splitlines()
+            for i, line in enumerate(lines):
+                if re.search(r"\b_scrub_transcript\(", line) and "def " not in line and f.name != "selftest.py":
+                    seen += 1
+                    self.assertTrue(any("_scrub_transcript_later(" in x for x in lines[max(0, i - 4):i]),
+                                    f"{f.name}:{i + 1} scrubs before it hands its values to the watcher")
+        self.assertGreaterEqual(seen, 7)
 
     def test_redacted_thinking_keeps_its_data_and_another_part_does_not(self):
         blob = "ReadAlphaBetaGamma"

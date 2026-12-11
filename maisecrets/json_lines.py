@@ -72,6 +72,9 @@ _ID = re.compile(r"[A-Za-z0-9_./:-]{1,128}")
 _TOOL_NAME = re.compile(r"[A-Za-z0-9_-]{1,128}")             # the API's own pattern for a tool name
 _ENCODED = re.compile(r"[A-Za-z0-9+/=_-]{16,}")
 _REF = re.compile(r"#(?:/(?:[A-Za-z0-9_.$~-]|%[0-9A-Fa-f]{2})+)*")   # a local JSON Schema reference (RFC 6901)
+_PROPERTY = re.compile(r"(?s).{1,128}")                       # a property name, as the schema map's keys
+_PATTERN = re.compile(r"(?s).{1,1024}")                       # a regular expression: a mask makes it invalid
+_DATA_URL = re.compile(r"data:[a-z]+/[A-Za-z0-9.+-]{1,64};base64,[A-Za-z0-9+/=]{16,}")
 _KEY = re.compile(r"[A-Za-z_$][A-Za-z0-9_]{0,63}")
 
 _TOOL_KINDS = frozenset(("tool_use", "server_tool_use", "mcp_tool_use", "function_call", "custom_tool_call",
@@ -106,8 +109,6 @@ _SCHEMA_MAPS = frozenset(("properties", "patternProperties", "$defs", "definitio
 _SCHEMA_ONE = frozenset(("items", "additionalProperties", "not", "if", "then", "else", "contains", "propertyNames",
                          "unevaluatedItems", "unevaluatedProperties", "additionalItems"))
 _SCHEMA_LIST = frozenset(("anyOf", "oneOf", "allOf", "prefixItems", "items"))
-# the subschemas that apply to the same instance as their parent (its properties count for their `required`)
-_SAME_PLACE = frozenset(("anyOf", "oneOf", "allOf", "not", "if", "then", "else"))
 
 
 class _Keep:
@@ -132,10 +133,10 @@ class _Keep:
             self.values.add(path + (key,))
             self.texts.append(v)
 
-    def each(self, path: tuple, items, shape, only=None) -> None:
+    def each(self, path: tuple, items, shape) -> None:
         if isinstance(items, list):
             for i, v in enumerate(items):
-                if isinstance(v, str) and (shape.fullmatch(v) if only is None else v in only):
+                if isinstance(v, str) and shape.fullmatch(v):
                     self.values.add(path + (i,))
                     self.texts.append(v)
 
@@ -155,10 +156,10 @@ def _tool(k: _Keep, p: tuple, d) -> None:
             _tool(k, p + ("tools", i), sub)
 
 
-def _schema(k: _Keep, p: tuple, s, outer: frozenset = frozenset()) -> None:
-    """A JSON Schema node: its keywords, types, formats, local references, and the required entries that name one of
-    its properties (or of the node it applies with: `outer`) keep their bytes; the value of every other keyword
-    (description, enum, default, ...) is content."""
+def _schema(k: _Keep, p: tuple, s) -> None:
+    """A JSON Schema node: its keywords, types, formats, local references, patterns and required entries keep their
+    bytes (a mask turns a pattern into an invalid one, and two masked required entries into a schema the API
+    refuses); the value of every other keyword (description, enum, default, ...) is content."""
     if not isinstance(s, dict):
         return
     k.keys_of(p, s, only=_KEYWORDS)
@@ -169,18 +170,18 @@ def _schema(k: _Keep, p: tuple, s, outer: frozenset = frozenset()) -> None:
         k.value(p, s, "type", _ID)
     k.value(p, s, "format", _ID)
     k.value(p, s, "$ref", _REF)
-    props = outer | frozenset(s["properties"] if isinstance(s.get("properties"), dict) else ())
-    k.each(p + ("required",), s.get("required"), None, only=props)
+    k.value(p, s, "pattern", _PATTERN)
+    k.each(p + ("required",), s.get("required"), _PROPERTY)
     for key, v in s.items():
         if key in _SCHEMA_MAPS and isinstance(v, dict):
             k.keys_of(p + (key,), v, names_only=False)
             for name, sub in v.items():
                 _schema(k, p + (key, name), sub)
         elif key in _SCHEMA_ONE and isinstance(v, dict):
-            _schema(k, p + (key,), v, props if key in _SAME_PLACE else frozenset())
+            _schema(k, p + (key,), v)
         elif key in _SCHEMA_LIST and isinstance(v, list):
             for i, sub in enumerate(v):
-                _schema(k, p + (key, i), sub, props if key in _SAME_PLACE else frozenset())
+                _schema(k, p + (key, i), sub)
 
 
 def _part(k: _Keep, p: tuple, part) -> None:
@@ -293,6 +294,15 @@ def _payload(k: _Keep, p: tuple, pl) -> None:
             if isinstance(c, dict):
                 k.keys_of(p + ("content", i), c)
                 k.value(p + ("content", i), c, "type", _ID)
+                if c.get("type") == "input_image":
+                    k.value(p + ("content", i), c, "image_url", _DATA_URL)   # an inline picture; a URL is content
+    if kind in _TOOL_KINDS and isinstance(pl.get("output"), list):
+        for i, c in enumerate(pl["output"]):                                 # a tool's structured output
+            if isinstance(c, dict):
+                k.keys_of(p + ("output", i), c)
+                k.value(p + ("output", i), c, "type", _ID)
+                if c.get("type") == "input_image":
+                    k.value(p + ("output", i), c, "image_url", _DATA_URL)
     if kind in ("reasoning", "compaction"):
         k.value(p, pl, "encrypted_content", _ENCODED)
     if kind in _TOOL_KINDS:
@@ -352,13 +362,18 @@ def _classify(rec) -> _Keep:
     return k
 
 
+_TWICE = object()
+
+
 def _no_twice(pairs):
     d = {}
     for key, v in pairs:
         # two kinds in one record: no structure is trusted. A key of masks only is the scrub's own work (two masked
         # keys of one length); the next pass must not take that line for a broken one and mask its structure
-        if key in d and "****" not in key:
-            raise ValueError("a key twice")
+        if key in d:
+            if "****" not in key:
+                raise ValueError("a key twice")
+            v = _TWICE                         # both places share one path: neither keeps a byte below it
         d[key] = v
     return d
 
