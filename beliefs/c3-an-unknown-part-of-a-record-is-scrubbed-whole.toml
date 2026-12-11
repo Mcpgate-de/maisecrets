@@ -1,0 +1,14 @@
+# c3-an-unknown-part-of-a-record-is-scrubbed-whole: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c3-an-unknown-part-of-a-record-is-scrubbed-whole"
+control = "C3"
+serves = ["M2.1"]
+statement = "Only the client's measured paths of a transcript record keep their bytes; in a tool's input and output and in every other part a value is masked also as a key, an id, a hash or a name (#187)."
+runner = [
+  "tests/test_scrub_keeps_structure.py::ScrubKeepsTheStructureTests::test_the_data_of_a_tool_is_content_its_keys_ids_and_names_too",
+  "tests/test_scrub_keeps_structure.py::ScrubKeepsTheStructureTests::test_an_unknown_part_of_a_record_is_content_whatever_its_field_names",
+]
+
+[proof]
+file = "maisecrets/json_lines.py"
+find = "                own = top[2] == _OWN and top[1] in _OWN_OBJECTS and _KEY_SHAPE.fullmatch(key)\n"
+replace = "                own = True\n"
