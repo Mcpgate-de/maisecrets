@@ -408,7 +408,7 @@ class ScrubKeepsTheStructureTests(unittest.TestCase):
 
     def test_a_grown_file_is_read_from_the_open_line_on(self):
         import time
-        tail = '{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Re'
+        tail = '{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", '
         with tempfile.TemporaryDirectory() as d:
             path = Path(d, "t.jsonl")
             path.write_text(json.dumps({"type": "user", "message": {"content": "a Read"}}) + "\n" + tail,
@@ -418,7 +418,7 @@ class ScrubKeepsTheStructureTests(unittest.TestCase):
             while time.time() < deadline and "a Read" in path.read_text(encoding="utf-8"):
                 time.sleep(0.05)
             with open(path, "a", encoding="utf-8") as f:
-                f.write('ad", "input": {"x": "c Read"}}]}}\n')
+                f.write('"name": "Read", "input": {"x": "c Read"}}]}}\n')     # the name after the old end
             deadline = time.time() + 2.5
             while time.time() < deadline and "c Read" in path.read_text(encoding="utf-8"):
                 time.sleep(0.05)
@@ -462,6 +462,12 @@ class ScrubKeepsTheStructureTests(unittest.TestCase):
         self.assertEqual((TOOL, "c1", "{\"p\": \"****\"}", "**** done", "summary of ****"),
                          (hist[0]["name"], hist[0]["call_id"], hist[0]["arguments"], hist[1]["output"],
                           out["message"]))
+
+    def test_a_kept_name_spelled_with_an_escape_does_not_hide_the_value_in_the_content(self):
+        raw = ('{"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "R\\u0065ad",'
+               ' "input": {"x": "c Read"}}]}}\n')
+        part = json.loads(self.scrub([], [TOOL], raw=raw)[0])["message"]["content"][0]
+        self.assertEqual((TOOL, "c ****"), (part["name"], part["input"]["x"]))
 
     def test_two_keys_that_mask_alike_keep_the_tool_name_in_the_next_pass(self):
         rec = {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": TOOL,
