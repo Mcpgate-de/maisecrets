@@ -485,11 +485,11 @@ class TranscriptScrubTests(unittest.TestCase):
                 time.sleep(0.1)
             self.assertNotIn(PLAIN, late.read_text(encoding="utf-8"))
             self.assertNotIn(PLAIN, " ".join(argvs[0]), "the value never is an argument")
-            deadline = time.time() + 3
+            deadline = time.time() + 8      # the child watches its whole window (#187), then says done
             while time.time() < deadline and "scrub-later: done" not in (dbg.read_text() if dbg.exists() else ""):
                 time.sleep(0.1)
             self.assertIn("scrub-later: done", dbg.read_text())
-            self.assertEqual(children[0].wait(timeout=5), 0, "the child ends once the record is scrubbed")
+            self.assertEqual(children[0].wait(timeout=5), 0, "the child ends with its window")
             with mock.patch.object(hooks.subprocess, "Popen", side_effect=OSError("no fork")):
                 hooks._scrub_transcript_later(str(late), [PLAIN], ["⟦X⟧"])
             self.assertIn("scrub-later: could not start", dbg.read_text())

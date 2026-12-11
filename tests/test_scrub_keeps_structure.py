@@ -22,6 +22,7 @@ import _isolate  # noqa: E402,F401  first: a temp vault home, never the real one
 
 from maisecrets import hooks  # noqa: E402
 from maisecrets.json_lines import content_spans  # noqa: E402
+from maisecrets.transcript_scrub import _scrub_pass  # noqa: E402
 
 TOOL = "Read"
 SCHEMA = {"type": "object", "properties": {"file_path": {"type": "string", "description": "Read this path"},
@@ -36,7 +37,8 @@ CALL = {"type": "assistant", "uuid": "u1", "parentUuid": "u0", "sessionId": "s1"
     "role": "assistant", "content": [
         {"type": "thinking", "thinking": "Read it", "signature": "EqQB" + TOOL + "AbCd" * 5 + "+/"},
         {"type": "tool_use", "id": "toolu_01", "name": TOOL, "input": {"file_path": "/tmp/Read.txt"}}]}}
-NAME_FIRST = {"message": {"content": [{"name": TOOL, "id": "toolu_02", "type": "tool_use", "input": {}}]}}
+NAME_FIRST = {"message": {"content": [{"name": TOOL, "id": "toolu_02", "type": "tool_use", "input": {}}]},
+              "type": "assistant"}      # the kinds after the name, as Claude Code writes the record
 REFERENCE = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_03", "content": [
     {"type": "tool_reference", "tool_name": TOOL}]}]}}
 CODEX = {"type": "response_item", "payload": {"type": "function_call", "name": TOOL, "call_id": "call_1",
@@ -55,13 +57,13 @@ TEXT = {"type": "user", "message": {"role": "user", "content": "Read the note: t
 
 
 class ScrubKeepsTheStructureTests(unittest.TestCase):
-    def scrub(self, records: list, values: list[str], raw: str = "") -> list[str]:
+    def scrub(self, records: list, values: list[str], raw: str = "", tail_waits: bool = False) -> list[str]:
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "t.jsonl")
             text = "".join(json.dumps(r) + "\n" for r in records) + raw
             Path(path).write_text(text, encoding="utf-8")
             before = os.stat(path)
-            hooks._scrub_transcript(path, values, [])
+            _scrub_pass(path, values, [], tail_waits=tail_waits)
             after = os.stat(path)
             self.assertEqual((before.st_ino, before.st_size), (after.st_ino, after.st_size))
             return Path(path).read_text(encoding="utf-8").splitlines()
@@ -189,7 +191,8 @@ class ScrubKeepsTheStructureTests(unittest.TestCase):
         self.assertEqual(("#/$defs/" + TOOL, [TOOL]), (schema["properties"]["a"]["$ref"], list(schema["$defs"])))
 
     def test_an_escaped_key_is_read_as_the_client_reads_it(self):
-        raw = '{"message": {"content": [{"type": "tool_use", "id": "t1", "na\\u006de": "Read", "input": {}}]}}\n'
+        raw = ('{"message": {"content": [{"type": "tool_use", "id": "t1", "na\\u006de": "Read", "input": {}}]},'
+               ' "type": "user"}\n')
         self.assertEqual(TOOL, json.loads(self.scrub([], [TOOL], raw=raw)[0])["message"]["content"][0]["name"])
 
     def test_a_mask_never_cuts_an_escape(self):
@@ -197,19 +200,25 @@ class ScrubKeepsTheStructureTests(unittest.TestCase):
         line = self.scrub([], ["d83d"], raw=raw)[0]
         self.assertEqual("\U0001F600 ****", json.loads(line)["message"]["content"])
 
-    def test_an_open_last_record_waits_for_its_end_and_a_complete_one_is_masked(self):
+    def test_an_open_last_record_waits_in_the_window_and_is_masked_at_its_end(self):
         done = json.dumps({"type": "user", "message": {"content": "a Read"}})
-        lines = self.scrub([], [TOOL], raw=done + "\n" + '{"type": "assistant", "message": {"content": [{"type": '
-                           '"tool_use", "name": "Read",')
+        tail = '{"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Read",'
+        lines = self.scrub([], [TOOL], raw=done + "\n" + tail, tail_waits=True)
         self.assertIn("a ****", lines[0])
         self.assertTrue(lines[1].endswith('"name": "Read",'), lines[1])
-        self.assertEqual("a ****", json.loads(self.scrub([], [TOOL], raw=done)[0])["message"]["content"])
+        self.assertEqual("a ****", json.loads(self.scrub([], [TOOL], raw=done, tail_waits=True)[0])
+                         ["message"]["content"])
+        self.assertNotIn(TOOL, self.scrub([], [TOOL], raw='{"content": "Read')[0], "a tail that never ends")
 
     def test_a_key_with_a_lone_surrogate_does_not_stop_the_scrub(self):
-        raw = ('{"type": "user", "extra": {"\\ud800": "a Read"}}\n'
+        raw = ('{"type": "assistant", "extra": {"\\ud800": "a Read"}, "message": {"content": [{"type": "tool_use",'
+               ' "id": "t1", "name": "Read", "input": {"x": "c Read"}}]}}\n'
                + json.dumps({"type": "user", "message": {"content": "b Read"}}) + "\n")
         lines = self.scrub([], [TOOL], raw=raw)
-        self.assertNotIn(TOOL, lines[0])
+        first = json.loads(lines[0])
+        self.assertEqual((TOOL, "c ****"), (first["message"]["content"][0]["name"],
+                                            first["message"]["content"][0]["input"]["x"]), "the line keeps its spans")
+        self.assertEqual("a ****", first["extra"]["\ud800"])
         self.assertEqual("b ****", json.loads(lines[1])["message"]["content"])
 
     def test_a_structural_path_in_a_part_of_another_kind_is_content(self):
@@ -218,7 +227,7 @@ class ScrubKeepsTheStructureTests(unittest.TestCase):
                                                           "tools": [{"name": TOOL}], "addedNames": [TOOL]}}
         text = {"type": "assistant", "message": {"content": [{"type": "text", "text": "x",
                                                               "signature": mark + "AbCdEfGh"}]}}
-        late = {"attachment": {"entries": [{"name": TOOL}]}, "type": "attachment"}     # its kind after the path
+        late = {"attachment": {"entries": [{"name": TOOL}]}, "type": "attachment"}     # no kind of the attachment
         array_key = {"type": "assistant", "message": {"content": {"[]": {"type": "tool_use", "name": TOOL}}}}
         lines = self.scrub([file_part, text, late, array_key], [TOOL, mark])
         for line in lines:
@@ -284,6 +293,40 @@ class ScrubKeepsTheStructureTests(unittest.TestCase):
                 time.sleep(0.05)
             child.wait(timeout=10)
             self.assertNotIn(TOOL, path.read_text(encoding="utf-8"))
+
+    def test_the_kinds_decide_whatever_their_order_and_never_from_the_wrong_owner(self):
+        after = {"attachment": {"entries": [{"name": TOOL}], "type": "deferred_tools_record"}, "type": "attachment"}
+        self.assertEqual(TOOL, json.loads(self.scrub([after], [TOOL])[0])["attachment"]["entries"][0]["name"])
+        wrong_owner = {"type": "user", "payload": {"type": "tool_search_output", "tools": [{"name": TOOL}],
+                                                   "namespace": TOOL, "encrypted_content": "ReadAlphaBetaGamma"}}
+        self.assertNotIn(TOOL, self.scrub([wrong_owner], [TOOL])[0])
+        twice = '{"type": "api-request-shape", "shape": {"tools": [{"name": "Read"}]}, "type": "user"}\n'
+        self.assertIsNone(content_spans(twice.encode()))
+        self.assertNotIn(TOOL, self.scrub([], [TOOL], raw=twice)[0])
+
+    def test_schema_text_is_content_wherever_it_stands(self):
+        schema = {"type": "object", "properties": {"required": {"type": "string", "description": "Read"},
+                                                   "type": {"type": "string", "title": "Read"}},
+                  "x-extra": {"name": TOOL, "type": TOOL}}
+        rec = {"type": "api-request-shape", "shape": {"tools": [{"name": "Bash", "input_schema": schema}]}}
+        out = json.loads(self.scrub([rec], [TOOL])[0])["shape"]["tools"][0]["input_schema"]
+        self.assertEqual(("****", "****"), (out["properties"]["required"]["description"],
+                                            out["properties"]["type"]["title"]))
+        self.assertEqual({"name": "****", "type": "****"}, out["x-extra"])
+
+    def test_a_required_entry_stays_with_the_property_it_names(self):
+        name = TOOL + " File"
+        schema = {"type": "object", "properties": {name: {"type": "string"}}, "required": [name, "Read other"]}
+        rec = {"type": "api-request-shape", "shape": {"tools": [{"name": "Bash", "input_schema": schema}]}}
+        out = json.loads(self.scrub([rec], [TOOL])[0])["shape"]["tools"][0]["input_schema"]
+        self.assertEqual(([name], [name, "**** other"]), (list(out["properties"]), out["required"]))
+
+    def test_redacted_thinking_keeps_its_data_and_another_part_does_not(self):
+        blob = "ReadAlphaBetaGamma"
+        rec = {"type": "assistant", "message": {"content": [{"type": "redacted_thinking", "data": blob},
+                                                            {"type": "text", "text": "x", "data": blob}]}}
+        parts = json.loads(self.scrub([rec], [TOOL])[0])["message"]["content"]
+        self.assertEqual((blob, "****AlphaBetaGamma"), (parts[0]["data"], parts[1]["data"]))
 
     def test_invalid_json_gives_no_spans(self):
         for bad in (b'{"a": "b"} x', b'{"a": "b"', b'{"id" "w"}', b'{"id": "w",}', b'{"id": "w"}{}',

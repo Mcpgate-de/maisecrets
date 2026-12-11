@@ -1,6 +1,7 @@
 """Byte-level helpers for the JSON lines of a transcript (moved out of hooks.py, which is near its size limit)."""
 from __future__ import annotations
 
+import json
 import re
 
 
@@ -57,217 +58,304 @@ def _mask_digits_in_strings(data: bytes, digits: list[bytes]) -> tuple[bytes, in
 # ---------------------------------------------------------------- the structure of a record (#187) --
 # A stored word that was the name of a tool was masked in the tool definitions the client keeps in the transcript,
 # the client built its next request from them, and the API refused the tool `****`. So the scrub masks a value only
-# in the content of a record. The client's own structure keeps its bytes, and only at the paths listed here, as
-# measured in Claude Code 2.1.341 and Codex 0.175 transcripts, and each only in a record or part of its own kind;
-# every other place is content, its keys too.
+# in the content of a record. Each line is decoded whole first (a key twice makes it no valid record), the decoded
+# record says which of its places are the client's structure (_classify, with the kind of the record and of each
+# part known, whatever the order of the keys), and only then are the bytes of each string sorted. The places were
+# measured in Claude Code 2.1.341 and Codex 0.175 transcripts; every other place is content, its keys too.
 
-# one JSON string with valid escapes only (its inner bytes in group 1, the closing quote in group 2), or one sign
+# one JSON string (its inner bytes in group 1, the closing quote in group 2), or one sign
 _TOKEN_RE = re.compile(rb'"((?:[^"\\\x00-\x1f]|\\["\\/bfnrt]|\\u[0-9a-fA-F]{4})*)("?)|[{}\[\]:,]')
-_LITERAL_RE = re.compile(rb"-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null")
 _ESCAPE_RE = re.compile(rb"\\u[0-9a-fA-F]{4}|\\.")
 _BLANK = b" \t\r\n"                                           # the white space of JSON
 
-_ID_SHAPE = re.compile(rb"[A-Za-z0-9_./:-]{1,128}")
-_TOOL_NAME_SHAPE = re.compile(rb"[A-Za-z0-9_-]{1,128}")     # the API's own pattern for a tool name
-_ENCODED_SHAPE = re.compile(rb"[A-Za-z0-9+/=_-]{16,}")
-_REF_SHAPE = re.compile(rb"#(?:/[A-Za-z0-9_.$~-]+)*")         # a local JSON Schema reference
-_KEY_SHAPE = re.compile(rb"[A-Za-z_$][A-Za-z0-9_]{0,63}")
+_ID = re.compile(r"[A-Za-z0-9_./:-]{1,128}")
+_TOOL_NAME = re.compile(r"[A-Za-z0-9_-]{1,128}")             # the API's own pattern for a tool name
+_ENCODED = re.compile(r"[A-Za-z0-9+/=_-]{16,}")
+_REF = re.compile(r"#(?:/[A-Za-z0-9_.$~-]+)*")                # a local JSON Schema reference
+_KEY = re.compile(r"[A-Za-z_$][A-Za-z0-9_]{0,63}")
 
-_TOOL_KINDS = frozenset((b"tool_use", b"server_tool_use", b"mcp_tool_use", b"tool_reference", b"function_call",
-                         b"custom_tool_call", b"local_shell_call", b"function_call_output", b"custom_tool_call_output"))
-_A = 0      # an element of an array, in a path: no key (bytes) can equal it
-
-
-def _paths(*paths: str) -> frozenset:
-    return frozenset(tuple(_A if p == "[]" else p.encode() for p in path.split(".")) if path else ()
-                     for path in paths)
-
-
-def _path(path: str) -> tuple:
-    return next(iter(_paths(path)))
-
-
-# the objects of the client whose keys are its own (a key of a name's shape keeps its bytes there)
-_OWN_OBJECTS = _paths("", "message", "message.content.[]", "message.content.[].content.[]",
-                      "message.content.[].source", "message.content.[].tool", "shape", "shape.system.[]",
-                      "attachment", "attachment.tools.[]", "attachment.surfacedDefinitions.[]", "compactMetadata",
-                      "payload", "payload.content.[]")
-# the roots of a tool definition: inside, the keys keep their bytes, and so do names, types, required fields, $ref
-_DEFINITIONS = _paths("shape.tools", "attachment.entries", "attachment.tools.[].schema",
-                      "attachment.surfacedDefinitions.[].definition", "message.content.[].tool.definition",
-                      "payload.tools")
-# in a definition: the value of a schema keyword is the tool's data, all content
-_SCHEMA_VALUES = frozenset((b"enum", b"default", b"const", b"examples", b"description", b"title"))
-# in a definition: a map of named subschemas (its keys are names, its values schemas, never keywords)
-_SCHEMA_MAPS = frozenset((b"properties", b"patternProperties", b"$defs", b"definitions", b"dependentSchemas"))
-# the values of the client's structure, by their shape
-_IDS = _paths("type", "subtype", "uuid", "parentUuid", "logicalParentUuid", "sessionId", "agentId", "requestId",
-              "promptId", "timestamp", "version", "hash", "shapeHash", "id", "base", "tail.[]",
-              "message.role", "message.model", "message.id", "message.type", "message.stop_reason",
-              "message.content.[].type", "message.content.[].id", "message.content.[].tool_use_id",
-              "message.content.[].content.[].type", "message.content.[].content.[].tool_use_id",
-              "message.content.[].source.type", "message.content.[].source.media_type",
-              "message.content.[].tool.type", "shape.system.[].type", "attachment.type",
-              "payload.type", "payload.role", "payload.id", "payload.call_id", "payload.status",
-              "payload.content.[].type")
-_ENCODED = _paths("message.content.[].signature", "message.content.[].source.data", "payload.encrypted_content")
-# a tool's name, kept only in an object of a tool kind (decided when the object closes)
-_NAMES_OF_A_KIND = _paths("message.content.[].name", "message.content.[].content.[].tool_name", "payload.name")
+_TOOL_KINDS = frozenset(("tool_use", "server_tool_use", "mcp_tool_use", "function_call", "custom_tool_call",
+                         "local_shell_call", "function_call_output", "custom_tool_call_output"))
+_TOP_IDS = ("type", "subtype", "uuid", "parentUuid", "logicalParentUuid", "sessionId", "agentId", "requestId",
+            "promptId", "timestamp", "version", "shapeHash")
 _NAME_LISTS = ("addedNames", "addedLines", "removedNames", "readdedNames", "replacedNames", "wireHiddenNames",
                "surfacedNames", "loadedBeforeSummaryNames", "toolsUsedDelta")
-# a tool's name, always (in a record or part of its kind, _KINDS)
-_NAMES = _paths("tools.[]", "message.content.[].tool.name",
-                "attachment.tools.[].name", "attachment.surfacedDefinitions.[].name",
-                "compactMetadata.preCompactDiscoveredTools.[]", "payload.namespace",
-                *(f"attachment.{k}.[]" for k in _NAME_LISTS))
-# a path that holds structure only in an object of these kinds: (how many frames back the object is, its kinds).
-# Without its kind (another kind, or a type that comes after it) the path is content
-_TOOL_ATTACHMENTS = frozenset((b"deferred_tools_delta", b"deferred_tools_record", b"queued_command",
-                               b"mcp_instructions_delta", b"agent_listing_delta"))
-_KINDS = {
-    _path("message.content.[].signature"): (1, frozenset((b"thinking", b"redacted_thinking"))),
-    _path("message.content.[].source.data"): (1, frozenset((b"base64",))),
-    _path("message.content.[].tool"): (1, frozenset((b"tool_addition", b"tool_removal"))),
-    _path("attachment.entries"): (1, frozenset((b"deferred_tools_record",))),
-    _path("attachment.tools"): (1, frozenset((b"prompt_snapshot",))),
-    _path("attachment.surfacedDefinitions"): (1, _TOOL_ATTACHMENTS),
-    **{_path(f"attachment.{k}"): (1, _TOOL_ATTACHMENTS) for k in _NAME_LISTS},
-    _path("tools"): (1, frozenset((b"tools-used",))),
-    _path("shape"): (1, frozenset((b"api-request-shape",))),
-    _path("compactMetadata"): (1, frozenset((b"system",))),
-    _path("payload.tools"): (1, frozenset((b"tool_search_output",))),
-    _path("id"): (1, frozenset((b"api-request",))),
-    _path("base"): (1, frozenset((b"api-request",))),
-    _path("tail"): (1, frozenset((b"api-request",))),
-}
-_OWN, _DEFINITION, _CONTENT, _SCHEMA_MAP = 0, 1, 2, 3
+_TOOL_ATTACHMENTS = frozenset(("deferred_tools_delta", "deferred_tools_record", "queued_command",
+                               "mcp_instructions_delta", "agent_listing_delta"))
+# JSON Schema: a map of named subschemas, one subschema, a list of subschemas
+_SCHEMA_MAPS = frozenset(("properties", "patternProperties", "$defs", "definitions", "dependentSchemas"))
+_SCHEMA_ONE = frozenset(("items", "additionalProperties", "not", "if", "then", "else", "contains", "propertyNames",
+                         "unevaluatedItems", "unevaluatedProperties", "additionalItems"))
+_SCHEMA_LIST = frozenset(("anyOf", "oneOf", "allOf", "prefixItems", "items"))
 
 
-def _key(raw: bytes) -> bytes:
-    """A key as the client reads it: escapes decoded (`na\\u006de` is `name`); a lone surrogate stays as it is."""
+class _Keep:
+    """The places of one record that keep their bytes: the paths of string values, and of keys."""
+
+    def __init__(self):
+        self.values: set = set()
+        self.keys: set = set()
+
+    def keys_of(self, path: tuple, obj, names_only: bool = True) -> None:
+        if isinstance(obj, dict):
+            self.keys.update(path + (k,) for k in obj if not names_only or _KEY.fullmatch(k))
+
+    def value(self, path: tuple, obj, key, shape) -> None:
+        v = obj.get(key) if isinstance(obj, dict) else None
+        if isinstance(v, str) and shape.fullmatch(v):
+            self.values.add(path + (key,))
+
+    def each(self, path: tuple, items, shape) -> None:
+        if isinstance(items, list):
+            self.values.update(path + (i,) for i, v in enumerate(items) if isinstance(v, str) and shape.fullmatch(v))
+
+
+def _tool(k: _Keep, p: tuple, d) -> None:
+    """A tool definition: its fields, name and type; its schema; its description is content."""
+    if not isinstance(d, dict):
+        return
+    k.keys_of(p, d)
+    k.value(p, d, "name", _TOOL_NAME)
+    k.value(p, d, "type", _ID)
+    for key in ("input_schema", "parameters", "schema"):
+        if isinstance(d.get(key), dict):
+            (_tool if key == "schema" and "name" in d[key] else _schema)(k, p + (key,), d[key])
+
+
+def _schema(k: _Keep, p: tuple, s) -> None:
+    """A JSON Schema node: its keywords, types, formats, local references, and the required entries that name one of
+    its properties keep their bytes; the value of every other keyword (description, enum, default, ...) is content."""
+    if not isinstance(s, dict):
+        return
+    k.keys_of(p, s, names_only=False)
+    t = s.get("type")
+    if isinstance(t, list):
+        k.each(p + ("type",), t, _ID)
+    else:
+        k.value(p, s, "type", _ID)
+    k.value(p, s, "format", _ID)
+    k.value(p, s, "$ref", _REF)
+    props = s.get("properties") if isinstance(s.get("properties"), dict) else {}
+    if isinstance(s.get("required"), list):
+        k.values.update(p + ("required", i) for i, v in enumerate(s["required"]) if isinstance(v, str) and v in props)
+    for key, v in s.items():
+        if key in _SCHEMA_MAPS and isinstance(v, dict):
+            k.keys_of(p + (key,), v, names_only=False)
+            for name, sub in v.items():
+                _schema(k, p + (key, name), sub)
+        elif key in _SCHEMA_ONE and isinstance(v, dict):
+            _schema(k, p + (key,), v)
+        elif key in _SCHEMA_LIST and isinstance(v, list):
+            for i, sub in enumerate(v):
+                _schema(k, p + (key, i), sub)
+
+
+def _part(k: _Keep, p: tuple, part) -> None:
+    """One part of a message's content, by its kind."""
+    if not isinstance(part, dict):
+        return
+    k.keys_of(p, part)
+    kind = part.get("type")
+    for key in ("type", "id", "tool_use_id"):
+        k.value(p, part, key, _ID)
+    if kind in _TOOL_KINDS:
+        k.value(p, part, "name", _TOOL_NAME)
+    elif kind == "thinking":
+        k.value(p, part, "signature", _ENCODED)
+    elif kind == "redacted_thinking":
+        k.value(p, part, "data", _ENCODED)
+    elif kind in ("image", "document") and isinstance(part.get("source"), dict):
+        src = part["source"]
+        k.keys_of(p + ("source",), src)
+        k.value(p + ("source",), src, "type", _ID)
+        k.value(p + ("source",), src, "media_type", _ID)
+        if src.get("type") == "base64":
+            k.value(p + ("source",), src, "data", _ENCODED)
+    elif kind == "tool_result" and isinstance(part.get("content"), list):
+        for i, inner in enumerate(part["content"]):
+            if isinstance(inner, dict):
+                q = p + ("content", i)
+                k.keys_of(q, inner)
+                k.value(q, inner, "type", _ID)
+                if inner.get("type") == "tool_reference":
+                    k.value(q, inner, "tool_name", _TOOL_NAME)
+    elif kind in ("tool_addition", "tool_removal") and isinstance(part.get("tool"), dict):
+        tool = part["tool"]
+        k.keys_of(p + ("tool",), tool)
+        k.value(p + ("tool",), tool, "type", _ID)
+        k.value(p + ("tool",), tool, "name", _TOOL_NAME)
+        if kind == "tool_addition":
+            _tool(k, p + ("tool", "definition"), tool.get("definition"))
+
+
+def _message(k: _Keep, p: tuple, m) -> None:
+    if not isinstance(m, dict):
+        return
+    k.keys_of(p, m)
+    for key in ("role", "model", "id", "type", "stop_reason"):
+        k.value(p, m, key, _ID)
+    if isinstance(m.get("content"), list):
+        for i, part in enumerate(m["content"]):
+            _part(k, p + ("content", i), part)
+
+
+def _attachment(k: _Keep, p: tuple, a) -> None:
+    if not isinstance(a, dict):
+        return
+    k.keys_of(p, a)
+    k.value(p, a, "type", _ID)
+    kind = a.get("type")
+    if kind == "deferred_tools_record" and isinstance(a.get("entries"), list):
+        for i, d in enumerate(a["entries"]):
+            _tool(k, p + ("entries", i), d)
+    if kind == "prompt_snapshot" and isinstance(a.get("tools"), list):
+        for i, t in enumerate(a["tools"]):
+            if isinstance(t, dict):
+                k.keys_of(p + ("tools", i), t)
+                k.value(p + ("tools", i), t, "name", _TOOL_NAME)
+                _tool(k, p + ("tools", i, "schema"), t.get("schema"))
+    if kind in _TOOL_ATTACHMENTS:
+        for key in _NAME_LISTS:
+            k.each(p + (key,), a.get(key), _TOOL_NAME)
+        if isinstance(a.get("surfacedDefinitions"), list):
+            for i, s in enumerate(a["surfacedDefinitions"]):
+                if isinstance(s, dict):
+                    q = p + ("surfacedDefinitions", i)
+                    k.keys_of(q, s)
+                    k.value(q, s, "name", _TOOL_NAME)
+                    _tool(k, q + ("definition",), s.get("definition"))
+
+
+def _payload(k: _Keep, p: tuple, pl) -> None:
+    """A Codex rollout item."""
+    if not isinstance(pl, dict):
+        return
+    k.keys_of(p, pl)
+    for key in ("type", "role", "id", "call_id", "status"):
+        k.value(p, pl, key, _ID)
+    kind = pl.get("type")
+    if isinstance(pl.get("content"), list):
+        for i, c in enumerate(pl["content"]):
+            if isinstance(c, dict):
+                k.keys_of(p + ("content", i), c)
+                k.value(p + ("content", i), c, "type", _ID)
+    if kind in ("reasoning", "compaction"):
+        k.value(p, pl, "encrypted_content", _ENCODED)
+    if kind in _TOOL_KINDS:
+        k.value(p, pl, "name", _TOOL_NAME)
+        k.value(p, pl, "namespace", _TOOL_NAME)
+    if kind == "tool_search_output" and isinstance(pl.get("tools"), list):
+        for i, d in enumerate(pl["tools"]):
+            _tool(k, p + ("tools", i), d)
+
+
+def _classify(rec) -> _Keep:
+    """The places of a decoded record that are the client's structure, by the kind of the record and its parts."""
+    k = _Keep()
+    if not isinstance(rec, dict):
+        return k
+    k.keys_of((), rec)
+    for key in _TOP_IDS:
+        k.value((), rec, key, _ID)
+    kind = rec.get("type")
+    if kind in ("user", "assistant", "api-request-blob"):
+        _message(k, ("message",), rec.get("message"))
+    if kind in ("api-request-blob", "api-request-shape"):
+        k.value((), rec, "hash", _ID)
+    if kind == "api-request":
+        for key in ("id", "base"):
+            k.value((), rec, key, _ID)
+        k.each(("tail",), rec.get("tail"), _ID)
+    if kind == "api-request-shape" and isinstance(rec.get("shape"), dict):
+        shape = rec["shape"]
+        k.keys_of(("shape",), shape)
+        if isinstance(shape.get("system"), list):
+            for i, s in enumerate(shape["system"]):
+                k.keys_of(("shape", "system", i), s)
+                k.value(("shape", "system", i), s, "type", _ID)
+        if isinstance(shape.get("tools"), list):
+            for i, d in enumerate(shape["tools"]):
+                _tool(k, ("shape", "tools", i), d)
+    if kind == "attachment":
+        _attachment(k, ("attachment",), rec.get("attachment"))
+    if kind == "tools-used":
+        k.each(("tools",), rec.get("tools"), _TOOL_NAME)
+    if kind == "system" and isinstance(rec.get("compactMetadata"), dict):
+        k.keys_of(("compactMetadata",), rec["compactMetadata"])
+        k.each(("compactMetadata", "preCompactDiscoveredTools"),
+               rec["compactMetadata"].get("preCompactDiscoveredTools"), _TOOL_NAME)
+    if kind == "response_item":
+        _payload(k, ("payload",), rec.get("payload"))
+    return k
+
+
+def _no_twice(pairs):
+    d = {}
+    for key, v in pairs:
+        if key in d:
+            raise ValueError("a key twice")      # two kinds in one record: no structure is trusted
+        d[key] = v
+    return d
+
+
+def _text(raw: bytes) -> str:
+    """A key as the client reads it: escapes decoded (`na\\u006de` is `name`); the line was valid JSON already."""
     if b"\\" not in raw:
-        return raw
-    import json
-    try:
-        return json.loads(b'"' + raw + b'"').encode("utf-8", "surrogatepass")
-    except ValueError:
-        return raw
-
-
-def _of_its_kind(stack: list, path: tuple) -> bool:
-    gate = _KINDS.get(path)
-    if gate is None:
-        return True
-    back, kinds = gate
-    return len(stack) >= back and stack[-back][3] in kinds
-
-
-def _child_mode(stack: list, mode: int, path: tuple, key) -> int:
-    if mode == _CONTENT:
-        return _CONTENT
-    if mode == _SCHEMA_MAP:
-        return _DEFINITION
-    if mode == _DEFINITION:
-        if key in _SCHEMA_VALUES:
-            return _CONTENT
-        return _SCHEMA_MAP if key in _SCHEMA_MAPS else _DEFINITION
-    if not _of_its_kind(stack, path):
-        return _CONTENT
-    return _DEFINITION if path in _DEFINITIONS else _OWN       # outside a definition only exact paths keep bytes
-
-
-def _kept(stack: list, mode: int, path: tuple, key, text: bytes) -> str:
-    """'' (content), 'kept', or 'kind' (a tool's name, kept when its object is of a tool kind)."""
-    if mode == _DEFINITION:
-        if key in (b"name", b"tool_name", b"type", b"format") and _ID_SHAPE.fullmatch(text):
-            return "kept"
-        if key == b"$ref" and _REF_SHAPE.fullmatch(text):
-            return "kept"
-        # an entry of `required` or of a list of types
-        return "kept" if path[-2:-1] in ((b"required",), (b"type",)) and _ID_SHAPE.fullmatch(text) else ""
-    if mode != _OWN or not _of_its_kind(stack, path):
-        return ""
-    if path in _IDS and _ID_SHAPE.fullmatch(text) or path in _ENCODED and _ENCODED_SHAPE.fullmatch(text):
-        return "kept"
-    if path in _NAMES and _TOOL_NAME_SHAPE.fullmatch(text):
-        return "kept"
-    return "kind" if path in _NAMES_OF_A_KIND and _TOOL_NAME_SHAPE.fullmatch(text) else ""
+        return raw.decode("utf-8", "surrogatepass")
+    return json.loads(b'"' + raw + b'"')
 
 
 def content_spans(line: bytes) -> list[tuple[int, int]] | None:
     """The byte spans of the strings in one JSON line that are content, or None when the line is no valid JSON
-    object or array (the caller then masks everywhere). The client's structure keeps its bytes only at the paths
-    above, each in a record or part of its kind (_KINDS) and by its shape; every other string is content, a key
-    outside the client's own objects too."""
+    object or array, or has a key twice in one object (the caller then masks everywhere). The client's structure
+    keeps its bytes only at the places _classify names for the decoded record; every other string is content."""
     if not line.lstrip(_BLANK).startswith((b"{", b"[")):
         return None
+    try:
+        rec = json.loads(line, object_pairs_hook=_no_twice)
+    except (ValueError, RecursionError):
+        return None
+    keep = _classify(rec)
     spans: list[tuple[int, int]] = []
-    stack: list[list] = []          # [is object, path, mode, type, kind name spans, current key]
-    state = "value"                  # value, value_or_end, key_or_end, key, colon, after, done
+    stack: list[list] = []        # [is object, path, current key or last index]
+    want_key = False
     end = 0
     for m in _TOKEN_RE.finditer(line):
-        gap = line[end:m.start()].strip(_BLANK)
-        if gap:
-            if state not in ("value", "value_or_end") or not stack or not _LITERAL_RE.fullmatch(gap):
-                return None
-            state = "after"
+        top = stack[-1] if stack else None
+        if top is not None and not top[0] and line[end:m.start()].strip(_BLANK):
+            top[2] += 1                                        # a number or a literal is an element too
         end = m.end()
         t = m.group()
-        top = stack[-1] if stack else None
         if t[:1] == b'"':
             if top is None or not m.group(2):
-                return None                                    # a string outside the record or without its end
-            text, span = m.group(1), (m.start(1), m.end(1))
-            if state in ("key", "key_or_end"):
-                key = _key(text)
-                top[5] = key
-                own = top[2] == _OWN and top[1] in _OWN_OBJECTS and _KEY_SHAPE.fullmatch(key)
-                if not (top[2] in (_DEFINITION, _SCHEMA_MAP) or own):
+                return None
+            span = (m.start(1), m.end(1))
+            if want_key:
+                top[2] = _text(m.group(1))
+                if top[1] + (top[2],) not in keep.keys:
                     spans.append(span)
-                state = "colon"
+                want_key = False
                 continue
-            if state not in ("value", "value_or_end"):
-                return None
-            key = top[5] if top[0] else _A
-            path = top[1] + (key,)
-            kept = _kept(stack, top[2], path, key, text)
-            if kept == "kind":
-                top[4].append(span)
-            elif not kept:
+            if not top[0]:
+                top[2] += 1
+            if top[1] + (top[2],) not in keep.values:
                 spans.append(span)
-            if top[0] and key == b"type" and kept:
-                top[3] = text
-            state = "after"
         elif t in (b"{", b"["):
-            if state not in ("value", "value_or_end"):
-                return None
             if top is None:
-                path, mode = (), _OWN
+                path = ()
             else:
-                key = top[5] if top[0] else _A
-                path = top[1] + (key,)
-                mode = _child_mode(stack, top[2], path, key)
-            stack.append([t == b"{", path, mode, None, [], None])
-            state = "key_or_end" if t == b"{" else "value_or_end"
+                if not top[0]:
+                    top[2] += 1
+                path = top[1] + (top[2],)
+            stack.append([t == b"{", path, None if t == b"{" else -1])
+            want_key = t == b"{"
         elif t in (b"}", b"]"):
-            if top is None or top[0] != (t == b"}"):
+            if not stack:
                 return None
-            if state not in ("after", "key_or_end" if t == b"}" else "value_or_end"):
-                return None
-            done = stack.pop()
-            if done[4] and done[3] not in _TOOL_KINDS:
-                spans.extend(done[4])
-            state = "after" if stack else "done"
-        elif t == b":":
-            if state != "colon":
-                return None
-            state = "value"
+            stack.pop()
+            want_key = False
         elif t == b",":
-            if state != "after" or top is None:
-                return None
-            state = "key" if top[0] else "value"
-    if state != "done" or line[end:].strip(_BLANK):
-        return None                                            # an open record, or bytes after the record
+            want_key = bool(top and top[0])
     return sorted(spans)
 
 
@@ -289,14 +377,14 @@ def _mask_segment(seg: bytes, forms: list[bytes]) -> tuple[bytes, int]:
                 n_all += n
                 seg = seg.replace(f, b"*" * len(f))
         return seg, n_all
-    inside = set()                     # the offsets inside an escape, where an occurrence may not start or end
+    inside = bytearray(len(seg) + 1)     # 1 inside an escape, where an occurrence may not start or end
     for e in _ESCAPE_RE.finditer(seg):
-        inside.update(range(e.start() + 1, e.end()))
+        inside[e.start() + 1:e.end()] = b"\x01" * (e.end() - e.start() - 1)
     buf, hits = bytearray(seg), 0
     for f in forms:
         k = buf.find(f)
         while k >= 0:
-            if k not in inside and k + len(f) not in inside:
+            if not inside[k] and not inside[k + len(f)]:
                 buf[k:k + len(f)] = b"*" * len(f)
                 hits += 1
                 k = buf.find(f, k + len(f))
