@@ -205,7 +205,9 @@ class WatchdogProcessTests(unittest.TestCase):
         self.assertIn("went to the wait for the lock of the maisecrets store.", out["reason"])
         self.assertRegex(self.marker(), r"\Ahook\.user-prompt\.watchdog~lock~\d{1,4}~\d{1,4}~\d+\.\d+\.\d+\Z")
 
-    def test_a_locked_transcript_is_named(self):
+    def test_a_locked_transcript_does_not_hold_the_hook(self):
+        # since #187 the hook hands its values to the watcher first and does not wait on a busy transcript, so a held
+        # lock no longer ends in the watchdog
         tr = self.home / "t.jsonl"
         tr.write_text('{"type":"user"}\n')
         fd = os.open(tr, os.O_RDWR)
@@ -213,8 +215,9 @@ class WatchdogProcessTests(unittest.TestCase):
         import fcntl                                 # POSIX only: the class is skipped on Windows
         fcntl.flock(fd, fcntl.LOCK_EX)
         out = self.run_hook(dict(CLAUDE, prompt=f"token {SECRET}", transcript_path=str(tr)))
-        self.assertIn("went to the session transcript.", out["reason"])
-        self.assertTrue(self.marker().startswith("hook.user-prompt.watchdog~transcript~"))
+        self.assertEqual("block", out["decision"])
+        self.assertNotIn("took longer", out["reason"])
+        self.assertNotIn("went to the session transcript.", out["reason"])
 
     def test_a_stalled_heartbeat_does_not_keep_the_marker_out(self):
         # a FIFO with no reader stands in for a stalled disk at the heartbeat; the marker came after it and never came

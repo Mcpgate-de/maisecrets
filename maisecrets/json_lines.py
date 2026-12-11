@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import json
-import re
+
+from .lazy_regex import LazyRx as _LazyRx      # compiled at first use: the hook start counts each (test_hook_start)
 
 
 def _json_string_spans(line: bytes) -> list[tuple[int, int]]:
@@ -64,17 +65,17 @@ def _mask_digits_in_strings(data: bytes, digits: list[bytes]) -> tuple[bytes, in
 # measured in Claude Code 2.1.341 and Codex 0.175 transcripts; every other place is content, its keys too.
 
 # one JSON string (its inner bytes in group 1, the closing quote in group 2), or one sign
-_TOKEN_RE = re.compile(rb'"((?:[^"\\\x00-\x1f]|\\["\\/bfnrt]|\\u[0-9a-fA-F]{4})*)("?)|[{}\[\]:,]')
-_ESCAPE_RE = re.compile(rb"\\u[0-9a-fA-F]{4}|\\.")
+_TOKEN_RE = _LazyRx(rb'"((?:[^"\\\x00-\x1f]|\\["\\/bfnrt]|\\u[0-9a-fA-F]{4})*)("?)|[{}\[\]:,]')
+_ESCAPE_RE = _LazyRx(rb"\\u[0-9a-fA-F]{4}|\\.")
 _BLANK = b" \t\r\n"                                           # the white space of JSON
 
-_ID = re.compile(r"[A-Za-z0-9_./:-]{1,128}")
-_TOOL_NAME = re.compile(r"[A-Za-z0-9_-]{1,128}")             # the API's own pattern for a tool name
-_ENCODED = re.compile(r"[A-Za-z0-9+/=_-]{16,}")
-_REF = re.compile(r"#(?:/(?:[A-Za-z0-9_.$~-]|%[0-9A-Fa-f]{2})+)*")   # a local JSON Schema reference (RFC 6901)
-_PROPERTY = re.compile(r"(?s).+")                             # a property name, as the schema map's keys
-_PATTERN = re.compile(r"(?s).{1,1024}")                       # a regular expression: a mask makes it invalid
-_KEY = re.compile(r"[A-Za-z_$][A-Za-z0-9_]{0,63}")
+_ID = _LazyRx(r"[A-Za-z0-9_./:-]{1,128}")
+_TOOL_NAME = _LazyRx(r"[A-Za-z0-9_-]{1,128}")             # the API's own pattern for a tool name
+_ENCODED = _LazyRx(r"[A-Za-z0-9+/=_-]{16,}")
+_REF = _LazyRx(r"#(?:/(?:[A-Za-z0-9_.$~-]|%[0-9A-Fa-f]{2})+)*")   # a local JSON Schema reference (RFC 6901)
+_PROPERTY = _LazyRx(r"(?s).+")                             # a property name, as the schema map's keys
+_PATTERN = _LazyRx(r"(?s).{1,1024}")                       # a regular expression: a mask makes it invalid
+_KEY = _LazyRx(r"[A-Za-z_$][A-Za-z0-9_]{0,63}")
 
 _TOOL_KINDS = frozenset(("tool_use", "server_tool_use", "mcp_tool_use", "function_call", "custom_tool_call",
                          "local_shell_call", "function_call_output", "custom_tool_call_output"))
