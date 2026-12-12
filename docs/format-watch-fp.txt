@@ -34,7 +34,7 @@ artifactory-reference-token	b4987b51be70
 asaas-api-token	4a211126c8a5
 asana-client-id	872d3860fb23
 asana-client-secret	291a64bef9d1
-assemblyai-api-key	3e15c340cf3a
+assemblyai-api-key	9698051d03ea
 atlassian-api-token	daf5fc1b52f0
 auth0-client-id.1	1baab95baff8
 auth0-client-secret.1	4cbd216e7e7f
@@ -51,7 +51,7 @@ azure-servicebus-connection-string	2742d81d9198
 azure-storage-account-key	498b54f760cb
 azure-storage-account-name	77741e494c8a
 azure-tenant-id	8358a0c3708c
-beamer-api-token	e8735d3e934e
+beamer-api-token	c48a598a890c
 bitbucket-client-id	cf3bce7119ea
 bitbucket-client-secret	c9e03dac003c
 bitbucket-data-center-token	005bc2a9fa47
@@ -99,7 +99,8 @@ configcat-sdk-key	3644738e4cd4
 configcat-sdk-key-extended	a6ceb7f94aaf
 confluent-access-token	4c1dd7abbf43
 confluent-secret-key	b48896d86d91
-contentful-delivery-api-token	7fecd2474d77
+contentful-delivery-api-token	c0f196794c97
+contentful-delivery-api-token-identifier	daa0bceaf98f
 couchbase-capella-api-key	4c57d0f1541c
 coveralls-personal-api-token	cb53a6cc97ec
 coveralls-repo-token	8daec5c6446f
@@ -117,7 +118,7 @@ datadog-application-key	53c409d59ab6
 datagov-api-key	882baa5697f3
 datastax-astra-application-token	4b4ba1d24e21
 daytona-api-key	219830928e07
-deepgram-api-key	8f31c087633f
+deepgram-api-key	e60c2a019c70
 deepseek-api-key	06fc235d8d29
 defined-networking-api-token	bc9a325b1dd4
 deno-account-token	f4585ef4cd59
@@ -137,7 +138,7 @@ docker-swarm-join-token	bdae1f6f2a7e
 docker-swarm-unlock-key	a68ff1262191
 dockerhub-organization-access-token	d08dfb270df8
 dockerhub-personal-access-token	8b5b04d5d0e8
-doppler-api-token	a128d2a80039
+doppler-api-token	602915d56c7f
 droneci-access-token	5d58d5afd89c
 dropbox-api-token	f6517edb9b5a
 dropbox-long-lived-api-token	12e37eda0781
