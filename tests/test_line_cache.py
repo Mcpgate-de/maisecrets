@@ -286,9 +286,11 @@ class LineCacheTests(unittest.TestCase):
     def test_a_text_too_long_for_a_service_without_pieces_stays_too_long(self):
         # Gate A of #192: the reduced text was short enough and went, where the whole text would not
         det = rm.RemoteDetector(self.svc.url, timeout=PATIENT, max_chars=500, pieces=False)
-        self.ask("\n".join(PLAIN), det=det)
-        _spans, st = self.ask("\n".join(PLAIN * 2) + "\na new last line", det=det)
+        self.assertEqual(lc.source_of(det), lc.source_of(self.det))   # premise: the same cache entries
+        self.ask("\n".join(PLAIN))                                    # warmed by a source that takes it
+        _spans, st = self.ask("\n".join(PLAIN) + "\na new last line", det=det)
         self.assertEqual(st.state, "too_long")
+        self.assertEqual(len(self.svc.received), 1)
 
     def test_a_name_over_the_seam_of_two_runs_is_no_name_and_its_runs_are_not_cached(self):
         def over_seam(t):
