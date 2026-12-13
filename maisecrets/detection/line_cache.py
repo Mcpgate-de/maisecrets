@@ -134,6 +134,11 @@ class SqliteLineCache(LineCache):
             db = sqlite3.connect(self.path, timeout=self.timeout, isolation_level=None, check_same_thread=False)
             db.execute("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v BLOB)")
             db.execute("CREATE TABLE IF NOT EXISTS lines (h BLOB PRIMARY KEY, spans TEXT, t INTEGER)")
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'lines_t'").fetchone() is None \
+                    and db.execute("SELECT 1 FROM lines LIMIT 1").fetchone() is None:
+                # the expiry delete of each write reads the old entries by time, not the whole table. Only on an empty
+                # table: on a full one the index costs the open about 100 ms (200,000 rows); such a file keeps the scan
+                db.execute("CREATE INDEX IF NOT EXISTS lines_t ON lines (t)")
             row = db.execute("SELECT v FROM meta WHERE k = 'key'").fetchone()
             if row is None:
                 db.execute("INSERT OR IGNORE INTO meta (k, v) VALUES ('key', ?)", (secrets.token_bytes(32),))
