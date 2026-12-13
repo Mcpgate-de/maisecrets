@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -261,6 +262,30 @@ class LineCacheTests(unittest.TestCase):
         self.assertEqual(old.get([b"k" * 16]), {b"k" * 16: []})
         names = [r[0] for r in old._db.execute("SELECT name FROM sqlite_master WHERE type = 'index'")]
         self.assertNotIn("lines_t", names)
+
+    def test_a_new_cache_file_gets_its_tables_index_and_key_in_one_transaction(self):
+        real = sqlite3.connect
+        seen: list = []
+
+        def traced(*a, **kw):
+            db = real(*a, **kw)
+            db.set_trace_callback(seen.append)
+            return db
+        with mock.patch.object(sqlite3, "connect", traced):
+            fresh = lc.SqliteLineCache(os.path.join(self.dir, "fresh.db"))
+            self.addCleanup(fresh.close)
+            self.assertTrue(fresh.ready())
+        writes = [i for i, q in enumerate(seen) if q.lstrip().upper().startswith(("CREATE", "INSERT"))]
+        self.assertEqual(len(writes), 4, seen)
+        begin = next(i for i, q in enumerate(seen) if q.strip().upper() == "BEGIN IMMEDIATE")
+        commit = next(i for i, q in enumerate(seen) if q.strip().upper() == "COMMIT")
+        self.assertTrue(begin < min(writes) and max(writes) < commit, seen)
+        seen.clear()
+        with mock.patch.object(sqlite3, "connect", traced):
+            again = lc.SqliteLineCache(os.path.join(self.dir, "fresh.db"))
+            self.addCleanup(again.close)
+            self.assertTrue(again.ready())
+        self.assertFalse([q for q in seen if q.lstrip().upper().startswith(("CREATE", "INSERT", "BEGIN"))], seen)
 
     def test_an_old_empty_cache_file_gets_the_index(self):
         path = os.path.join(self.dir, "half.db")
