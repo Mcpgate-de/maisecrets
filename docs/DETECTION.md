@@ -339,6 +339,14 @@ for leaf, m in findings_by_leaf(detector, response):     # layout "lines", the d
   of 2,680 epoch-ms timestamps scanned one by one took 1.7 s, in one call with `numbers=True` 0.09 s (Apple M5, the
   answer of ai-gateway #1822, 2026-11-11). A short text scanned alone costs less since 0.9.6 too (it walks only the
   rules its alphabet allows), but the cost per call stays.
+- **label=** (since 0.9.59, layout "lines" only): a function of a string's path that gives the label written before
+  the string, `""` for none, in place of `leaves.label(path)`. A caller that reads each string alone after a label of
+  its own (its last key, where `label()` takes the key above a wrapper such as `value`) gets the same guarantee in one
+  scan per record: each string's findings hold those of that string alone after that label. A label that cannot stand
+  on a line of a record (more than 64 characters, a line break or a control character, one of `: = | " '`, a page
+  cursor) is scanned alone, as written. The function must return a `str` (else `TypeError`); with layout "json"
+  `ValueError`. 1,520 cells of 38,813 characters under their last key: 1.13 s of CPU time scanned one by one, 0.22 s
+  with `label=` (ai-gateway #2596: a card under `{"id": {"value": …}}` is no card after `id`, and a card after `value`).
 - **layout "lines"** (the default since 0.8.11): one scan per record, each string on a line of its own after its last
   key, as written. A record is an item of the outermost list on a string's path; the strings in no list are one record
   of their own. So the scan of a string sees what a scan of that string after its key sees, plus the other strings

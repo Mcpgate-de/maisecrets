@@ -363,7 +363,6 @@ class LinesLayoutTests(unittest.TestCase):
             L.findings_by_leaf(D, {}, layout="xml")
 
 
-
 class RecordCopyTests(unittest.TestCase):
     """A string that its record already holds after the same label is scanned once, and the copy gets the findings of
     the first (Slack writes each message twice, in text and in blocks)."""
@@ -719,3 +718,79 @@ class LargeNeighbourTests(unittest.TestCase):
                     for (leaf, pos), start in zip(at, starts):
                         self.assertEqual(text[pos:pos + len(leaf.value)], leaf.value)
                         self.assertEqual(text[start:pos], leaf.path[0] + ": ")
+
+
+def _luhn(head: str) -> str:
+    """A card number made at run time: head and its Luhn check digit."""
+    total = 0
+    for i, ch in enumerate(reversed(head)):
+        x = int(ch)
+        if i % 2 == 0:
+            x = x * 2 - 9 if x * 2 > 9 else x * 2
+        total += x
+    return head + str((10 - total % 10) % 10)
+
+
+def _last_key(path) -> str:
+    return next((part for part in reversed(path) if isinstance(part, str)), "")
+
+
+class CallerLabelTests(unittest.TestCase):
+    """findings_by_leaf(label=...): a caller that scans each string alone after a label of its own gets the same
+    findings in one scan per record (ai-gateway #2596: a second scan per string under the last key cost about 89 % of
+    the masking time). The values are synthetic."""
+    CARD = _luhn("4532" + "0151" + "1283" + "036")
+
+    def shapes(self):
+        return {
+            "a card under a wrapper key below id": {"id": {"value": self.CARD}},
+            "values below a parent key": {"notes": {"values": ["Freigabe am Montag", "Mail an " + MAIL]}},
+            "records of a list": [{"phone": {"number": "Rückruf heute"}}, {"token": TOKEN}],
+            "a token under a wrapper key": {"access": {"value": TOKEN}},
+        }
+
+    def test_the_premise_the_label_of_the_library_drops_a_card_that_the_last_key_keeps(self):
+        obj = {"id": {"value": self.CARD}}
+        self.assertEqual([], [m for leaf, m in L.findings_by_leaf(D, obj) if leaf])
+        self.assertEqual(["CARD"], [m.type for m in D.findings("value: " + self.CARD, channel="tool")])
+
+    def test_each_string_gets_what_it_gets_alone_after_the_callers_label(self):
+        for name, obj in self.shapes().items():
+            with self.subTest(name):
+                got = sorted((leaf.path, m.type, m.start, m.end)
+                             for leaf, m in L.findings_by_leaf(D, obj, label=_last_key) if leaf)
+                self.assertEqual(got, _oracle(obj))
+        self.assertTrue(all(_oracle(o) for o in self.shapes().values()), "the premise: each shape has a finding")
+
+    def test_one_call_per_record_with_the_callers_labels(self):
+        calls = []
+
+        class Det:
+            def findings(self, text, channel, **kw):
+                calls.append(text)
+                return []
+        L.findings_by_leaf(Det(), {"ok": {"value": "yes"}, "items": [{"a": "1", "b": {"c": ["2", "3"]}}]},
+                           label=lambda p: _last_key(p).upper())
+        self.assertEqual(calls, ["VALUE: yes", "A: 1\nC: 2\nC: 3"])
+
+    def test_a_label_that_cannot_stand_on_a_record_line_is_scanned_alone_as_written(self):
+        calls = []
+
+        class Det:
+            def findings(self, text, channel, **kw):
+                calls.append(text)
+                return []
+        L.findings_by_leaf(Det(), [{"a": "1", "x:y": "2", "b": "3"}], label=_last_key)
+        self.assertEqual(calls, ["a: 1", "x:y: 2", "b: 3"])
+
+    def test_a_wrong_label_argument_is_refused(self):
+        with self.assertRaises(TypeError):
+            L.findings_by_leaf(D, {"a": "b"}, label="value")
+        with self.assertRaises(TypeError):
+            L.findings_by_leaf(D, {"a": "b"}, label=lambda p: None)
+        with self.assertRaises(ValueError):
+            L.findings_by_leaf(D, {"a": "b"}, layout="json", label=_last_key)
+
+    def test_without_label_nothing_changes(self):
+        for obj in self.shapes().values():
+            self.assertEqual(L.findings_by_leaf(D, obj), L.findings_by_leaf(D, obj, label=None))
