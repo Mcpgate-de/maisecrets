@@ -1,0 +1,22 @@
+# c30-a-line-cache-never-sends-a-finding-of-the-rules: an invariant belief. One goal, several paths; each mutation removes one and must turn at least one owning test red, and each owning test must be red under at least one mutation.
+belief = "c30-a-line-cache-never-sends-a-finding-of-the-rules"
+kind = "invariant"
+control = "C30"
+serves = ["M1.3", "M6.4"]
+statement = "With the line cache (#192), a finding of the rules in a line that goes to the service still goes as filler, and a line that holds or touches a finding is never answered from the cache, so two lines that read alike only because of their filler share no answer."
+runner = [
+  "tests/test_line_cache.py::LineCacheTests::test_a_line_with_a_finding_of_the_rules_is_never_cached_and_goes_as_filler",
+  "tests/test_line_cache.py::LineCacheTests::test_two_lines_that_read_alike_to_the_service_but_differ_in_their_findings_share_no_entry",
+]
+
+[[proof]]
+path = "the finding is not moved into the shorter text"
+file = "maisecrets/detection/line_cache.py"
+find = "                red_occ.append((r + max(s, a) - a, r + min(e, b) - a))"
+replace = "                pass"
+
+[[proof]]
+path = "a line with a finding may be cached"
+file = "maisecrets/detection/line_cache.py"
+find = "                ok[x] = False"
+replace = "                pass"

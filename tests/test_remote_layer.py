@@ -8,6 +8,7 @@ import json
 import math
 import os
 import re
+import shutil
 import sys
 import time
 import unittest
@@ -42,6 +43,7 @@ def _reset(**user) -> None:
             os.unlink(Path(HOME, f))
         except FileNotFoundError:
             pass
+    shutil.rmtree(Path(HOME, "ner-cache"), ignore_errors=True)    # the line caches of the sessions (#192)
     hooks._live_cache.clear()
 
 
@@ -88,6 +90,22 @@ class RemoteLayerTests(unittest.TestCase):
         v = Vault(load_config())
         self.assertEqual(v.get(key, "S1"), (NAME, "ok"), "stored: the agent can write the name back")
         self.assertTrue(v._index["entries"][key]["weak"], "never hunted in other texts")
+
+    def test_a_tool_result_read_again_in_the_session_is_answered_from_its_line_cache(self):
+        Path(HOME, "ner.log").unlink(missing_ok=True)
+        self.addCleanup(Path(HOME, "ner.log").unlink, True)
+        self.on()
+        rows = [f"row {i:02d}: the nightly job copied the files and wrote its summary" for i in range(10)]
+        rows.insert(4, f"the job was started by {NAME} from the shared account")
+        response = {"stdout": "\n".join(rows) + "\n", "stderr": ""}
+        first = _out(_post(response))
+        second = _out(_post(response))
+        # the keys of the result ("stdout", "stderr") are short lines: they come from the cache with their neighbours
+        self.assertEqual(len(self.svc.received), 1, "the second read went to the service again")
+        self.assertNotIn(NAME, json.dumps(second), "a cached name is masked too")
+        self.assertEqual(KEY.search(second["stdout"]).group(0), KEY.search(first["stdout"]).group(0))
+        lines = [json.loads(x) for x in Path(HOME, "ner.log").read_text().splitlines()]
+        self.assertEqual([d.get("cached", 0) > 0 for d in lines], [False, True])
 
     def test_the_first_request_of_a_hook_process_gets_its_whole_wait(self):
         # Gate B of #129: http.client and the connection classes are made at the first request of a hook process;
