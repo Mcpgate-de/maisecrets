@@ -1182,9 +1182,10 @@ def log(source: str, kind: str, chars: int, names: int, why: str = "", ms: float
 
 def today_counts(now: float | None = None) -> dict:
     """{source: requests} of today (local time), prompts per source under "prompt:<source>", the reasons of the rules
-    alone under "why:<reason>", and under "other_version" the lines of a plugin version other than this one. A line
-    of the rules alone without a reason comes from a version before 0.8.29, which wrote none: a session keeps the
-    version it started with, so these lines are not a failure of their own (#25)."""
+    alone under "why:<reason>", under "chars" the characters of today's tool results and under "cached" those of them
+    that the line cache kept from the service (#192), and under "other_version" the lines of a plugin version other
+    than this one. A line of the rules alone without a reason comes from a version before 0.8.29, which wrote none: a
+    session keeps the version it started with, so these lines are not a failure of their own (#25)."""
     start = time.mktime(time.localtime(now or time.time())[:3] + (0, 0, 0, 0, 0, -1))
     counts: dict = {}
     try:
@@ -1206,6 +1207,11 @@ def today_counts(now: float | None = None) -> dict:
             counts["partial_share"] = counts.get("partial_share", 0) + share
         else:
             counts[d.get("source", "?")] = counts.get(d.get("source", "?"), 0) + 1
+        chars, cached = d.get("chars"), d.get("cached", 0)
+        if d.get("kind") == "tool" and _count(chars) and _count(cached) and cached <= chars:
+            # only a tool result goes through the line cache; a row with a wrong count adds to neither sum
+            counts["chars"] = counts.get("chars", 0) + chars
+            counts["cached"] = counts.get("cached", 0) + cached
         if d.get("v") != current:
             counts["other_version"] = counts.get("other_version", 0) + 1
         if d.get("source") == "rules":
@@ -1215,6 +1221,16 @@ def today_counts(now: float | None = None) -> dict:
             key = "prompt:" + str(d.get("source", "?"))
             counts[key] = counts.get(key, 0) + 1
     return counts
+
+
+def _count(n) -> bool:
+    return isinstance(n, int) and not isinstance(n, bool) and n >= 0
+
+
+def cache_share(c: dict) -> int:
+    """The share in percent of today's tool-result characters that the line cache kept from the service, 0 without."""
+    chars = c.get("chars", 0)
+    return c.get("cached", 0) * 100 // chars if chars else 0
 
 
 def counts_line(now: float | None = None) -> str:
@@ -1232,6 +1248,8 @@ def counts_line(now: float | None = None) -> str:
     prompts = sum(v for k, v in c.items() if k.startswith("prompt:"))
     line = (f"today, your sessions on this computer (ner.log): {', '.join(parts)} (rules = no service answered); "
             f"prompts {prompts}, of them to a fallback {c.get('prompt:fallback', 0)}")
+    if c.get("cached") and c.get("chars"):
+        line += f"; line cache: {cache_share(c)} % of {c['chars']:,} tool-result characters not sent"
     if c.get("other_version"):
         line += (f"; requests from sessions of another version {c['other_version']} (a session keeps the version it "
                  f"started with; a restart moves it to {_version()})")
