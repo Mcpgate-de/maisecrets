@@ -2279,7 +2279,7 @@ def _remote_layer(cfg: dict, response, binary, strip: bool, scan_tool, session: 
     try:
         from . import remote_layer
         return remote_layer.for_tool_result(cfg, response, binary, (lambda x: strip_hidden(x)[0]) if strip else None,
-                                            scan_tool, lambda: _protect(cfg, session))
+                                            scan_tool, lambda: _protect(cfg, session), session)
     except Exception as exc:  # noqa: BLE001 - the rules' redaction runs as without the layer
         _debug(f"remote layer: {type(exc).__name__}")
         return None
