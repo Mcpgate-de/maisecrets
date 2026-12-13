@@ -66,13 +66,15 @@ def today_check(now: float | None = None) -> Check:
     rules = c.get("rules", 0)
     whys = sorted(((v, k[4:]) for k, v in c.items() if k.startswith("why:")), reverse=True)
     top = f" ({whys[0][0]} {_WHY.get(whys[0][1], whys[0][1])})" if whys and rules else ""
+    cache = (f", line cache: {ner_setup.cache_share(c)} % of the characters not sent"
+             if c.get("cached") and c.get("chars") else "")
     if rules >= RULES_MIN and rules >= RULES_SHARE * total:
-        return Check("warn", "today", f"{rules} of {total} texts rules alone{top}", "/maisecrets ner all", None)
+        return Check("warn", "today", f"{rules} of {total} texts rules alone{top}{cache}", "/maisecrets ner all", None)
     part = c.get("partial", 0)
     fact = f"{total - rules - part} of {total} texts checked by the service"
     if part:
         fact += f", {part} in part ({c.get('partial_share', 0) // part} % on average)"
-    return Check("ok", "today", fact + (f", {rules} rules alone" if rules else ""), None, None)
+    return Check("ok", "today", fact + (f", {rules} rules alone" if rules else "") + cache, None, None)
 
 
 def _local_checks(f: dict, code: int) -> list:
