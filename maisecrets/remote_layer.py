@@ -266,7 +266,7 @@ def _warm_connections() -> None:
 
 
 def _prepare(cfg: dict, strings: list, scan, protect=None, use_fallback: bool = True,
-             kind: str = "tool", deadline: float | None = None) -> Layer | None:
+             kind: str = "tool", deadline: float | None = None, cache=None) -> Layer | None:
     """One request for all strings of a tool result. `scan(text)` gives the rules' findings of a string; `protect(text)`
     the (start, end) of the stored values in it, which go out as filler like the findings and take no name. None when
     no remote detector is set. A service that fails leaves each string with the rules' findings. When the service
@@ -325,8 +325,9 @@ def _prepare(cfg: dict, strings: list, scan, protect=None, use_fallback: bool = 
         deadline = tool_deadline(time.monotonic() - scan_began)
     asked_at = time.monotonic()
     asks = "prompt" if kind == "prompt" else "result"
+    cached = {"cache": cache} if cache is not None and kind == "tool" else {}   # a detector of an older shape too
     spans, status = ner.ask(joined, occupied, deadline if deadline is not None else asked_at + ner.timeout,
-                            kind_for(cfg, ner, asks))
+                            kind_for(cfg, ner, asks), **cached)
     if scaled:
         # a sample says how fast the service is: an answer of the whole text, or a timeout of a one-piece text that
         # its own wait ended. A timeout of the hook's budget or of a later piece says nothing of the rate, and nor
@@ -334,7 +335,7 @@ def _prepare(cfg: dict, strings: list, scan, protect=None, use_fallback: bool = 
         budget = deadline is not None and deadline - asked_at < ner.timeout
         at_once = long and getattr(ner, "parallel", 1) > 1
         if (status.available and not at_once) or (not long and not budget and status.state == "unavailable"):
-            note_rate(len(joined), status)
+            note_rate(len(joined) - status.cached, status)
     source = "gateway" if conf_of(cfg).get("gateway") else ("local" if remote.is_local(ner.url) else "url")
     asked = ner
     # only a local service that nothing answers for (refused: not running) hands over: never a network primary, a
@@ -343,13 +344,13 @@ def _prepare(cfg: dict, strings: list, scan, protect=None, use_fallback: bool = 
         fb, _why = from_config(cfg, fallback=True)
         if fb is not None:
             spans, status = fb.ask(joined, occupied, deadline if deadline is not None and kind == "tool" else
-                                   time.monotonic() + fb.timeout, kind_for(cfg, fb, asks, fallback=True))
+                                   time.monotonic() + fb.timeout, kind_for(cfg, fb, asks, fallback=True), **cached)
             source, asked = "fallback", fb
     from . import ner_setup
     partial = status.state == "partial"
     ner_setup.log(source if status.available or partial else "rules", kind, len(joined), len(spans),
                   why="" if status.available else (status.reason or status.state), ms=status.ms,
-                  share=share(status) if partial else 0)
+                  share=share(status) if partial else 0, cached=status.cached)
     starts = [off for _s, off in pieces]
     added: dict = {}
     # the allow list holds for the service's names as for the rules' findings: an exact value, never a part of one
@@ -386,6 +387,77 @@ def _prepare(cfg: dict, strings: list, scan, protect=None, use_fallback: bool = 
 
 
 _WORDS = re.compile(r"\s")
+
+CACHE_DIR = "ner-cache"
+_PRUNED = False
+_CACHE_NAME = re.compile(r"[0-9a-f]{32}\.db(-journal)?")
+CACHE_TTL = 86400.0
+
+
+def cache_path(session: str):
+    """The line cache file of a session: a hash of its id, so the file name tells nothing of the session."""
+    import hashlib
+    from .home import HOME
+    return HOME / CACHE_DIR / (hashlib.sha256(session.encode("utf-8", "surrogatepass")).hexdigest()[:32] + ".db")
+
+
+def session_cache(cfg: dict, session):
+    """The line cache of this session (#192), or None: no session id, or `"line_cache": false` in the
+    remote_detector setting. A new file removes the files of other sessions older than a day first (a session that
+    crashed sends no SessionEnd)."""
+    if not isinstance(session, str) or not session or conf_of(cfg).get("line_cache") is False:
+        return None
+    try:
+        from .detection.line_cache import SqliteLineCache
+        path = cache_path(session)
+        global _PRUNED
+        if not _PRUNED and not path.exists():
+            _PRUNED = True                  # once per process: a session without a file lists the folder once
+            prune_caches()
+        return SqliteLineCache(path, ttl=CACHE_TTL)
+    except Exception:  # noqa: BLE001 - no cache: the text goes whole, as before
+        return None
+
+
+def prune_caches(older_than: float = CACHE_TTL) -> int:
+    """Removes the line cache files older than `older_than` seconds; the count removed."""
+    from .home import HOME
+    folder = HOME / CACHE_DIR
+    removed = 0
+    try:
+        if folder.is_symlink() or not folder.is_dir():
+            return 0                        # a link is followed nowhere: the cache only ever writes a real folder
+        entries = list(folder.iterdir())
+    except OSError:
+        return 0
+    now = time.time()
+    for p in entries:
+        try:
+            if _CACHE_NAME.fullmatch(p.name) and now - p.lstat().st_mtime > older_than:
+                p.unlink()
+                removed += 1
+        except OSError:
+            continue
+    return removed
+
+
+def drop_cache(session) -> bool:
+    """The session ended: its line cache goes (hooks/dispatch.py session-end). False when a file of it stays."""
+    if not isinstance(session, str) or not session:
+        return True
+    path = cache_path(session)
+    if path.parent.is_symlink() or not path.parent.is_dir():
+        return True                         # a link is followed nowhere: the cache only ever writes a real folder
+    gone = True
+    for p in (path, path.with_name(path.name + "-journal")):
+        try:
+            p.unlink()                      # a link is removed, never followed
+        except FileNotFoundError:
+            pass
+        except OSError:
+            gone = False
+    prune_caches()                          # the files of sessions that ended without a SessionEnd
+    return gone
 
 
 def kind_for(cfg: dict, ner, kind: str, fallback: bool = False) -> str | None:
@@ -490,11 +562,12 @@ def unchecked_note(session: str | None, why: str) -> str | None:
     return UNCHECKED_NOTE.format(why=_WHY.get(why, "it gave no usable answer"))
 
 
-def for_tool_result(cfg: dict, response, binary, strip, scan, protect_of):
+def for_tool_result(cfg: dict, response, binary, strip, scan, protect_of, session: str | None = None):
     """prepare() for one tool result: its strings as the walk of hooks.post_tool sees them (`strip`: the hidden
     characters removed, or None), a key scanned too, a binary path left out. `protect_of()` gives the stored values,
     which go out as filler: a password stored with `put` has no shape, and the rules alone would let the service read
-    it (codex review)."""
+    it (codex review). `session`: the lines the service answered before in this session come from its line cache
+    (session_cache, #192)."""
     leaves: list = []
 
     def collect(node, at: tuple = ()) -> None:
@@ -511,7 +584,7 @@ def for_tool_result(cfg: dict, response, binary, strip, scan, protect_of):
                     collect(k)          # a key is scanned too (the walk in hooks): one request covers it
                 collect(v, at + (k,))
     collect(response)
-    return prepare(cfg, leaves, scan, protect_of())
+    return prepare(cfg, leaves, scan, protect_of(), cache=session_cache(cfg, session))
 
 
 _TOOL_WHY = {"timeout": "no answer in time", "too_long": "the text is longer than the service takes",

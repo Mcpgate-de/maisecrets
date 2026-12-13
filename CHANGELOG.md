@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## [0.9.58] - 2026-12-13
+
+### Fixes
+
+- a name over the seam of two cached runs keeps a part in each run (eac0d6a)
+- the line cache keeps a name that starts before a cut and sends no request of blank lines (e157931)
+- the line cache answers each line alone, so about half of a session's characters stay home (a48adda)
+- a cached line that goes along as context keeps the answer of its whole window (0ac10ed)
+- a cached line is answered only in the window it was checked in, and a refused request reaches the fallback (96eb9d2)
+- repeated lines of a session are answered from a line cache, not sent again (6b667bf)
+
 ## [0.9.57] - 2026-12-11
 
 ### Fixes

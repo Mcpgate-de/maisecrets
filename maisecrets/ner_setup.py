@@ -1147,10 +1147,11 @@ def _version() -> str:
     return _VERSION[0]
 
 
-def log(source: str, kind: str, chars: int, names: int, why: str = "", ms: float = 0.0, share: int = 0) -> None:
+def log(source: str, kind: str, chars: int, names: int, why: str = "", ms: float = 0.0, share: int = 0,
+        cached: int = 0) -> None:
     """`why`: the reason no service answered (timeout, too_long, refused …), for a line of the rules alone, or why
     the rest of a text was not checked. `share`: the checked share in percent of a text the service checked only in
-    part (#105); 0 for a whole check."""
+    part (#105); 0 for a whole check. `cached`: the characters of the text that the line cache answered (#192)."""
     LAST["source"] = source
     path = _log_path()
     entry = {"t": int(time.time()), "source": source, "kind": kind, "chars": chars, "names": names, "ms": int(ms),
@@ -1159,6 +1160,8 @@ def log(source: str, kind: str, chars: int, names: int, why: str = "", ms: float
         entry["why"] = why
     if share:
         entry["share"] = int(share)
+    if cached:
+        entry["cached"] = int(cached)
     if VIA["v"]:
         entry["via"] = VIA["v"]
     line = json.dumps(entry)

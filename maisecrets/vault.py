@@ -2104,11 +2104,12 @@ def wipe_everything(cfg: dict, run_dir: str | None = None) -> tuple[int, list[st
                 pass
             except OSError:
                 problems.append(f"{f.name} not deleted")
-        # withheld: the notes on blocked MCP background results (withheld_results.py, #149)
-        dirs = [HOME / "pending", HOME / "withheld", HOME / "run", HOME / "vault-refs"] + (
+        # withheld: the notes on blocked MCP background results (withheld_results.py, #149); ner-cache: the line
+        # caches of the name service (#192)
+        dirs = [HOME / "pending", HOME / "withheld", HOME / "run", HOME / "vault-refs", HOME / "ner-cache"] + (
             [Path(run_dir)] if run_dir else [])
         for d in dirs:
-            if d.is_dir():
+            if d.is_dir() and not d.is_symlink():      # a linked folder is not ours to empty
                 for f in d.iterdir():
                     try:
                         if f.name == "sealed" and f.is_dir() and not f.is_symlink():
