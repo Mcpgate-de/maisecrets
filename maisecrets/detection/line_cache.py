@@ -5,7 +5,8 @@ answers a line from the cache when the service answered it before, and sends onl
 
 A line is answered alone: its key is an HMAC of the line (and of the detector's settings), and the lines without an
 answer go as whole runs of the text (with their blank lines); two runs are joined with an empty line between them.
-An entry holds the positions, types and scores of the names in its line, never its text.
+An entry holds the positions, types and scores of the names in its line, never its text. A name the service finds
+over the seam of two runs keeps a part in each run, and neither run is stored.
 
 Never cached, always sent: a line that holds or touches a finding of the rules or a stored value (the service reads
 filler there, and the client's choice of spans depends on the finding), a line with a backslash (the service reads
@@ -329,8 +330,16 @@ def ask(detector, text: str, occupied: list, deadline: float | None, kind: str |
     for s, e, ty, sc in spans:
         i = bisect.bisect_right(run_starts, s) - 1
         r, a, b = red_at[i]
-        if s - r >= b - a or e - r > b - a:     # a name in or over the seam joins two runs that do not touch: none
+        if s - r >= b - a or e - r > b - a:
+            # a name in or over the seam joins two runs that do not touch: each run keeps its own part (the service
+            # may read the first word after the empty line as the rest of a name), and neither run is stored
             crossed.update(range(i, i + 2))
+            if s - r < b - a:
+                fresh.append((a + s - r, b, ty, sc))
+            if i + 1 < len(red_at):
+                r2, a2, b2 = red_at[i + 1]
+                if e > r2:
+                    fresh.append((a2, a2 + min(e - r2, b2 - a2), ty, sc))
             continue
         fresh.append((a + s - r, a + e - r, ty, sc))
     # how far the text is checked: the place of the cut in the reduced text, in the text (the start of the next run
@@ -381,9 +390,10 @@ def _store(cache: LineCache, lines: list, keys: list, ok: list, sent: list, span
         per_line.setdefault(n, []).append([s - starts[n], e - starts[n], ty, sc])
     entries, clash = {}, set()
     for n, k in enumerate(keys):
-        if lines[n][1] > checked:
-            break
         if k is None or not ok[n]:
+            continue
+        if lines[n][1] > checked:
+            clash.add(k)                    # after the cut: not settled, also where the line occurred before it
             continue
         if not sent[n] or n in broken:
             clash.add(k)                    # an occurrence the answer does not settle: no entry for this line

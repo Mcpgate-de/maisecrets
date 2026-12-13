@@ -291,7 +291,7 @@ class LineCacheTests(unittest.TestCase):
         self.assertEqual(st.state, "too_long")
         self.assertEqual(len(self.svc.received), 1)
 
-    def test_a_name_over_the_seam_of_two_runs_is_no_name_and_its_runs_are_not_cached(self):
+    def test_a_name_over_the_seam_of_two_runs_keeps_a_part_in_each_run_and_its_runs_are_not_cached(self):
         def over_seam(t):
             at = t.find(lc.SEAM)
             return [(at - 3, at + 4)] if at > 0 else []
@@ -301,7 +301,11 @@ class LineCacheTests(unittest.TestCase):
         rows[2], rows[9] = "a change near the top of the text", "a change near the end of the text"
         spans, st = lc.ask(stub, "\n".join(rows), [], None, None, self.cache)
         self.assertIn(lc.SEAM, stub.sent[-1], "premise: two runs went")
-        self.assertEqual((spans, st.state), ([], "ok"))
+        # Gate B of #192: the span was dropped whole, so a name at the end of one run and one at the start of the
+        # next, which the service found without the cache, were lost
+        text = "\n".join(rows)
+        self.assertEqual(st.state, "ok")
+        self.assertEqual([text[s:e] for s, e, _t, _c in spans], [rows[2][-3:], rows[9][:2]])
         lc.ask(stub, "\n".join(rows), [], None, None, self.cache)
         self.assertEqual(stub.sent[-1], stub.sent[-2], "a crossed run was stored")
 
@@ -366,6 +370,19 @@ class LineCacheTests(unittest.TestCase):
         keys = lc._keys(self.cache, lc.source_of(Stub(crossing)), text, lines, lc._cacheable(text, lines, []))
         self.assertIn(keys[0], self.cache.get([keys[0]]))      # premise: the other lines were stored
         self.assertNotIn(keys[5], self.cache.get([keys[5]]))
+
+    def test_a_line_that_occurs_again_after_the_cut_is_not_cached(self):
+        # Gate B of #192: the occurrence after the cut is not settled; the key was stored from the first one
+        line = "a line that occurs before the cut and after it"
+        rows = PLAIN[:3] + [line] + PLAIN[3:] + [line]
+        text = "\n".join(rows)
+        stub = Stub(lambda t: [])
+        stub.cut = text.index(PLAIN[6])
+        lc.ask(stub, text, [], None, None, self.cache)
+        lines = lc._lines(text)
+        keys = lc._keys(self.cache, lc.source_of(stub), text, lines, lc._cacheable(text, lines, []))
+        self.assertIn(keys[0], self.cache.get([keys[0]]))      # premise: a line before the cut was stored
+        self.assertNotIn(keys[3], self.cache.get([keys[3]]))
 
     def test_new_blank_lines_alone_send_nothing(self):
         # Gate A round 3 of #192: an empty request made a service that refuses one report the whole text unavailable
@@ -432,6 +449,39 @@ class SessionCacheTests(unittest.TestCase):
         self.assertTrue(victim.exists())
 
     @unittest.skipUnless(hasattr(os, "symlink") and os.name == "posix", "links")
+    def test_the_session_end_removes_the_journal_too(self):
+        # Gate B of #192: no test held the journal file
+        from maisecrets import remote_layer
+        path = remote_layer.cache_path("session-journal")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        journal = path.with_name(path.name + "-journal")
+        path.write_bytes(b"x")
+        journal.write_bytes(b"x")
+        self.assertTrue(remote_layer.drop_cache("session-journal"))
+        self.assertFalse(journal.exists() or path.exists())
+
+    def test_wipe_empties_the_cache_folder_and_follows_no_link(self):
+        # Gate B of #192: no test held the cache folder of wipe
+        import shutil
+        from maisecrets import remote_layer, vault
+        from maisecrets.home import HOME
+        cfg = {"backend": "jsonfile", "allow_plaintext_store": True}
+        path = remote_layer.cache_path("session-wipe")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"x")
+        vault.wipe_everything(cfg)
+        self.assertFalse(path.exists())
+        if hasattr(os, "symlink") and os.name == "posix":
+            real = tempfile.mkdtemp()
+            victim = Path(real, path.name)
+            victim.write_bytes(b"x")
+            folder = Path(HOME, remote_layer.CACHE_DIR)
+            shutil.rmtree(folder, ignore_errors=True)
+            os.symlink(real, folder)
+            self.addCleanup(lambda: os.path.islink(folder) and os.unlink(folder))
+            vault.wipe_everything(cfg)
+            self.assertTrue(victim.exists())
+
     def test_the_session_end_follows_no_linked_folder(self):
         # Gate A of #192: drop_cache removed the session's file inside the folder a link pointed at
         import shutil
@@ -470,6 +520,7 @@ class SessionCacheTests(unittest.TestCase):
         path = remote_layer.cache_path("session-old")
         past = time.time() - 2 * 86400
         os.utime(path, (past, past))
+        remote_layer._PRUNED = False                          # a new process: it prunes once
         new = remote_layer.session_cache(cfg, "session-new")
         self.assertFalse(path.exists())
         new.close()

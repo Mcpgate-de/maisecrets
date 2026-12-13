@@ -146,7 +146,7 @@ image). Connections start only from a command you run, or go to a service you se
   result that the service checked, a keyed hash of the line and the places of the names in it, never the text.
   A line the service checked before in the same session is not sent again, as long as its entry is valid (a
   result under 400 characters goes whole). The file goes when the session ends; an entry older than a day is not used, and the file of a session
-  that ended without notice goes at a later session's end or new cache. `"line_cache": false` in that setting turns
+  that ended without notice goes a day later, at a later session's end or new cache. `"line_cache": false` in that setting turns
   it off. The plugin accepts only a loopback address (127.0.0.0/8, `::1`, `localhost`)
   or a Unix socket, so the text stays on this computer, unless you set `allow_network: true`
   in that setting (`/maisecrets ner url URL` sets it for a host that is not on this

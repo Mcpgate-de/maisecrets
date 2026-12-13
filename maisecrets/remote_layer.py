@@ -389,6 +389,7 @@ def _prepare(cfg: dict, strings: list, scan, protect=None, use_fallback: bool = 
 _WORDS = re.compile(r"\s")
 
 CACHE_DIR = "ner-cache"
+_PRUNED = False
 _CACHE_NAME = re.compile(r"[0-9a-f]{32}\.db(-journal)?")
 CACHE_TTL = 86400.0
 
@@ -409,7 +410,9 @@ def session_cache(cfg: dict, session):
     try:
         from .detection.line_cache import SqliteLineCache
         path = cache_path(session)
-        if not path.exists():
+        global _PRUNED
+        if not _PRUNED and not path.exists():
+            _PRUNED = True                  # once per process: a session without a file lists the folder once
             prune_caches()
         return SqliteLineCache(path, ttl=CACHE_TTL)
     except Exception:  # noqa: BLE001 - no cache: the text goes whole, as before
