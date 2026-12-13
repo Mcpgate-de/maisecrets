@@ -236,6 +236,18 @@ class ViewTests(unittest.TestCase):
                                                                         "why:too_long": 197}):
             self.assertEqual(ner_view.today_check().fact, "199 of 201 texts rules alone (197 too long)")
 
+    def test_today_names_the_share_from_the_line_cache(self):
+        with mock.patch.object(ner_setup, "today_counts", return_value={"local": 10, "chars": 8000, "cached": 2000}):
+            self.assertEqual(ner_view.today_check().fact,
+                             "10 of 10 texts checked by the service, line cache: 25 % of the characters not sent")
+        with mock.patch.object(ner_setup, "today_counts", return_value={"gateway": 2, "rules": 199, "chars": 100,
+                                                                        "cached": 10, "why:too_long": 197}):
+            check = ner_view.today_check()
+            self.assertEqual((check.state, check.fact), ("warn", "199 of 201 texts rules alone (197 too long), "
+                                                                  "line cache: 10 % of the characters not sent"))
+        with mock.patch.object(ner_setup, "today_counts", return_value={"local": 10, "chars": 8000}):
+            self.assertNotIn("line cache", ner_view.today_check().fact)
+
     def test_the_command_prints_the_view_and_all(self):
         buf = io.StringIO()
         with redirect_stdout(buf):
