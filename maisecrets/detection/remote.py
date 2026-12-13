@@ -79,6 +79,7 @@ class RemoteStatus:
     ms: float = 0.0
     checked_to: int = 0
     total: int = 0
+    cached: int = 0     # characters of the text answered from a line cache (line_cache.ask, #192)
 
     @property
     def available(self) -> bool:
@@ -502,7 +503,8 @@ class RemoteDetector:
         return out
 
     # ------------------------------------------------------------------- ask --
-    def ask(self, text: str, occupied: list, deadline: float | None = None, kind: str | None = None) -> tuple:
+    def ask(self, text: str, occupied: list, deadline: float | None = None, kind: str | None = None,
+            cache=None) -> tuple:
         """(spans, status) for one text. `occupied`: (start, end) of the deterministic findings; they go out as filler
         and no span may overlap one. Each span is (start, end, type, score), widened to whole words, in the order of
         the answers. Never raises, and never takes longer than the deadline: the request, the reading of the answer
@@ -510,7 +512,11 @@ class RemoteDetector:
         lookup and a valid answer that is costly to sort out all count; codex review). Each request (the first with
         the proof) waits at most `timeout`; `deadline`, when given, ends the whole text, all its pieces and retries,
         earlier than their caps when it comes first (#105). Without a deadline the whole text gets `timeout`.
-        `kind` ("prompt" or "result"): sent as a top-level field of an hf request, for a service that orders by it."""
+        `kind` ("prompt" or "result"): sent as a top-level field of an hf request, for a service that orders by it.
+        `cache`: a line_cache.LineCache; the lines it answered before are not sent again (#192)."""
+        if cache is not None:
+            from . import line_cache
+            return line_cache.ask(self, text, occupied, deadline, kind, cache)
         if not _CONNECTIONS and deadline is None:
             # before the clock: the import of http.client takes no time of the request (#129). With a deadline the
             # request makes them inside its guard and its deadline; a failure here is met again there and reported

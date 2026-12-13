@@ -16,4 +16,10 @@ def run(payload) -> bool:
         vault_refs.end_session(Vault(load_config()).backend, session)
     except Exception:  # noqa: BLE001 - the expiry and the next session start are the backstop
         return False
+    try:
+        # the session's line cache of the name service (#192); a crashed session's file goes after a day
+        from . import remote_layer
+        remote_layer.drop_cache(session)
+    except Exception:  # noqa: BLE001 - the next new cache removes files older than a day
+        return False
     return True

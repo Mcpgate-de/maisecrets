@@ -90,6 +90,7 @@
 "maisecrets/detection/regions.py" = { controls = ["C1"] }
 "maisecrets/detection/registry.py" = { controls = ["C1", "C26"] }
 "maisecrets/detection/remote.py" = { controls = ["C1", "C30"] }
+"maisecrets/detection/line_cache.py" = { controls = ["C30"] }
 "maisecrets/detection/role_names.py" = { controls = ["C1"] }
 "maisecrets/detection/rule_filter.py" = { controls = ["C1"] }
 "maisecrets/detection/rulespec.py" = { none = "the data model of a rule's spec, loaded only for `maisecrets rules list`, the tests and the measurements; a hook reads registry.py alone" }
