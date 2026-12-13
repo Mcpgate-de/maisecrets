@@ -45,92 +45,134 @@ class LineCacheTests(unittest.TestCase):
     def names_in(self, text: str, spans: list) -> list:
         return [text[s:e] for s, e, _t, _sc in spans]
 
+    def ask(self, text, occupied=(), det=None):
+        return (det or self.det).ask(text, list(occupied), cache=self.cache)
+
     def test_a_text_asked_again_is_answered_from_the_cache_and_not_sent(self):
         text = text_with_name()
-        first, st1 = self.det.ask(text, [], cache=self.cache)
-        second, st2 = self.det.ask(text, [], cache=self.cache)
+        first, st1 = self.ask(text)
+        second, st2 = self.ask(text)
         self.assertEqual((st1.state, st2.state), ("ok", "ok"))
         self.assertEqual(len(self.svc.received), 1)           # the premise: the first call went to the service
         self.assertEqual(self.names_in(text, first), [NAME])
         self.assertEqual(second, first)
-        self.assertEqual(st2.cached, len(text) - text.count("\n"))
+        self.assertEqual(st2.cached, len(text))
 
-    def test_only_the_new_lines_go_and_a_cached_name_lands_where_its_line_now_stands(self):
-        self.det.ask(text_with_name(at=5), [], cache=self.cache)
-        rows = ["a new first line that the service has not read yet"] + PLAIN
-        moved = text_with_name(at=9, lines=rows)
-        spans, st = self.det.ask(moved, [], cache=self.cache)
+    def test_a_new_line_goes_with_its_neighbours_and_a_cached_name_lands_at_its_new_place(self):
+        self.ask(text_with_name())
+        moved = "a new first line that the service has not seen yet\n" + text_with_name()
+        spans, st = self.ask(moved)
         self.assertEqual(st.state, "ok")
-        self.assertEqual(self.sent()[1], "a new first line that the service has not read yet")
+        self.assertEqual(self.sent()[1], "\n".join(["a new first line that the service has not seen yet"] + PLAIN[:2]))
         self.assertEqual(self.names_in(moved, spans), [NAME])
+        self.assertEqual(st.cached, len(moved) - len(self.sent()[1]))
 
-    def test_a_name_in_a_new_line_is_found_and_cached_names_stay(self):
-        self.det.ask("\n".join(PLAIN), [], cache=self.cache)
-        text = text_with_name(at=3)
-        spans, st = self.det.ask(text, [], cache=self.cache)
+    def test_a_name_in_a_new_line_is_found_and_the_far_lines_stay_home(self):
+        self.ask("\n".join(PLAIN))
+        text = text_with_name(at=6)
+        spans, st = self.ask(text)
         self.assertEqual(st.state, "ok")
-        self.assertNotIn("line 00", self.sent()[1])           # the known lines stayed home
+        self.assertIn(NAME, self.sent()[1])
+        self.assertNotIn("line 00", self.sent()[1])
+        self.assertNotIn("line 11", self.sent()[1])
         self.assertEqual(self.names_in(text, spans), [NAME])
+
+    def test_a_line_whose_neighbour_changed_is_asked_again(self):
+        # Gate A of #192: an answer may depend on the line before (a heading); the window is part of the key
+        rows = list(PLAIN)
+        rows[4] = f"{NAME} filed the report on the second day of the run"
+        self.ask("\n".join(rows))
+        rows[3] = "Reviewers of the release, in the order they signed"
+        self.ask("\n".join(rows))
+        self.assertIn(NAME, self.sent()[1])
+
+    def test_a_short_line_between_known_lines_goes_with_both_of_them(self):
+        rows = list(PLAIN)
+        rows.insert(4, "Ray Ito")
+        self.ask("\n".join(rows))
+        rows[4] = NAME
+        spans, _st = self.ask("\n".join(rows))
+        # the short line and both neighbours are new windows; each goes with its own neighbours
+        self.assertEqual(self.sent()[1], "\n".join([PLAIN[2], PLAIN[3], NAME, PLAIN[4], PLAIN[5]]))
+        self.assertEqual(self.names_in("\n".join(rows), spans), [NAME])
 
     def test_a_failed_answer_stores_nothing(self):
         bad = Service(status=500)
         self.addCleanup(bad.close)
         det = rm.RemoteDetector(bad.url, timeout=PATIENT)
         text = text_with_name()
-        _spans, st = det.ask(text, [], cache=self.cache)
+        _spans, st = self.ask(text, det=det)
         self.assertEqual(st.state, "unavailable")
-        self.assertEqual(self.cache.get([k for k in lc._keys(self.cache, lc.source_of(det), text, lc._lines(text),
-                                                              [], True, rm.FILLER) if k]), {})
+        self.ask(text)
+        self.assertEqual(self.sent()[0], text, "the failed answer left an entry")
+
+    def test_a_reduced_request_the_service_refuses_gives_the_status_of_a_text_without_a_cache(self):
+        # Gate A of #192: with `partial` a fallback that needs `unavailable` would not run
+        self.ask("\n".join(PLAIN))
+        self.svc.status = 500
+        spans, st = self.ask(text_with_name(at=6))
+        self.assertEqual((spans, st.state, st.cached), ([], "unavailable", 0))
 
     def test_another_detector_does_not_read_the_answers_of_the_first(self):
         text = text_with_name()
-        self.det.ask(text, [], cache=self.cache)
+        self.ask(text)
         other = rm.RemoteDetector(self.svc.url, timeout=PATIENT, model="another-model")
-        other.ask(text, [], cache=self.cache)
+        self.ask(text, det=other)
         self.assertEqual(len(self.svc.received), 2)
         self.assertEqual(self.sent()[1], text)
 
-    def test_the_finding_of_a_rule_is_part_of_the_key(self):
+    def test_a_line_with_a_finding_of_the_rules_is_never_cached_and_goes_as_filler(self):
         text = text_with_name()
-        line = PLAIN[0]
-        at = text.index(line)
-        self.det.ask(text, [], cache=self.cache)
-        # the same text with a finding of the rules in the first line: that line reads differently to the service
-        self.det.ask(text, [(at + 5, at + 7)], cache=self.cache)
+        at = text.index(PLAIN[0])
+        self.ask(text, [(at + 5, at + 7)])
+        self.ask(text, [(at + 5, at + 7)])
         self.assertEqual(len(self.svc.received), 2)
         self.assertIn(rm.FILLER * 2, self.sent()[1])
-        self.assertEqual(self.sent()[1].count("\n"), 0)         # only that line went
+        self.assertNotIn("line 05", self.sent()[1])          # only that line and its neighbour went
+        self.assertNotIn(PLAIN[0][5:7] + PLAIN[0][7:], self.sent()[1])
 
-    def test_a_line_that_a_finding_crosses_is_never_cached(self):
-        text = text_with_name()
-        a = text.index(PLAIN[1]) - 3                       # from the end of line 0 into line 1
-        keys = lc._keys(self.cache, "s", text, lc._lines(text), [(a, a + 6)], True, rm.FILLER)
-        self.assertIsNone(keys[0])
-        self.assertIsNone(keys[1])
-        self.assertIsNotNone(keys[2])
+    def test_a_finding_over_a_line_break_goes_as_filler_whole(self):
+        # Gate A of #192: the line break inside a finding went out between two halves of filler
+        self.ask("\n".join(PLAIN))
+        text = text_with_name(at=6)
+        a = text.index(PLAIN[8]) - 4
+        self.ask(text, [(a, a + 8)])
+        self.assertIn(rm.FILLER * 8, self.sent()[1])
+
+    def test_two_lines_that_read_alike_to_the_service_but_differ_in_their_findings_share_no_entry(self):
+        # Gate A of #192: 'xA' and '!A' with the first character a finding both read '_A' to the service
+        rows = list(PLAIN)
+        rows[5] = "x" + rows[5][1:]
+        t1 = "\n".join(rows)
+        at = t1.index(rows[5])
+        self.ask(t1, [(at, at + 1)])
+        rows[5] = "!" + rows[5][1:]
+        self.ask("\n".join(rows), [(at, at + 1)])
+        self.assertIn(rm.FILLER + rows[5][1:], self.sent()[1], "the second line was answered from the cache")
+
+    def test_a_line_with_a_backslash_is_never_cached(self):
+        rows = list(PLAIN)
+        rows[5] = rows[5] + " \\u0041"
+        text = "\n".join(rows)
+        self.ask(text)
+        self.ask(text)
+        self.assertIn("line 05", self.sent()[1])
+
+    def test_a_blank_line_between_new_lines_still_goes(self):
+        # Gate A of #192: a name over a blank line lost the blank line in the reduced text
+        self.ask("\n".join(PLAIN))
+        text = "\n".join(PLAIN) + "\nsigned by the two owners of the release\n\nand their deputy for the week"
+        self.ask(text)
+        self.assertIn("release\n\nand their", self.sent()[1])
 
     def test_a_short_text_goes_as_before(self):
-        self.det.ask("short text", [], cache=self.cache)
-        self.det.ask("short text", [], cache=self.cache)
+        self.ask("short text")
+        self.ask("short text")
         self.assertEqual(len(self.svc.received), 2)
-
-    def test_a_short_line_is_keyed_with_its_neighbours_and_a_blank_line_is_never_sent(self):
-        def keys_of(t):
-            return lc._keys(self.cache, "s", t, lc._lines(t), [], True, rm.FILLER)
-        a = keys_of(PLAIN[0] + "\nRay Ito\n" + PLAIN[1])
-        b = keys_of(PLAIN[0] + "\nRay Ito\n" + PLAIN[2])
-        self.assertNotEqual(a[1], b[1], "a short line in another context must be asked again")
-        self.assertEqual(a[0], b[0])
-        self.assertEqual(keys_of(PLAIN[0] + "\n   \n" + PLAIN[1])[1], lc.BLANK)
-        text = text_with_name().replace("\n", "\n\n")
-        self.det.ask(text, [], cache=self.cache)
-        changed = text.replace(PLAIN[0], "a new line the service has not read")
-        self.det.ask(changed, [], cache=self.cache)
-        self.assertEqual(self.sent()[1], "a new line the service has not read")
 
     def test_the_cache_file_holds_no_text_and_only_its_owner_reads_it(self):
         text = text_with_name()
-        self.det.ask(text, [], cache=self.cache)
+        self.ask(text)
         raw = Path(self.cache.path).read_bytes()
         self.assertTrue(raw)                                # the premise: something was written
         self.assertNotIn(NAME.encode(), raw)
@@ -140,30 +182,56 @@ class LineCacheTests(unittest.TestCase):
 
     def test_an_old_entry_is_not_read(self):
         text = text_with_name()
-        self.det.ask(text, [], cache=self.cache)
+        self.ask(text)
         db = sqlite3.connect(self.cache.path)
         db.execute("UPDATE lines SET t = ?", (int(time.time() - 2 * 86400),))
         db.commit()
         db.close()
-        self.det.ask(text, [], cache=self.cache)
+        self.ask(text)
         self.assertEqual(len(self.svc.received), 2)
         self.assertEqual(self.sent()[1], text)
+
+    def test_a_broken_entry_makes_the_whole_lookup_no_lookup(self):
+        # Gate A of #192: an entry of JSON null raised outside the store's guard and dropped the names of the result
+        text = text_with_name()
+        self.ask(text)
+        db = sqlite3.connect(self.cache.path)
+        db.execute("UPDATE lines SET spans = 'null'")
+        db.commit()
+        db.close()
+        spans, st = self.ask(text)
+        self.assertEqual((st.state, self.sent()[1]), ("ok", text))
+        self.assertEqual(self.names_in(text, spans), [NAME])
 
     def test_a_store_that_cannot_open_is_no_store(self):
         broken = lc.SqliteLineCache(self.dir)               # a directory, not a file
         text = text_with_name()
-        spans, st = self.det.ask(text, [], cache=broken)
+        _spans, st = self.det.ask(text, [], cache=broken)
         spans2, _st = self.det.ask(text, [], cache=broken)
         self.assertEqual((st.state, len(self.svc.received)), ("ok", 2))
         self.assertEqual(self.names_in(text, spans2), [NAME])
 
+    @unittest.skipUnless(hasattr(os, "symlink") and os.name == "posix", "links")
+    def test_a_link_at_the_file_or_the_folder_is_no_store(self):
+        target = os.path.join(self.dir, "elsewhere.db")
+        Path(target).write_bytes(b"")
+        link = os.path.join(self.dir, "linked.db")
+        os.symlink(target, link)
+        self.assertFalse(lc.SqliteLineCache(link).ready())
+        real = tempfile.mkdtemp()
+        folder = os.path.join(self.dir, "folder")
+        os.symlink(real, folder)
+        self.assertFalse(lc.SqliteLineCache(os.path.join(folder, "c.db")).ready())
+        self.assertEqual(os.listdir(real), [])
+
     def test_a_partial_answer_caches_only_the_lines_before_the_cut(self):
         text = text_with_name()
         lines = lc._lines(text)
-        keys = lc._keys(self.cache, lc.source_of(self.det), text, lines, [], True, rm.FILLER)
-        lc._store(self.cache, text, lines, keys, [], lines[3][1])
+        ok = lc._cacheable(text, lines, [])
+        keys = lc._keys(self.cache, lc.source_of(self.det), text, lines, ok)
+        lc._store(self.cache, lines, keys, ok, [True] * len(lines), None, [], lines[3][1])
         got = self.cache.get([k for k in keys if k])
-        self.assertEqual(set(got), {k for k in keys[:4] if k})
+        self.assertEqual(set(got), set(keys[:4]))
 
     def test_the_memory_store_keeps_its_size(self):
         mem = lc.MemoryLineCache(size=2)
@@ -191,6 +259,35 @@ class SessionCacheTests(unittest.TestCase):
         from maisecrets import remote_layer
         self.assertIsNone(remote_layer.session_cache({"remote_detector": {"url": "x", "line_cache": False}}, "s"))
         self.assertIsNone(remote_layer.session_cache({"remote_detector": {"url": "x"}}, None))
+
+    def test_the_session_end_drops_the_cache_even_when_its_other_step_fails(self):
+        from unittest import mock
+        from maisecrets import remote_layer, session_end, vault_refs
+        cache = remote_layer.session_cache({"remote_detector": {"url": "http://127.0.0.1:9/"}}, "session-end")
+        cache.ready()
+        cache.close()
+        path = remote_layer.cache_path("session-end")
+        self.assertTrue(path.exists())
+        with mock.patch.object(vault_refs, "end_session", side_effect=RuntimeError("store")):
+            self.assertFalse(session_end.run({"session_id": "session-end"}))
+        self.assertFalse(path.exists())
+
+    @unittest.skipUnless(hasattr(os, "symlink") and os.name == "posix", "links")
+    def test_pruning_follows_no_linked_folder(self):
+        import shutil
+        from maisecrets import remote_layer
+        from maisecrets.home import HOME
+        real = tempfile.mkdtemp()
+        victim = Path(real, "0" * 32 + ".db")
+        victim.write_bytes(b"x")
+        past = time.time() - 2 * 86400
+        os.utime(victim, (past, past))
+        folder = Path(HOME, remote_layer.CACHE_DIR)
+        shutil.rmtree(folder, ignore_errors=True)
+        os.symlink(real, folder)
+        self.addCleanup(lambda: os.path.islink(folder) and os.unlink(folder))
+        self.assertEqual(remote_layer.prune_caches(), 0)
+        self.assertTrue(victim.exists())
 
     def test_a_file_older_than_a_day_goes_when_a_new_session_starts(self):
         from maisecrets import remote_layer

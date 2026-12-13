@@ -389,6 +389,7 @@ def _prepare(cfg: dict, strings: list, scan, protect=None, use_fallback: bool = 
 _WORDS = re.compile(r"\s")
 
 CACHE_DIR = "ner-cache"
+_CACHE_NAME = re.compile(r"[0-9a-f]{32}\.db(-journal)?")
 CACHE_TTL = 86400.0
 
 
@@ -421,13 +422,15 @@ def prune_caches(older_than: float = CACHE_TTL) -> int:
     folder = HOME / CACHE_DIR
     removed = 0
     try:
+        if folder.is_symlink() or not folder.is_dir():
+            return 0                        # a link is followed nowhere: the cache only ever writes a real folder
         entries = list(folder.iterdir())
     except OSError:
         return 0
     now = time.time()
     for p in entries:
         try:
-            if p.name.endswith((".db", ".db-journal")) and now - p.stat().st_mtime > older_than:
+            if _CACHE_NAME.fullmatch(p.name) and now - p.lstat().st_mtime > older_than:
                 p.unlink()
                 removed += 1
         except OSError:
@@ -442,7 +445,8 @@ def drop_cache(session) -> None:
     path = cache_path(session)
     for p in (path, path.with_name(path.name + "-journal")):
         with contextlib.suppress(OSError):
-            p.unlink()
+            p.unlink()                      # a link is removed, never followed
+    prune_caches()                          # the files of sessions that ended without a SessionEnd
 
 
 def kind_for(cfg: dict, ner, kind: str, fallback: bool = False) -> str | None:

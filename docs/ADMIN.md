@@ -1260,10 +1260,11 @@ and keeps its other keys. Written by hand, the setting looks like this:
   does not grow with the length of the text, and its answers do not change the rate of this computer
   (`ner-rate.json`). A prompt waits 2,000 ms by default; only a prompt you type goes there, never one of
   `claude -p` or the Agent SDK.
-- A line of a tool result that the service checked before in the same session is not sent again (#192): its
-  names come from the session's line cache (`ner-cache/`, one file per session, a keyed hash per line and the
-  places of its names, never text; deleted at the session end or after a day). A line under 20 characters is
-  cached together with its two neighbours. The rules, your terms and your lists run on every result as before.
+- A line of a tool result that the service checked before in the same session, between the same two neighbours,
+  is not sent again (#192): its names come from the session's line cache (`ner-cache/`, one file per session, a
+  keyed hash per line and the places of its names, never text; deleted at the session end, an entry older than a
+  day is not used). A new line goes with both its neighbours. A line with a finding of the rules, a stored value or
+  a backslash always goes. The rules, your terms and your lists run on every result as before.
   `ner.log` shows the characters the cache answered (`cached`). Measured on 11 days of one developer's sessions:
   about half of the characters stay home. `"line_cache": false` in the `remote_detector` setting turns it off.
 - A name the service finds is masked and stored, so its placeholder resolves,

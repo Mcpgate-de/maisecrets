@@ -9,6 +9,13 @@ def run(payload) -> bool:
     session = payload.get("session_id") if isinstance(payload, dict) else None
     if not isinstance(session, str):
         return True
+    done = True
+    try:
+        # the session's line cache of the name service (#192), on its own step: a failure below keeps it not
+        from . import remote_layer
+        remote_layer.drop_cache(session)
+    except Exception:  # noqa: BLE001 - the next session end or new cache removes files older than a day
+        done = False
     try:
         # a crashed session sends no SessionEnd: then the values go at their expiry, at the latest at the next start
         from . import vault_refs
@@ -16,10 +23,4 @@ def run(payload) -> bool:
         vault_refs.end_session(Vault(load_config()).backend, session)
     except Exception:  # noqa: BLE001 - the expiry and the next session start are the backstop
         return False
-    try:
-        # the session's line cache of the name service (#192); a crashed session's file goes after a day
-        from . import remote_layer
-        remote_layer.drop_cache(session)
-    except Exception:  # noqa: BLE001 - the next new cache removes files older than a day
-        return False
-    return True
+    return done
