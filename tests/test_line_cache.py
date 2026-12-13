@@ -134,14 +134,13 @@ class LineCacheTests(unittest.TestCase):
         self.assertIn(keys[0], self.cache.get([keys[0]]))     # premise: the other lines were stored
 
     def test_a_failed_answer_stores_nothing(self):
-        bad = Service(status=500)
-        self.addCleanup(bad.close)
-        det = rm.RemoteDetector(bad.url, timeout=PATIENT)
         text = text_with_name()
-        _spans, st = self.ask(text, det=det)
+        self.svc.status = 500
+        _spans, st = self.ask(text)
         self.assertEqual(st.state, "unavailable")
+        self.svc.status = 200
         self.ask(text)
-        self.assertEqual(self.sent()[0], text, "the failed answer left an entry")
+        self.assertEqual(self.sent()[-1], text, "the failed answer left an entry")
 
     def test_a_reduced_request_the_service_refuses_gives_the_status_of_a_text_without_a_cache(self):
         # Gate A of #192: with `partial` a fallback that needs `unavailable` would not run
@@ -303,6 +302,8 @@ class LineCacheTests(unittest.TestCase):
         spans, st = lc.ask(stub, "\n".join(rows), [], None, None, self.cache)
         self.assertIn(lc.SEAM, stub.sent[-1], "premise: two runs went")
         self.assertEqual((spans, st.state), ([], "ok"))
+        lc.ask(stub, "\n".join(rows), [], None, None, self.cache)
+        self.assertEqual(stub.sent[-1], stub.sent[-2], "a crossed run was stored")
 
     def test_after_a_cut_no_cached_name_is_kept_and_the_status_names_the_cut(self):
         stub = Stub(lambda t: [(t.index(NAME), t.index(NAME) + len(NAME))] if NAME in t else [])
@@ -317,6 +318,62 @@ class LineCacheTests(unittest.TestCase):
         self.assertEqual(st.state, "partial")
         self.assertEqual(st.checked_to, text.index(rows[2]) + stub.cut)
         self.assertEqual(spans, [], "a cached name after the cut was kept")
+
+    def test_a_name_that_starts_before_a_cut_and_ends_after_it_is_kept(self):
+        # Gate A round 3 of #192: the detector keeps a name its checked piece owns; the cache dropped it
+        rows = list(PLAIN)
+        rows[5] = NAME + " wrote this line, and the service stops in the middle of the name"
+        text = "\n".join(rows)
+
+        class Overlap(Stub):
+            def ask(self, t, occupied, deadline=None, kind=None):
+                self.sent.append(t)
+                at = t.index(NAME)
+                return [(at, at + len(NAME), "PER", 0.9)], self.status("partial", "timeout", checked_to=at + 2,
+                                                                       total=len(t))
+        stub = Overlap(lambda t: [])
+        lc.ask(Stub(lambda t: []), "\n".join(PLAIN), [], None, None, self.cache)
+        spans, st = lc.ask(stub, text, [], None, None, self.cache)
+        self.assertEqual(stub.sent[-1], rows[5])                # premise: only the new line went
+        self.assertEqual(st.state, "partial")
+        self.assertEqual(self.names_in(text, spans), [NAME])
+
+    def test_a_lookup_that_uses_up_the_time_asks_for_the_whole_text(self):
+        # Gate A round 3 of #192: a slow store returned a late answer from the cache
+        stub = Stub(lambda t: [])
+        text = "\n".join(PLAIN)
+        lc.ask(stub, text, [], None, None, self.cache)
+        slow = self.cache.get
+
+        def late(keys):
+            time.sleep(0.2)
+            return slow(keys)
+        self.cache.get = late
+        lc.ask(stub, text, [], time.monotonic() + 0.1, None, self.cache)
+        self.assertEqual(stub.sent, [text, text])
+
+    def test_a_line_seen_twice_whose_one_occurrence_a_name_crosses_is_not_cached(self):
+        # Gate A round 3 of #192: the crossed occurrence was skipped and the other one stored an empty answer
+        line = "a line that occurs twice in the same result"
+        rows = PLAIN[:4] + ["Reviewed by", line] + PLAIN[4:] + [line]
+        text = "\n".join(rows)
+
+        def crossing(t):
+            at = t.find("Reviewed by\n")
+            return [(at + 9, at + 16)] if at >= 0 else []
+        lc.ask(Stub(crossing), text, [], None, None, self.cache)
+        lines = lc._lines(text)
+        keys = lc._keys(self.cache, lc.source_of(Stub(crossing)), text, lines, lc._cacheable(text, lines, []))
+        self.assertIn(keys[0], self.cache.get([keys[0]]))      # premise: the other lines were stored
+        self.assertNotIn(keys[5], self.cache.get([keys[5]]))
+
+    def test_new_blank_lines_alone_send_nothing(self):
+        # Gate A round 3 of #192: an empty request made a service that refuses one report the whole text unavailable
+        stub = Stub(lambda t: [])
+        text = "\n".join(PLAIN)
+        lc.ask(stub, text, [], None, None, self.cache)
+        _spans, st = lc.ask(stub, text + "\n", [], None, None, self.cache)
+        self.assertEqual((st.state, len(stub.sent)), ("ok", 1))
 
     def test_the_memory_store_keeps_its_size(self):
         mem = lc.MemoryLineCache(size=2)

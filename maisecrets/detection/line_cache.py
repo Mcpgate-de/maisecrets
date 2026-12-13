@@ -10,8 +10,11 @@ An entry holds the positions, types and scores of the names in its line, never i
 Never cached, always sent: a line that holds or touches a finding of the rules or a stored value (the service reads
 filler there, and the client's choice of spans depends on the finding), a line with a backslash (the service reads
 the JSON escapes unescaped), a line that a name of the answer crosses, a line that occurs twice in one answer with
-different names, and the lines after a cut. A reduced request that the service refuses or does not answer gives the
-status of a text without a cache (so a fallback can take it); a store that fails or holds a broken entry is no store.
+different names or with one occurrence the answer does not settle, and the lines after a cut. A text under MIN_TEXT
+characters goes whole. With `mask: false` (a loopback service only, docs/ADMIN.md) a line with a finding goes as it
+is, as without the cache; it is still never cached. A reduced request that the service refuses or does not answer
+gives the status of a text without a cache (so a fallback can take it); a store that fails or holds a broken entry is
+no store.
 The rules, the allow list and the terms are not cached: they run on every call.
 
 The limit (docs/THREAT-MODEL.md C30): the service reads context, and a line from the cache keeps the answer it got in
@@ -267,6 +270,8 @@ def ask(detector, text: str, occupied: list, deadline: float | None, kind: str |
     ok = _cacheable(text, lines, occupied)
     keys = _keys(cache, source_of(detector), text, lines, ok)
     found = cache.get([k for k in keys if k is not None])
+    if not _time_left(deadline):
+        return detector.ask(text, occupied, deadline, kind)    # the lookup took the time: the text as without a cache
     hit = [False] * len(lines)
     for n, k in enumerate(keys):
         if k is not None and k in found:
@@ -309,7 +314,11 @@ def ask(detector, text: str, occupied: list, deadline: float | None, kind: str |
             if s < b and e > a:
                 red_occ.append((r + max(s, a) - a, r + min(e, b) - a))
     cached_chars = max(len(text) - len(reduced), 0)
-    spans, st = detector.ask(reduced, red_occ, deadline, kind)
+    if not reduced.strip() and not red_occ:
+        # only blank lines are new: nothing for the service to read (a service may refuse an empty text)
+        spans, st = [], detector.status("ok", checked_to=len(reduced), total=len(reduced))
+    else:
+        spans, st = detector.ask(reduced, red_occ, deadline, kind)
     if st.state not in ("ok", "partial"):
         # the service took nothing: the status of a text without a cache, so the caller's fallback can take it
         return [], replace(detector.status(st.state, st.reason, ms=st.ms, total=len(text)), cached=0)
@@ -331,7 +340,7 @@ def ask(detector, text: str, occupied: list, deadline: float | None, kind: str |
         if r + (b - a) > checked:
             checked_to = a + max(checked - r, 0)
             break
-    kept = [sp for sp in fresh if sp[1] <= checked_to]
+    kept = [sp for sp in fresh if sp[0] < checked_to]    # the detector keeps a name that starts in a checked piece
     for n, h in enumerate(hit):
         if h and lines[n][1] <= checked_to:
             a = lines[n][0]
@@ -374,12 +383,16 @@ def _store(cache: LineCache, lines: list, keys: list, ok: list, sent: list, span
     for n, k in enumerate(keys):
         if lines[n][1] > checked:
             break
-        if k is not None and ok[n] and sent[n] and n not in broken:
-            got = sorted(per_line.get(n, []))
-            if k in entries and entries[k] != got:
-                clash.add(k)
-            entries[k] = got
+        if k is None or not ok[n]:
+            continue
+        if not sent[n] or n in broken:
+            clash.add(k)                    # an occurrence the answer does not settle: no entry for this line
+            continue
+        got = sorted(per_line.get(n, []))
+        if k in entries and entries[k] != got:
+            clash.add(k)
+        entries[k] = got
     for k in clash:
-        del entries[k]
+        entries.pop(k, None)
     if entries:
         cache.put(entries)
