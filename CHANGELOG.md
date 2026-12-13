@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## [0.9.59] - 2026-12-13
+
+### Features
+
+- /maisecrets ner shows how much of today's tool results the line cache kept from the service (2e37592)
+
+### Fixes
+
+- a new line cache file is set up in one write to the disk, not one per statement (5c25121)
+- a new line cache file deletes its expired entries by time, not by reading the whole file (80f4dcc)
+
 ## [0.9.58] - 2026-12-13
 
 ### Fixes
