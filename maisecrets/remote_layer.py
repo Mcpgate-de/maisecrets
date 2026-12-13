@@ -438,15 +438,23 @@ def prune_caches(older_than: float = CACHE_TTL) -> int:
     return removed
 
 
-def drop_cache(session) -> None:
-    """The session ended: its line cache goes (hooks/dispatch.py session-end)."""
+def drop_cache(session) -> bool:
+    """The session ended: its line cache goes (hooks/dispatch.py session-end). False when a file of it stays."""
     if not isinstance(session, str) or not session:
-        return
+        return True
     path = cache_path(session)
+    if path.parent.is_symlink() or not path.parent.is_dir():
+        return True                         # a link is followed nowhere: the cache only ever writes a real folder
+    gone = True
     for p in (path, path.with_name(path.name + "-journal")):
-        with contextlib.suppress(OSError):
+        try:
             p.unlink()                      # a link is removed, never followed
+        except FileNotFoundError:
+            pass
+        except OSError:
+            gone = False
     prune_caches()                          # the files of sessions that ended without a SessionEnd
+    return gone
 
 
 def kind_for(cfg: dict, ner, kind: str, fallback: bool = False) -> str | None:

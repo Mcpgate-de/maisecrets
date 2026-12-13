@@ -13,7 +13,7 @@ def run(payload) -> bool:
     try:
         # the session's line cache of the name service (#192), on its own step: a failure below keeps it not
         from . import remote_layer
-        remote_layer.drop_cache(session)
+        done = remote_layer.drop_cache(session) is not False
     except Exception:  # noqa: BLE001 - the next session end or new cache removes files older than a day
         done = False
     try:

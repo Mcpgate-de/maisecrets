@@ -80,12 +80,12 @@ class LineCacheTests(unittest.TestCase):
         self.assertEqual(second, first)
         self.assertEqual(st2.cached, len(text))
 
-    def test_a_new_line_goes_with_its_neighbours_and_a_cached_name_lands_at_its_new_place(self):
+    def test_a_new_line_goes_alone_and_a_cached_name_lands_at_its_new_place(self):
         self.ask(text_with_name())
         moved = "a new first line that the service has not seen yet\n" + text_with_name()
         spans, st = self.ask(moved)
         self.assertEqual(st.state, "ok")
-        self.assertEqual(self.sent()[1], "\n".join(["a new first line that the service has not seen yet"] + PLAIN[:2]))
+        self.assertEqual(self.sent()[1], "a new first line that the service has not seen yet")
         self.assertEqual(self.names_in(moved, spans), [NAME])
         self.assertEqual(st.cached, len(moved) - len(self.sent()[1]))
 
@@ -99,24 +99,39 @@ class LineCacheTests(unittest.TestCase):
         self.assertNotIn("line 11", self.sent()[1])
         self.assertEqual(self.names_in(text, spans), [NAME])
 
-    def test_a_line_whose_neighbour_changed_is_asked_again(self):
-        # Gate A of #192: an answer may depend on the line before (a heading); the window is part of the key
+    def test_a_line_whose_neighbour_changed_keeps_its_answer_and_only_the_neighbour_goes(self):
+        # the limit of #192 (C30): the key is the line alone; a new heading above it goes, the line does not
         rows = list(PLAIN)
         rows[4] = f"{NAME} filed the report on the second day of the run"
         self.ask("\n".join(rows))
         rows[3] = "Reviewers of the release, in the order they signed"
-        self.ask("\n".join(rows))
-        self.assertIn(NAME, self.sent()[1])
+        spans, _st = self.ask("\n".join(rows))
+        self.assertEqual(self.sent()[1], rows[3])
+        self.assertEqual(self.names_in("\n".join(rows), spans), [NAME])
 
-    def test_a_short_line_between_known_lines_goes_with_both_of_them(self):
+    def test_a_changed_short_line_between_known_lines_goes_alone_and_its_name_is_found(self):
         rows = list(PLAIN)
-        rows.insert(4, "Ray Ito")
+        rows.insert(4, "a placeholder line")
         self.ask("\n".join(rows))
         rows[4] = NAME
         spans, _st = self.ask("\n".join(rows))
-        # the short line and both neighbours are new windows; each goes with its own neighbours
-        self.assertEqual(self.sent()[1], "\n".join([PLAIN[2], PLAIN[3], NAME, PLAIN[4], PLAIN[5]]))
+        self.assertEqual(self.sent()[1], NAME)
         self.assertEqual(self.names_in("\n".join(rows), spans), [NAME])
+
+    def test_a_line_that_occurs_twice_with_different_names_is_not_cached(self):
+        # Gate A of #192: two equal lines in one answer share a key; the second answer overwrote the first
+        line = "the same line twice, where the service finds a name only once"
+
+        def once(t):
+            at = t.find(line)
+            return [(at, at + 8)] if at >= 0 else []
+        stub = Stub(once)
+        text = "\n".join(PLAIN[:6] + [line] + PLAIN[6:] + [line])
+        lc.ask(stub, text, [], None, None, self.cache)
+        lines = lc._lines(text)
+        keys = lc._keys(self.cache, lc.source_of(stub), text, lines, lc._cacheable(text, lines, []))
+        self.assertNotIn(keys[6], self.cache.get([keys[6]]))
+        self.assertIn(keys[0], self.cache.get([keys[0]]))     # premise: the other lines were stored
 
     def test_a_failed_answer_stores_nothing(self):
         bad = Service(status=500)
@@ -150,7 +165,7 @@ class LineCacheTests(unittest.TestCase):
         self.ask(text, [(at + 5, at + 7)])
         self.assertEqual(len(self.svc.received), 2)
         self.assertIn(rm.FILLER * 2, self.sent()[1])
-        self.assertNotIn("line 05", self.sent()[1])          # only that line and its neighbour went
+        self.assertNotIn("line 05", self.sent()[1])          # only that line went
         self.assertNotIn(PLAIN[0][5:7] + PLAIN[0][7:], self.sent()[1])
 
     def test_a_finding_over_a_line_break_goes_as_filler_whole(self):
@@ -251,24 +266,29 @@ class LineCacheTests(unittest.TestCase):
         lines = lc._lines(text)
         ok = lc._cacheable(text, lines, [])
         keys = lc._keys(self.cache, lc.source_of(self.det), text, lines, ok)
-        lc._store(self.cache, lines, keys, ok, [True] * len(lines), None, [], lines[3][1])
+        lc._store(self.cache, lines, keys, ok, [True] * len(lines), [], lines[3][1])
         got = self.cache.get([k for k in keys if k])
         self.assertEqual(set(got), set(keys[:4]))
 
-    def test_a_cached_line_that_goes_along_as_a_neighbour_keeps_the_answer_of_its_whole_window(self):
-        # probe of #192: the service finds the name only under its heading; the line went along without the heading
-        stub = Stub(lambda t: [(t.index(NAME), t.index(NAME) + len(NAME))] if "Reviewers:\n" + NAME in t else [])
+    def test_a_cut_inside_a_run_keeps_the_names_before_it(self):
+        # Gate A of #192: the cut was rounded down to the start of its line, which dropped names before it
+        stub = Stub(lambda t: [(t.index(NAME), t.index(NAME) + len(NAME))] if NAME in t else [])
+        lc.ask(stub, "\n".join(PLAIN), [], None, None, self.cache)
         rows = list(PLAIN)
-        rows[3], rows[4] = "Reviewers:", NAME + " signed the release on the second day"
-        first, _ = lc.ask(stub, "\n".join(rows), [], None, None, self.cache)
-        self.assertEqual(len(first), 1)                      # premise: found in its window
-        rows[6] = "a changed line two below the name, so the name line goes along"
-        second, _ = lc.ask(stub, "\n".join(rows), [], None, None, self.cache)
-        self.assertTrue(stub.sent[-1].startswith(rows[4]), "premise: the name line went without its heading")
-        self.assertEqual(self.names_in("\n".join(rows), second), [NAME])
-        rows[10] = "a change far away: the name line comes from the cache again"
-        third, _ = lc.ask(stub, "\n".join(rows), [], None, None, self.cache)
-        self.assertEqual(self.names_in("\n".join(rows), third), [NAME], "the narrower answer replaced the entry")
+        rows[5] = NAME + " wrote this line, and the service stops in the middle of it"
+        text = "\n".join(rows)
+        stub.cut = len(NAME) + 10
+        spans, st = lc.ask(stub, text, [], None, None, self.cache)
+        self.assertEqual(st.state, "partial")
+        self.assertEqual(st.checked_to, text.index(rows[5]) + stub.cut)
+        self.assertEqual(self.names_in(text, spans), [NAME])
+
+    def test_a_text_too_long_for_a_service_without_pieces_stays_too_long(self):
+        # Gate A of #192: the reduced text was short enough and went, where the whole text would not
+        det = rm.RemoteDetector(self.svc.url, timeout=PATIENT, max_chars=500, pieces=False)
+        self.ask("\n".join(PLAIN), det=det)
+        _spans, st = self.ask("\n".join(PLAIN * 2) + "\na new last line", det=det)
+        self.assertEqual(st.state, "too_long")
 
     def test_a_name_over_the_seam_of_two_runs_is_no_name_and_its_runs_are_not_cached(self):
         def over_seam(t):
@@ -290,10 +310,10 @@ class LineCacheTests(unittest.TestCase):
         lc.ask(stub, text, [], None, None, self.cache)
         rows[2] = "a change near the top, and the service stops after it"
         text = "\n".join(rows)
-        stub.cut = len(rows[1]) + 1 + len(rows[2])            # the answer covers only the first lines it got
+        stub.cut = len(rows[2]) - 5                           # the answer stops inside the only line that went
         spans, st = lc.ask(stub, text, [], None, None, self.cache)
         self.assertEqual(st.state, "partial")
-        self.assertLessEqual(st.checked_to, text.index(rows[3]) + 1)
+        self.assertEqual(st.checked_to, text.index(rows[2]) + stub.cut)
         self.assertEqual(spans, [], "a cached name after the cut was kept")
 
     def test_the_memory_store_keeps_its_size(self):
@@ -351,6 +371,36 @@ class SessionCacheTests(unittest.TestCase):
         self.addCleanup(lambda: os.path.islink(folder) and os.unlink(folder))
         self.assertEqual(remote_layer.prune_caches(), 0)
         self.assertTrue(victim.exists())
+
+    @unittest.skipUnless(hasattr(os, "symlink") and os.name == "posix", "links")
+    def test_the_session_end_follows_no_linked_folder(self):
+        # Gate A of #192: drop_cache removed the session's file inside the folder a link pointed at
+        import shutil
+        from maisecrets import remote_layer
+        from maisecrets.home import HOME
+        real = tempfile.mkdtemp()
+        path = remote_layer.cache_path("session-link")
+        victim = Path(real, path.name)
+        victim.write_bytes(b"x")
+        folder = Path(HOME, remote_layer.CACHE_DIR)
+        shutil.rmtree(folder, ignore_errors=True)
+        os.symlink(real, folder)
+        self.addCleanup(lambda: os.path.islink(folder) and os.unlink(folder))
+        remote_layer.drop_cache("session-link")
+        self.assertTrue(victim.exists())
+
+    def test_a_cache_file_that_cannot_go_makes_the_session_end_report_a_failure(self):
+        # Gate A of #192: the session end reported success while the file stayed
+        from unittest import mock
+        from maisecrets import remote_layer, session_end, vault_refs
+        cache = remote_layer.session_cache({"remote_detector": {"url": "http://127.0.0.1:9/"}}, "session-stays")
+        cache.ready()
+        cache.close()
+        self.addCleanup(remote_layer.drop_cache, "session-stays")
+        with mock.patch.object(Path, "unlink", side_effect=PermissionError("held")), \
+                mock.patch.object(vault_refs, "end_session"):
+            self.assertFalse(session_end.run({"session_id": "session-stays"}))
+        self.assertTrue(remote_layer.cache_path("session-stays").exists())
 
     def test_a_file_older_than_a_day_goes_when_a_new_session_starts(self):
         from maisecrets import remote_layer

@@ -1,22 +1,23 @@
 """A cache of the name service's answers per line (#192).
 
 Agents read the same lines again and again: the same file, the same search, the same diff. `ask(detector, text, ...)`
-answers a line from the cache when the service answered it before in the same context, and sends the other lines.
+answers a line from the cache when the service answered it before, and sends only the other lines.
 
-The context of a line is the line and its two neighbours: the key of a line is an HMAC of these three lines (and of
-the detector's settings), and a line that is not in the cache goes to the service together with both neighbours, so
-each answer in the cache came from a request that held at least this window. The lines that go form whole runs of
-the text (with their blank lines); two runs are joined with an empty line between them. An entry holds the
-positions, types and scores of the names in its line, never its text.
+A line is answered alone: its key is an HMAC of the line (and of the detector's settings), and the lines without an
+answer go as whole runs of the text (with their blank lines); two runs are joined with an empty line between them.
+An entry holds the positions, types and scores of the names in its line, never its text.
 
 Never cached, always sent: a line that holds or touches a finding of the rules or a stored value (the service reads
 filler there, and the client's choice of spans depends on the finding), a line with a backslash (the service reads
-the JSON escapes unescaped), a line that a name of the answer crosses, a line whose neighbours did not go with it,
-and the lines after a cut. A reduced request that the service refuses or does not answer gives the status of a text
-without a cache (so a fallback can take it); a store that fails or holds a broken entry is no store. The rules, the
-allow list and the terms are not cached: they run on every call. The window is the immediate context only: a change
-farther away in the text (a heading ten lines up) does not change the key, and the service may answer such a line
-differently in the new text. The measurement of #192 checks how often that loses a name.
+the JSON escapes unescaped), a line that a name of the answer crosses, a line that occurs twice in one answer with
+different names, and the lines after a cut. A reduced request that the service refuses or does not answer gives the
+status of a text without a cache (so a fallback can take it); a store that fails or holds a broken entry is no store.
+The rules, the allow list and the terms are not cached: they run on every call.
+
+The limit (docs/THREAT-MODEL.md C30): the service reads context, and a line from the cache keeps the answer it got in
+its earlier text. A name the service finds only with the lines around it in the new text is missed there. Measured
+on 300 pairs of real tool results of one session (#192): 43 % fewer characters sent, no person name lost; the two
+spans that differed were product words.
 
 Two stores: MemoryLineCache (a long-running process, such as a gateway) and SqliteLineCache (a file, for hooks that
 start a process per call; 0600, no link followed, its own random HMAC key, entries older than `ttl` are not read)."""
@@ -223,18 +224,12 @@ def _cacheable(text: str, lines: list, occupied: list) -> list:
 
 
 def _keys(cache: LineCache, source: str, text: str, lines: list, ok: list) -> list:
-    """The key of each cacheable line: its window (the line before, the line, the line after) and the source."""
+    """The key of each cacheable line: the line itself and the source. A line is answered alone: its neighbours are
+    not part of the key (a name the service finds only with the line before it can be missed, docs/THREAT-MODEL.md
+    C30)."""
     salt = source.encode("utf-8") + b"\x00"
-    out = []
-    for n, (a, b) in enumerate(lines):
-        if not ok[n]:
-            out.append(None)
-            continue
-        lo = lines[n - 1][0] if n > 0 else a
-        hi = lines[n + 1][1] if n + 1 < len(lines) else b
-        window = ("\x02" if n == 0 else "") + text[lo:hi] + ("\x03" if n + 1 == len(lines) else "")
-        out.append(hmac.new(cache.key, salt + window.encode("utf-8", "surrogatepass"), hashlib.sha256).digest()[:16])
-    return out
+    return [hmac.new(cache.key, salt + text[a:b].encode("utf-8", "surrogatepass"), hashlib.sha256).digest()[:16]
+            if ok[n] else None for n, (a, b) in enumerate(lines)]
 
 
 def _valid(entry, length: int) -> bool:
@@ -261,11 +256,13 @@ def _time_left(deadline: float | None) -> bool:
 
 
 def ask(detector, text: str, occupied: list, deadline: float | None, kind: str | None, cache: LineCache) -> tuple:
-    """detector.ask() with the lines that the service answered before in the same window taken from `cache`. The
-    same (spans, status) as detector.ask(); the status's `cached` counts the characters that did not go."""
+    """detector.ask() with the lines that the service answered before taken from `cache`; only the other lines go.
+    The same (spans, status) as detector.ask(); the status's `cached` counts the characters that did not go."""
     from dataclasses import replace
     if len(text) < MIN_TEXT or not _time_left(deadline) or not _ready(cache):
         return detector.ask(text, occupied, deadline, kind)
+    if not getattr(detector, "pieces", True) and len(text) > getattr(detector, "max_chars", len(text)):
+        return detector.ask(text, occupied, deadline, kind)     # too long for this service: too_long, as before
     lines = _lines(text)
     ok = _cacheable(text, lines, occupied)
     keys = _keys(cache, source_of(detector), text, lines, ok)
@@ -281,26 +278,19 @@ def ask(detector, text: str, occupied: list, deadline: float | None, kind: str |
     if not any(hit):
         spans, status = detector.ask(text, occupied, deadline, kind)
         if status.state in ("ok", "partial") and _time_left(deadline):
-            _store(cache, lines, keys, ok, [True] * len(lines), [0] * len(lines), spans, status.checked_to)
+            _store(cache, lines, keys, ok, [True] * len(lines), spans, status.checked_to)
         return spans, status
     if all(hit):
         kept = sorted((lines[n][0] + s, lines[n][0] + e, ty, sc) for n in range(len(lines))
                       for s, e, ty, sc in found[keys[n]])
         status = detector.status("ok", added=len(kept), ms=0.0, checked_to=len(text), total=len(text))
         return kept, replace(status, cached=len(text))
-    # the lines that go: each line without an answer, and both its neighbours
-    go = [False] * len(lines)
-    for n, h in enumerate(hit):
-        if not h:
-            for x in (n - 1, n, n + 1):
-                if 0 <= x < len(lines):
-                    go[x] = True
-    # runs of lines that go, as whole stretches of the text, joined with SEAM
+    # runs of lines without an answer, as whole stretches of the text, joined with SEAM
     runs, n = [], 0
     while n < len(lines):
-        if go[n]:
+        if not hit[n]:
             m = n
-            while m + 1 < len(lines) and go[m + 1]:
+            while m + 1 < len(lines) and not hit[m + 1]:
                 m += 1
             runs.append((n, m))
             n = m + 1
@@ -334,41 +324,26 @@ def ask(detector, text: str, occupied: list, deadline: float | None, kind: str |
             crossed.update(range(i, i + 2))
             continue
         fresh.append((a + s - r, a + e - r, ty, sc))
-    # how far the text is checked: up to the first line that goes and lies past `checked` in the reduced text
+    # how far the text is checked: the place of the cut in the reduced text, in the text (the start of the next run
+    # when the cut falls into a seam)
     checked_to = len(text)
-    for (r, a, b), (n, m) in zip(red_at, runs):
+    for r, a, b in red_at:
         if r + (b - a) > checked:
-            # the first line of this run that the answer did not cover
-            for x in range(n, m + 1):
-                if r + (lines[x][1] - a) > checked:
-                    checked_to = lines[x][0]
-                    break
+            checked_to = a + max(checked - r, 0)
             break
-    # a line in the cache keeps the answer of its whole window, also where it went along as a neighbour (there the
-    # service saw it with less context); a new line takes the fresh answer
-    starts = [a for a, _b in lines]
-    kept = []
-    for sp in fresh:
-        n0 = bisect.bisect_right(starts, sp[0]) - 1
-        n1 = bisect.bisect_right(starts, max(sp[0], sp[1] - 1)) - 1
-        if sp[1] <= checked_to and not all(hit[x] for x in range(n0, n1 + 1)):
-            kept.append(sp)
+    kept = [sp for sp in fresh if sp[1] <= checked_to]
     for n, h in enumerate(hit):
         if h and lines[n][1] <= checked_to:
             a = lines[n][0]
-            for s, e, ty, sc in found[keys[n]]:
-                if not any(a + s < ke and ks < a + e for ks, ke, _t, _c in kept):
-                    kept.append((a + s, a + e, ty, sc))
+            kept.extend((a + s, a + e, ty, sc) for s, e, ty, sc in found[keys[n]])
     kept.sort()
-    # store each new line that went with both its neighbours, before the cut and in no crossed run
-    sent_with_window = [False] * len(lines)
+    sent = [False] * len(lines)
     for i, (n, m) in enumerate(runs):
-        if i in crossed:
-            continue
-        for x in range(n, m + 1):
-            sent_with_window[x] = (not hit[x] and (x == 0 or x - 1 >= n) and (x + 1 == len(lines) or x + 1 <= m))
+        if i not in crossed:
+            for x in range(n, m + 1):
+                sent[x] = True
     if _time_left(deadline):
-        _store(cache, lines, keys, ok, sent_with_window, None, fresh, checked_to)
+        _store(cache, lines, keys, ok, sent, fresh, checked_to)
     if checked_to >= len(text):
         status = detector.status("ok", added=len(kept), ms=st.ms, checked_to=len(text), total=len(text))
     elif checked_to > 0:
@@ -380,10 +355,9 @@ def ask(detector, text: str, occupied: list, deadline: float | None, kind: str |
     return kept, replace(status, cached=cached_chars)
 
 
-def _store(cache: LineCache, lines: list, keys: list, ok: list, whole: list, _unused, spans: list,
-           checked: int) -> None:
-    """The lines up to `checked` that went with their window (`whole`), each with its names; a line that a name
-    crosses is not stored."""
+def _store(cache: LineCache, lines: list, keys: list, ok: list, sent: list, spans: list, checked: int) -> None:
+    """The lines up to `checked` that went (`sent`), each with its names. A line that a name crosses is not stored, and
+    neither is a line that occurs twice with different answers."""
     if checked <= 0:
         return
     import bisect
@@ -396,11 +370,16 @@ def _store(cache: LineCache, lines: list, keys: list, ok: list, whole: list, _un
             broken.update(range(max(n, 0), m + 1))
             continue
         per_line.setdefault(n, []).append([s - starts[n], e - starts[n], ty, sc])
-    entries = {}
+    entries, clash = {}, set()
     for n, k in enumerate(keys):
         if lines[n][1] > checked:
             break
-        if k is not None and ok[n] and whole[n] and n not in broken:
-            entries[k] = per_line.get(n, [])
+        if k is not None and ok[n] and sent[n] and n not in broken:
+            got = sorted(per_line.get(n, []))
+            if k in entries and entries[k] != got:
+                clash.add(k)
+            entries[k] = got
+    for k in clash:
+        del entries[k]
     if entries:
         cache.put(entries)
