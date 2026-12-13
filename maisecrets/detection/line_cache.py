@@ -344,19 +344,29 @@ def ask(detector, text: str, occupied: list, deadline: float | None, kind: str |
                     checked_to = lines[x][0]
                     break
             break
-    kept = [sp for sp in fresh if sp[1] <= checked_to]
+    # a line in the cache keeps the answer of its whole window, also where it went along as a neighbour (there the
+    # service saw it with less context); a new line takes the fresh answer
+    starts = [a for a, _b in lines]
+    kept = []
+    for sp in fresh:
+        n0 = bisect.bisect_right(starts, sp[0]) - 1
+        n1 = bisect.bisect_right(starts, max(sp[0], sp[1] - 1)) - 1
+        if sp[1] <= checked_to and not all(hit[x] for x in range(n0, n1 + 1)):
+            kept.append(sp)
     for n, h in enumerate(hit):
-        if h and not go[n] and lines[n][1] <= checked_to:
+        if h and lines[n][1] <= checked_to:
             a = lines[n][0]
-            kept.extend((a + s, a + e, ty, sc) for s, e, ty, sc in found[keys[n]])
+            for s, e, ty, sc in found[keys[n]]:
+                if not any(a + s < ke and ks < a + e for ks, ke, _t, _c in kept):
+                    kept.append((a + s, a + e, ty, sc))
     kept.sort()
-    # store each line that went with both its neighbours, before the cut and in no crossed run
+    # store each new line that went with both its neighbours, before the cut and in no crossed run
     sent_with_window = [False] * len(lines)
     for i, (n, m) in enumerate(runs):
         if i in crossed:
             continue
         for x in range(n, m + 1):
-            sent_with_window[x] = (x == 0 or x - 1 >= n) and (x + 1 == len(lines) or x + 1 <= m)
+            sent_with_window[x] = (not hit[x] and (x == 0 or x - 1 >= n) and (x + 1 == len(lines) or x + 1 <= m))
     if _time_left(deadline):
         _store(cache, lines, keys, ok, sent_with_window, None, fresh, checked_to)
     if checked_to >= len(text):

@@ -29,6 +29,28 @@ def text_with_name(at: int = 5, lines=None) -> str:
     return "\n".join(rows)
 
 
+class Stub:
+    """A detector whose answer the test writes: `find(text)` gives (start, end) of the names; `cut` makes the answer
+    partial after that many characters."""
+
+    url, format, model, language, mask, ask_labels = "stub", "hf", "stub@1", "en", True, False
+    classes, min_score = {"PER": "NAME"}, {"PER": 0.5}
+
+    def __init__(self, find):
+        self.find, self.sent, self.cut = find, [], None
+
+    def status(self, state, reason="", added=0, ms=0.0, checked_to=0, total=0):
+        return rm.RemoteStatus(self.format, self.model, state, reason, added, ms, checked_to, total)
+
+    def ask(self, text, occupied, deadline=None, kind=None):
+        self.sent.append(text)
+        spans = [(s, e, "PER", 0.9) for s, e in self.find(text)]
+        if self.cut is None:
+            return spans, self.status("ok", checked_to=len(text), total=len(text))
+        return [sp for sp in spans if sp[1] <= self.cut], self.status("partial", "timeout", checked_to=self.cut,
+                                                                       total=len(text))
+
+
 class LineCacheTests(unittest.TestCase):
 
     def setUp(self):
@@ -232,6 +254,47 @@ class LineCacheTests(unittest.TestCase):
         lc._store(self.cache, lines, keys, ok, [True] * len(lines), None, [], lines[3][1])
         got = self.cache.get([k for k in keys if k])
         self.assertEqual(set(got), set(keys[:4]))
+
+    def test_a_cached_line_that_goes_along_as_a_neighbour_keeps_the_answer_of_its_whole_window(self):
+        # probe of #192: the service finds the name only under its heading; the line went along without the heading
+        stub = Stub(lambda t: [(t.index(NAME), t.index(NAME) + len(NAME))] if "Reviewers:\n" + NAME in t else [])
+        rows = list(PLAIN)
+        rows[3], rows[4] = "Reviewers:", NAME + " signed the release on the second day"
+        first, _ = lc.ask(stub, "\n".join(rows), [], None, None, self.cache)
+        self.assertEqual(len(first), 1)                      # premise: found in its window
+        rows[6] = "a changed line two below the name, so the name line goes along"
+        second, _ = lc.ask(stub, "\n".join(rows), [], None, None, self.cache)
+        self.assertTrue(stub.sent[-1].startswith(rows[4]), "premise: the name line went without its heading")
+        self.assertEqual(self.names_in("\n".join(rows), second), [NAME])
+        rows[10] = "a change far away: the name line comes from the cache again"
+        third, _ = lc.ask(stub, "\n".join(rows), [], None, None, self.cache)
+        self.assertEqual(self.names_in("\n".join(rows), third), [NAME], "the narrower answer replaced the entry")
+
+    def test_a_name_over_the_seam_of_two_runs_is_no_name_and_its_runs_are_not_cached(self):
+        def over_seam(t):
+            at = t.find(lc.SEAM)
+            return [(at - 3, at + 4)] if at > 0 else []
+        stub = Stub(over_seam)
+        lc.ask(stub, "\n".join(PLAIN), [], None, None, self.cache)
+        rows = list(PLAIN)
+        rows[2], rows[9] = "a change near the top of the text", "a change near the end of the text"
+        spans, st = lc.ask(stub, "\n".join(rows), [], None, None, self.cache)
+        self.assertIn(lc.SEAM, stub.sent[-1], "premise: two runs went")
+        self.assertEqual((spans, st.state), ([], "ok"))
+
+    def test_after_a_cut_no_cached_name_is_kept_and_the_status_names_the_cut(self):
+        stub = Stub(lambda t: [(t.index(NAME), t.index(NAME) + len(NAME))] if NAME in t else [])
+        rows = list(PLAIN)
+        rows[9] = NAME + " wrote the report on the second day of the run"
+        text = "\n".join(rows)
+        lc.ask(stub, text, [], None, None, self.cache)
+        rows[2] = "a change near the top, and the service stops after it"
+        text = "\n".join(rows)
+        stub.cut = len(rows[1]) + 1 + len(rows[2])            # the answer covers only the first lines it got
+        spans, st = lc.ask(stub, text, [], None, None, self.cache)
+        self.assertEqual(st.state, "partial")
+        self.assertLessEqual(st.checked_to, text.index(rows[3]) + 1)
+        self.assertEqual(spans, [], "a cached name after the cut was kept")
 
     def test_the_memory_store_keeps_its_size(self):
         mem = lc.MemoryLineCache(size=2)
