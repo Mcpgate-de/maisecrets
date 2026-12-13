@@ -353,6 +353,11 @@ class RemoteLayerTests(unittest.TestCase):
         from maisecrets import remote_layer as R, vault
         from test_remote_detector import Scripted
         self.addCleanup(vault.hook_deadline, None)
+        # the subject is the rate, not the line cache: the first open of a cache file took 50 to 80 ms of the 100 ms
+        # wait on the Windows runner (0.9.58; #194), and once the request never went
+        no_cache = mock.patch.object(R, "session_cache", return_value=None)
+        no_cache.start()
+        self.addCleanup(no_cache.stop)
         text = "row of the log\n" * 50                       # 750 characters: over RATE_MIN_CHARS
         slow = Scripted([(200, None, {}, 2.0)] * 3)
         self.addCleanup(slow.close)

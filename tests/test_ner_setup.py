@@ -757,6 +757,36 @@ class LogVersionTests(unittest.TestCase):
         self.assertIn("rules 1 (too_long 1)", text)
         self.assertNotIn("another version", text)
 
+    def test_the_counts_name_the_share_of_characters_from_the_line_cache(self):
+        ner_setup.log("local", "tool", 3000, 1, ms=5, cached=2400)
+        ner_setup.log("local", "tool", 1000, 0, ms=5)
+        c = ner_setup.today_counts()
+        self.assertEqual((c["chars"], c["cached"], ner_setup.cache_share(c)), (4000, 2400, 60))
+        self.assertIn("line cache: 60 % of 4,000 tool-result characters not sent", ner_setup.counts_line())
+
+    def test_the_cache_share_counts_tool_results_with_valid_counts_only(self):
+        now = int(time.time())
+        rows = [{"t": now, "source": "local", "kind": "tool", "chars": 100, "cached": 0, "names": 0},
+                {"t": now, "source": "local", "kind": "tool", "chars": True, "cached": 50, "names": 0},
+                {"t": now, "source": "local", "kind": "tool", "chars": 10, "cached": 20, "names": 0},
+                {"t": now, "source": "local", "kind": "tool", "chars": -5, "cached": 1, "names": 0},
+                {"t": now, "source": "local", "kind": "prompt", "chars": 900, "names": 0},
+                {"t": now, "source": "local", "kind": "tool", "chars": True, "cached": 0, "names": 0},
+                {"t": now, "source": "local", "kind": "tool", "chars": -5, "cached": -10, "names": 0},
+                {"t": now, "source": "local", "kind": "tool", "chars": 100, "cached": True, "names": 0},
+                {"t": now, "source": "local", "kind": "tool", "chars": 100, "cached": -3, "names": 0},
+                {"t": now, "source": "local", "kind": "tool", "chars": 100, "cached": None, "names": 0},
+                {"t": now, "source": "local", "kind": "tool", "cached": 5, "names": 0},
+                {"t": now, "source": "local", "kind": "tool", "chars": 100, "cached": 100, "names": 0}]
+        self.log.write_text("".join(json.dumps(x) + "\n" for x in rows))
+        c = ner_setup.today_counts()
+        self.assertEqual((c["chars"], c["cached"], ner_setup.cache_share(c)), (200, 100, 50))
+
+    def test_no_cache_share_without_a_cached_line(self):
+        ner_setup.log("local", "tool", 1000, 0, ms=5)
+        self.assertNotIn("line cache", ner_setup.counts_line())
+        self.assertEqual(ner_setup.cache_share({}), 0)
+
     def test_the_counts_name_the_requests_to_a_gateway(self):
         ner_setup.log("gateway", "tool", 10, 1, ms=5)
         ner_setup.log("gateway", "prompt", 10, 0, ms=5)

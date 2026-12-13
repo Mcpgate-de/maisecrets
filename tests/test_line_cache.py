@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -238,6 +239,65 @@ class LineCacheTests(unittest.TestCase):
         spans, st = self.ask(text)
         self.assertEqual((st.state, self.sent()[1]), ("ok", text))
         self.assertEqual(self.names_in(text, spans), [NAME])
+
+    def test_the_expiry_delete_reads_the_old_entries_by_time_not_the_whole_table(self):
+        self.assertTrue(self.cache.ready())
+        self.cache.put({b"k" * 16: [[0, 4, "PER", 0.9]]})
+        plan = " ".join(str(r) for r in self.cache._db.execute(
+            "EXPLAIN QUERY PLAN DELETE FROM lines WHERE t < ?", (0,)))
+        self.assertIn("lines_t", plan)
+        self.assertEqual(self.cache.get([b"k" * 16]), {b"k" * 16: [[0, 4, "PER", 0.9]]})
+
+    def test_an_old_cache_file_opens_without_building_the_index(self):
+        path = os.path.join(self.dir, "old.db")
+        os.close(os.open(path, os.O_CREAT | os.O_WRONLY, 0o600))
+        db = sqlite3.connect(path, isolation_level=None)
+        db.execute("CREATE TABLE meta (k TEXT PRIMARY KEY, v BLOB)")
+        db.execute("CREATE TABLE lines (h BLOB PRIMARY KEY, spans TEXT, t INTEGER)")
+        db.execute("INSERT INTO meta VALUES ('key', ?)", (b"q" * 32,))
+        db.execute("INSERT INTO lines VALUES (?, '[]', ?)", (b"k" * 16, int(time.time())))
+        db.close()
+        old = lc.SqliteLineCache(path)
+        self.addCleanup(old.close)
+        self.assertEqual(old.get([b"k" * 16]), {b"k" * 16: []})
+        names = [r[0] for r in old._db.execute("SELECT name FROM sqlite_master WHERE type = 'index'")]
+        self.assertNotIn("lines_t", names)
+
+    def test_a_new_cache_file_gets_its_tables_index_and_key_in_one_transaction(self):
+        real = sqlite3.connect
+        seen: list = []
+
+        def traced(*a, **kw):
+            db = real(*a, **kw)
+            db.set_trace_callback(seen.append)
+            return db
+        with mock.patch.object(sqlite3, "connect", traced):
+            fresh = lc.SqliteLineCache(os.path.join(self.dir, "fresh.db"))
+            self.addCleanup(fresh.close)
+            self.assertTrue(fresh.ready())
+        writes = [i for i, q in enumerate(seen) if q.lstrip().upper().startswith(("CREATE", "INSERT"))]
+        self.assertEqual(len(writes), 4, seen)
+        begin = next(i for i, q in enumerate(seen) if q.strip().upper() == "BEGIN IMMEDIATE")
+        commit = next(i for i, q in enumerate(seen) if q.strip().upper() == "COMMIT")
+        self.assertTrue(begin < min(writes) and max(writes) < commit, seen)
+        seen.clear()
+        with mock.patch.object(sqlite3, "connect", traced):
+            again = lc.SqliteLineCache(os.path.join(self.dir, "fresh.db"))
+            self.addCleanup(again.close)
+            self.assertTrue(again.ready())
+        self.assertFalse([q for q in seen if q.lstrip().upper().startswith(("CREATE", "INSERT", "BEGIN"))], seen)
+
+    def test_an_old_empty_cache_file_gets_the_index(self):
+        path = os.path.join(self.dir, "half.db")
+        os.close(os.open(path, os.O_CREAT | os.O_WRONLY, 0o600))
+        db = sqlite3.connect(path, isolation_level=None)
+        db.execute("CREATE TABLE lines (h BLOB PRIMARY KEY, spans TEXT, t INTEGER)")   # a process stopped here
+        db.close()
+        half = lc.SqliteLineCache(path)
+        self.addCleanup(half.close)
+        self.assertTrue(half.ready())
+        names = [r[0] for r in half._db.execute("SELECT name FROM sqlite_master WHERE type = 'index'")]
+        self.assertIn("lines_t", names)
 
     def test_a_store_that_cannot_open_is_no_store(self):
         broken = lc.SqliteLineCache(self.dir)               # a directory, not a file

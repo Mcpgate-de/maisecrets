@@ -132,12 +132,7 @@ class SqliteLineCache(LineCache):
             if os.path.islink(self.path):     # a link put there between the check and SQLite's own open
                 raise OSError("cache file")
             db = sqlite3.connect(self.path, timeout=self.timeout, isolation_level=None, check_same_thread=False)
-            db.execute("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v BLOB)")
-            db.execute("CREATE TABLE IF NOT EXISTS lines (h BLOB PRIMARY KEY, spans TEXT, t INTEGER)")
-            row = db.execute("SELECT v FROM meta WHERE k = 'key'").fetchone()
-            if row is None:
-                db.execute("INSERT OR IGNORE INTO meta (k, v) VALUES ('key', ?)", (secrets.token_bytes(32),))
-                row = db.execute("SELECT v FROM meta WHERE k = 'key'").fetchone()
+            row = self._schema(db)
             if not row or not isinstance(row[0], (bytes, bytearray)) or len(row[0]) < 16:
                 raise ValueError("no key")
             self.key = bytes(row[0])
@@ -146,6 +141,30 @@ class SqliteLineCache(LineCache):
             self._failed = True
             self._db = None
         return self._db
+
+    @staticmethod
+    def _schema(db):
+        """The key row; a file without the tables, the key or (on an empty table) the index gets them in ONE
+        transaction: one write to the disk, not one per statement (on the Windows runner each took a share of the
+        100 ms that a short wait has). The index lets the expiry delete of each write read the old entries by time;
+        a table that holds entries keeps the scan, because the index would cost its open about 100 ms (200,000 rows)."""
+        names = {r[0] for r in db.execute("SELECT name FROM sqlite_master")}
+        row = db.execute("SELECT v FROM meta WHERE k = 'key'").fetchone() if "meta" in names else None
+        empty = "lines" not in names or db.execute("SELECT 1 FROM lines LIMIT 1").fetchone() is None
+        if row is not None and "lines" in names and ("lines_t" in names or not empty):
+            return row
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            db.execute("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v BLOB)")
+            db.execute("CREATE TABLE IF NOT EXISTS lines (h BLOB PRIMARY KEY, spans TEXT, t INTEGER)")
+            if db.execute("SELECT 1 FROM lines LIMIT 1").fetchone() is None:
+                db.execute("CREATE INDEX IF NOT EXISTS lines_t ON lines (t)")
+            db.execute("INSERT OR IGNORE INTO meta (k, v) VALUES ('key', ?)", (secrets.token_bytes(32),))
+            db.execute("COMMIT")
+        except Exception:
+            db.execute("ROLLBACK")
+            raise
+        return db.execute("SELECT v FROM meta WHERE k = 'key'").fetchone()
 
     def ready(self) -> bool:
         return self._open() is not None
