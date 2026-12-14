@@ -387,6 +387,9 @@ for leaf, m in findings_by_leaf(detector, response):     # layout "lines", the d
   - a placeholder name pair in two fields (`John` and `Doe`);
   - one gzip pool for the whole object: a large gzip run in one field leaves less for the next (#116).
   A caller that compares a record scan with a scan per field must not take these differences for a loss.
+  A positive context still spans the record, so it can also give the same span a more specific type: a German VAT
+  id after `tax_id` is an `ID_NUMBER` alone (the label rule) and a `DE_VAT_ID` in a record with an invoice word
+  (`Rechnung`, `USt-IdNr`) in another field. The span and the mask are the same; compare spans, not types.
   A string that its record already holds after the same label (Slack writes each message twice, in `text` and in
   `blocks`) is scanned once, and the copy gets the findings of the first (since 0.8.18).
   A value in an inline node of its own after a cue node (since 0.8.18): the text nodes of an Atlassian document
