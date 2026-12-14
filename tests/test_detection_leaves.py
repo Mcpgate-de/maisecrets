@@ -554,3 +554,168 @@ class NameAboveBankBlockInALeafTests(unittest.TestCase):
                     {"text": "Hallo\n" + self.HOLDER, "iban": self.IBAN}):
             with self.subTest(obj=list(obj)):
                 self.assertEqual([], [f for f in self.kinds(obj) if f[1] == "NAME"])
+
+
+class LargeNeighbourTests(unittest.TestCase):
+    """#196: a record segment over normalise.MAX_TEXT is not normalised; a large field must not take that from its
+    neighbours. A token split by a zero-width space is found only after normalisation."""
+
+    TOKEN = "ghp_" + "Zq8mWt3vKx7Lp2Rn" + "Hs5cYb9Jd4Fg6Tk1Ue0A"
+    SPLIT = TOKEN[:10] + "​" + TOKEN[10:]
+
+    def found(self, obj) -> list:
+        return [(leaf.path, m.type) for leaf, m in L.findings_by_leaf(Detector(), obj)]
+
+    def test_a_split_token_is_found_next_to_a_field_over_the_limit(self):
+        from maisecrets.detection.normalise import MAX_TEXT
+        big = "word " * (MAX_TEXT // 5 + 1)
+        self.assertEqual(self.found({"value": self.SPLIT}), [(("value",), "SECRET")])   # the premise: alone
+        for obj in ({"value": self.SPLIT, "body": big}, {"body": big, "value": self.SPLIT}):
+            with self.subTest(first=list(obj)[0]):
+                self.assertEqual(self.found(obj), [(("value",), "SECRET")])
+
+    def test_two_fields_that_together_pass_the_limit_each_keep_it(self):
+        from maisecrets.detection.normalise import MAX_TEXT
+        half = "word " * (MAX_TEXT // 10 + 1)
+        obj = {"a": half, "value": self.SPLIT, "b": half}
+        self.assertGreater(sum(len(v) for v in obj.values()), MAX_TEXT)
+        self.assertEqual(self.found(obj), [(("value",), "SECRET")])
+
+    def test_a_record_over_the_limit_keeps_the_context_of_a_neighbour_at_the_cut(self):
+        # Gate A: a cut at the limit took the first name from the last name (and a key id from its secret); the whole
+        # record is still scanned, the cut parts only add the findings of normalisation
+        from maisecrets.detection.normalise import MAX_TEXT
+        first, last = "Ada" + "eze", "Hun" + "ter"
+        small = {"last_name": last, "first_name": first}
+        self.assertIn(("last_name",), {p for p, _t in self.found(small)})   # the premise: the pair gives the last name
+        pad = "word " * MAX_TEXT
+        pad = pad[:MAX_TEXT - len("a: ") - 1 - len("last_name: " + last)]
+        obj = {"a": pad, "last_name": last, "first_name": first, "value": self.SPLIT}
+        found = self.found(obj)
+        self.assertIn(("last_name",), {p for p, _t in found})
+        self.assertIn((("value",), "SECRET"), found)
+        self.assertEqual(len(found), len(set((p, t) for p, t in found)), "each finding once")
+
+    def big(self) -> str:
+        from maisecrets.detection.normalise import MAX_TEXT
+        return "word " * (MAX_TEXT // 5 + 1)
+
+    def test_a_cut_scan_counts_a_string_of_a_large_record_read_only_after_its_cut_part_ran(self):
+        # past a deadline the gateway shows the read strings with their masks: a string scanned whole but not yet in
+        # its normalised part may miss the split token, so it is not read (Gate B)
+        from maisecrets.detection.deadline import ScanIncomplete
+
+        class Stop(Detector):
+            def __init__(self, k):
+                super().__init__()
+                self.k, self.n = k, 0
+
+            def findings(self, text, **kw):
+                self.n += 1
+                if self.n == self.k:
+                    raise ScanIncomplete([], "deadline")
+                return super().findings(text, **kw)
+
+        obj = [{"body": self.big(), "value": self.SPLIT}, {"other": "small text"}]
+        read = {}
+        for k in (1, 2, 3):
+            with self.assertRaises(ScanIncomplete) as cm:
+                L.findings_by_leaf(Stop(k), obj)
+            read[k] = sorted(leaf.path for leaf in cm.exception.read)
+        self.assertEqual(read[1], [])                                    # the first whole record was cut
+        self.assertEqual(read[2], [(0, "body")])                         # value waits for its cut part
+        self.assertEqual(read[3], [(0, "body"), (1, "other")])           # the cut part of the record was cut
+        self.assertEqual([(leaf.path, m.type) for leaf, m in L.findings_by_leaf(Stop(4), obj)],
+                         [((0, "value"), "SECRET")])
+
+    def test_a_value_found_by_both_scans_gets_one_mask(self):
+        # Gate B: the whole scan found +49 151 2345 (up to the zero-width space), the cut scan the whole number
+        phone = "+49 151 2345​6789"
+        alone = self.found({"phone": phone})
+        self.assertEqual(len(alone), 1)                                  # the premise: alone, one finding
+        found = [(leaf.path, m.start, m.end) for leaf, m in L.findings_by_leaf(Detector(), {"body": self.big(),
+                                                                                            "phone": phone})]
+        spans = [(s, e) for p, s, e in found if p == ("phone",)]
+        self.assertEqual(len(spans), 1, found)
+        (_leaf, m), = L.findings_by_leaf(Detector(), {"phone": phone})
+        self.assertEqual(spans, [(m.start, m.end)])
+
+    def test_the_merge_keeps_one_copy_of_a_finding_both_scans_give(self):
+        import dataclasses
+
+        @dataclasses.dataclass(frozen=True)
+        class M:
+            start: int
+            end: int
+            type: str
+            value: str
+
+        leaf = L.Leaf(path=("a",), value="abcdef", start=0, end=0, places=())
+        point, span = M(3, 3, "X", ""), M(1, 4, "Y", "bcd")
+        self.assertEqual(L._merge([(leaf, point), (leaf, span)], [(leaf, point), (leaf, span)]),
+                         [(leaf, point), (leaf, span)])
+        joined = L._merge([(leaf, M(0, 2, "Y", "ab"))], [(leaf, M(1, 5, "Y", "bcde"))])
+        self.assertEqual([(m.start, m.end, m.value) for _l, m in joined], [(0, 5, "abcde")])
+        # Gate B: a union of two types took the type of the cut finding (SECRET became PHONE); now each type stays
+        mixed = L._merge([(leaf, M(0, 6, "SECRET", "abcdef"))], [(leaf, M(1, 4, "PHONE", "bcd"))])
+        self.assertEqual(sorted((m.type, m.start, m.end) for _l, m in mixed), [("PHONE", 1, 4), ("SECRET", 0, 6)])
+        # findings that only touch are two values
+        touch = L._merge([(leaf, M(0, 2, "Y", "ab"))], [(leaf, M(2, 4, "Y", "cd"))])
+        self.assertEqual(len(touch), 2)
+        # Gate B round 3: a second cut finding inside the same whole finding joins the union, not the replaced one
+        long_leaf = L.Leaf(path=("a",), value="x" * 40, start=0, end=0, places=())
+        for whole, cuts, want in ((M(0, 30, "S", ""), [M(0, 10, "S", ""), M(15, 30, "S", "")], [(0, 30)]),
+                                  (M(0, 20, "S", ""), [M(0, 10, "S", ""), M(15, 25, "S", "")], [(0, 25)])):
+            got = L._merge([(long_leaf, whole)], [(long_leaf, c) for c in cuts])
+            self.assertEqual(sorted((m.start, m.end) for _l, m in got), want)
+
+    def test_the_merge_of_many_findings_on_one_string_is_not_quadratic(self):
+        # Gate B: 24,659 addresses in one log field took 79 s in a merge that compared each finding with each
+        import dataclasses
+        import time
+
+        @dataclasses.dataclass(frozen=True)
+        class M:
+            start: int
+            end: int
+            type: str
+            value: str
+
+        n = 20_000
+        leaf = L.Leaf(path=("log",), value="x" * (n * 10), start=0, end=0, places=())
+        whole = [(leaf, M(i * 10, i * 10 + 5, "EMAIL", "x" * 5)) for i in range(n)]
+        cut = [(leaf, M(i * 10 + 2, i * 10 + 7, "EMAIL", "x" * 5)) for i in range(n)]
+        t = time.perf_counter()
+        got = L._merge(whole, cut)
+        self.assertLess(time.perf_counter() - t, 5.0)       # quadratic: minutes; linear: well under a second
+        self.assertEqual(len(got), n)
+        self.assertEqual({(m.start % 10, m.end % 10) for _l, m in got}, {(0, 7)})
+
+    def test_a_field_over_the_limit_is_scanned_once(self):
+        # Gate B: a part over the limit alone is not normalised in a cut scan either; the whole scan covers it
+        texts = []
+
+        class Count(Detector):
+            def findings(self, text, **kw):
+                texts.append(len(text))
+                return super().findings(text, **kw)
+
+        L.findings_by_leaf(Count(), {"body": self.big(), "value": self.SPLIT})
+        self.assertEqual(len(texts), 2, texts)                           # the whole record, then value alone
+        self.assertLess(texts[1], 100)
+
+    def test_a_cut_part_stays_at_or_under_the_limit(self):
+        from maisecrets.detection.normalise import MAX_TEXT
+        half = MAX_TEXT // 2
+        for joined, want in ((MAX_TEXT, 1), (MAX_TEXT + 1, 2)):        # two parts and the newline between them
+            parts = ["a: " + "x" * (half - 3), "b: " + "y" * (joined - half - 1 - 3)]
+            self.assertEqual(len("\n".join(parts)), joined)               # the premise
+            placed = [(L.Leaf(path=(p[0],), value=p[3:], start=0, end=0, places=()), 3) for p in parts]
+            cut = L._under_limit(parts, placed)
+            with self.subTest(joined=joined):
+                self.assertEqual(len(cut), want)
+                for text, at, starts in cut:
+                    self.assertLessEqual(len(text), MAX_TEXT)
+                    for (leaf, pos), start in zip(at, starts):
+                        self.assertEqual(text[pos:pos + len(leaf.value)], leaf.value)
+                        self.assertEqual(text[start:pos], leaf.path[0] + ": ")
