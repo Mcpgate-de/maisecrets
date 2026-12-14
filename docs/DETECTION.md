@@ -373,9 +373,11 @@ for leaf, m in findings_by_leaf(detector, response):     # layout "lines", the d
     a key that names the business of the record (`company`, `organization`, `firm`, `business`, `vendor`,
     `supplier`, also with `_name`; not camelCase, `companyName` stands in a person's contact), a field that names
     a place or the kind of the record (`category`, `type`, `location`, `venue`, `store`, `office`, `merchant`, …)
-    with a business or public-place sign in its value (`category: restaurant`, `location: Hotel Adlon`), a
-    `name` or `display_name` that ends in a legal form (`Acme Inc`, `Beispiel GmbH`; a place word in a name is a
-    surname: `Jane Park`), or a whole value that is a placeholder place (`Anytown`, `Muster…`): a business or test
+    with a business or public-place sign in its value (`category: restaurant`, `location: Hotel Adlon`), a name
+    field (`name`, `display_name`, `displayName`, `legal_name`, `business_name`, `trade_name`, any case) that ends
+    in a legal form the rule knew before (`Acme Inc`, `Beispiel GmbH`; not `SE` or `Co.`, which end a person's name
+    too; a place word in a name is a surname: `Jane Park`), or a whole value that is a placeholder place (`Anytown`,
+    `Muster…`). Only a sign that ends inside the 300 characters counts: a business or test
     address. Since 0.9.61 a word inside another field (a note `Bank`, a line of test code), a place key with a
     neutral value (`location: Berlin`), `org`, `employer` and `merchant` alone no longer count; in the street's own
     field every sign counts as before;

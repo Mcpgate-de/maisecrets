@@ -3,6 +3,7 @@ element and an SQL comparison. The names of #43 (role_names.key_names), the pass
 these forms. Kept out of core.py and personal.py, which are at the size limit of a release file."""
 from __future__ import annotations
 
+import functools
 import re
 from .wordlists import words as _words, word_tuple as _word_tuple
 
@@ -128,9 +129,14 @@ _NAMED_KEY_RE = _LazyRx(
 # a field that names the record: it counts only with a legal form at the end of its value (name: Acme Inc): a place
 # word in a person's name is a surname (Jane Park, Bank, Church)
 _NAME_KEY_RE = _LazyRx(r"(?i)(?:(?:display|legal|business|trade)_?)?name")
-_LEGAL_END_RE = _LazyRx(
-    r"(?:\b(?:GmbH(?: & Co\. KG)?|AG|KG|KGaA|UG|SE|OHG|e\.V\.|Inc\.?|LLC|LLP|Ltd\.?|Limited|Corp\.?|Corporation"
-    r"|Co\.|PLC|plc|S\.A\.|SA|S\.r\.l\.|B\.V\.|BV|N\.V\.|Pty Ltd|SAS|SARL))$")
+@functools.lru_cache(maxsize=1)
+def _legal_end():
+    """A legal form at the end of a name (Acme Inc, Beispiel GmbH): the forms of personal._LEGAL_FORMS, which the rule
+    before #198 already counted anywhere near the street; a form it did not know (SE, Co.) ends a person's name too."""
+    from .personal import _LEGAL_FORMS
+    return re.compile(r"(?i)(?<![a-z])(?:" + _LEGAL_FORMS + r")\.?$")
+
+
 # a placeholder place as the whole value of another field (city: Anytown, Musterstadt); test, sample and suite count
 # only in the street's own field, where they name the address (source: Testimonial is no test record)
 _PLACEHOLDER_PLACE_RE = _LazyRx(r"(?i)muster\w*|anytown")
@@ -157,25 +163,29 @@ def _a_business_field(text: str, lo: int, hi: int, own: int) -> bool:
     """Another field of the record within [lo, hi): its key names the business of the record, or it names a place or
     the kind of the record and its value has a business or public-place sign, or it names the record and its value
     ends in a legal form, or its whole value is a placeholder place. Only a field whose key starts in the window
-    counts, and only the part of its value inside the window."""
+    counts, and only a sign that ends inside the window: the field is read whole, so a cut at the window edge makes no
+    sign (Banking is no Bank, SEYMOUR no SE)."""
     import bisect
     from .personal import _BUSINESS_RE, _NOT_A_HOME_RE
     from .text_index import _FIELDS
     starts = _FIELDS.get()[1]
     for k in range(bisect.bisect_left(starts, lo), bisect.bisect_left(starts, hi)):
         s = starts[k]
-        e = min(hi, starts[k + 1] if k + 1 < len(starts) else len(text))
         if s == own:
             continue
-        key, sep, value = text[s:e].rstrip("\n").partition(": ")
-        key, value = key.strip(), value.strip()
+        e = starts[k + 1] if k + 1 < len(starts) else len(text)
+        key, sep, raw = text[s:e].rstrip("\n").partition(": ")
         if not sep:
             continue
-        if _ENTITY_KEY_RE.fullmatch(key) or _PLACEHOLDER_PLACE_RE.fullmatch(value):
+        key, value = key.strip(), raw.strip()
+        room = hi - (s + len(key) + len(sep)) - (len(raw) - len(raw.lstrip()))   # characters of the value in the window
+        whole = len(value) <= room
+        if _ENTITY_KEY_RE.fullmatch(key) or (whole and _PLACEHOLDER_PLACE_RE.fullmatch(value)):
             return True
-        if _NAMED_KEY_RE.fullmatch(key) and (_NOT_A_HOME_RE.search(value) or _BUSINESS_RE.search(value)):
+        if _NAMED_KEY_RE.fullmatch(key) and any(m.end() <= room for rx in (_NOT_A_HOME_RE, _BUSINESS_RE)
+                                                for m in rx.finditer(value)):
             return True
-        if _NAME_KEY_RE.fullmatch(key) and _LEGAL_END_RE.search(value):
+        if whole and _NAME_KEY_RE.fullmatch(key) and _legal_end().search(value):
             return True
     return False
 

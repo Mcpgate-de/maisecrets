@@ -167,6 +167,18 @@ class StreetAfterAKeyTests(unittest.TestCase):
                     self.assertEqual(street(obj), want)
         # a field whose key and sign stand more than 300 characters before the street
         self.assertEqual(street({"category": "Bank " + "x" * 400, "street": "12 Branston Lane"}), ["ADDRESS"])
+        # Gate B round 4: a legal form the rule before #198 did not know ends a person's name (Roe SE); a sign after the
+        # end of the window counts no more than one cut by it (Banking read as Bank, SEYMOUR as SE)
+        for name in ("Roe SE", "Max Co.", "ROE SE"):
+            with self.subTest(name=name):
+                self.assertEqual(street({"name": name, "street": "12 Branston Lane", "city": "Leeds"}), ["ADDRESS"])
+        for pad in range(180, 320):
+            for value in ("Banking", "x" * 40 + " Bank"):
+                obj = {"street": "12 Branston Lane", "category": " " * pad + value}
+                with self.subTest(pad=pad, value=value):
+                    sign_at = len("street: 12 Branston Lane\ncategory: ") + pad + value.index("Bank") + 4
+                    want = [] if value.endswith("Bank") and sign_at <= len("street: ") + 16 + 300 else ["ADDRESS"]
+                    self.assertEqual(street(obj), want)
 
     def test_no_street_line_or_a_business_record_stays_text(self):
         for text in ('{"street": "main"}', '{"street": "Elm Grove"}', "street: 100 users online",
