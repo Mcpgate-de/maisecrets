@@ -208,3 +208,11 @@ NEIGH = [
  ("note", "Steuernummer"),
  ("note", "USt-IdNr"),
 ]
+
+# Gate B round 2 of #198: a place key with a neutral value, a department, a person's employer or office, ordinary words
+# that a placeholder pattern matched, and business records named by name, category or type
+NEIGH += [
+ ("location", "Berlin"), ("org", "Engineering"), ("site", "EU"), ("office", "Remote"), ("employer", "Globex"),
+ ("source", "Testimonial"), ("stage", "Testing"), ("plan", "Sample"), ("name", "Acme Inc."),
+ ("category", "restaurant"), ("type", "organization"), ("display_name", "Acme Corp"),
+]

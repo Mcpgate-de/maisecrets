@@ -116,18 +116,25 @@ _PLACEHOLDER_RE = _LazyRx(
 _PLACE_PARENT_RE = _LazyRx(r"(?i)[\"']?(?:venue|store|location|place|merchant|branch|site|facility)[\"']?\s*[:=]")
 
 
-# the key of a record field that makes the record a business or a place: company: Acme Inc, venue: Hotel Adlon
-_BUSINESS_KEY_RE = _LazyRx(
-    r"(?i)(?:company|organi[sz]ation|org|firm|business|employer|merchant|vendor|supplier|venue|store|shop|branch"
-    r"|office|warehouse|location|place|site|facility|hotel|restaurant)(?:[ _-]?name)?")
+# the key of a record field that names the business of the record itself: its field makes the record a business
+# record whatever its value (company: Branston Ltd). Not org (a department), not employer or office (a person's)
+_ENTITY_KEY_RE = _LazyRx(r"(?i)(?:company|organi[sz]ation|firm|business|vendor|supplier|merchant)(?:[ _-]?name)?")
+# a field that names the record or a place: it counts with a business or public-place sign in its value (name: Acme
+# Inc, category: restaurant, location: Hotel Adlon), not with a value of its own (location: Berlin, office: Remote)
+_NAMED_KEY_RE = _LazyRx(
+    r"(?i)(?:(?:display|legal|business|trade)[ _-]?)?name|category|categories|type|kind|location|place|site|venue"
+    r"|store|shop|branch|office|warehouse|facility")
+# a placeholder place as the whole value of another field (city: Anytown); test, sample and suite count only in the
+# street's own field, where they name the address (source: Testimonial is no test record)
+_PLACEHOLDER_PLACE_RE = _LazyRx(r"(?i)muster\w*|anytown|exampletown|example ?city|springfield, ?usa|nowhere(?:ville)?")
 
 
 def _a_business_near(text: str, a: int, b: int) -> bool:
     """A company, an office or a public place in the record around a street key, a test or placeholder record, or a
     well-known public address: its street stays text, as the address rules leave it (the setting business_addresses
     mask turns the business regexes off; a placeholder stays text either way). In a record scan of findings_by_leaf
-    another field counts only by its key (company:, venue:) or with a placeholder as its whole value (city: Anytown):
-    a word in a note or in code next to a person's street is no business record (#198, Gate B)."""
+    another field counts only as _a_business_field says: a word in a note or in code next to a person's street, or a
+    neutral value under a place key, is no business record (#198, Gate B)."""
     from .personal import _BUSINESS_RE, _NOT_A_HOME_RE
     from .text_index import field_end, field_start, in_record
     lo, hi = max(0, a - 300), min(len(text), b + 300)
@@ -140,17 +147,24 @@ def _a_business_near(text: str, a: int, b: int) -> bool:
 
 
 def _a_business_field(text: str, lo: int, hi: int, own: int) -> bool:
-    """Another field of the record within [lo, hi) whose key names a business or a place, or whose whole value is a
-    placeholder."""
+    """Another field of the record within [lo, hi): its key names the business of the record, or it names the record
+    or a place and its value has a business or public-place sign, or its whole value is a placeholder place."""
+    import bisect
+    from .personal import _BUSINESS_RE, _NOT_A_HOME_RE
     from .text_index import _FIELDS
     starts = _FIELDS.get()[1]
-    for k, s in enumerate(starts):
+    for k in range(max(0, bisect.bisect_right(starts, lo) - 1), bisect.bisect_left(starts, hi)):
+        s = starts[k]
         e = starts[k + 1] if k + 1 < len(starts) else len(text)
-        if s == own or e <= lo or s >= hi:
+        if s == own:
             continue
-        line = text[s:e].rstrip("\n")
-        key, sep, value = line.partition(": ")
-        if sep and (_BUSINESS_KEY_RE.fullmatch(key.strip()) or _PLACEHOLDER_RE.fullmatch(value.strip())):
+        key, sep, value = text[s:e].rstrip("\n").partition(": ")
+        key, value = key.strip(), value.strip()
+        if not sep:
+            continue
+        if _ENTITY_KEY_RE.fullmatch(key) or _PLACEHOLDER_PLACE_RE.fullmatch(value):
+            return True
+        if _NAMED_KEY_RE.fullmatch(key) and (_NOT_A_HOME_RE.search(value) or _BUSINESS_RE.search(value)):
             return True
     return False
 

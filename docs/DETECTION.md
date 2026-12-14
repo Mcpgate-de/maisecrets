@@ -369,11 +369,14 @@ for leaf, m in findings_by_leaf(detector, response):     # layout "lines", the d
     Figma sign (`editorType`, `componentSetId`, a `node_id` such as `1:23`, a figma.com thumbnail) stands within
     600 characters in the same scan text. In a record over the limit the cut scan can report the key again when
     the cut falls between it and the sign (a false alarm, never a loss);
-  - a street after a street key next to another field of the record, within 300 characters, whose key names a
-    business or a place (`company`, `organization`, `office`, `venue`, `store`, `location`, …, also with
-    `_name`) or whose whole value is a placeholder (`Anytown`, `Muster…`, `test`, `sample`, `lorem`): a business
-    or test address. Since 0.9.61 a word inside another field (a note `Bank`, a line of test code) no longer
-    counts; in the street's own field every sign counts as before;
+  - a street after a street key next to another field of the record, within 300 characters, whose key names the
+    business of the record (`company`, `organization`, `firm`, `business`, `vendor`, `supplier`, `merchant`, also
+    with `_name`), or that names the record or a place (`name`, `display_name`, `category`, `type`, `location`,
+    `venue`, `store`, `office`, …) with a business or public-place sign in its value (`name: Acme Inc`,
+    `category: restaurant`, `location: Hotel Adlon`), or whose whole value is a placeholder place (`Anytown`,
+    `Muster…`): a business or test address. Since 0.9.61 a word inside another field (a note `Bank`, a line of test
+    code), a place key with a neutral value (`location: Berlin`, `office: Remote`), `org` and `employer` no longer
+    count; in the street's own field every sign counts as before;
   - a VAT id on the line after its company's address (`address: Beispiel GmbH, …` then `vat_id: …`);
   - every single name of a record in which a single-name value is a label translation (`Vorname`, `Name`): a form
     schema or an i18n file;

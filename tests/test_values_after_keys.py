@@ -132,9 +132,19 @@ class StreetAfterAKeyTests(unittest.TestCase):
             return [m.type for leaf, m in leaves.findings_by_leaf(det, obj) if leaf and leaf.path == ("street",)]
         found = [{"note": "parcel tested and sealed"}, {"comment": "left a testimonial"}, {"note": "Bank"},
                  {"code": "def test_x(self):\n    pass"}, {"path": "tests/test_x.py"}, {"note": "University"},
-                 {"line2": "Suite 4"}]
-        text = [{"company": "Branston Ltd"}, {"venue": "Hotel Adlon"}, {"status": "test"}, {"desc": "lorem"},
-                {"city": "Anytown"}, {"company_name": "Acme Inc."}]
+                 {"line2": "Suite 4"},
+                 # Gate B round 2: a place key with a neutral value, a department, a person's employer or office, and
+                 # an ordinary word that a placeholder pattern matched as a whole value
+                 {"location": "Berlin"}, {"org": "Engineering"}, {"site": "EU"}, {"office": "Remote"},
+                 {"employer": "Globex"}, {"source": "Testimonial"}, {"stage": "Testing"}, {"plan": "Sample"},
+                 {"status": "test"}, {"first_name": "Jane", "last_name": "Roe", "location": "Berlin"}]
+        text = [{"company": "Branston Ltd"}, {"venue": "Hotel Adlon"}, {"city": "Anytown"},
+                {"company_name": "Acme Inc."}, {"city": "Musterstadt"},
+                # Gate B round 2: a business record whose name, category or type says so (a CRM organization, a
+                # Shopify location, a Google Places result)
+                {"name": "Acme Inc", "domain": "acme.example"}, {"name": "Downtown Store"},
+                {"name": "Acme GmbH", "type": "organization"}, {"name": "Joe's Diner", "category": "restaurant"},
+                {"category": "Bank"}, {"display_name": "Acme Corp"}, {"location": "Hotel Adlon"}]
         for extra in found + text:
             for obj in ({"street": "12 Branston Lane", **extra}, {**extra, "street": "12 Branston Lane"}):
                 with self.subTest(obj=obj):
