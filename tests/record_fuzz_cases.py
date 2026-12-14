@@ -213,6 +213,6 @@ NEIGH = [
 # that a placeholder pattern matched, and business records named by name, category or type
 NEIGH += [
  ("location", "Berlin"), ("org", "Engineering"), ("site", "EU"), ("office", "Remote"), ("employer", "Globex"),
- ("source", "Testimonial"), ("stage", "Testing"), ("plan", "Sample"), ("name", "Acme Inc."),
+ ("source", "Testimonial"), ("stage", "Testing"), ("plan", "Sample"), ("companyName", "Contoso"), ("merchant", "Berlin"), ("name", "Jane Park"), ("note", "Nowhere"),
  ("category", "restaurant"), ("type", "organization"), ("display_name", "Acme Corp"),
 ]

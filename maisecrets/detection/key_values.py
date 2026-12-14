@@ -117,16 +117,23 @@ _PLACE_PARENT_RE = _LazyRx(r"(?i)[\"']?(?:venue|store|location|place|merchant|br
 
 
 # the key of a record field that names the business of the record itself: its field makes the record a business
-# record whatever its value (company: Branston Ltd). Not org (a department), not employer or office (a person's)
-_ENTITY_KEY_RE = _LazyRx(r"(?i)(?:company|organi[sz]ation|firm|business|vendor|supplier|merchant)(?:[ _-]?name)?")
-# a field that names the record or a place: it counts with a business or public-place sign in its value (name: Acme
-# Inc, category: restaurant, location: Hotel Adlon), not with a value of its own (location: Berlin, office: Remote)
+# record whatever its value (company: Branston Ltd). Not org (a department), not employer or office (a person's), not
+# merchant (a buyer's record names it), and not camelCase: companyName stands in a person's contact (Microsoft Graph)
+_ENTITY_KEY_RE = _LazyRx(r"(?:company|organi[sz]ation|firm|business|vendor|supplier)(?:_name)?")
+# a field that names a place or the kind of the record: it counts with a business or public-place sign in its value
+# (category: restaurant, location: Hotel Adlon), not with a value of its own (location: Berlin, office: Remote)
 _NAMED_KEY_RE = _LazyRx(
-    r"(?i)(?:(?:display|legal|business|trade)[ _-]?)?name|category|categories|type|kind|location|place|site|venue"
-    r"|store|shop|branch|office|warehouse|facility")
-# a placeholder place as the whole value of another field (city: Anytown); test, sample and suite count only in the
-# street's own field, where they name the address (source: Testimonial is no test record)
-_PLACEHOLDER_PLACE_RE = _LazyRx(r"(?i)muster\w*|anytown|exampletown|example ?city|springfield, ?usa|nowhere(?:ville)?")
+    r"(?i)category|categories|type|kind|location|place|site|venue|store|shop|branch|office|warehouse|facility"
+    r"|merchant(?:_name)?")
+# a field that names the record: it counts only with a legal form at the end of its value (name: Acme Inc): a place
+# word in a person's name is a surname (Jane Park, Bank, Church)
+_NAME_KEY_RE = _LazyRx(r"(?i)(?:(?:display|legal|business|trade)_?)?name")
+_LEGAL_END_RE = _LazyRx(
+    r"(?:\b(?:GmbH(?: & Co\. KG)?|AG|KG|KGaA|UG|SE|OHG|e\.V\.|Inc\.?|LLC|LLP|Ltd\.?|Limited|Corp\.?|Corporation"
+    r"|Co\.|PLC|plc|S\.A\.|SA|S\.r\.l\.|B\.V\.|BV|N\.V\.|Pty Ltd|SAS|SARL))$")
+# a placeholder place as the whole value of another field (city: Anytown, Musterstadt); test, sample and suite count
+# only in the street's own field, where they name the address (source: Testimonial is no test record)
+_PLACEHOLDER_PLACE_RE = _LazyRx(r"(?i)muster\w*|anytown")
 
 
 def _a_business_near(text: str, a: int, b: int) -> bool:
@@ -147,15 +154,17 @@ def _a_business_near(text: str, a: int, b: int) -> bool:
 
 
 def _a_business_field(text: str, lo: int, hi: int, own: int) -> bool:
-    """Another field of the record within [lo, hi): its key names the business of the record, or it names the record
-    or a place and its value has a business or public-place sign, or its whole value is a placeholder place."""
+    """Another field of the record within [lo, hi): its key names the business of the record, or it names a place or
+    the kind of the record and its value has a business or public-place sign, or it names the record and its value
+    ends in a legal form, or its whole value is a placeholder place. Only a field whose key starts in the window
+    counts, and only the part of its value inside the window."""
     import bisect
     from .personal import _BUSINESS_RE, _NOT_A_HOME_RE
     from .text_index import _FIELDS
     starts = _FIELDS.get()[1]
-    for k in range(max(0, bisect.bisect_right(starts, lo) - 1), bisect.bisect_left(starts, hi)):
+    for k in range(bisect.bisect_left(starts, lo), bisect.bisect_left(starts, hi)):
         s = starts[k]
-        e = starts[k + 1] if k + 1 < len(starts) else len(text)
+        e = min(hi, starts[k + 1] if k + 1 < len(starts) else len(text))
         if s == own:
             continue
         key, sep, value = text[s:e].rstrip("\n").partition(": ")
@@ -165,6 +174,8 @@ def _a_business_field(text: str, lo: int, hi: int, own: int) -> bool:
         if _ENTITY_KEY_RE.fullmatch(key) or _PLACEHOLDER_PLACE_RE.fullmatch(value):
             return True
         if _NAMED_KEY_RE.fullmatch(key) and (_NOT_A_HOME_RE.search(value) or _BUSINESS_RE.search(value)):
+            return True
+        if _NAME_KEY_RE.fullmatch(key) and _LEGAL_END_RE.search(value):
             return True
     return False
 
