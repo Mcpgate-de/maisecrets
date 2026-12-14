@@ -580,3 +580,27 @@ class LargeNeighbourTests(unittest.TestCase):
         obj = {"a": half, "value": self.SPLIT, "b": half}
         self.assertGreater(sum(len(v) for v in obj.values()), MAX_TEXT)
         self.assertEqual(self.found(obj), [(("value",), "SECRET")])
+
+    def test_a_record_over_the_limit_keeps_the_context_of_a_neighbour_at_the_cut(self):
+        # Gate A: a cut at the limit took the first name from the last name (and a key id from its secret); the whole
+        # record is still scanned, the cut parts only add the findings of normalisation
+        from maisecrets.detection.normalise import MAX_TEXT
+        first, last = "Ada" + "eze", "Hun" + "ter"
+        small = {"last_name": last, "first_name": first}
+        self.assertIn(("last_name",), {p for p, _t in self.found(small)})   # the premise: the pair gives the last name
+        pad = "word " * MAX_TEXT
+        pad = pad[:MAX_TEXT - len("a: ") - 1 - len("last_name: " + last)]
+        obj = {"a": pad, "last_name": last, "first_name": first, "value": self.SPLIT}
+        found = self.found(obj)
+        self.assertIn(("last_name",), {p for p, _t in found})
+        self.assertIn((("value",), "SECRET"), found)
+        self.assertEqual(len(found), len(set((p, t) for p, t in found)), "each finding once")
+
+    def test_a_cut_scan_counts_a_string_of_a_large_record_read_only_after_its_cut_part_ran(self):
+        # past a deadline the gateway shows the read strings with their masks: a string scanned whole but not yet in
+        # its normalised part may miss the split token, so it is not read
+        a, b, c = (L.Leaf(path=(k,), value="v", start=0, end=1, places=()) for k in "abc")
+        extra = [("a: v", [(a, 3)], [0])]
+        self.assertEqual(L._both_read([a, b, c], extra), [b, c])        # the whole segment ran, its cut part not
+        self.assertEqual(L._both_read([a, b, c, a], extra), [a, b, c, a])
+        self.assertEqual(L._both_read([a, b], []), [a, b])

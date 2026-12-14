@@ -36,8 +36,8 @@ from .wordlists import words as _words
 # its label finds. A caller can gate on it; it moves up each time a context window that crossed a field is closed.
 # 1: negative contexts, the decode budget and the US address windows (0.8.17). 2: the street after its label (0.8.18).
 # 3: a field over normalise.MAX_TEXT no longer stops the normalisation of its neighbours (0.9.60, #196).
-# Not covered, by design: the key of a Figma file after `key` is no finding when its record shows a Figma answer (#22);
-# a scan of that field alone does not see the sign and reports it (#195)
+# Not covered, by design (#22, #195): a Figma file, component or style key after `key` or `file_key` is no finding when
+# a Figma sign stands within 600 characters in the same scan text; a scan of that field alone does not see the sign
 RECORD_CONTEXT_PER_FIELD = 3
 
 _SHORT = {'"': '\\"', "\\": "\\\\", "\n": "\\n", "\r": "\\r", "\t": "\\t", "\b": "\\b", "\f": "\\f"}
@@ -251,6 +251,7 @@ def _lines(detector, obj, channel: str, prep, **kwargs) -> list:
     # (RECORD_CONTEXT_PER_FIELD), and the copy gets them
     copies: list = []
     sentences: list = []
+    extra: list = []
     every = json_text(obj)[1]
     for rec in records(every):
         prep.check()   # a deadline that passes while the records are built stops before the rules of the response
@@ -267,29 +268,69 @@ def _lines(detector, obj, channel: str, prep, **kwargs) -> list:
                     copies.append((leaf, seen))
                     continue
                 lead = f"{label}: " if label else ""
-                if parts and n + len(lead) + len(leaf.value) > _norm.MAX_TEXT:
-                    # over the limit the segment is not normalised: a large neighbour must not take that from the
-                    # fields before it, nor they from it (#196)
-                    segments.append(("\n".join(parts), placed, starts))
-                    parts, placed, starts, n = [], [], [], 0
                 placed.append((leaf, n + len(lead)))
                 starts.append(n)
                 parts.append(lead + leaf.value)
                 n += len(lead) + len(leaf.value) + 1
             if parts:
                 segments.append(("\n".join(parts), placed, starts))
+                if n - 1 > _norm.MAX_TEXT:
+                    # over the limit the segment is not normalised: scan it also cut into parts under the limit, so a
+                    # large field does not take the normalisation from its neighbours (#196). The whole segment stays:
+                    # a cut would lose the context of a neighbour (a key id before its secret, a first name)
+                    extra += _under_limit(parts, placed)
     prep.check()
     order = _response_order(detector, [t for t, _p, _s in segments], {k: v for k, v in kwargs.items()
                                                                        if k != "deadline"})
+    segments += extra   # after the whole segments: a deadline cuts the extra scans first
     prep.done()
     try:
         out += _scan_segments(detector, segments, order, channel, kwargs)
     except ScanIncomplete as e:
         # the steps below only add findings: run them on the part, so a read string keeps every mask they give it. A
         # copy and a joined sentence are not read: their findings come from those steps, which saw only a part
-        cut = _after_scan(e.findings, copies, sentences, every)
-        raise _timing.attach(ScanIncomplete(cut, e.reason, _read_whole(e.read or [], copies, sentences))) from None
-    return _after_scan(out, copies, sentences, every)
+        cut = _after_scan(_unique(e.findings), copies, sentences, every)
+        read = _both_read(e.read or [], extra)
+        raise _timing.attach(ScanIncomplete(cut, e.reason, _read_whole(read, copies, sentences))) from None
+    return _after_scan(_unique(out) if extra else out, copies, sentences, every)
+
+
+def _unique(found: list) -> list:
+    """The findings once each: a string of a segment over the limit is scanned whole and cut (#196)."""
+    seen, out = set(), []
+    for leaf, m in found:
+        key = (id(leaf), m.start, m.end, m.type)
+        if key not in seen:
+            seen.add(key)
+            out.append((leaf, m))
+    return out
+
+
+def _both_read(read: list, extra: list) -> list:
+    """The read strings of a cut scan, without a string of a segment over the limit whose cut scan did not run."""
+    if not extra:
+        return read
+    times: dict = {}
+    for leaf in read:
+        times[id(leaf)] = times.get(id(leaf), 0) + 1
+    twice = {id(leaf) for _t, placed, _s in extra for leaf, _at in placed}
+    return [leaf for leaf in read if id(leaf) not in twice or times[id(leaf)] > 1]
+
+
+def _under_limit(parts: list, placed: list) -> list:
+    """The parts of a segment over normalise.MAX_TEXT, cut into segments under it; a part over it alone is one."""
+    out, cur, at, starts, n = [], [], [], [], 0
+    for part, (leaf, _at) in zip(parts, placed):
+        if cur and n + len(part) > _norm.MAX_TEXT:
+            out.append(("\n".join(cur), at, starts))
+            cur, at, starts, n = [], [], [], 0
+        at.append((leaf, n + len(part) - len(leaf.value)))
+        starts.append(n)
+        cur.append(part)
+        n += len(part) + 1
+    if cur:
+        out.append(("\n".join(cur), at, starts))
+    return out
 
 
 def _read_whole(read: list, copies: list, sentences: list) -> list:
