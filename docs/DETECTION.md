@@ -348,7 +348,15 @@ for leaf, m in findings_by_leaf(detector, response):     # layout "lines", the d
   A context of one field that speaks against a finding (a test marker, a company word, a template) counts only
   inside that field (`tests/test_record_negative_context.py`). `leaves.RECORD_CONTEXT_PER_FIELD` names the level of
   this guarantee and moves up each time a window that crossed a field is closed: 2 since 0.8.18 (the street after
-  its label). A release without the constant is below 2.
+  its label), 3 since 0.9.60 (a record over the normalisation limit of 1,000,000 characters is scanned whole and
+  again cut into parts under the limit, normalised, so a token split by a zero-width space next to a large field
+  is still put back together; a field over the limit alone is scanned once, as it is). A release without
+  the constant is below 2. One exclusion reads past its field on purpose: a Figma file, component or style key (22
+  to 24 letters and digits, or 40 hex) after `key` or `file_key` is no finding when a Figma sign (`editorType`,
+  `componentSetId`, a `node_id` such as `1:23`, a figma.com thumbnail) stands within 600 characters of it in the
+  same scan text, while a scan of that field alone reports it. In a record over the limit the cut scan can report
+  the key again when the cut falls between it and the sign (a false alarm, never a loss). A caller that compares a
+  record scan with a scan per field must not take that difference for a loss.
   A string that its record already holds after the same label (Slack writes each message twice, in `text` and in
   `blocks`) is scanned once, and the copy gets the findings of the first (since 0.8.18).
   A value in an inline node of its own after a cue node (since 0.8.18): the text nodes of an Atlassian document
@@ -400,7 +408,8 @@ the response. A deadline that has passed at the call stops there, with no findin
   `(leaf, Match)` for `findings_by_leaf()`);
 - `reason`: `"deadline"`;
 - `read` (`findings_by_leaf()` only): the leaves whose findings in `findings` are complete. Their segment ran to its
-  end. A copy of a string, and the nodes of a joined sentence whose sentence was not read, are not in it. A value
+  end; a string of a record over the normalisation limit needs its cut part too (since 0.9.60). A copy of a
+  string, and the nodes of a joined sentence whose sentence was not read, are not in it. A value
   found only in a leaf outside `read` is not spread into the leaves in it. `None` for `findings()`.
 
 - `timing`: a `maisecrets.detection.ScanTiming` with `stopped_in` set, below. `None` on an exception that a caller
