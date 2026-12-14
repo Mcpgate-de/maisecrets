@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## [0.9.60] - 2026-12-14
+
+### Fixes
+
+- a second piece of one value in a large tool result joins the same mask (b5e00ad)
+- a large tool result with thousands of addresses is merged in a moment, not in more than a minute (27ac417)
+- a large tool result gives one mask per value and costs no second scan of its large field (51b396c)
+- a large tool result keeps every finding its record context gives while the split token is found too (eedb414)
+- a very large field in a tool result no longer hides a split token in the fields next to it (bf9bc40)
+
 ## [0.9.59] - 2026-12-13
 
 ### Features
