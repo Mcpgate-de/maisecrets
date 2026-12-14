@@ -554,3 +554,29 @@ class NameAboveBankBlockInALeafTests(unittest.TestCase):
                     {"text": "Hallo\n" + self.HOLDER, "iban": self.IBAN}):
             with self.subTest(obj=list(obj)):
                 self.assertEqual([], [f for f in self.kinds(obj) if f[1] == "NAME"])
+
+
+class LargeNeighbourTests(unittest.TestCase):
+    """#196: a record segment over normalise.MAX_TEXT is not normalised; a large field must not take that from its
+    neighbours. A token split by a zero-width space is found only after normalisation."""
+
+    TOKEN = "ghp_" + "Zq8mWt3vKx7Lp2Rn" + "Hs5cYb9Jd4Fg6Tk1Ue0A"
+    SPLIT = TOKEN[:10] + "​" + TOKEN[10:]
+
+    def found(self, obj) -> list:
+        return [(leaf.path, m.type) for leaf, m in L.findings_by_leaf(Detector(), obj)]
+
+    def test_a_split_token_is_found_next_to_a_field_over_the_limit(self):
+        from maisecrets.detection.normalise import MAX_TEXT
+        big = "word " * (MAX_TEXT // 5 + 1)
+        self.assertEqual(self.found({"value": self.SPLIT}), [(("value",), "SECRET")])   # the premise: alone
+        for obj in ({"value": self.SPLIT, "body": big}, {"body": big, "value": self.SPLIT}):
+            with self.subTest(first=list(obj)[0]):
+                self.assertEqual(self.found(obj), [(("value",), "SECRET")])
+
+    def test_two_fields_that_together_pass_the_limit_each_keep_it(self):
+        from maisecrets.detection.normalise import MAX_TEXT
+        half = "word " * (MAX_TEXT // 10 + 1)
+        obj = {"a": half, "value": self.SPLIT, "b": half}
+        self.assertGreater(sum(len(v) for v in obj.values()), MAX_TEXT)
+        self.assertEqual(self.found(obj), [(("value",), "SECRET")])

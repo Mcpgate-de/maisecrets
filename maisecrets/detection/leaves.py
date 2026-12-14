@@ -23,6 +23,7 @@ import functools
 import json
 import re
 
+from . import normalise as _norm
 from . import timing as _timing
 from .deadline import ScanIncomplete
 from .prefilter import rules_for, with_response_rules
@@ -263,6 +264,11 @@ def _lines(detector, obj, channel: str, prep, **kwargs) -> list:
                     copies.append((leaf, seen))
                     continue
                 lead = f"{label}: " if label else ""
+                if parts and n + len(lead) + len(leaf.value) > _norm.MAX_TEXT:
+                    # over the limit the segment is not normalised: a large neighbour must not take that from the
+                    # fields before it, nor they from it (#196)
+                    segments.append(("\n".join(parts), placed, starts))
+                    parts, placed, starts, n = [], [], [], 0
                 placed.append((leaf, n + len(lead)))
                 starts.append(n)
                 parts.append(lead + leaf.value)
