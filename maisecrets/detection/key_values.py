@@ -109,9 +109,9 @@ def _street_ok(v: str) -> bool:
 
 # a test or placeholder record (Musterstraße, Anytown, a fixture) and a well-known public address are no person's
 _PLACEHOLDER_RE = _LazyRx(
-    r"(?i)(?<![a-z])(?:muster\w*|anytown|springfield|test\w*|sample|example|fake|fixture|dummy|lorem|placeholder"
+    r"(?i)(?<![a-z])(?:muster\w*|anytown|test\w*|sample|example|fake|fixture|dummy|lorem|placeholder"
     r"|1600 amphitheatre|1 infinite loop|one apple park|1 microsoft way|1 hacker way|410 terry ave|10 downing street"
-    r"|1600 pennsylvania|742 evergreen|suite|ste\.?(?= ?\d)|floor)(?![a-z])")
+    r"|1600 pennsylvania|742 evergreen|suite|ste\.?(?= ?\d))(?![a-z])")
 # a place as the parent of the street: a venue, a store, a location of a business
 _PLACE_PARENT_RE = _LazyRx(r"(?i)[\"']?(?:venue|store|location|place|merchant|branch|site|facility)[\"']?\s*[:=]")
 

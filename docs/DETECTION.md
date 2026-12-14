@@ -370,7 +370,7 @@ for leaf, m in findings_by_leaf(detector, response):     # layout "lines", the d
     600 characters in the same scan text. In a record over the limit the cut scan can report the key again when
     the cut falls between it and the sign (a false alarm, never a loss);
   - a street after a street key with a company, an office, a public place, a placeholder word (`Muster…`,
-    `Springfield`, `test`, `suite`, `floor`) or a place parent (`store:`, `venue:`) within 300 characters: a
+    `Anytown`, `test`, `suite`) or a place parent (`store:`, `venue:`) within 300 characters: a
     business or test address;
   - a VAT id on the line after its company's address (`address: Beispiel GmbH, …` then `vat_id: …`);
   - every single name of a record in which a single-name value is a label translation (`Vorname`, `Name`): a form

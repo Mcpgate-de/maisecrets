@@ -114,7 +114,11 @@ class StreetAfterAKeyTests(unittest.TestCase):
                      '{"addressLine1": "58 Orchard Terrace"}', '{"billing_street": "42 Mill Lane"}',
                      '{"street": "Hauptstraße 5"}', '{"address1": "19 Elm Grove"}',
                      '{"shipping_street": "19 Elm Grove"}',
-                     '{"order": {"shipping_address": {"address1": "150 Elgin Street"}}}'):
+                     '{"order": {"shipping_address": {"address1": "150 Elgin Street"}}}',
+                     # #198: a floor and the real city Springfield are no placeholder or business record; 742
+                     # Evergreen Terrace stays the placeholder address
+                     '{"street": "12 Branston Lane", "address_line2": "2nd floor", "city": "Leeds"}',
+                     '{"street": "58 Orchard Terrace", "city": "Springfield", "state": "IL"}'):
             with self.subTest(text=text):
                 self.assertIn("address-after-key", [k for k, _v in kinds(text)])
 
