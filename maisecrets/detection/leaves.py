@@ -17,6 +17,7 @@ runs past its end is cut at the end of the string.
 """
 from __future__ import annotations
 
+import bisect
 import contextlib
 import dataclasses
 import functools
@@ -304,26 +305,42 @@ def _lines(detector, obj, channel: str, prep, **kwargs) -> list:
 
 
 def _merge(whole: list, cut: list) -> list:
-    """The findings of the whole scan with those of the cut, normalised scan of a record over the limit (#196): a
-    finding of the cut scan that overlaps findings of the whole scan takes their place with the span of all of them,
-    so one value never gets two masks."""
+    """The findings of the whole scan with those of the cut, normalised scan of a record over the limit (#196). An
+    exact copy is kept once (also a point, start == end). A finding of the cut scan that overlaps findings of the same
+    type in the same string takes their place with the span of all of them, so one value gets one mask; findings of
+    another type stay as they are, so no type is lost. The cost grows with the findings, not with their square: a log
+    field with thousands of addresses is the shape of #196 (Gate B)."""
+    seen = {(id(leaf), m.start, m.end, m.type) for leaf, m in whole}
     out = list(whole)
-    at: dict = {}
+    groups: dict = {}     # (leaf, type) -> the starts in order, their indices into out, and the longest span
     for i, (leaf, m) in enumerate(out):
-        at.setdefault(id(leaf), []).append(i)
+        if leaf is not None:
+            groups.setdefault((id(leaf), m.type), []).append((m.start, i))
+    index = {}
+    for key, pairs in groups.items():
+        pairs.sort()
+        longest = max(out[i][1].end - out[i][1].start for _s, i in pairs)
+        index[key] = ([s for s, _i in pairs], [i for _s, i in pairs], longest)
     for leaf, m in cut:
-        mine = [i for i in at.get(id(leaf), ()) if out[i] is not None]
-        same = [i for i in mine if (out[i][1].start, out[i][1].end, out[i][1].type) == (m.start, m.end, m.type)]
-        if same:
-            continue   # also a point (start == end), which no overlap below catches
-        over = [i for i in mine if out[i][1].start < m.end and m.start < out[i][1].end] if leaf is not None else []
+        if (id(leaf), m.start, m.end, m.type) in seen:
+            continue
+        seen.add((id(leaf), m.start, m.end, m.type))
+        group = index.get((id(leaf), m.type)) if leaf is not None else None
+        over = []
+        if group is not None and m.end > m.start:
+            starts, idx, longest = group
+            k = bisect.bisect_left(starts, m.end) - 1
+            while k >= 0 and starts[k] >= m.start - longest:   # a finding that starts before m.start - longest ends
+                i = idx[k]                                     # before m.start
+                if out[i] is not None and out[i][1].end > m.start:
+                    over.append(i)
+                k -= 1
         if over:
             s = min([m.start] + [out[i][1].start for i in over])
             e = max([m.end] + [out[i][1].end for i in over])
             m = dataclasses.replace(m, start=s, end=e, value=leaf.value[s:e])
             for i in over:
                 out[i] = None
-        at.setdefault(id(leaf), []).append(len(out))
         out.append((leaf, m))
     return [f for f in out if f is not None]
 

@@ -656,6 +656,34 @@ class LargeNeighbourTests(unittest.TestCase):
                          [(leaf, point), (leaf, span)])
         joined = L._merge([(leaf, M(0, 2, "Y", "ab"))], [(leaf, M(1, 5, "Y", "bcde"))])
         self.assertEqual([(m.start, m.end, m.value) for _l, m in joined], [(0, 5, "abcde")])
+        # Gate B: a union of two types took the type of the cut finding (SECRET became PHONE); now each type stays
+        mixed = L._merge([(leaf, M(0, 6, "SECRET", "abcdef"))], [(leaf, M(1, 4, "PHONE", "bcd"))])
+        self.assertEqual(sorted((m.type, m.start, m.end) for _l, m in mixed), [("PHONE", 1, 4), ("SECRET", 0, 6)])
+        # findings that only touch are two values
+        touch = L._merge([(leaf, M(0, 2, "Y", "ab"))], [(leaf, M(2, 4, "Y", "cd"))])
+        self.assertEqual(len(touch), 2)
+
+    def test_the_merge_of_many_findings_on_one_string_is_not_quadratic(self):
+        # Gate B: 24,659 addresses in one log field took 79 s in a merge that compared each finding with each
+        import dataclasses
+        import time
+
+        @dataclasses.dataclass(frozen=True)
+        class M:
+            start: int
+            end: int
+            type: str
+            value: str
+
+        n = 20_000
+        leaf = L.Leaf(path=("log",), value="x" * (n * 10), start=0, end=0, places=())
+        whole = [(leaf, M(i * 10, i * 10 + 5, "EMAIL", "x" * 5)) for i in range(n)]
+        cut = [(leaf, M(i * 10 + 2, i * 10 + 7, "EMAIL", "x" * 5)) for i in range(n)]
+        t = time.perf_counter()
+        got = L._merge(whole, cut)
+        self.assertLess(time.perf_counter() - t, 5.0)       # quadratic: minutes; linear: well under a second
+        self.assertEqual(len(got), n)
+        self.assertEqual({(m.start % 10, m.end % 10) for _l, m in got}, {(0, 7)})
 
     def test_a_field_over_the_limit_is_scanned_once(self):
         # Gate B: a part over the limit alone is not normalised in a cut scan either; the whole scan covers it
