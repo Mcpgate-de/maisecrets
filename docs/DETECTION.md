@@ -348,7 +348,12 @@ for leaf, m in findings_by_leaf(detector, response):     # layout "lines", the d
   A context of one field that speaks against a finding (a test marker, a company word, a template) counts only
   inside that field (`tests/test_record_negative_context.py`). `leaves.RECORD_CONTEXT_PER_FIELD` names the level of
   this guarantee and moves up each time a window that crossed a field is closed: 2 since 0.8.18 (the street after
-  its label). A release without the constant is below 2.
+  its label), 3 since 0.9.60 (a field over the normalisation limit of 1,000,000 characters gets a segment of its
+  own, so a token split by a zero-width space in a neighbouring field is still put back together). A release without
+  the constant is below 2. One exclusion reads the record on purpose: a Figma file or component key after `key` is
+  no finding when its record shows a Figma answer (`editorType`, a figma.com thumbnail), while a scan of that field
+  alone reports it. A caller that compares a record scan with a scan per field must not take that difference for
+  a loss.
   A string that its record already holds after the same label (Slack writes each message twice, in `text` and in
   `blocks`) is scanned once, and the copy gets the findings of the first (since 0.8.18).
   A value in an inline node of its own after a cue node (since 0.8.18): the text nodes of an Atlassian document
