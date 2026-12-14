@@ -339,6 +339,16 @@ for leaf, m in findings_by_leaf(detector, response):     # layout "lines", the d
   of 2,680 epoch-ms timestamps scanned one by one took 1.7 s, in one call with `numbers=True` 0.09 s (Apple M5, the
   answer of ai-gateway #1822, 2026-11-11). A short text scanned alone costs less since 0.9.6 too (it walks only the
   rules its alphabet allows), but the cost per call stays.
+- **label=** (since 0.9.61, layout "lines" only): a function of a string's path that gives the label written before
+  the string, `""` for none, in place of `leaves.label(path)`. A caller that reads each string alone after a label of
+  its own (its last key, where `label()` takes the key above a wrapper such as `value`) gets the same guarantee in one
+  scan per record: each string's findings hold those of that string alone after that label. A label that cannot stand
+  on a line of a record (more than 64 characters, a line break or a control character, one of `: = | " '`, a page
+  cursor) is scanned alone, as written. The function must return a `str` (else `TypeError`); with layout "json"
+  `ValueError`. 1,520 cells of 38,813 characters under their last key: 1.13 s of CPU time scanned one by one, 0.22 s
+  with `label=` (ai-gateway #2596: a card under `{"id": {"value": …}}` is no card after `id`, and a card after `value`).
+  The guarantee is that of `RECORD_CONTEXT_PER_FIELD` (4 or more), with the exclusions listed there (record context
+  that marks a value as no person's or no secret).
 - **layout "lines"** (the default since 0.8.11): one scan per record, each string on a line of its own after its last
   key, as written. A record is an item of the outermost list on a string's path; the strings in no list are one record
   of their own. So the scan of a string sees what a scan of that string after its key sees, plus the other strings
@@ -351,12 +361,35 @@ for leaf, m in findings_by_leaf(detector, response):     # layout "lines", the d
   its label), 3 since 0.9.60 (a record over the normalisation limit of 1,000,000 characters is scanned whole and
   again cut into parts under the limit, normalised, so a token split by a zero-width space next to a large field
   is still put back together; a field over the limit alone is scanned once, as it is). A release without
-  the constant is below 2. One exclusion reads past its field on purpose: a Figma file, component or style key (22
-  to 24 letters and digits, or 40 hex) after `key` or `file_key` is no finding when a Figma sign (`editorType`,
-  `componentSetId`, a `node_id` such as `1:23`, a figma.com thumbnail) stands within 600 characters of it in the
-  same scan text, while a scan of that field alone reports it. In a record over the limit the cut scan can report
-  the key again when the cut falls between it and the sign (a false alarm, never a loss). A caller that compares a
-  record scan with a scan per field must not take that difference for a loss.
+  the constant is below 2; 4 since 0.9.61 (the scan of the cleaned copy, for a value in HTML entities or with a
+  zero-width space, and the parent of an XML element keep the fields of the record, #198).
+  Some exclusions read past their field on purpose: record context that marks a value as no person's or as no
+  secret. A scan of the field alone does not see that context and reports the value (#195, #198):
+  - a Figma file, component or style key (22 to 24 letters and digits, or 40 hex) after `key` or `file_key` when a
+    Figma sign (`editorType`, `componentSetId`, a `node_id` such as `1:23`, a figma.com thumbnail) stands within
+    600 characters in the same scan text. In a record over the limit the cut scan can report the key again when
+    the cut falls between it and the sign (a false alarm, never a loss);
+  - a street after a street key next to another field of the record whose key starts within 300 characters of it:
+    a key that names the business of the record (`company`, `organization`, `firm`, `business`, `vendor`,
+    `supplier`, also with `_name`; not camelCase, `companyName` stands in a person's contact), a field that names
+    a place or the kind of the record (`category`, `type`, `location`, `venue`, `store`, `office`, `merchant`, …)
+    with a business or public-place sign in its value (`category: restaurant`, `location: Hotel Adlon`), a name
+    field (`name`, `display_name`, `displayName`, `legal_name`, `business_name`, `trade_name`, any case) that ends
+    in a legal form the rule knew before (`Acme Inc`, `Beispiel GmbH`; not `SE` or `Co.`, which end a person's name
+    too; a place word in a name is a surname: `Jane Park`), or a whole value that is a placeholder place (`Anytown`,
+    `Muster…`). Only a sign that ends inside the 300 characters counts: a business or test
+    address. Since 0.9.61 a word inside another field (a note `Bank`, a line of test code), a place key with a
+    neutral value (`location: Berlin`), `org`, `employer` and `merchant` alone no longer count; in the street's own
+    field every sign counts as before;
+  - a VAT id on the line after its company's address (`address: Beispiel GmbH, …` then `vat_id: …`);
+  - every single name of a record in which a single-name value is a label translation (`Vorname`, `Name`): a form
+    schema or an i18n file;
+  - a placeholder name pair in two fields (`John` and `Doe`);
+  - one gzip pool for the whole object: a large gzip run in one field leaves less for the next (#116).
+  A caller that compares a record scan with a scan per field must not take these differences for a loss.
+  A positive context still spans the record, so it can also give the same span a more specific type: a German VAT
+  id after `tax_id` is an `ID_NUMBER` alone (the label rule) and a `DE_VAT_ID` in a record with an invoice word
+  (`Rechnung`, `USt-IdNr`) in another field. The span and the mask are the same; compare spans, not types.
   A string that its record already holds after the same label (Slack writes each message twice, in `text` and in
   `blocks`) is scanned once, and the copy gets the findings of the first (since 0.8.18).
   A value in an inline node of its own after a cue node (since 0.8.18): the text nodes of an Atlassian document
