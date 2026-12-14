@@ -662,6 +662,12 @@ class LargeNeighbourTests(unittest.TestCase):
         # findings that only touch are two values
         touch = L._merge([(leaf, M(0, 2, "Y", "ab"))], [(leaf, M(2, 4, "Y", "cd"))])
         self.assertEqual(len(touch), 2)
+        # Gate B round 3: a second cut finding inside the same whole finding joins the union, not the replaced one
+        long_leaf = L.Leaf(path=("a",), value="x" * 40, start=0, end=0, places=())
+        for whole, cuts, want in ((M(0, 30, "S", ""), [M(0, 10, "S", ""), M(15, 30, "S", "")], [(0, 30)]),
+                                  (M(0, 20, "S", ""), [M(0, 10, "S", ""), M(15, 25, "S", "")], [(0, 25)])):
+            got = L._merge([(long_leaf, whole)], [(long_leaf, c) for c in cuts])
+            self.assertEqual(sorted((m.start, m.end) for _l, m in got), want)
 
     def test_the_merge_of_many_findings_on_one_string_is_not_quadratic(self):
         # Gate B: 24,659 addresses in one log field took 79 s in a merge that compared each finding with each

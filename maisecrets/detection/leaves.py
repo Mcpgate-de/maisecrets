@@ -309,7 +309,8 @@ def _merge(whole: list, cut: list) -> list:
     exact copy is kept once (also a point, start == end). A finding of the cut scan that overlaps findings of the same
     type in the same string takes their place with the span of all of them, so one value gets one mask; findings of
     another type stay as they are, so no type is lost. The cost grows with the findings, not with their square: a log
-    field with thousands of addresses is the shape of #196 (Gate B)."""
+    field with thousands of addresses is the shape of #196 (Gate B). Known limit: one finding as long as a large part
+    of the string lets each overlap search walk back over all findings of its type in the string."""
     seen = {(id(leaf), m.start, m.end, m.type) for leaf, m in whole}
     out = list(whole)
     groups: dict = {}     # (leaf, type) -> the starts in order, their indices into out, and the longest span
@@ -321,6 +322,7 @@ def _merge(whole: list, cut: list) -> list:
         pairs.sort()
         longest = max(out[i][1].end - out[i][1].start for _s, i in pairs)
         index[key] = ([s for s, _i in pairs], [i for _s, i in pairs], longest)
+    moved: dict = {}      # a finding that a union replaced -> the union, so a later finding still finds it (Gate B)
     for leaf, m in cut:
         if (id(leaf), m.start, m.end, m.type) in seen:
             continue
@@ -332,7 +334,9 @@ def _merge(whole: list, cut: list) -> list:
             k = bisect.bisect_left(starts, m.end) - 1
             while k >= 0 and starts[k] >= m.start - longest:   # a finding that starts before m.start - longest ends
                 i = idx[k]                                     # before m.start
-                if out[i] is not None and out[i][1].end > m.start:
+                while i in moved:
+                    i = moved[i]
+                if i not in over and out[i][1].start < m.end and out[i][1].end > m.start:
                     over.append(i)
                 k -= 1
         if over:
@@ -341,6 +345,7 @@ def _merge(whole: list, cut: list) -> list:
             m = dataclasses.replace(m, start=s, end=e, value=leaf.value[s:e])
             for i in over:
                 out[i] = None
+                moved[i] = len(out)
         out.append((leaf, m))
     return [f for f in out if f is not None]
 
