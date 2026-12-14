@@ -38,7 +38,8 @@ class ScanTiming:
     service, from the start of each ask() to its return. ner_calls: the requests to the service (a proof and a retry
     each count). ner_chunks: the pieces of text that went to the service. ner_wait_ms: the time a piece slept on a busy
     service's Retry-After before it asked again. chars_total: the characters of the texts the scan was given (for a
-    record, the texts of its segments). chars_scanned: those that every stage of the scan checked to its end.
+    record, the texts of its segments; a record over the normalisation limit counts twice, whole and cut).
+    chars_scanned: those that every stage of the scan checked to its end.
     stopped_in: the stage where the deadline stopped the scan ("prepare", "rules", "ner_request", "ner_wait",
     "ner_merge"), None when nothing stopped it. slowest_rule: the step of the rule pass with the longest time on one
     text, its regex, its checks and its hits (a slow References callback included): a rule id, or "export", "personal",
