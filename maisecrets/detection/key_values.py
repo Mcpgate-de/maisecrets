@@ -116,16 +116,43 @@ _PLACEHOLDER_RE = _LazyRx(
 _PLACE_PARENT_RE = _LazyRx(r"(?i)[\"']?(?:venue|store|location|place|merchant|branch|site|facility)[\"']?\s*[:=]")
 
 
+# the key of a record field that makes the record a business or a place: company: Acme Inc, venue: Hotel Adlon
+_BUSINESS_KEY_RE = _LazyRx(
+    r"(?i)(?:company|organi[sz]ation|org|firm|business|employer|merchant|vendor|supplier|venue|store|shop|branch"
+    r"|office|warehouse|location|place|site|facility|hotel|restaurant)(?:[ _-]?name)?")
+
+
 def _a_business_near(text: str, a: int, b: int) -> bool:
     """A company, an office or a public place in the record around a street key, a test or placeholder record, or a
     well-known public address: its street stays text, as the address rules leave it (the setting business_addresses
-    mask turns the business regexes off; a placeholder stays text either way)."""
+    mask turns the business regexes off; a placeholder stays text either way). In a record scan of findings_by_leaf
+    another field counts only by its key (company:, venue:) or with a placeholder as its whole value (city: Anytown):
+    a word in a note or in code next to a person's street is no business record (#198, Gate B)."""
     from .personal import _BUSINESS_RE, _NOT_A_HOME_RE
+    from .text_index import field_end, field_start, in_record
     lo, hi = max(0, a - 300), min(len(text), b + 300)
-    if _PLACEHOLDER_RE.search(text, lo, hi):
+    fs, fe = (field_start(text, a), field_end(text, a)) if in_record(text) else (lo, hi)
+    flo, fhi = max(lo, fs), min(hi, fe)
+    if _PLACEHOLDER_RE.search(text, flo, fhi) or _NOT_A_HOME_RE.search(text, flo, fhi) \
+            or _BUSINESS_RE.search(text, flo, fhi) or _PLACE_PARENT_RE.search(text, flo, a):
         return True
-    return bool(_NOT_A_HOME_RE.search(text, lo, hi) or _BUSINESS_RE.search(text, lo, hi)
-                or _PLACE_PARENT_RE.search(text, lo, a))
+    return in_record(text) and _a_business_field(text, lo, hi, fs)
+
+
+def _a_business_field(text: str, lo: int, hi: int, own: int) -> bool:
+    """Another field of the record within [lo, hi) whose key names a business or a place, or whose whole value is a
+    placeholder."""
+    from .text_index import _FIELDS
+    starts = _FIELDS.get()[1]
+    for k, s in enumerate(starts):
+        e = starts[k + 1] if k + 1 < len(starts) else len(text)
+        if s == own or e <= lo or s >= hi:
+            continue
+        line = text[s:e].rstrip("\n")
+        key, sep, value = line.partition(": ")
+        if sep and (_BUSINESS_KEY_RE.fullmatch(key.strip()) or _PLACEHOLDER_RE.fullmatch(value.strip())):
+            return True
+    return False
 
 
 # the kinds hits() reports: core._personal_steps runs it only when `enabled` holds one (#59)

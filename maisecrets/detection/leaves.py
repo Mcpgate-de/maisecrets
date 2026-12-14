@@ -628,7 +628,8 @@ def findings_by_leaf(detector, obj, channel: str = "tool", layout: str = "lines"
     the string, "" for none, in place of `label(path)`. A caller that scans each string alone after a label of its
     own gets the same guarantee in one scan per record: each string's findings hold those of that string alone after
     the label (RECORD_CONTEXT_PER_FIELD). A label that cannot stand on a line of a record (more than 64 characters,
-    a line break or a control character, one of `: = | " '`) is scanned alone, as written (ai-gateway #2596)."""
+    a line break or a control character, one of `: = | " '`, a page cursor) is scanned alone, as written (ai-gateway
+    #2596)."""
     if layout not in ("lines", "json"):
         raise ValueError("layout must be lines or json")
     if label is not None and layout != "lines":

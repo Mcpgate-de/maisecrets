@@ -549,6 +549,21 @@ class NameAboveBankBlockInALeafTests(unittest.TestCase):
                        if leaf is not None and m.type == "NAME"]
                 self.assertEqual(got, alone)
 
+    def test_each_window_of_the_cleaned_copy_gets_only_its_own_value_starts(self):
+        # #198, Gate B: two changed windows far apart in one record; a value start of the first window shifted into the
+        # second fell outside its text
+        first, last = self.HOLDER.split(" ", 1)
+        block = f"{first[:3]}​{first[3:]} {last}\nBank: Beispielbank\nIBAN: {self.IBAN}"
+        obj = {"a": block, **{f"pad{i}": "Lorem ipsum dolor sit amet, consectetur " * 2 for i in range(60)},
+               "b": "Notiz\n" + block}
+        lead = "b: "
+        alone = [(m.start - len(lead), m.end - len(lead)) for m in D.findings(lead + obj["b"], channel="tool")
+                 if m.type == "NAME"]
+        self.assertTrue(alone, "premise: the string alone gives the name")
+        got = [(m.start, m.end) for leaf, m in L.findings_by_leaf(D, obj)
+               if leaf is not None and leaf.path == ("b",) and m.type == "NAME"]
+        self.assertEqual(got, alone)
+
     def test_a_string_at_a_line_start_gives_its_name_once(self):
         from maisecrets.detection.holder_line import names_above_bank
         from maisecrets.detection.text_index import record_fields

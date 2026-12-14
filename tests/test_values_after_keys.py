@@ -122,6 +122,25 @@ class StreetAfterAKeyTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertIn("address-after-key", [k for k, _v in kinds(text)])
 
+    def test_a_word_in_another_field_of_a_record_keeps_the_street(self):
+        # #198, Gate B: in a record scan a business or placeholder word in a note or in code counted for the street of
+        # a person; another field now counts only by its key or with a placeholder as its whole value
+        from maisecrets.detection import Detector, leaves
+        det = Detector()
+
+        def street(obj):
+            return [m.type for leaf, m in leaves.findings_by_leaf(det, obj) if leaf and leaf.path == ("street",)]
+        found = [{"note": "parcel tested and sealed"}, {"comment": "left a testimonial"}, {"note": "Bank"},
+                 {"code": "def test_x(self):\n    pass"}, {"path": "tests/test_x.py"}, {"note": "University"},
+                 {"line2": "Suite 4"}]
+        text = [{"company": "Branston Ltd"}, {"venue": "Hotel Adlon"}, {"status": "test"}, {"desc": "lorem"},
+                {"city": "Anytown"}, {"company_name": "Acme Inc."}]
+        for extra in found + text:
+            for obj in ({"street": "12 Branston Lane", **extra}, {**extra, "street": "12 Branston Lane"}):
+                with self.subTest(obj=obj):
+                    want = ["ADDRESS"] if extra in found else []
+                    self.assertEqual(street(obj), want)
+
     def test_no_street_line_or_a_business_record_stays_text(self):
         for text in ('{"street": "main"}', '{"street": "Elm Grove"}', "street: 100 users online",
                      '{"street_name": "Elm Grove"}', '{"company": "Acme Inc", "street": "42 Mill Lane"}',
