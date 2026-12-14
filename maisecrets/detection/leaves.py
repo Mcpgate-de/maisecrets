@@ -37,10 +37,13 @@ from .wordlists import words as _words
 # its label finds. A caller can gate on it; it moves up each time a context window that crossed a field is closed.
 # 1: negative contexts, the decode budget and the US address windows (0.8.17). 2: the street after its label (0.8.18).
 # 3: a field over normalise.MAX_TEXT no longer stops the normalisation of its neighbours: the record is scanned whole
-# and again in normalised parts under the limit (0.9.60, #196).
-# Not covered, by design (#22, #195): a Figma file, component or style key after `key` or `file_key` is no finding when
-# a Figma sign stands within 600 characters in the same scan text; a scan of that field alone does not see the sign
-RECORD_CONTEXT_PER_FIELD = 3
+# and again in normalised parts under the limit (0.9.60, #196). 4: the scan of the cleaned copy (entities, zero-width)
+# and the parent of an XML element keep the fields too (0.9.61, #198).
+# Not covered, by design: record context that marks a value as no person's or no secret (docs/DETECTION.md, the
+# record guarantee): a Figma key in a Figma answer (#195), a street with a company, a placeholder or a public place
+# around it, the VAT id after its company's address, single names in a form schema, a placeholder name pair, one
+# gzip pool per object (#198)
+RECORD_CONTEXT_PER_FIELD = 4
 
 _SHORT = {'"': '\\"', "\\": "\\\\", "\n": "\\n", "\r": "\\r", "\t": "\\t", "\b": "\\b", "\f": "\\f"}
 

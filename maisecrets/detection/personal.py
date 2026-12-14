@@ -332,9 +332,10 @@ _XML_OPEN_RE = _LazyRx(r"<(/?)([A-Za-z_][\w.:-]{0,64})(?:\s[^<>]{0,200})?(/?)>")
 
 
 def _xml_parent(text: str, at: int) -> str:
-    """The local name of the element still open at `at`, looking at most 2000 characters back."""
+    """The local name of the element still open at `at`, looking at most 2000 characters back, and in a record scan
+    not past the start of the field: an element of another field is no parent (#198 L6)."""
     depth = 0
-    tags = list(_XML_OPEN_RE.finditer(text, max(0, at - 2000), at))
+    tags = list(_XML_OPEN_RE.finditer(text, max(0, at - 2000, field_start(text, at)), at))
     for t in reversed(tags):
         if t.group(3):
             continue

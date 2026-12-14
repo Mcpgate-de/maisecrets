@@ -36,6 +36,7 @@ slightly different rules is how a redaction leaks.
 from __future__ import annotations
 
 import bisect
+import contextlib
 import contextvars
 import functools
 import hashlib
@@ -3147,10 +3148,33 @@ def _changed_windows_scan(text: str, norm, enabled, channel: str = "prompt", pat
                 windows.append([wa, wb])
         a = b + 1
     out = []
+    fields = _copy_fields(text, starts)
     for wa, wb in windows:
-        for m in _scan(copy[wa:wb], enabled, _copy=True, channel=channel, path=path):
+        w = copy[wa:wb]
+        with _window_fields(w, fields, wa, wb):
+            found = _scan(w, enabled, _copy=True, channel=channel, path=path)
+        for m in found:
             out.append(Match(m.kind, m.type, m.value, m.start + wa, m.end + wa, m.score, m.label))
     return out
+
+
+def _copy_fields(text: str, starts) -> tuple | None:
+    """The field starts and value starts of a record scan (text_index.record_fields) in the offsets of its cleaned copy,
+    or None outside a record scan: a negative context counts only inside its field in the copy too (#198 L2)."""
+    from .text_index import _FIELDS
+    fields = _FIELDS.get()
+    if fields is None or fields[0] is not text:
+        return None
+    return ([bisect.bisect_left(starts, s) for s in fields[1]], [bisect.bisect_left(starts, s) for s in fields[2]])
+
+
+def _window_fields(w: str, fields, wa: int, wb: int):
+    """The record fields of one window of the copy, for its scan; a window that starts inside a field starts it."""
+    from .text_index import record_fields
+    if fields is None:
+        return contextlib.nullcontext()
+    return record_fields(w, [0] + [c - wa for c in fields[0] if wa < c < wb],
+                         [c - wa for c in fields[1] if wa <= c < wb])
 
 
 def _scan_cleaned_copy(text: str, enabled, found: list, taken_starts: list, taken_ends: list,

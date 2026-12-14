@@ -154,6 +154,29 @@ class RecordNegativeContextTests(unittest.TestCase):
         kinds = {(leaf.path, m.type) for leaf, m in leaves.findings_by_leaf(D, obj, channel="tool") if leaf}
         self.assertIn((("last_name",), "NAME"), kinds)
 
+    def test_a_neighbour_field_hides_no_finding_of_the_cleaned_copy(self):
+        # #198 L2: a value found only in the cleaned copy (an HTML entity, a zero-width space) was scanned there without
+        # its record fields, so every negative context of the neighbours counted again
+        targets = [("comment", "Lieferung an Linden" + "stra&szlig;e 12, " + STREET.split(", ", 1)[1]),
+                   ("body_html", "<p>Treffpunkt Linden" + "stra&szlig;e 12, " + STREET.split(", ", 1)[1] + "</p>"),
+                   ("password", PW[:4] + "​" + PW[4:]), ("api_key", TOKEN[:6] + "​" + TOKEN[6:])]
+        checked = 0
+        for kind, neighbour in NEIGHBOURS.items():
+            for key, value in targets:
+                for obj in ({"text": neighbour, key: value}, {key: value, "text": neighbour}):
+                    with self.subTest(neighbour=kind, target=key):
+                        self.assertTrue(_leaf_spans(obj), "premise: the field alone has a finding")
+                        self.assertEqual(_lost(obj), [])
+                        checked += 1
+        self.assertEqual(checked, len(NEIGHBOURS) * len(targets) * 2)
+
+    def test_an_open_element_of_another_field_is_no_parent(self):
+        # #198 L6: the parent of an XML element was looked for 2000 characters back, into the fields before it
+        name = "Svet" + "lana " + SURNAME
+        obj = {"header": "<project>", "xml": f"<fullName>{name}</fullName>"}
+        self.assertTrue(_leaf_spans(obj), "premise: the field alone has a finding")
+        self.assertEqual(_lost(obj), [])
+
 
 if __name__ == "__main__":
     unittest.main()
