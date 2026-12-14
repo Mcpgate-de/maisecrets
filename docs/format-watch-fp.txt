@@ -2278,6 +2278,8 @@ prefect	6b157306b5ce
 privacy	2b61deb47c33
 privatekey	4794d6bafa42
 prodpad	c02d1aed7a62
+prontunoapikey	6d1f445b2415
+prontunosmtppassword	aba3ae229c3a
 prospectcrm	899bdeb8b954
 protocolsio	02eb168051f3
 proxycrawl	bb59da31bd20

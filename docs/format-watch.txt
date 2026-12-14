@@ -2278,6 +2278,8 @@ prefect
 privacy
 privatekey
 prodpad
+prontunoapikey
+prontunosmtppassword
 prospectcrm
 protocolsio
 proxycrawl
