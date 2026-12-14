@@ -3173,8 +3173,10 @@ def _window_fields(w: str, fields, wa: int, wb: int):
     from .text_index import record_fields
     if fields is None:
         return contextlib.nullcontext()
-    return record_fields(w, [0] + [c - wa for c in fields[0] if wa < c < wb],
-                         [c - wa for c in fields[1] if wa <= c < wb])
+    starts, values = fields
+    inside = starts[bisect.bisect_right(starts, wa):bisect.bisect_left(starts, wb)]
+    held = values[bisect.bisect_left(values, wa):bisect.bisect_left(values, wb)]
+    return record_fields(w, [0] + [c - wa for c in inside], [c - wa for c in held])
 
 
 def _scan_cleaned_copy(text: str, enabled, found: list, taken_starts: list, taken_ends: list,

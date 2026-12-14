@@ -248,12 +248,17 @@ def _safe_label(label: str) -> bool:
 
 
 def _caller_label(label):
-    """The label function of findings_by_leaf(label=...): a str for each path, checked."""
+    """The label function of findings_by_leaf(label=...): a str for each path, checked, and asked once per path (the
+    segments and the scan text read the same label, Gate A #198)."""
+    seen: dict = {}
+
     def lab(path):
-        got = label(path)
-        if not isinstance(got, str):
-            raise TypeError("label must return a str for each path")
-        return got
+        if path not in seen:
+            got = label(path)
+            if not isinstance(got, str):
+                raise TypeError("label must return a str for each path")
+            seen[path] = got
+        return seen[path]
     return lab
 
 
@@ -619,7 +624,7 @@ def findings_by_leaf(detector, obj, channel: str = "tool", layout: str = "lines"
     a quote is read with its escapes there, so a value can run over a line end or lose its label (gateway check of
     0.8.10, 2026-11-02).
 
-    `label` (since 0.9.59, layout "lines" only): a function of a string's path that gives the label to write before
+    `label` (since 0.9.61, layout "lines" only): a function of a string's path that gives the label to write before
     the string, "" for none, in place of `label(path)`. A caller that scans each string alone after a label of its
     own gets the same guarantee in one scan per record: each string's findings hold those of that string alone after
     the label (RECORD_CONTEXT_PER_FIELD). A label that cannot stand on a line of a record (more than 64 characters,
@@ -640,7 +645,8 @@ def findings_by_leaf(detector, obj, channel: str = "tool", layout: str = "lines"
         if layout == "lines":
             # each record decodes on its own Budget; the gzip output of the object shares one (#116)
             with one_gzip_pool():
-                return _lines(detector, obj, channel, prep, _caller_label(label) if label else None, **kwargs)
+                return _lines(detector, obj, channel, prep, None if label is None else _caller_label(label),
+                              **kwargs)
         text, leaves = json_text(obj)
         prep.check()
         prep.done()

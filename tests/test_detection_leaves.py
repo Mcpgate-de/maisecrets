@@ -536,6 +536,19 @@ class NameAboveBankBlockInALeafTests(unittest.TestCase):
                     self.assertIn((path, "NAME", self.HOLDER), found)
                     self.assertIn((path, "IBAN", self.IBAN), found)
 
+    def test_a_holder_name_that_only_the_cleaned_copy_reads_is_found(self):
+        # #198: the copy's windows got the field starts but needed the value starts too: the name stands after its
+        # label, at no line start, and with a zero-width space or a soft hyphen only the copy reads it
+        first, last = self.HOLDER.split(" ", 1)
+        for holder in (first[:3] + "​" + first[3:] + " " + last, first + " " + last[:3] + "&shy;" + last[3:]):
+            text = f"{holder}\nBank: Beispielbank\nIBAN: {self.IBAN}"
+            with self.subTest(holder=repr(holder)):
+                alone = [(m.start, m.end) for m in D.findings(text, channel="tool") if m.type == "NAME"]
+                self.assertTrue(alone, "premise: the string alone gives the name")
+                got = [(m.start, m.end) for leaf, m in L.findings_by_leaf(D, {"text": text})
+                       if leaf is not None and m.type == "NAME"]
+                self.assertEqual(got, alone)
+
     def test_a_string_at_a_line_start_gives_its_name_once(self):
         from maisecrets.detection.holder_line import names_above_bank
         from maisecrets.detection.text_index import record_fields
@@ -794,3 +807,46 @@ class CallerLabelTests(unittest.TestCase):
     def test_without_label_nothing_changes(self):
         for obj in self.shapes().values():
             self.assertEqual(L.findings_by_leaf(D, obj), L.findings_by_leaf(D, obj, label=None))
+        # and the default writes the library's labels (Gate A #198: the comparison above holds for any default)
+        calls = []
+
+        class Det:
+            def findings(self, text, channel, **kw):
+                calls.append(text)
+                return []
+        L.findings_by_leaf(Det(), {"id": {"value": "yes"}, "items": [{"a": "1"}]}, label=None)
+        self.assertEqual(calls, ["id: yes", "a: 1"])
+
+    def test_a_label_object_that_is_false_still_gives_the_labels(self):
+        # Gate A #198: a callable whose bool is False was dropped for the library's labels, with no error
+        calls = []
+
+        class Det:
+            def findings(self, text, channel, **kw):
+                calls.append(text)
+                return []
+
+        class Label:
+            def __bool__(self):
+                return False
+
+            def __call__(self, path):
+                return "custom"
+        L.findings_by_leaf(Det(), {"a": "one"}, label=Label())
+        self.assertEqual(calls, ["custom: one"])
+
+    def test_the_label_function_is_asked_once_per_string(self):
+        # Gate A #198: the segments and the scan text asked it twice, and a label that changes split them apart
+        asked, calls = [], []
+
+        class Det:
+            def findings(self, text, channel, **kw):
+                calls.append(text)
+                return []
+
+        def label(path):
+            asked.append(path)
+            return "XYZW"[len(asked) - 1]
+        L.findings_by_leaf(Det(), {"a": "one", "b": "two"}, label=label)
+        self.assertEqual(asked, [("a",), ("b",)])
+        self.assertEqual(calls, ["X: one\nY: two"])
