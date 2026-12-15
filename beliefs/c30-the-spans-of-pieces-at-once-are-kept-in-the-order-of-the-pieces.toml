@@ -3,13 +3,14 @@ belief = "c30-the-spans-of-pieces-at-once-are-kept-in-the-order-of-the-pieces"
 kind = "invariant"
 control = "C30"
 serves = ["M1.3"]
-statement = "When pieces of one text are in flight at once, their spans are kept in the order of the pieces and checked_to is the end of the pieces checked without a gap: a piece that ends early neither wins a name on a cut nor moves checked_to, no piece starts after rate_limited or after the deadline, and a piece behind a failed one sends no further request (#105)."
+statement = "When pieces of one text are in flight at once, their spans are kept in the order of the pieces and checked_to is the end of the pieces checked without a gap: a piece that ends early neither wins a name on a cut nor moves checked_to, no piece starts after rate_limited or after the deadline, and a piece behind a failed one sends no further request (#105), also when it still connected while the earlier one failed (#200)."
 runner = [
   "tests/test_remote_detector.py::ParallelPiecesTests::test_spans_are_kept_in_the_order_of_the_pieces_when_they_end_out_of_order",
   "tests/test_remote_detector.py::ParallelPiecesTests::test_a_later_piece_that_ends_first_does_not_move_checked_to",
   "tests/test_remote_detector.py::ParallelPiecesTests::test_rate_limited_starts_no_further_piece",
   "tests/test_remote_detector.py::ParallelPiecesTests::test_the_deadline_stops_the_pieces_in_flight_and_in_the_queue",
   "tests/test_remote_detector.py::ParallelPiecesTests::test_a_piece_behind_a_failed_one_sends_no_further_request",
+  "tests/test_remote_detector.py::PiecesTests::test_a_piece_that_still_connects_sends_nothing_after_an_earlier_one_failed",
 ]
 
 [[proof]]
@@ -33,5 +34,11 @@ replace = "                            True:\n"
 [[proof]]
 path = "a piece behind a failed one sends again after its Retry-After"
 file = "maisecrets/detection/remote.py"
-find = "                        if first is not None and first < n:\n                            raise _Skipped\n"
-replace = "                        if False:\n                            raise _Skipped\n"
+find = "                    return first is not None and first < n\n"
+replace = "                    return False\n"
+
+[[proof]]
+path = "a piece that still connected goes out after an earlier one failed"
+file = "maisecrets/detection/remote.py"
+find = "                if skip is not None and skip():\n"
+replace = "                if False:\n"

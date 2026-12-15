@@ -242,8 +242,9 @@ class RemoteLayerTests(unittest.TestCase):
         self.assertGreaterEqual(ms + 1, R.wait_ms({"timeout_ms": 300}, chars),
                                 "the whole wait, as for a service that let the request run out")
 
-    def test_a_refusal_for_lack_of_time_is_a_sample_of_the_text_that_was_asked(self):
-        # codex review of #200: most lines came from the cache, so the whole wait belongs to the few that were sent
+    def test_a_refusal_for_lack_of_time_is_no_sample_when_the_cache_answered_a_part(self):
+        # the reviews of #200: the wait was for the whole text, the refusal for the few lines that were sent. Neither
+        # the length of the text nor that of the lines gives the rate of the service
         self.on(timeout_ms=1000)
         rates = Path(HOME, "ner-rate.json")
         self.addCleanup(rates.unlink, True)
@@ -255,9 +256,7 @@ class RemoteLayerTests(unittest.TestCase):
         _post({"stdout": old + new, "stderr": ""})
         sent = len(self.svc.received[-1]["inputs"])
         self.assertLess(sent, 2000, "premise: the old lines came from the cache")
-        ((chars, ms),) = json.loads(rates.read_text())
-        self.assertEqual(chars, sent)
-        self.assertGreaterEqual(ms, 1000)
+        self.assertFalse(rates.exists())
 
     def test_a_quick_504_is_a_sample_of_its_own_time(self):
         self.svc.status, self.svc.answer = 504, lambda _text: {}

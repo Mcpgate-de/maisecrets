@@ -594,6 +594,7 @@ class RemoteDetector:
                 last = {"took": None}
                 caps: dict = {}                # piece -> the cap of its request that runs now
                 halt = {"first": None}         # the lowest piece that failed so far: no later piece sends after it
+                halt_lock = threading.Lock()
 
                 def behind(n: int) -> bool:
                     first = halt["first"]
@@ -654,7 +655,7 @@ class RemoteDetector:
                         ended.put((n, True, piece(n, p, e)))
                     except BaseException as exc:  # noqa: BLE001 - handed to the caller as it is
                         _cut_at(exc, caps.get(n, 0.0), deadline)
-                        with gate["lock"]:       # the lock of the sending: after this no later piece goes out
+                        with halt_lock:
                             if halt["first"] is None or n < halt["first"]:
                                 halt["first"] = n
                         ended.put((n, False, exc))
@@ -719,8 +720,12 @@ class RemoteDetector:
             exc = box.get("error")
             why = "" if exc is None else _why(exc)
             if exc is not None:
-                with gate["lock"]:
-                    gate["cancelled"] = True   # a piece that still connects sends nothing after this answer
+                # a piece that still connects sends nothing after this answer. Who holds the lock for longer sends
+                # already, and a send that stalls must not hold the answer back
+                held = gate["lock"].acquire(timeout=0.05)
+                gate["cancelled"] = True
+                if held:
+                    gate["lock"].release()
         kept, checked = box["progress"]
         kept = list(kept)
         # the deadline (the caller's, or `timeout` for the whole text) stopped it, not a refusal or a request's own cap

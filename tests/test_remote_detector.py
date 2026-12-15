@@ -1437,7 +1437,7 @@ class PiecesTests(unittest.TestCase):
                     conn, target = real_connection(*a)
                     connect = conn.connect
                     if part.n == pieces - 1:
-                        conn.connect = lambda: (connecting.set(), refused.wait(5), time.sleep(0.1), connect())
+                        conn.connect = lambda: (connecting.set(), refused.wait(5), time.sleep(0.5), connect())
                     elif part.n == pieces - 2:
                         conn.connect = lambda: (connecting.wait(5), connect())
                     return conn, target
@@ -1452,10 +1452,20 @@ class PiecesTests(unittest.TestCase):
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]
-        det = rm.RemoteDetector(f"http://127.0.0.1:{port}/ä")
+        det = rm.RemoteDetector(f"http://127.0.0.1:{port}/ä", timeout=5)
         self.assertEqual(det.ask(f"ask {NAME} now", [], time.monotonic() + 5.0)[1].reason, "answer")
-        det = rm.RemoteDetector(f"http://127.0.0.1:{port}/")
+        # timeout=5: Windows says after about 2 s that nothing listens on a port
+        det = rm.RemoteDetector(f"http://127.0.0.1:{port}/", timeout=5)
         self.assertEqual(det.ask(f"ask {NAME} now", [], time.monotonic() + 5.0)[1].reason, "refused", "premise")
+
+    def test_a_request_of_an_answered_text_does_not_go_out(self):
+        gate = {"lock": threading.Lock(), "cancelled": True}
+        self.assertEqual(self.told("http://127.0.0.1:9/", 2.0, 0.5, gate), (None, None))
+
+    def test_only_a_503_says_that_a_text_cannot_finish_in_time(self):
+        svc = self.svc([(429, {"error": "deadline"}, {}, 0.0)])
+        _spans, status = self.ask(svc, f"ask {NAME} now", wait=3.0, timeout=2.0)
+        self.assertEqual((status.reason, status.late), ("rate_limited", 0))
 
     def test_a_service_that_cannot_finish_in_time_is_a_timeout_and_gets_no_retry(self):
         for headers in ({}, {"Retry-After": "0.1"}):
@@ -1463,6 +1473,7 @@ class PiecesTests(unittest.TestCase):
                 svc = self.svc([(503, {"error": "deadline"}, headers, 0.0)])
                 _spans, status = self.ask(svc, f"ask {NAME} now", wait=3.0, timeout=2.0)
                 self.assertEqual((status.state, status.reason, len(svc.received)), ("unavailable", "timeout", 1))
+                self.assertEqual(status.late, len(f"ask {NAME} now"))
 
     def test_a_second_busy_of_a_piece_gets_no_second_retry(self):
         # review L5: two busy answers in a row with time to spare: one retry, two requests, the piece unchecked
