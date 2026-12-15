@@ -260,6 +260,7 @@ class RemoteLayerTests(unittest.TestCase):
 
     def test_a_quick_504_is_a_sample_of_its_own_time(self):
         self.svc.status, self.svc.answer = 504, lambda _text: {}
+        self.svc.delay = 0.05      # more than a step of the clock of Windows (16 ms): a wait of 0 ms is no sample
         self.on(timeout_ms=2000)
         rates = Path(HOME, "ner-rate.json")
         self.addCleanup(rates.unlink, True)
