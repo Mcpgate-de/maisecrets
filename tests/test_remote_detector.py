@@ -1713,13 +1713,14 @@ class ParallelPiecesTests(unittest.TestCase):
                 done[2] = True
                 return (429, {"error": "busy", "retry_after": 1.0}, {}, 0.0)
             if n == 0:
-                self.until(lambda: done.get(1))      # piece 0 ends after the failure: its slot takes no piece 3
-                return (200, [], {}, 0.5)
+                # piece 0 ends after the failure: its slot takes no piece 3. And after the 1 s of piece 2, so ask()
+                # has not answered yet when piece 2 would send again
+                self.until(lambda: done.get(1))
+                return (200, [], {}, 1.5)
             return (200, [], {}, 0.0)
         done: dict = {}
         svc = self.svc(answer)
-        _spans, status = self.ask(svc, text, wait=3.0, timeout=2.0)
-        time.sleep(1.2)                              # a retry of piece 2 (after its 1 s) would arrive by now
+        _spans, status = self.ask(svc, text, wait=5.0, timeout=2.0)      # a retry of piece 2 would arrive in it
         self.assertEqual((status.state, status.reason, status.checked_to), ("partial", "rate_limited", plan[0][2]))
         self.assertEqual(seen, {0: 1, 1: 1, 2: 1}, "piece 2 sent once, piece 3 never")
 
