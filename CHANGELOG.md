@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+## [0.9.61] - 2026-12-15
+
+### Features
+
+- findings_by_leaf takes the caller's labels and scans each record once (b1d7c00)
+
+### Fixes
+
+- a person's name that ends in SE or Co. no longer hides the street next to it in a tool result (34cfe8a)
+- the home street of a contact with a companyName, and of a person named Park or Bank, is masked in a tool result (73e4e12)
+- a person's street next to "location: Berlin" or "org: Engineering" is masked, and a company record named by its name or category stays text (13c9c2f)
+- a person's street in a tool result is masked again when another field holds a word like "Bank" or a line of test code (f560404)
+- findings_by_leaf(label=...) asks the label function once per string and never drops it for the default labels (e7c644c)
+- a street with "2nd floor" or the city Springfield in its record is masked again (26fdad6)
+- a value in HTML entities or with a zero-width space in a tool result is no longer hidden by a neighbouring field (d06ce28)
+
 ## [0.9.60] - 2026-12-14
 
 ### Fixes
