@@ -269,9 +269,11 @@ def verify_tag(tag: str, root: Path = ROOT) -> list:
 
 
 COVERAGE = ROOT / "docs" / "coverage.json"
-TIME_LIMIT = 1.2   # the candidate may take at most this much of the base's CPU time, unless the difference is too
-# small to feel: a short prompt went from 0.43 to 0.55 ms with 205 more rules (+27 %), which no hook notices
-TIME_MIN_DELTA = {"tool_1mb": 0.5, "prompt": 1.0, "one_line": 0.1}   # s for 1 MB, ms for a prompt, s for one line
+TIME_LIMIT = {"tool_1mb": 1.2, "prompt": 1.1, "one_line": 1.2}   # the candidate may take at most this much of the
+# base's CPU time. The short prompt is timed in pairs (scripts/time_detector.py --prompt-pair): equal code stayed
+# within 0.94 to 1.04, so 1.1 stops a slower prompt path long before a person feels it
+TIME_MIN_DELTA = {"tool_1mb": 0.5, "prompt": 0.0, "one_line": 0.1}   # unless the difference is too small to matter:
+# s for 1 MB, s for one line
 TIME_CASES = (("tool_1mb", "1 MB tool text", "s"), ("prompt", "short prompt", "ms"),
               ("one_line", "62 KB one-line JSON with a field label", "s"))
 
@@ -330,30 +332,39 @@ def wait_for_quiet(limit: float = QUIET_LOAD, wait: float = QUIET_WAIT, step: fl
 
 def time_check(cand: Path, tag: str, out: Path, rounds: int = 3) -> tuple:
     """CPU time of the base (the last release tag) and the candidate on the same text, measured in turns so that a
-    change of load meets both; the median of each. The candidate may take at most TIME_LIMIT times the base."""
+    change of load meets both; the median of each. The short prompt is timed in pairs in each round, and its ratio is
+    the median of the rounds' paired ratios. The candidate may take at most TIME_LIMIT times the base."""
     text = _time_text(cand, out / "time-text.txt")
     base = out / "base-checkout"
     _git("worktree", "add", "--detach", str(base), tag, cwd=cand)
     wait_for_quiet()
     load_before = os.getloadavg()[0]
-    runs = {"base": [], "candidate": []}
+    runs, pairs = {"base": [], "candidate": []}, []
+    script = str(cand / "scripts" / "time_detector.py")
     try:
         for _ in range(rounds):
             for name, checkout in (("base", base), ("candidate", cand)):
-                r = subprocess.run([sys.executable, "-I", str(cand / "scripts" / "time_detector.py"), str(checkout),
-                                    str(text)], capture_output=True, text=True, check=True)
+                r = subprocess.run([sys.executable, "-I", script, str(checkout), str(text)], capture_output=True,
+                                   text=True, check=True)
                 runs[name].append(json.loads(r.stdout))
+            r = subprocess.run([sys.executable, "-I", script, "--prompt-pair", str(base), str(cand), str(text)],
+                               capture_output=True, text=True, check=True)
+            pairs.append(json.loads(r.stdout))
     finally:
         _git("worktree", "remove", "--force", str(base), cwd=cand)
     load_after = os.getloadavg()[0]
+    for name in runs:
+        for run, pair in zip(runs[name], pairs):
+            run["prompt"] = pair[name]
     med = {name: {k: sorted(x[k] for x in rs)[len(rs) // 2] for k, _l, _u in TIME_CASES if all(k in x for x in rs)}
            for name, rs in runs.items()}
-    return time_report(med, tag, rounds, (load_before, load_after), os.cpu_count() or 1)
+    ratios = {"prompt": sorted(p["ratio"] for p in pairs)[len(pairs) // 2]}
+    return time_report(med, tag, rounds, (load_before, load_after), os.cpu_count() or 1, ratios)
 
 
-def time_report(med: dict, tag: str, rounds: int, loads: tuple, cpus: int) -> tuple:
+def time_report(med: dict, tag: str, rounds: int, loads: tuple, cpus: int, ratios: dict | None = None) -> tuple:
     """The lines of the time table and whether the candidate is too slow: above TIME_LIMIT of the base and slower by
-    more than TIME_MIN_DELTA."""
+    more than TIME_MIN_DELTA. A ratio in `ratios` (the paired prompt) replaces candidate/base of the medians."""
     lines, failed = ["", f"CPU time, base {tag} and candidate in turns ({rounds} rounds, median; load average "
                          f"{loads[0]:.1f} before, {loads[1]:.1f} after, {cpus} CPUs):", "",
                      "| Text | Base | Candidate | Ratio |", "|---|---:|---:|---:|"], False
@@ -361,8 +372,8 @@ def time_report(med: dict, tag: str, rounds: int, loads: tuple, cpus: int) -> tu
         if key not in med["base"] or key not in med["candidate"]:
             continue   # a case the timing script of this candidate does not measure
         b, c = med["base"][key], med["candidate"][key]
-        ratio = c / b if b else 1.0
-        slow = ratio > TIME_LIMIT and c - b > TIME_MIN_DELTA[key]
+        ratio = (ratios or {}).get(key, c / b if b else 1.0)
+        slow = ratio > TIME_LIMIT[key] and (ratio - 1) * b > TIME_MIN_DELTA[key]
         failed |= slow
         lines.append(f"| {label} | {b} {unit} | {c} {unit} | {ratio:.2f}" + (" **slower**" if slow else "") + " |")
     if max(loads) > cpus:
@@ -381,7 +392,8 @@ def main(argv: list) -> int:
     ap.add_argument("--keep", action="store_true", help="write the results to bench/results/ as the next baseline")
     ap.add_argument("--verify-tag", help="check that a release tag holds the measured runtime trees")
     ap.add_argument("--catalogs", type=Path, help="the catalog clones of docs/coverage.json: coverage may not fall")
-    ap.add_argument("--time", action="store_true", help="CPU time against the last release: at most 20 %% more")
+    ap.add_argument("--time", action="store_true",
+                    help="CPU time against the last release: at most 20 %% more, 10 %% for a short prompt")
     a = ap.parse_args(argv)
     if a.verify_tag:
         differ = verify_tag(a.verify_tag)

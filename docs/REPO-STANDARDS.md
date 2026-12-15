@@ -155,9 +155,11 @@ and OpenAI plugin directories.
   too large for CI.
 - **The release gate also guards coverage and time.** `--catalogs DIR` measures the candidate on the catalog clones
   of `docs/coverage.json`: per catalog, the rules found bare and after a label may not fall. `--time` measures the CPU
-  time of the last release and the candidate in turns on the same 1 MB text and a short prompt; the gate stops when the
-  candidate takes more than 1.2 times the base and more than 0.5 s (1 MB) or 1 ms (prompt) longer, and it reports the
-  load average. With `--keep` the gate writes the coverage of the release to `docs/coverage.json` and
+  time of the last release and the candidate in turns on the same 1 MB text; the gate stops when the candidate takes
+  more than 1.2 times the base and more than 0.5 s longer, and it reports the load average. The short prompt takes
+  less than 1 ms, and its CPU time moves with the state of the host by up to 42 % at the same code, so two worker
+  processes run blocks of it in turns, and the median ratio of the pairs may be at most 1.1
+  (`scripts/time_detector.py --prompt-pair`, about 9 s a round). With `--keep` the gate writes the coverage of the release to `docs/coverage.json` and
   `docs/coverage-rules.txt`. On Mondays the scheduled job `coverage_drift` measures `main` on the newest catalogs and
   turns red on a new catalog rule that maisecrets misses even after a label (docs/DETECTION-COVERAGE.md).
 - **New token formats are watched daily.** Renovate keeps the vendored rule sets current; the scheduled job
