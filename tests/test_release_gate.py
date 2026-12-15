@@ -297,6 +297,7 @@ class CoverageAndTimeTests(unittest.TestCase):
             return subprocess.CompletedProcess(cmd, 0, json.dumps(out), "")
         with tempfile.TemporaryDirectory() as d, mock.patch.object(gate.subprocess, "run", run), \
                 mock.patch.object(gate, "_git"), mock.patch.object(gate, "wait_for_quiet"), \
+                mock.patch.object(gate.os, "getloadavg", return_value=(1.0, 1.0, 1.0), create=True), \
                 mock.patch.object(gate, "_time_text", return_value=Path(d) / "t.txt"):
             lines, failed = gate.time_check(Path(d), "v1", Path(d))
         self.assertEqual(sum("--prompt-pair" in c for c in calls), 3, "one pair run in each round")
