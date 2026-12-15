@@ -3,6 +3,7 @@ element and an SQL comparison. The names of #43 (role_names.key_names), the pass
 these forms. Kept out of core.py and personal.py, which are at the size limit of a release file."""
 from __future__ import annotations
 
+import functools
 import re
 from .wordlists import words as _words, word_tuple as _word_tuple
 
@@ -109,23 +110,84 @@ def _street_ok(v: str) -> bool:
 
 # a test or placeholder record (Musterstraße, Anytown, a fixture) and a well-known public address are no person's
 _PLACEHOLDER_RE = _LazyRx(
-    r"(?i)(?<![a-z])(?:muster\w*|anytown|springfield|test\w*|sample|example|fake|fixture|dummy|lorem|placeholder"
+    r"(?i)(?<![a-z])(?:muster\w*|anytown|test\w*|sample|example|fake|fixture|dummy|lorem|placeholder"
     r"|1600 amphitheatre|1 infinite loop|one apple park|1 microsoft way|1 hacker way|410 terry ave|10 downing street"
-    r"|1600 pennsylvania|742 evergreen|suite|ste\.?(?= ?\d)|floor)(?![a-z])")
+    r"|1600 pennsylvania|742 evergreen|suite|ste\.?(?= ?\d))(?![a-z])")
 # a place as the parent of the street: a venue, a store, a location of a business
 _PLACE_PARENT_RE = _LazyRx(r"(?i)[\"']?(?:venue|store|location|place|merchant|branch|site|facility)[\"']?\s*[:=]")
+
+
+# the key of a record field that names the business of the record itself: its field makes the record a business
+# record whatever its value (company: Branston Ltd). Not org (a department), not employer or office (a person's), not
+# merchant (a buyer's record names it), and not camelCase: companyName stands in a person's contact (Microsoft Graph)
+_ENTITY_KEY_RE = _LazyRx(r"(?:company|organi[sz]ation|firm|business|vendor|supplier)(?:_name)?")
+# a field that names a place or the kind of the record: it counts with a business or public-place sign in its value
+# (category: restaurant, location: Hotel Adlon), not with a value of its own (location: Berlin, office: Remote)
+_NAMED_KEY_RE = _LazyRx(
+    r"(?i)category|categories|type|kind|location|place|site|venue|store|shop|branch|office|warehouse|facility"
+    r"|merchant(?:_name)?")
+# a field that names the record: it counts only with a legal form at the end of its value (name: Acme Inc): a place
+# word in a person's name is a surname (Jane Park, Bank, Church)
+_NAME_KEY_RE = _LazyRx(r"(?i)(?:(?:display|legal|business|trade)_?)?name")
+@functools.lru_cache(maxsize=1)
+def _legal_end():
+    """A legal form at the end of a name (Acme Inc, Beispiel GmbH): the forms of personal._LEGAL_FORMS, which the rule
+    before #198 already counted anywhere near the street; a form it did not know (SE, Co.) ends a person's name too."""
+    from .personal import _LEGAL_FORMS
+    return re.compile(r"(?i)(?<![a-z])(?:" + _LEGAL_FORMS + r")\.?$")
+
+
+# a placeholder place as the whole value of another field (city: Anytown, Musterstadt); test, sample and suite count
+# only in the street's own field, where they name the address (source: Testimonial is no test record)
+_PLACEHOLDER_PLACE_RE = _LazyRx(r"(?i)muster\w*|anytown")
 
 
 def _a_business_near(text: str, a: int, b: int) -> bool:
     """A company, an office or a public place in the record around a street key, a test or placeholder record, or a
     well-known public address: its street stays text, as the address rules leave it (the setting business_addresses
-    mask turns the business regexes off; a placeholder stays text either way)."""
+    mask turns the business regexes off; a placeholder stays text either way). In a record scan of findings_by_leaf
+    another field counts only as _a_business_field says: a word in a note or in code next to a person's street, or a
+    neutral value under a place key, is no business record (#198, Gate B)."""
     from .personal import _BUSINESS_RE, _NOT_A_HOME_RE
+    from .text_index import field_end, field_start, in_record
     lo, hi = max(0, a - 300), min(len(text), b + 300)
-    if _PLACEHOLDER_RE.search(text, lo, hi):
+    fs, fe = (field_start(text, a), field_end(text, a)) if in_record(text) else (lo, hi)
+    flo, fhi = max(lo, fs), min(hi, fe)
+    if _PLACEHOLDER_RE.search(text, flo, fhi) or _NOT_A_HOME_RE.search(text, flo, fhi) \
+            or _BUSINESS_RE.search(text, flo, fhi) or _PLACE_PARENT_RE.search(text, flo, a):
         return True
-    return bool(_NOT_A_HOME_RE.search(text, lo, hi) or _BUSINESS_RE.search(text, lo, hi)
-                or _PLACE_PARENT_RE.search(text, lo, a))
+    return in_record(text) and _a_business_field(text, lo, hi, fs)
+
+
+def _a_business_field(text: str, lo: int, hi: int, own: int) -> bool:
+    """Another field of the record within [lo, hi): its key names the business of the record, or it names a place or
+    the kind of the record and its value has a business or public-place sign, or it names the record and its value
+    ends in a legal form, or its whole value is a placeholder place. Only a field whose key starts in the window
+    counts, and only a sign that ends inside the window: the field is read whole, so a cut at the window edge makes no
+    sign (Banking is no Bank, SEYMOUR no SE)."""
+    import bisect
+    from .personal import _BUSINESS_RE, _NOT_A_HOME_RE
+    from .text_index import _FIELDS
+    starts = _FIELDS.get()[1]
+    for k in range(bisect.bisect_left(starts, lo), bisect.bisect_left(starts, hi)):
+        s = starts[k]
+        if s == own:
+            continue
+        e = starts[k + 1] if k + 1 < len(starts) else len(text)
+        key, sep, raw = text[s:e].rstrip("\n").partition(": ")
+        if not sep:
+            continue
+        key, value = key.strip(), raw.strip()
+        room = hi - (s + len(key) + len(sep)) - (len(raw) - len(raw.lstrip()))   # characters of the value in the window
+        whole = len(value) <= room
+        if _ENTITY_KEY_RE.fullmatch(key) or (whole and _PLACEHOLDER_PLACE_RE.fullmatch(value)):
+            return True
+        if _NAMED_KEY_RE.fullmatch(key) and any(m.end() <= room for rx in (_NOT_A_HOME_RE, _BUSINESS_RE)
+                                                for m in rx.finditer(value)):
+            return True
+        if whole and _NAME_KEY_RE.fullmatch(key) and _legal_end().search(value):
+            return True
+    return False
 
 
 # the kinds hits() reports: core._personal_steps runs it only when `enabled` holds one (#59)
