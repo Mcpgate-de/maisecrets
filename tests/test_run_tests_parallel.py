@@ -63,6 +63,19 @@ class ParallelRunnerTests(unittest.TestCase):
         self.assertIn('line 4 in test_waits_forever', p.stdout)
         self.assertRegex(p.stderr, r"\d+/2 test_ok \d+ s\n")    # the progress line of a finished file
 
+    def test_a_file_with_a_cpu_bound_starts_after_the_others_ended_and_can_fail_the_run(self):
+        # #197: load from the other files raises the CPU time of a call
+        slow = ("import time, unittest\nfrom pathlib import Path\nclass T(unittest.TestCase):\n"
+                "    def test_x(self):\n        time.sleep(1)\n        Path(__file__ + '.done').touch()\n")
+        alone = ("import unittest\nfrom pathlib import Path\nclass T(unittest.TestCase):\n    def test_x(self):\n"
+                 "        self.assertEqual(len(list(Path(__file__).parent.glob('*.done'))), {n})\n")
+        for n, code in ((2, 0), (3, 1)):
+            with self.subTest(n=n):
+                p = run_in({"test_a.py": slow, "test_z.py": slow, "test_cost_alone.py": alone.format(n=n)})
+                self.assertEqual(p.returncode, code, p.stdout + p.stderr)
+                self.assertIn("3/3 test_cost_alone", p.stderr)
+                self.assertIn("Ran 3 tests", p.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -37,6 +37,8 @@ import _cpus  # noqa: E402
 SLOW_FIRST = ("test_cli_matrix", "test_vault_refs", "test_label_languages", "test_rules_from_the_catalogs",
               "test_word_values_not_hunted", "test_invariant_model_output", "test_rules_from_other_detectors",
               "test_skill")
+# run after all others, one at a time: their bounds are CPU seconds, and load raises those too (#197)
+RUN_ALONE = ("test_cost_alone",)
 
 
 UNIT_FILE = Path(__file__).resolve().parent / "_unit_file.py"
@@ -78,7 +80,9 @@ def main(argv: list) -> int:
     ap.add_argument("--file-timeout", type=float, default=FILE_TIMEOUT)
     a = ap.parse_args(argv)
     names = sorted(p.stem for p in Path("tests").glob("test_*.py"))
-    order = sorted(names, key=lambda n: (SLOW_FIRST.index(n) if n in SLOW_FIRST else len(SLOW_FIRST), n))
+    alone = [n for n in names if n in RUN_ALONE]
+    order = sorted((n for n in names if n not in RUN_ALONE),
+                   key=lambda n: (SLOW_FIRST.index(n) if n in SLOW_FIRST else len(SLOW_FIRST), n))
     n = workers(a.j)
     t0 = time.monotonic()
     count = []
@@ -86,12 +90,13 @@ def main(argv: list) -> int:
     def one(name: str) -> tuple:
         r = run(name, a.file_timeout)
         count.append(name)
-        print(f"{len(count)}/{len(order)} {name} {r[3]:.0f} s" + ("" if r[1] == 0 and r[4] else " FAILED"),
+        print(f"{len(count)}/{len(names)} {name} {r[3]:.0f} s" + ("" if r[1] == 0 and r[4] else " FAILED"),
               file=sys.stderr, flush=True)
         return r
 
     with ThreadPoolExecutor(max_workers=n) as pool:
         done = {name: (rc, out, sec, ran) for name, rc, out, sec, ran in pool.map(one, order)}
+    done.update((name, (rc, out, sec, ran)) for name, rc, out, sec, ran in map(one, alone))
     total, bad, lines = 0, [], []
     for name in names:
         rc, out, sec, ran = done[name]
