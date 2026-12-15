@@ -174,6 +174,20 @@ class CostTests(unittest.TestCase):
         repeats. A wall-clock bound of 5 s held on any machine and failed on a busy runner at the same
         code (suite review, 2026-09-27); the count is the same everywhere. The time bound reads the
         CPU time of the process: half the watchdog (#174)."""
+        # #174: the bound is the CPU time of this process, not the wall clock. Alone on a GitHub runner the call took
+        # 2.0 to 2.8 s (Windows) and 2.2 to 3.2 s (macOS); in the parallel suite the wall clock reached 16.1 and
+        # 18.3 s on Windows while the other test files held the cores.
+        # #197: load raises the CPU time too (8.03 and 8.16 s on Windows at unchanged code), but only ever adds to it.
+        # So a call over the bound is measured again, at most twice, each time with a new vault and a new text
+        watchdog = hooks.WATCHDOG_SECONDS["post-tool"]
+        works = []
+        while len(works) < 3 and (not works or works[-1] >= watchdog / 2):
+            _reset()
+            works.append(self.cost_of_a_megabyte())
+        self.assertLess(works[-1], watchdog / 2, f"post-tool worked {works} s on 1 MB; the watchdog fires at "
+                                                 f"{watchdog} s")
+
+    def cost_of_a_megabyte(self) -> float:
         from unittest import mock
         v = Vault()
         keys = []
@@ -190,21 +204,16 @@ class CostTests(unittest.TestCase):
         def counted(self, value):
             calls["n"] += 1
             return real(self, value)
-        started, cpu = time.monotonic(), time.process_time()
+        cpu = time.process_time()
         with mock.patch.object(Vault, "fingerprint", counted):
             out = hooks.post_tool({"tool_name": "Bash", "session_id": "S1", "prompt_id": "p",
                                    "tool_response": {"stdout": text}})
-        took, work = time.monotonic() - started, time.process_time() - cpu
+        work = time.process_time() - cpu
         # 105 distinct candidates in this text (measured 2026-09-27); without the dedupe 1 106
         self.assertLess(calls["n"], 500, "a repeated token or line was fingerprinted again")
-        # #174: the bound is the CPU time of this process, not the wall clock. Alone on a GitHub runner the call took
-        # 2.0 to 2.8 s (Windows) and 2.2 to 3.2 s (macOS); in the parallel suite the wall clock reached 16.1 and
-        # 18.3 s on Windows while the other test files held the cores
-        watchdog = hooks.WATCHDOG_SECONDS["post-tool"]
-        self.assertLess(work, watchdog / 2, f"post-tool worked {work:.1f}s (wall {took:.1f}s) on 1 MB; the "
-                                            f"watchdog fires at {watchdog} s")
         redacted = out["hookSpecificOutput"]["updatedToolOutput"]["stdout"]
         self.assertNotIn("QzT9xW", redacted)
+        return work
 
 
 if __name__ == "__main__":
