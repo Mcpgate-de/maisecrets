@@ -37,10 +37,13 @@ from .wordlists import words as _words
 # its label finds. A caller can gate on it; it moves up each time a context window that crossed a field is closed.
 # 1: negative contexts, the decode budget and the US address windows (0.8.17). 2: the street after its label (0.8.18).
 # 3: a field over normalise.MAX_TEXT no longer stops the normalisation of its neighbours: the record is scanned whole
-# and again in normalised parts under the limit (0.9.60, #196).
-# Not covered, by design (#22, #195): a Figma file, component or style key after `key` or `file_key` is no finding when
-# a Figma sign stands within 600 characters in the same scan text; a scan of that field alone does not see the sign
-RECORD_CONTEXT_PER_FIELD = 3
+# and again in normalised parts under the limit (0.9.60, #196). 4: the scan of the cleaned copy (entities, zero-width)
+# and the parent of an XML element keep the fields too (0.9.61, #198).
+# Not covered, by design: record context that marks a value as no person's or no secret (docs/DETECTION.md, the
+# record guarantee): a Figma key in a Figma answer (#195), a street with a company, a placeholder or a public place
+# around it, the VAT id after its company's address, single names in a form schema, a placeholder name pair, one
+# gzip pool per object (#198)
+RECORD_CONTEXT_PER_FIELD = 4
 
 _SHORT = {'"': '\\"', "\\": "\\\\", "\n": "\\n", "\r": "\\r", "\t": "\\t", "\b": "\\b", "\f": "\\f"}
 
@@ -219,19 +222,44 @@ def label(path: tuple) -> str:
     return _label(path)
 
 
-def _segments(group: list) -> list:
+def _segments(group: list, lab=None) -> list:
     """A record cut before each string that has no label: on its own line after another string, the last line of that
     string (`password:`) would read as its label, which neither string gives alone (codex review, 2026-11-02). A string
     that is empty or white space only is left out: it holds nothing to find, and its label line (`address: `) would take
     the next line as its value (gateway review, 2026-11-03); cutting the record there cost a scan per empty field."""
+    lab = lab or _label
     out = []
+    solo = False
     for leaf in group:
         if not leaf.value.strip():
             continue
-        if not out or not _label(leaf.path):
+        label = lab(leaf.path)
+        # a label of the caller that cannot stand on a line of a record (label=) is scanned alone, as written
+        alone = bool(label) and not _safe_label(label)
+        if not out or not label or alone or solo:
             out.append([])
         out[-1].append(leaf)
+        solo = alone
     return out
+
+
+def _safe_label(label: str) -> bool:
+    return _key_label(label) == label
+
+
+def _caller_label(label):
+    """The label function of findings_by_leaf(label=...): a str for each path, checked, and asked once per path (the
+    segments and the scan text read the same label, Gate A #198)."""
+    seen: dict = {}
+
+    def lab(path):
+        if path not in seen:
+            got = label(path)
+            if not isinstance(got, str):
+                raise TypeError("label must return a str for each path")
+            seen[path] = got
+        return seen[path]
+    return lab
 
 
 def _response_order(detector, texts: list, kwargs: dict):
@@ -245,7 +273,8 @@ def _response_order(detector, texts: list, kwargs: dict):
     return rules_for(order, joined, core._lower(joined))
 
 
-def _lines(detector, obj, channel: str, prep, **kwargs) -> list:
+def _lines(detector, obj, channel: str, prep, lab=None, **kwargs) -> list:
+    lab = lab or _label
     out = []
     segments = []
     # a string a record already holds after the same label (Slack writes each message twice, in text and in blocks)
@@ -261,10 +290,10 @@ def _lines(detector, obj, channel: str, prep, **kwargs) -> list:
         sentences += joined
         rec = rec + [leaf for leaf, _nodes in joined]
         first: dict = {}
-        for group in _segments(rec):
+        for group in _segments(rec, lab):
             parts, placed, starts, n = [], [], [], 0
             for leaf in group:
-                label = _label(leaf.path)
+                label = lab(leaf.path)
                 seen = first.setdefault((label, leaf.value), leaf)
                 if seen is not leaf:
                     copies.append((leaf, seen))
@@ -581,7 +610,7 @@ def _placed(found: list, placed: list) -> list:
 
 
 def findings_by_leaf(detector, obj, channel: str = "tool", layout: str = "lines", *, numbers: bool = False,
-                     **kwargs) -> list:
+                     label=None, **kwargs) -> list:
     """The findings of the object's strings, as `(leaf, match)`: `match.start`, `match.end` and `match.value` are
     those of the string `leaf.value`. Further keyword arguments go to `detector.findings`.
 
@@ -593,9 +622,20 @@ def findings_by_leaf(detector, obj, channel: str = "tool", layout: str = "lines"
     layout "lines" (the default since 0.8.11): one scan per record (`records`), each string on a line of its own after
     its last key, as written (no JSON escape). layout "json": one scan of the JSON text; a string with a line break or
     a quote is read with its escapes there, so a value can run over a line end or lose its label (gateway check of
-    0.8.10, 2026-11-02)."""
+    0.8.10, 2026-11-02).
+
+    `label` (since 0.9.61, layout "lines" only): a function of a string's path that gives the label to write before
+    the string, "" for none, in place of `label(path)`. A caller that scans each string alone after a label of its
+    own gets the same guarantee in one scan per record: each string's findings hold those of that string alone after
+    the label (RECORD_CONTEXT_PER_FIELD). A label that cannot stand on a line of a record (more than 64 characters,
+    a line break or a control character, one of `: = | " '`, a page cursor) is scanned alone, as written (ai-gateway
+    #2596)."""
     if layout not in ("lines", "json"):
         raise ValueError("layout must be lines or json")
+    if label is not None and layout != "lines":
+        raise ValueError("label works with layout lines only")
+    if label is not None and not callable(label):
+        raise TypeError("label must be a function of the path")
     # one record of where the time went for all segments (#114); a ScanIncomplete raised in it carries it
     with _timing.entry(kwargs.get("deadline") is not None) as (rec, outer):
         # the work before the first scan checks the deadline too (#152), and its time is prepare_ms
@@ -606,7 +646,8 @@ def findings_by_leaf(detector, obj, channel: str = "tool", layout: str = "lines"
         if layout == "lines":
             # each record decodes on its own Budget; the gzip output of the object shares one (#116)
             with one_gzip_pool():
-                return _lines(detector, obj, channel, prep, **kwargs)
+                return _lines(detector, obj, channel, prep, None if label is None else _caller_label(label),
+                              **kwargs)
         text, leaves = json_text(obj)
         prep.check()
         prep.done()

@@ -363,7 +363,6 @@ class LinesLayoutTests(unittest.TestCase):
             L.findings_by_leaf(D, {}, layout="xml")
 
 
-
 class RecordCopyTests(unittest.TestCase):
     """A string that its record already holds after the same label is scanned once, and the copy gets the findings of
     the first (Slack writes each message twice, in text and in blocks)."""
@@ -536,6 +535,34 @@ class NameAboveBankBlockInALeafTests(unittest.TestCase):
                     found = self.kinds(obj)
                     self.assertIn((path, "NAME", self.HOLDER), found)
                     self.assertIn((path, "IBAN", self.IBAN), found)
+
+    def test_a_holder_name_that_only_the_cleaned_copy_reads_is_found(self):
+        # #198: the copy's windows got the field starts but needed the value starts too: the name stands after its
+        # label, at no line start, and with a zero-width space or a soft hyphen only the copy reads it
+        first, last = self.HOLDER.split(" ", 1)
+        for holder in (first[:3] + "​" + first[3:] + " " + last, first + " " + last[:3] + "&shy;" + last[3:]):
+            text = f"{holder}\nBank: Beispielbank\nIBAN: {self.IBAN}"
+            with self.subTest(holder=repr(holder)):
+                alone = [(m.start, m.end) for m in D.findings(text, channel="tool") if m.type == "NAME"]
+                self.assertTrue(alone, "premise: the string alone gives the name")
+                got = [(m.start, m.end) for leaf, m in L.findings_by_leaf(D, {"text": text})
+                       if leaf is not None and m.type == "NAME"]
+                self.assertEqual(got, alone)
+
+    def test_each_window_of_the_cleaned_copy_gets_only_its_own_value_starts(self):
+        # #198, Gate B: two changed windows far apart in one record; a value start of the first window shifted into the
+        # second fell outside its text
+        first, last = self.HOLDER.split(" ", 1)
+        block = f"{first[:3]}​{first[3:]} {last}\nBank: Beispielbank\nIBAN: {self.IBAN}"
+        obj = {"a": block, **{f"pad{i}": "Lorem ipsum dolor sit amet, consectetur " * 2 for i in range(60)},
+               "b": "Notiz\n" + block}
+        lead = "b: "
+        alone = [(m.start - len(lead), m.end - len(lead)) for m in D.findings(lead + obj["b"], channel="tool")
+                 if m.type == "NAME"]
+        self.assertTrue(alone, "premise: the string alone gives the name")
+        got = [(m.start, m.end) for leaf, m in L.findings_by_leaf(D, obj)
+               if leaf is not None and leaf.path == ("b",) and m.type == "NAME"]
+        self.assertEqual(got, alone)
 
     def test_a_string_at_a_line_start_gives_its_name_once(self):
         from maisecrets.detection.holder_line import names_above_bank
@@ -719,3 +746,122 @@ class LargeNeighbourTests(unittest.TestCase):
                     for (leaf, pos), start in zip(at, starts):
                         self.assertEqual(text[pos:pos + len(leaf.value)], leaf.value)
                         self.assertEqual(text[start:pos], leaf.path[0] + ": ")
+
+
+def _luhn(head: str) -> str:
+    """A card number made at run time: head and its Luhn check digit."""
+    total = 0
+    for i, ch in enumerate(reversed(head)):
+        x = int(ch)
+        if i % 2 == 0:
+            x = x * 2 - 9 if x * 2 > 9 else x * 2
+        total += x
+    return head + str((10 - total % 10) % 10)
+
+
+def _last_key(path) -> str:
+    return next((part for part in reversed(path) if isinstance(part, str)), "")
+
+
+class CallerLabelTests(unittest.TestCase):
+    """findings_by_leaf(label=...): a caller that scans each string alone after a label of its own gets the same
+    findings in one scan per record (ai-gateway #2596: a second scan per string under the last key cost about 89 % of
+    the masking time). The values are synthetic."""
+    CARD = _luhn("4532" + "0151" + "1283" + "036")
+
+    def shapes(self):
+        return {
+            "a card under a wrapper key below id": {"id": {"value": self.CARD}},
+            "values below a parent key": {"notes": {"values": ["Freigabe am Montag", "Mail an " + MAIL]}},
+            "records of a list": [{"phone": {"number": "Rückruf heute"}}, {"token": TOKEN}],
+            "a token under a wrapper key": {"access": {"value": TOKEN}},
+        }
+
+    def test_the_premise_the_label_of_the_library_drops_a_card_that_the_last_key_keeps(self):
+        obj = {"id": {"value": self.CARD}}
+        self.assertEqual([], [m for leaf, m in L.findings_by_leaf(D, obj) if leaf])
+        self.assertEqual(["CARD"], [m.type for m in D.findings("value: " + self.CARD, channel="tool")])
+
+    def test_each_string_gets_what_it_gets_alone_after_the_callers_label(self):
+        for name, obj in self.shapes().items():
+            with self.subTest(name):
+                got = sorted((leaf.path, m.type, m.start, m.end)
+                             for leaf, m in L.findings_by_leaf(D, obj, label=_last_key) if leaf)
+                self.assertEqual(got, _oracle(obj))
+        self.assertTrue(all(_oracle(o) for o in self.shapes().values()), "the premise: each shape has a finding")
+
+    def test_one_call_per_record_with_the_callers_labels(self):
+        calls = []
+
+        class Det:
+            def findings(self, text, channel, **kw):
+                calls.append(text)
+                return []
+        L.findings_by_leaf(Det(), {"ok": {"value": "yes"}, "items": [{"a": "1", "b": {"c": ["2", "3"]}}]},
+                           label=lambda p: _last_key(p).upper())
+        self.assertEqual(calls, ["VALUE: yes", "A: 1\nC: 2\nC: 3"])
+
+    def test_a_label_that_cannot_stand_on_a_record_line_is_scanned_alone_as_written(self):
+        calls = []
+
+        class Det:
+            def findings(self, text, channel, **kw):
+                calls.append(text)
+                return []
+        L.findings_by_leaf(Det(), [{"a": "1", "x:y": "2", "b": "3"}], label=_last_key)
+        self.assertEqual(calls, ["a: 1", "x:y: 2", "b: 3"])
+
+    def test_a_wrong_label_argument_is_refused(self):
+        with self.assertRaises(TypeError):
+            L.findings_by_leaf(D, {"a": "b"}, label="value")
+        with self.assertRaises(TypeError):
+            L.findings_by_leaf(D, {"a": "b"}, label=lambda p: None)
+        with self.assertRaises(ValueError):
+            L.findings_by_leaf(D, {"a": "b"}, layout="json", label=_last_key)
+
+    def test_without_label_nothing_changes(self):
+        for obj in self.shapes().values():
+            self.assertEqual(L.findings_by_leaf(D, obj), L.findings_by_leaf(D, obj, label=None))
+        # and the default writes the library's labels (Gate A #198: the comparison above holds for any default)
+        calls = []
+
+        class Det:
+            def findings(self, text, channel, **kw):
+                calls.append(text)
+                return []
+        L.findings_by_leaf(Det(), {"id": {"value": "yes"}, "items": [{"a": "1"}]}, label=None)
+        self.assertEqual(calls, ["id: yes", "a: 1"])
+
+    def test_a_label_object_that_is_false_still_gives_the_labels(self):
+        # Gate A #198: a callable whose bool is False was dropped for the library's labels, with no error
+        calls = []
+
+        class Det:
+            def findings(self, text, channel, **kw):
+                calls.append(text)
+                return []
+
+        class Label:
+            def __bool__(self):
+                return False
+
+            def __call__(self, path):
+                return "custom"
+        L.findings_by_leaf(Det(), {"a": "one"}, label=Label())
+        self.assertEqual(calls, ["custom: one"])
+
+    def test_the_label_function_is_asked_once_per_string(self):
+        # Gate A #198: the segments and the scan text asked it twice, and a label that changes split them apart
+        asked, calls = [], []
+
+        class Det:
+            def findings(self, text, channel, **kw):
+                calls.append(text)
+                return []
+
+        def label(path):
+            asked.append(path)
+            return "XYZW"[len(asked) - 1]
+        L.findings_by_leaf(Det(), {"a": "one", "b": "two"}, label=label)
+        self.assertEqual(asked, [("a",), ("b",)])
+        self.assertEqual(calls, ["X: one\nY: two"])

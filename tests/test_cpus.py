@@ -18,9 +18,12 @@ import _cpus  # noqa: E402
 
 
 def _load(name):
+    """A script as a module. scan_tree sets its own temp home in os.environ at import: the environment is put back, or
+    every later test of a single-process run (unittest discover) runs in that home and fails the hygiene check."""
     spec = importlib.util.spec_from_file_location(f"_cpus_test_{name}", ROOT / "scripts" / f"{name}.py")
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    with mock.patch.dict(os.environ):
+        spec.loader.exec_module(module)
     return module
 
 

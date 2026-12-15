@@ -114,9 +114,71 @@ class StreetAfterAKeyTests(unittest.TestCase):
                      '{"addressLine1": "58 Orchard Terrace"}', '{"billing_street": "42 Mill Lane"}',
                      '{"street": "Hauptstraße 5"}', '{"address1": "19 Elm Grove"}',
                      '{"shipping_street": "19 Elm Grove"}',
-                     '{"order": {"shipping_address": {"address1": "150 Elgin Street"}}}'):
+                     '{"order": {"shipping_address": {"address1": "150 Elgin Street"}}}',
+                     # #198: a floor and the real city Springfield are no placeholder or business record; 742
+                     # Evergreen Terrace stays the placeholder address
+                     '{"street": "12 Branston Lane", "address_line2": "2nd floor", "city": "Leeds"}',
+                     '{"street": "58 Orchard Terrace", "city": "Springfield", "state": "IL"}'):
             with self.subTest(text=text):
                 self.assertIn("address-after-key", [k for k, _v in kinds(text)])
+
+    def test_a_contact_with_a_company_keeps_its_home_street(self):
+        # Gate B round 3: a Microsoft Graph contact; companyName hid the street of homeAddress, which base masked
+        from maisecrets.detection import Detector, leaves
+        obj = {"givenName": "Jane", "surname": "Roe", "companyName": "Contoso",
+               "homeAddress": {"street": "12 Branston Lane", "city": "Leeds", "postalCode": "LS1 4AP"}}
+        got = [m.type for leaf, m in leaves.findings_by_leaf(Detector(), obj)
+               if leaf and leaf.path == ("homeAddress", "street")]
+        self.assertEqual(got, ["ADDRESS"])
+
+    def test_a_word_in_another_field_of_a_record_keeps_the_street(self):
+        # #198, Gate B: in a record scan a business or placeholder word in a note or in code counted for the street of
+        # a person; another field now counts only by its key or with a placeholder as its whole value
+        from maisecrets.detection import Detector, leaves
+        det = Detector()
+
+        def street(obj):
+            return [m.type for leaf, m in leaves.findings_by_leaf(det, obj) if leaf and leaf.path == ("street",)]
+        found = [{"note": "parcel tested and sealed"}, {"comment": "left a testimonial"}, {"note": "Bank"},
+                 {"code": "def test_x(self):\n    pass"}, {"path": "tests/test_x.py"}, {"note": "University"},
+                 {"line2": "Suite 4"},
+                 # Gate B round 2: a place key with a neutral value, a department, a person's employer or office, and
+                 # an ordinary word that a placeholder pattern matched as a whole value
+                 {"location": "Berlin"}, {"org": "Engineering"}, {"site": "EU"}, {"office": "Remote"},
+                 {"employer": "Globex"}, {"source": "Testimonial"}, {"stage": "Testing"}, {"plan": "Sample"},
+                 {"status": "test"}, {"first_name": "Jane", "last_name": "Roe", "location": "Berlin"},
+                 # Gate B round 3: a camelCase company key in a person's contact, a merchant of a purchase, a place word
+                 # as a surname, a real place name as a whole value, a sign more than 300 characters away; and a shop
+                 # name without a legal form, masked on purpose (a surname reads the same)
+                 {"companyName": "Contoso"}, {"merchant": "Berlin"}, {"merchantName": "Contoso"},
+                 {"name": "Jane Park"}, {"display_name": "Dr. Jane Park"}, {"name": "Holger Bank"},
+                 {"note": "Nowhere"}, {"name": "Downtown Store"}]
+        text = [{"company": "Branston Ltd"}, {"venue": "Hotel Adlon"}, {"city": "Anytown"},
+                {"company_name": "Acme Inc."}, {"city": "Musterstadt"},
+                # Gate B round 2: a business record whose name, category or type says so (a CRM organization, a
+                # Shopify location, a Google Places result)
+                {"name": "Acme Inc", "domain": "acme.example"}, {"merchant": "Branston Ltd"},
+                {"name": "Acme GmbH", "type": "organization"}, {"name": "Joe's Diner", "category": "restaurant"},
+                {"category": "Bank"}, {"display_name": "Acme Corp"}, {"location": "Hotel Adlon"}]
+        for extra in found + text:
+            for obj in ({"street": "12 Branston Lane", **extra}, {**extra, "street": "12 Branston Lane"}):
+                with self.subTest(obj=obj):
+                    want = ["ADDRESS"] if extra in found else []
+                    self.assertEqual(street(obj), want)
+        # a field whose key and sign stand more than 300 characters before the street
+        self.assertEqual(street({"category": "Bank " + "x" * 400, "street": "12 Branston Lane"}), ["ADDRESS"])
+        # Gate B round 4: a legal form the rule before #198 did not know ends a person's name (Roe SE); a sign after the
+        # end of the window counts no more than one cut by it (Banking read as Bank, SEYMOUR as SE)
+        for name in ("Roe SE", "Max Co.", "ROE SE"):
+            with self.subTest(name=name):
+                self.assertEqual(street({"name": name, "street": "12 Branston Lane", "city": "Leeds"}), ["ADDRESS"])
+        for pad in range(180, 320):
+            for value in ("Banking", "x" * 40 + " Bank"):
+                obj = {"street": "12 Branston Lane", "category": " " * pad + value}
+                with self.subTest(pad=pad, value=value):
+                    sign_at = len("street: 12 Branston Lane\ncategory: ") + pad + value.index("Bank") + 4
+                    want = [] if value.endswith("Bank") and sign_at <= len("street: ") + 16 + 300 else ["ADDRESS"]
+                    self.assertEqual(street(obj), want)
 
     def test_no_street_line_or_a_business_record_stays_text(self):
         for text in ('{"street": "main"}', '{"street": "Elm Grove"}', "street: 100 users online",

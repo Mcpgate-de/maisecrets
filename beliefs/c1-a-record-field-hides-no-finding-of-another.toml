@@ -3,8 +3,8 @@ belief = "c1-a-record-field-hides-no-finding-of-another"
 kind = "invariant"
 control = "C1"
 serves = ["M1.3"]
-statement = "Since 0.8.17, a record scan of findings_by_leaf finds every span that a scan of one field alone after its label finds: a negative context (a test marker up to 40 lines back, a company or place word on the line before an address, since 0.8.18 also a company word before a street after its label and a template after an EU street) counts only inside the field of the hit, while a positive context (a first name next to a last name) still spans the record. leaves.RECORD_CONTEXT_PER_FIELD names the level (2 since 0.8.18, 3 since 0.9.60: a record over the normalisation limit is scanned whole and again cut into normalised parts). By design the Figma key exclusion reads up to 600 characters past its field (#22, #195)."
-runner = ["tests/test_record_negative_context.py::RecordNegativeContextTests::test_a_neighbour_field_hides_no_finding", "tests/test_record_negative_context.py::RecordNegativeContextTests::test_a_neighbour_field_keeps_a_labelled_street", "tests/test_record_negative_context.py::RecordNegativeContextTests::test_a_template_in_the_next_field_keeps_an_eu_street", "tests/test_detection_leaves.py::LargeNeighbourTests::test_a_split_token_is_found_next_to_a_field_over_the_limit", "tests/test_detection_leaves.py::LargeNeighbourTests::test_a_record_over_the_limit_keeps_the_context_of_a_neighbour_at_the_cut"]
+statement = "Since 0.8.17, a record scan of findings_by_leaf finds every span that a scan of one field alone after its label finds: a negative context (a test marker up to 40 lines back, a company or place word on the line before an address, since 0.8.18 also a company word before a street after its label and a template after an EU street) counts only inside the field of the hit, while a positive context (a first name next to a last name) still spans the record. leaves.RECORD_CONTEXT_PER_FIELD names the level (2 since 0.8.18, 3 since 0.9.60: a record over the normalisation limit is scanned whole and again cut into normalised parts; 4 since 0.9.61: the scan of the cleaned copy keeps the field and value starts, and an XML parent is looked for in its field). Not covered, listed in docs/DETECTION.md: record context that marks a value as no person's or no secret on purpose (a Figma key in a Figma answer, #22 and #195; a street next to a field whose key names the business of the record, or that names the record or a place with a business sign in its value, or whose whole value is a placeholder place; the VAT id after its company's address; single names in a form schema; a placeholder name pair, #198), and one budget for the whole object (the gzip pool, #116)."
+runner = ["tests/test_record_negative_context.py::RecordNegativeContextTests::test_a_neighbour_field_hides_no_finding", "tests/test_record_negative_context.py::RecordNegativeContextTests::test_a_neighbour_field_keeps_a_labelled_street", "tests/test_record_negative_context.py::RecordNegativeContextTests::test_a_template_in_the_next_field_keeps_an_eu_street", "tests/test_detection_leaves.py::LargeNeighbourTests::test_a_split_token_is_found_next_to_a_field_over_the_limit", "tests/test_detection_leaves.py::LargeNeighbourTests::test_a_record_over_the_limit_keeps_the_context_of_a_neighbour_at_the_cut", "tests/test_record_negative_context.py::RecordNegativeContextTests::test_a_neighbour_field_hides_no_finding_of_the_cleaned_copy", "tests/test_record_negative_context.py::RecordNegativeContextTests::test_an_open_element_of_another_field_is_no_parent", "tests/test_detection_leaves.py::NameAboveBankBlockInALeafTests::test_a_holder_name_that_only_the_cleaned_copy_reads_is_found", "tests/test_values_after_keys.py::StreetAfterAKeyTests::test_a_word_in_another_field_of_a_record_keeps_the_street", "tests/test_detection_leaves.py::NameAboveBankBlockInALeafTests::test_each_window_of_the_cleaned_copy_gets_only_its_own_value_starts"]
 
 [[proof]]
 path = "no window knows the field"
@@ -32,3 +32,33 @@ path = "a field over the limit takes the normalisation from its neighbours"
 file = "maisecrets/detection/leaves.py"
 find = '''                    extra += _under_limit(parts, placed)'''
 replace = '''                    extra += []'''
+
+[[proof]]
+path = "the cleaned copy is scanned without the fields of the record"
+file = "maisecrets/detection/core.py"
+find = '''    fields = _copy_fields(text, starts)'''
+replace = '''    fields = None'''
+
+[[proof]]
+path = "an XML parent is looked for in the fields before"
+file = "maisecrets/detection/personal.py"
+find = '''    tags = list(_XML_OPEN_RE.finditer(text, max(0, at - 2000, field_start(text, at)), at))'''
+replace = '''    tags = list(_XML_OPEN_RE.finditer(text, max(0, at - 2000), at))'''
+
+[[proof]]
+path = "the windows of the cleaned copy lose the value starts"
+file = "maisecrets/detection/core.py"
+find = '''    held = values[bisect.bisect_left(values, wa):bisect.bisect_left(values, wb)]'''
+replace = '''    held = []'''
+
+[[proof]]
+path = "a word in another field counts for the street after its key"
+file = "maisecrets/detection/key_values.py"
+find = '''    fs, fe = (field_start(text, a), field_end(text, a)) if in_record(text) else (lo, hi)'''
+replace = '''    fs, fe = lo, hi'''
+
+[[proof]]
+path = "a window of the cleaned copy gets every value start"
+file = "maisecrets/detection/core.py"
+find = '''    held = values[bisect.bisect_left(values, wa):bisect.bisect_left(values, wb)]'''
+replace = '''    held = values'''
