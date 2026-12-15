@@ -776,7 +776,7 @@ class RemoteDetectorTests(unittest.TestCase):
     def test_a_stored_value_inside_a_finding_still_covers_the_whole_finding(self):
         text = "-" * 71 + " end"          # no letters: the span is not widened, the merge alone decides
         ner = rm.RemoteDetector("http://127.0.0.1:1/")
-        ner._request = lambda body, deadline, gate=None: json.dumps(
+        ner._request = lambda body, deadline, gate=None, skip=None: json.dumps(
             [{"entity_group": "PER", "start": 65, "end": 70, "score": 0.9}]).encode()
         spans, status = ner.ask(text, [(56, 71), (60, 63)])
         self.assertEqual((spans, status.state), ([], "ok"))
@@ -784,7 +784,7 @@ class RemoteDetectorTests(unittest.TestCase):
     def test_a_costly_answer_ends_at_the_deadline_too(self):
         text = "a" * 20000
         ner = rm.RemoteDetector("http://127.0.0.1:1/", timeout=0.05, max_chars=10 ** 6)
-        ner._request = lambda body, deadline, gate=None: json.dumps(
+        ner._request = lambda body, deadline, gate=None, skip=None: json.dumps(
             [{"entity_group": "PER", "start": i, "end": i + 1, "score": 0.9} for i in range(0, 20000, 2)]).encode()
         t = time.monotonic()
         spans, status = ner.ask(text, [])
@@ -1354,21 +1354,108 @@ class PiecesTests(unittest.TestCase):
         self.assertEqual(status.state, "ok")
         left = [int(x) for x in svc.time_left]
         self.assertGreater(len(left), 1, "premise: more than one piece")
-        self.assertLessEqual(left[0], 4980, "the wait less the margin of a local service")
         self.assertGreater(left[0], 1000, "milliseconds")
         self.assertLessEqual(left[1], left[0] - 250, "the second piece has the rest, not the whole wait")
-        svc = self.svc()
-        self.ask(svc, f"ask {NAME} now", wait=5.0, timeout=1.0)
-        self.assertLessEqual(int(svc.time_left[0]), 980, "the cap of the request, when it ends before the deadline")
 
-    def test_a_text_goes_out_only_when_an_answer_can_come_back_in_time(self):
-        svc = self.svc()
-        det = rm.RemoteDetector(svc.url)
-        for gate in (None, {"lock": threading.Lock(), "cancelled": False}):
-            with self.subTest(gate=gate is not None), mock.patch.object(rm, "ANSWER_MARGIN_S", (60.0, 60.0)):
-                with self.assertRaises(TimeoutError):
-                    det._request(det._body(f"ask {NAME} now"), time.monotonic() + 30.0, gate)
-        self.assertEqual(svc.received, [])
+    def told(self, url: str, wait: float, connect: float, gate=None) -> tuple:
+        """(X-Request-Timeout-Ms, the socket's timeout at the send) of one request on a clock that moves only while
+        the connection is made; (None, None) when the text did not go out."""
+        clock = {"now": 100.0}
+        got = {"tell": None, "socket": None}
+
+        class Conn:
+            sock = None
+
+            def putrequest(self, *_a):
+                pass
+
+            def putheader(self, name, value):
+                if name == "X-Request-Timeout-Ms":
+                    got["tell"] = int(value)
+
+            def connect(self):
+                clock["now"] += connect
+                self.sock = mock.Mock(settimeout=lambda s: got.update(socket=s))
+
+            def endheaders(self, _body):
+                raise ConnectionResetError        # the send is the subject, not the answer
+
+            def close(self):
+                pass
+        det = rm.RemoteDetector(url, allow_network=True)
+        fake = mock.Mock(wraps=time)
+        fake.monotonic = lambda: clock["now"]
+        with mock.patch.object(rm, "time", fake), mock.patch.object(det, "_connection", lambda *_a: (Conn(), "/")), \
+                self.assertRaises((ConnectionResetError, TimeoutError)):
+            det._request(b"{}", 100.0 + wait, gate)
+        return got["tell"], got["socket"]
+
+    def test_the_time_left_is_read_after_the_connection_and_less_the_way_of_the_answer(self):
+        local, network = "http://127.0.0.1:9/", "http://10.0.0.5:9/"
+        for url, wait, connect, tell in ((local, 2.0, 0.5, 1480), (network, 2.0, 0.5, 1450),
+                                         (local, 0.02, 0.0, 15), (network, 0.04, 0.0, 30),   # at most a quarter
+                                         (local, 0.5, 0.4999, None), (local, 0.5, 0.6, None)):
+            for gate in (None, {"lock": threading.Lock(), "cancelled": False}):
+                with self.subTest(url=url, wait=wait, connect=connect, gate=gate is not None):
+                    got, sock = self.told(url, wait, connect, gate)
+                    if tell is None:
+                        self.assertIsNone(got, "no answer can come back in time: the text stays here")
+                    else:
+                        self.assertAlmostEqual(got, tell, delta=1)
+                        self.assertAlmostEqual(sock, wait - connect, places=6, msg="a send ends at the deadline")
+
+    def test_a_piece_that_still_connects_sends_nothing_after_an_earlier_one_failed(self):
+        # codex review of #200: the last piece connected while an earlier one was refused, and then it went out: after
+        # ask() had answered (two pieces), or while ask() still waited for the first piece (three pieces)
+        text = "".join(f"{i:04d}." for i in range(1000))       # the first digits of a piece say which one it is
+        for pieces, error in ((2, "deadline"), (3, "rate_limited")):
+            with self.subTest(pieces=pieces):
+                svc, part = self.svc(), threading.local()
+                det = rm.RemoteDetector(svc.url, max_chars=SIZE, parallel=pieces)
+                part_of = text[:1300 if pieces == 2 else 2200]
+                plan = rm.plan_pieces(part_of, SIZE)
+                self.assertEqual(len(plan), pieces, "premise")
+                starts = [part_of[p:e][:20] for p, _c0, _c1, e in plan]
+                connecting, refused, ended = threading.Event(), threading.Event(), threading.Event()
+
+                def entry(sent):
+                    if starts.index(sent[:20]) == 0 and pieces == 3:
+                        ended.wait(5)                  # the first piece still runs when the last one would go out
+                        return 200, None, {}, 0.0
+                    return 503, {"error": error}, {}, 0.0
+                svc.by_text = entry
+                real_request, real_connection = det._request, det._connection
+
+                def request(body, *a):
+                    part.n = starts.index(json.loads(body)["inputs"][:20])
+                    try:
+                        return real_request(body, *a)
+                    finally:
+                        (ended if part.n == pieces - 1 else refused if part.n == pieces - 2 else mock.Mock()).set()
+
+                def connection(*a):
+                    conn, target = real_connection(*a)
+                    connect = conn.connect
+                    if part.n == pieces - 1:
+                        conn.connect = lambda: (connecting.set(), refused.wait(5), time.sleep(0.1), connect())
+                    elif part.n == pieces - 2:
+                        conn.connect = lambda: (connecting.wait(5), connect())
+                    return conn, target
+                det._request, det._connection = request, connection
+                _spans, status = det.ask(part_of, [], time.monotonic() + 10.0)
+                self.assertTrue(ended.wait(5), "premise: the last piece ended")
+                self.assertEqual(status.state, "unavailable" if pieces == 2 else "partial")
+                self.assertEqual(len(svc.received), pieces - 1)
+
+    def test_a_target_that_cannot_be_sent_is_no_stopped_service(self):
+        # codex review of #200: "refused" hands the text to the fallback service; a bad path must not look like it
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        det = rm.RemoteDetector(f"http://127.0.0.1:{port}/ä")
+        self.assertEqual(det.ask(f"ask {NAME} now", [], time.monotonic() + 5.0)[1].reason, "answer")
+        det = rm.RemoteDetector(f"http://127.0.0.1:{port}/")
+        self.assertEqual(det.ask(f"ask {NAME} now", [], time.monotonic() + 5.0)[1].reason, "refused", "premise")
 
     def test_a_service_that_cannot_finish_in_time_is_a_timeout_and_gets_no_retry(self):
         for headers in ({}, {"Retry-After": "0.1"}):
@@ -1576,7 +1663,7 @@ class ParallelPiecesTests(unittest.TestCase):
         det = rm.RemoteDetector("http://127.0.0.1:1/", max_chars=SIZE, parallel=3, timeout=2.0)
         asked: list = []
 
-        def late(body, deadline, gate=None):
+        def late(body, deadline, gate=None, skip=None):
             n = piece_of(json.loads(body)["inputs"])
             asked.append(n)
             # after the deadline (1.5 s), before the text's thread gives up (1 s later): a piece of the queue that
@@ -1631,7 +1718,7 @@ class ParallelPiecesTests(unittest.TestCase):
         text = lines_of(4)
         det = rm.RemoteDetector("http://127.0.0.1:1/", max_chars=SIZE, parallel=3, timeout=2.0)
 
-        def hang(body, deadline, gate=None):
+        def hang(body, deadline, gate=None, skip=None):
             time.sleep(0.0 if piece_of(json.loads(body)["inputs"]) == 0 else 4.0)
             return b"[]"
         det._request = hang
@@ -1672,7 +1759,7 @@ class ParallelPiecesTests(unittest.TestCase):
         det = rm.RemoteDetector(svc.url, max_chars=SIZE, parallel=3)
         names: list = []
         real = det._request
-        det._request = lambda body, deadline, gate=None: (names.append(threading.current_thread().name),
+        det._request = lambda body, deadline, gate=None, skip=None: (names.append(threading.current_thread().name),
                                                           real(body, deadline, gate))[1]
         spans, status = det.ask(f"ask {NAME} now", [], time.monotonic() + 2.0)
         self.assertEqual((status.state, len(spans), names), ("ok", 1, ["maisecrets-remote"]))

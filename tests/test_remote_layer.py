@@ -242,6 +242,33 @@ class RemoteLayerTests(unittest.TestCase):
         self.assertGreaterEqual(ms + 1, R.wait_ms({"timeout_ms": 300}, chars),
                                 "the whole wait, as for a service that let the request run out")
 
+    def test_a_refusal_for_lack_of_time_is_a_sample_of_the_text_that_was_asked(self):
+        # codex review of #200: most lines came from the cache, so the whole wait belongs to the few that were sent
+        self.on(timeout_ms=1000)
+        rates = Path(HOME, "ner-rate.json")
+        self.addCleanup(rates.unlink, True)
+        old = "".join(f"plain words of log line {n}\n" for n in range(400))
+        _post({"stdout": old, "stderr": ""})
+        self.svc.status, self.svc.answer = 503, lambda _text: {"error": "deadline"}
+        rates.unlink(missing_ok=True)
+        new = "".join(f"other words of log line {n}\n" for n in range(40))
+        _post({"stdout": old + new, "stderr": ""})
+        sent = len(self.svc.received[-1]["inputs"])
+        self.assertLess(sent, 2000, "premise: the old lines came from the cache")
+        ((chars, ms),) = json.loads(rates.read_text())
+        self.assertEqual(chars, sent)
+        self.assertGreaterEqual(ms, 1000)
+
+    def test_a_quick_504_is_a_sample_of_its_own_time(self):
+        self.svc.status, self.svc.answer = 504, lambda _text: {}
+        self.on(timeout_ms=2000)
+        rates = Path(HOME, "ner-rate.json")
+        self.addCleanup(rates.unlink, True)
+        rates.unlink(missing_ok=True)
+        _post({"stdout": "plain words of a log line\n" * 100, "stderr": ""})
+        ((_chars, ms),) = json.loads(rates.read_text())
+        self.assertLess(ms, 2000, "only a refusal for lack of time counts with the whole wait")
+
     def test_the_log_names_why_the_rules_ran_alone(self):
         from maisecrets import ner_setup
         slow = Service("hf", answer=self.names, delay=1.0)
@@ -253,9 +280,9 @@ class RemoteLayerTests(unittest.TestCase):
         starts, caps = [], []
         measure, request = remote._ms, remote.RemoteDetector._request
 
-        def recorded(det, body, deadline, gate=None):
+        def recorded(det, body, deadline, gate=None, skip=None):
             caps.append(deadline)
-            return request(det, body, deadline, gate)
+            return request(det, body, deadline, gate, skip)
         began = time.monotonic()
         with mock.patch.object(remote, "_ms", side_effect=lambda start: starts.append(start) or measure(start)), \
                 mock.patch.object(remote.RemoteDetector, "_request", recorded):
@@ -296,9 +323,9 @@ class RemoteLayerTests(unittest.TestCase):
         starts, requests = [], []
         request = remote.RemoteDetector._request
 
-        def recorded(det, body, deadline, gate=None):
+        def recorded(det, body, deadline, gate=None, skip=None):
             requests.append((time.monotonic(), deadline))
-            return request(det, body, deadline, gate)
+            return request(det, body, deadline, gate, skip)
         began = time.monotonic()
         with mock.patch.object(remote, "_ms", side_effect=lambda start: starts.append(start) or 73.4), \
                 mock.patch.object(remote.RemoteDetector, "_request", recorded):
