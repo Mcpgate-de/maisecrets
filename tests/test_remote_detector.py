@@ -1040,6 +1040,7 @@ class Scripted:
     def __init__(self, script=(), secret: str = "", answer=None, by_text=None):
         self.script, self.received, self.challenges, self.secret = list(script), [], [], secret
         self.answer, self.by_text = answer, by_text
+        self.time_left = []                   # X-Request-Timeout-Ms of each request, None without it
         self.in_flight = self.most_at_once = 0
         self.lock = threading.Lock()
         svc = self
@@ -1050,6 +1051,7 @@ class Scripted:
                 with svc.lock:
                     n = len(svc.received)
                     svc.received.append(doc)
+                    svc.time_left.append(self.headers.get("X-Request-Timeout-Ms"))
                     svc.in_flight += 1
                     svc.most_at_once = max(svc.most_at_once, svc.in_flight)
                 try:
@@ -1344,6 +1346,36 @@ class PiecesTests(unittest.TestCase):
         svc = self.svc([(503, {}, {"Retry-After": "0.1"}, 0.0)])       # an older gateway's busy slot: no error
         spans, status = self.ask(svc, f"ask {NAME} now", wait=2.0, timeout=1.0)
         self.assertEqual((status.state, len(svc.received)), ("ok", 2))
+
+    def test_each_request_says_how_long_its_caller_still_waits(self):
+        # #200: a service drops a text that cannot finish in time, so each piece tells it what is left
+        svc = self.svc([(200, None, {}, 0.3)])
+        _spans, status = self.ask(svc, J([dots(700), "\n", dots(700), "\n", dots(700)]), wait=5.0, timeout=10.0)
+        self.assertEqual(status.state, "ok")
+        left = [int(x) for x in svc.time_left]
+        self.assertGreater(len(left), 1, "premise: more than one piece")
+        self.assertLessEqual(left[0], 4980, "the wait less the margin of a local service")
+        self.assertGreater(left[0], 1000, "milliseconds")
+        self.assertLessEqual(left[1], left[0] - 250, "the second piece has the rest, not the whole wait")
+        svc = self.svc()
+        self.ask(svc, f"ask {NAME} now", wait=5.0, timeout=1.0)
+        self.assertLessEqual(int(svc.time_left[0]), 980, "the cap of the request, when it ends before the deadline")
+
+    def test_a_text_goes_out_only_when_an_answer_can_come_back_in_time(self):
+        svc = self.svc()
+        det = rm.RemoteDetector(svc.url)
+        for gate in (None, {"lock": threading.Lock(), "cancelled": False}):
+            with self.subTest(gate=gate is not None), mock.patch.object(rm, "ANSWER_MARGIN_S", (60.0, 60.0)):
+                with self.assertRaises(TimeoutError):
+                    det._request(det._body(f"ask {NAME} now"), time.monotonic() + 30.0, gate)
+        self.assertEqual(svc.received, [])
+
+    def test_a_service_that_cannot_finish_in_time_is_a_timeout_and_gets_no_retry(self):
+        for headers in ({}, {"Retry-After": "0.1"}):
+            with self.subTest(headers):
+                svc = self.svc([(503, {"error": "deadline"}, headers, 0.0)])
+                _spans, status = self.ask(svc, f"ask {NAME} now", wait=3.0, timeout=2.0)
+                self.assertEqual((status.state, status.reason, len(svc.received)), ("unavailable", "timeout", 1))
 
     def test_a_second_busy_of_a_piece_gets_no_second_retry(self):
         # review L5: two busy answers in a row with time to spare: one retry, two requests, the piece unchecked

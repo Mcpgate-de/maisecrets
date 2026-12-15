@@ -52,6 +52,8 @@ OVERLAP = 200                # characters a piece reads past each cut, so a name
 # the time a piece is expected to take before one of the same text was measured: 60 ms per 1,000 characters (the
 # reference host, docs/NER-EXPERIMENT.md "The wait grows with the text") times 1.5; it decides whether a retry fits
 ESTIMATE_MS_PER_1000, ESTIMATE_SAFETY = 60.0, 1.5
+TIMEOUT_HEADER = "X-Request-Timeout-Ms"   # the milliseconds the caller still waits; a service may drop what is late
+ANSWER_MARGIN_S = (0.02, 0.05)   # kept back from it for the way of the answer: a local service, any other
 RETRY_MIN_S = 0.05            # the shortest wait a refusal's Retry-After can ask for
 # the most requests of one text a detector sends at once (#105): a service on this computer takes 3 (the container
 # runs 4 workers; one stays for the prompt and the other sessions); a gateway says its own number (`ner_parallel`)
@@ -413,7 +415,17 @@ class RemoteDetector:
             headers = {"Content-Type": "application/json"}
             if self.__bearer:
                 headers["Authorization"] = "Bearer " + self.__bearer
+            if conn.sock is None:
+                conn.connect()          # before the time left is read: a TLS handshake is not the service's time
+            margin = ANSWER_MARGIN_S[0 if is_local(self.url) else 1]
+
+            def time_left() -> str:
+                left = int((deadline - time.monotonic() - margin) * 1000)
+                if left < 1:
+                    raise TimeoutError   # no answer can come back in time: the text does not go out
+                return str(left)
             if gate is None:
+                headers[TIMEOUT_HEADER] = time_left()
                 conn.request("POST", target, body=body, headers=headers)
             else:
                 # the text goes out only under the lock that ask() takes when it gives up: after ask() said timeout,
@@ -421,6 +433,7 @@ class RemoteDetector:
                 with gate["lock"]:
                     if gate["cancelled"] or time.monotonic() > deadline:
                         raise TimeoutError
+                    headers[TIMEOUT_HEADER] = time_left()
                     conn.request("POST", target, body=body, headers=headers)
             if conn.sock is not None:
                 conn.sock.settimeout(max(0.001, deadline - time.monotonic()))
@@ -821,6 +834,8 @@ def _why(exc: BaseException) -> str:
         reason = {403: "forbidden", 413: "too_long", 429: "rate_limited", 503: "busy", 504: "timeout"}.get(code, "http")
         if error == "busy":
             reason = "busy"                  # 429 {"error": "busy"}: the one client slot, not the quota
+        elif code == 503 and error == "deadline":
+            reason = "timeout"               # the text could not finish in the time left (TIMEOUT_HEADER, #200)
         elif code == 503 and error:
             # a 503 with another error (temporarily_unavailable: the gateway's store; ner_unavailable: no service) is
             # an outage, not a busy slot: its own reason, and no retry. Only a 503 without an error is an older

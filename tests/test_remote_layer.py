@@ -225,6 +225,23 @@ class RemoteLayerTests(unittest.TestCase):
         self.assertEqual(R.rate(), R.DEFAULT_RATE, "a damaged file keeps the default rate")
         Path(HOME, "ner-rate.json").unlink()
 
+    def test_a_refusal_for_lack_of_time_teaches_no_fast_service(self):
+        # #200: the service refuses at once what it cannot finish. A sample of these few ms would shorten the next
+        # wait, and the next text would be refused too
+        from maisecrets import remote_layer as R
+        late = Service("hf", answer=lambda _text: {"error": "deadline"}, status=503)
+        self.addCleanup(late.close)
+        _reset(remote_detector={"url": late.url, "format": "hf", "timeout_ms": 300})
+        rates = Path(HOME, "ner-rate.json")
+        self.addCleanup(rates.unlink, True)
+        rates.unlink(missing_ok=True)
+        _post({"stdout": f"please ask {NAME} today\n" + "plain words of a log line\n" * 320, "stderr": ""})
+        self.assertEqual(len(late.received), 1, "premise: asked once")
+        ((chars, ms),) = json.loads(rates.read_text())
+        rates.unlink()                               # the wait below is the one before this sample
+        self.assertGreaterEqual(ms + 1, R.wait_ms({"timeout_ms": 300}, chars),
+                                "the whole wait, as for a service that let the request run out")
+
     def test_the_log_names_why_the_rules_ran_alone(self):
         from maisecrets import ner_setup
         slow = Service("hf", answer=self.names, delay=1.0)
