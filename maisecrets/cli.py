@@ -380,7 +380,7 @@ def _forget_the_false_positive(ev: dict) -> None:
 def _under_codex() -> bool:
     """Whether a Codex shell runs this command (a CODEX_ variable, and not Claude Code's CLAUDECODE): Codex shows no
     answer to a typed maisecrets command yet, so a hint there names the terminal form (#206)."""
-    return any(k.startswith("CODEX_") for k in os.environ) and not os.environ.get("CLAUDECODE")
+    return any(k.startswith("CODEX_") and k != "CODEX_HOME" for k in os.environ) and not os.environ.get("CLAUDECODE")
 
 
 def _report_incident(kind: str, selector: str | None) -> int:
@@ -1939,8 +1939,11 @@ def cmd_entry(args: list[str]) -> int:
                   f"sref {words}. The slash form /maisecrets sref {words} needs the maisecrets mod of Claude Code.")
         elif not cowork.active() and name == "report" and _under_codex():
             from . import incidents
-            print(f"maisecrets: the AI does not start a report. Run {incidents._launcher()} report incident in a "
-                  "terminal of your own (Codex shows no answer to a typed maisecrets command yet).")
+            # a fixed word only: the person's words are never echoed (a placeholder can be resolved into them)
+            form = next((w for w in ("incident", "bug", "feature", "last") if [w] == [x.lower() for x in rest[:1]]), "")
+            words = f"report {form}" if form else "report"
+            print(f"maisecrets: the AI does not start a report. Run {incidents._launcher()} {words} in a terminal of "
+                  "your own (Codex shows no answer to a typed maisecrets command yet).")
         elif not cowork.active():
             print(f"maisecrets: the AI does not start a {what}. Send /maisecrets:{name} with its words as your own "
                   "prompt.")
