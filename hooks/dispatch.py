@@ -537,7 +537,10 @@ if len(sys.argv) == 2 and sys.argv[1] == "session-start":
     try:
         from maisecrets import vault_refs  # noqa: E402
         vault_refs.use_client("codex" if codex else "claude")
-        vault_refs.prune_released(v.backend)   # the values a server gave leave the store after their hour
+        try:
+            vault_refs.prune_released(v.backend)   # the values a server gave leave the store after their hour
+        except Exception:  # noqa: BLE001 - the next start or tool output prunes them; the header does not wait for it
+            pass
         if codex:
             from maisecrets import codex_vault  # noqa: E402
             if codex_vault.available():

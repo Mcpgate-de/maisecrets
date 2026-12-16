@@ -2230,8 +2230,24 @@ def _pre_tool(payload: dict) -> dict:
         # Every server, a gateway too: a placeholder that reaches a gateway action unresolved is parsed as
         # text (measured 2026-09-26 with gmail_create_draft: the recipient was split at the colon). A token
         # of the server range stays as it is; it goes back to the server that minted it (PROTOCOL §4).
-        return _pre_mcp(payload, cfg, tool, tool_input)
+        out = _pre_mcp(payload, cfg, tool, tool_input)
+        if (out.get("hookSpecificOutput") or {}).get("permissionDecision") != "deny":
+            _note_sent(payload, cfg)        # raises when it cannot be recorded: the call does not run
+        return out
     return {}
+
+
+def _note_sent(payload: dict, cfg: dict) -> None:
+    """The server tokens and references of this MCP call, recorded before it runs (vault_refs.note_sent)."""
+    from . import sref_notes, vault_refs
+    if not vault_refs._tokens(payload.get("tool_input"), {}) and \
+            "sref:" not in json.dumps(payload.get("tool_input"), ensure_ascii=False):
+        return
+    if client_of(payload) == "codex":
+        from . import codex_vault
+        payload = {**payload, "mcp_server": codex_vault.mcp_server_of(payload) or {}}
+    vault_refs.note_sent(payload, cfg)
+    sref_notes.note_sent(payload)
 
 
 # The text fields of a message to another Claude session: it arrives there as a prompt, and the maisecrets of that
@@ -2529,10 +2545,11 @@ def _has_live(cfg: dict) -> bool:
         try:
             idx = json.loads(INDEX.read_text(encoding="utf-8"))
             _live_cache["v"] = any(not m.get("purged") for m in idx.get("entries", {}).values())
-        except OSError:
+        except FileNotFoundError:
             _live_cache["v"] = False
-        except ValueError:
-            # a damaged index is not an empty one: the vault opens and fails, the output is withheld
+        except (OSError, ValueError):
+            # an index that is damaged or cannot be read is not an empty one: the vault opens and fails, the output
+            # is withheld
             _live_cache["v"] = True
         if not _live_cache["v"]:
             from . import vault_refs
@@ -2542,7 +2559,7 @@ def _has_live(cfg: dict) -> bool:
 
 def _failure(event: str, payload: dict, exc: BaseException) -> dict:
     """The fail-closed answer for an exception, with a cause the user can act on where one is known."""
-    if isinstance(exc, PermissionError):
+    if isinstance(exc, (PermissionError, IsADirectoryError)):
         # "a locked store or a slow disk" sent the person in a circle (Windows, 2026-10-01). The hooks there ran as
         # the person (whoami in a probe); a slash command runs as the Codex sandbox user, which may not write the
         # profile. The path is the store folder, never a value.
@@ -2551,6 +2568,8 @@ def _failure(event: str, payload: dict, exc: BaseException) -> dict:
             f"no write access to {where}. Another program may hold it open (an antivirus scan, a second copy of "
             "maisecrets), or it belongs to another user. maisecrets blocks until it can write; to work without its "
             "protection meanwhile, switch its hooks off in the client's hook settings."), hint=False)
+    if isinstance(exc, OSError) and exc.errno and exc.filename:
+        return _fail_closed(event, payload, f"cannot use {exc.filename} ({os.strerror(exc.errno)}).")
     if vault_mod.stops_a_hook(exc):
         return _fail_closed(event, payload, vault_mod.timeout_reason(exc))
     return _fail_closed(event, payload, f"an internal error ({type(exc).__name__}).")
@@ -2623,22 +2642,8 @@ def _post_tool_guarded(payload: dict) -> dict:
     notice = deposit_line(payload)
     if notice:
         return notice
-    try:
-        if str(payload.get("tool_name") or "").startswith("mcp__"):     # no config read for any other tool
-            from . import vault_refs
-            cfg = load_config()
-            noted_payload = payload
-            if client_of(payload) == "codex":
-                # Codex names the tool only: the user entry comes from its name rule, and only when no project layer
-                # of the session folder can give that name another server (codex_vault.mcp_server_of)
-                from . import codex_vault
-                noted_payload = {**payload, "mcp_server": codex_vault.mcp_server_of(payload) or {}}
-            # before the redaction, from the result as the server sent it; the result itself does not change
-            _count, notice = vault_refs.note_result(noted_payload, cfg, Vault(cfg).backend)
-    except Exception as exc:  # noqa: BLE001 - a token not noted stays text; the output must not be withheld for it
-        if vault_mod.is_store_timeout(exc):
-            raise                       # a store that does not answer fails the hook closed (C12)
-        _debug(f"post-tool vault-refs: {type(exc).__name__}")
+    if str(payload.get("tool_name") or "").startswith("mcp__"):     # no config read for any other tool
+        notice = _note_shown(payload)       # raises: a token shown and not noted (#201), the result is withheld
     try:
         # a Sensitive Reference of the gateway, noted for this session; a hint once when there is no login (sref_hooks)
         hint = _sref_note(payload)
@@ -2656,6 +2661,21 @@ def _post_tool_guarded(payload: dict) -> dict:
         except Exception as exc:  # noqa: BLE001 - a notice that fails must not change the output
             _debug(f"post-tool notice: {type(exc).__name__}")
     return result
+
+
+def _note_shown(payload: dict) -> str | None:
+    """The server tokens of this MCP result go into the notes; returns a notice for the person, or None."""
+    from . import vault_refs
+    if not vault_refs._tokens([payload.get("tool_response"), payload.get("tool_input")], {}):
+        return None
+    cfg = load_config()
+    if client_of(payload) == "codex":
+        # Codex names the tool only: the user entry comes from its name rule, and only when no project layer of the
+        # session folder can give that name another server (codex_vault.mcp_server_of)
+        from . import codex_vault
+        payload = {**payload, "mcp_server": codex_vault.mcp_server_of(payload) or {}}
+    # before the redaction, from the result as the server sent it; the result itself does not change
+    return vault_refs.note_result(payload, cfg, Vault(cfg).backend)[1]
 
 
 def _selftest():

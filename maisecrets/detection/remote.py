@@ -27,6 +27,7 @@ names none, so the version is only as true as that setting."""
 from __future__ import annotations
 
 import bisect
+import contextlib
 import hashlib
 import hmac
 import ipaddress
@@ -38,7 +39,7 @@ import secrets
 import socket
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from urllib.parse import urlsplit
 from . import timing as _timing
 from .wordlists import words as _words
@@ -52,6 +53,9 @@ OVERLAP = 200                # characters a piece reads past each cut, so a name
 # the time a piece is expected to take before one of the same text was measured: 60 ms per 1,000 characters (the
 # reference host, docs/NER-EXPERIMENT.md "The wait grows with the text") times 1.5; it decides whether a retry fits
 ESTIMATE_MS_PER_1000, ESTIMATE_SAFETY = 60.0, 1.5
+TIMEOUT_HEADER = "X-Request-Timeout-Ms"   # the milliseconds the caller still waits; a service may drop what is late
+# kept back from it for the way of the answer: a local service, any other; at most a quarter of the time left
+ANSWER_MARGIN_S = (0.02, 0.05)
 RETRY_MIN_S = 0.05            # the shortest wait a refusal's Retry-After can ask for
 # the most requests of one text a detector sends at once (#105): a service on this computer takes 3 (the container
 # runs 4 workers; one stays for the prompt and the other sessions); a gateway says its own number (`ner_parallel`)
@@ -80,6 +84,7 @@ class RemoteStatus:
     checked_to: int = 0
     total: int = 0
     cached: int = 0     # characters of the text answered from a line cache (line_cache.ask, #192)
+    late: int = 0       # characters of a text the service refused because it cannot finish in time (#200)
 
     @property
     def available(self) -> bool:
@@ -337,10 +342,11 @@ class RemoteDetector:
         return RemoteStatus(self.format, self.model, state, reason, added, ms, checked_to, total)
 
     # ------------------------------------------------------------------ wire --
-    def _request(self, body: bytes, deadline: float, gate: dict | None = None) -> bytes:
+    def _request(self, body: bytes, deadline: float, gate: dict | None = None, skip=None) -> bytes:
         """The answer of one POST (name lookup, connect, send, headers, body), or an exception. ask() runs it, the
-        reading of the answer and the choice of spans in one thread that it leaves at the deadline."""
-        return self._exchange(body, deadline, gate)
+        reading of the answer and the choice of spans in one thread that it leaves at the deadline.
+        `skip()`, asked under the gate's lock right before the text goes out: True when nobody needs it any more."""
+        return self._exchange(body, deadline, gate, skip)
 
     def _connection(self, left: float, pin: dict | None = None):
         """(connection, target). A host name is looked up here, and without allow_network every address it gives must
@@ -405,23 +411,34 @@ class RemoteDetector:
         finally:
             conn.close()
 
-    def _exchange(self, body: bytes, deadline: float, gate: dict | None = None) -> bytes:
+    def _exchange(self, body: bytes, deadline: float, gate: dict | None = None, skip=None) -> bytes:
         conn, target = self._connection(max(0.001, deadline - time.monotonic()), gate)
         if self.format == "presidio" and not target.rstrip("/").endswith("/analyze"):
             target = target.rstrip("/") + "/analyze"
         try:
-            headers = {"Content-Type": "application/json"}
+            # the steps of conn.request(): the target is checked first, then the connection stands, and only then the
+            # time left is read, so a TLS handshake is not counted as the service's time (#200)
+            conn.putrequest("POST", target)
+            conn.putheader("Content-Type", "application/json")
+            conn.putheader("Content-Length", str(len(body)))
             if self.__bearer:
-                headers["Authorization"] = "Bearer " + self.__bearer
-            if gate is None:
-                conn.request("POST", target, body=body, headers=headers)
-            else:
-                # the text goes out only under the lock that ask() takes when it gives up: after ask() said timeout,
-                # nothing is sent, however late this thread runs on (codex review of #1699)
-                with gate["lock"]:
-                    if gate["cancelled"] or time.monotonic() > deadline:
-                        raise TimeoutError
-                    conn.request("POST", target, body=body, headers=headers)
+                conn.putheader("Authorization", "Bearer " + self.__bearer)
+            if conn.sock is None:
+                conn.connect()
+            # the text goes out only under the lock that ask() takes when it gives up: after ask() said timeout,
+            # nothing is sent, however late this thread runs on (codex review of #1699)
+            with gate["lock"] if gate is not None else contextlib.nullcontext():
+                if gate is not None and gate["cancelled"]:
+                    raise TimeoutError
+                if skip is not None and skip():
+                    raise _Skipped       # an earlier piece failed while this one connected
+                left = deadline - time.monotonic()
+                tell = int((left - min(ANSWER_MARGIN_S[0 if is_local(self.url) else 1], left / 4)) * 1000)
+                if tell < 1:
+                    raise TimeoutError   # no answer can come back in time: the text does not go out
+                conn.sock.settimeout(left)
+                conn.putheader(TIMEOUT_HEADER, str(tell))
+                conn.endheaders(body)
             if conn.sock is not None:
                 conn.sock.settimeout(max(0.001, deadline - time.monotonic()))
             resp = conn.getresponse()
@@ -579,6 +596,10 @@ class RemoteDetector:
                 halt = {"first": None}         # the lowest piece that failed so far: no later piece sends after it
                 halt_lock = threading.Lock()
 
+                def behind(n: int) -> bool:
+                    first = halt["first"]
+                    return first is not None and first < n
+
                 def piece(n: int, p: int, e: int) -> tuple:
                     """(the spans of the service in the offsets of the piece, its cap) for piece n, or an exception."""
                     body = self._body(sent_text[p:e], kind)
@@ -591,12 +612,11 @@ class RemoteDetector:
                         # checked_to. A piece before the failed one still runs, as it would one after the other
                         if gate["cancelled"]:
                             raise TimeoutError
-                        first = halt["first"]
-                        if first is not None and first < n:
+                        if behind(n):
                             raise _Skipped
                         try:
                             _timing.ner_count(st, calls=1, chunks=0 if retried else 1, piece=n, stage="ner_request")
-                            raw = self._request(body, piece_cap, gate)
+                            raw = self._request(body, piece_cap, gate, lambda: behind(n))
                             break
                         except _HttpStatus as exc:
                             # Retry-After once per piece, only for `busy` (the one client slot frees in a second;
@@ -699,6 +719,13 @@ class RemoteDetector:
         else:
             exc = box.get("error")
             why = "" if exc is None else _why(exc)
+            if exc is not None:
+                # a piece that still connects sends nothing after this answer. Who holds the lock for longer sends
+                # already, and a send that stalls must not hold the answer back
+                held = gate["lock"].acquire(timeout=0.05)
+                gate["cancelled"] = True
+                if held:
+                    gate["lock"].release()
         kept, checked = box["progress"]
         kept = list(kept)
         # the deadline (the caller's, or `timeout` for the whole text) stopped it, not a refusal or a request's own cap
@@ -712,7 +739,8 @@ class RemoteDetector:
             # the checked pieces keep their spans; the rest of the text got the rules alone
             return kept, self.status("partial", why or "answer", added=len(kept), ms=_ms(t0), checked_to=checked,
                                      total=total)
-        return [], self.status("unavailable", why or "answer", ms=_ms(t0), total=total)
+        status = self.status("unavailable", why or "answer", ms=_ms(t0), total=total)
+        return [], replace(status, late=total) if not cut and _refused_late(box.get("error")) else status
 
     @staticmethod
     def _keep(text: str, spans: list, occupied: list, deadline: float) -> list:
@@ -805,6 +833,11 @@ def _cut_at(exc: BaseException, cap: float, deadline: float) -> None:
             pass
 
 
+def _refused_late(exc: BaseException | None) -> bool:
+    """The service said at once that the text cannot finish in the time left (TIMEOUT_HEADER)."""
+    return isinstance(exc, _HttpStatus) and exc.args[:2] == (503, "deadline")
+
+
 def _why(exc: BaseException) -> str:
     """The reason of an unavailable status for the error of one request."""
     if isinstance(exc, (TimeoutError, socket.timeout)):
@@ -821,6 +854,8 @@ def _why(exc: BaseException) -> str:
         reason = {403: "forbidden", 413: "too_long", 429: "rate_limited", 503: "busy", 504: "timeout"}.get(code, "http")
         if error == "busy":
             reason = "busy"                  # 429 {"error": "busy"}: the one client slot, not the quota
+        elif _refused_late(exc):
+            reason = "timeout"               # the text could not finish in the time left (TIMEOUT_HEADER, #200)
         elif code == 503 and error:
             # a 503 with another error (temporarily_unavailable: the gateway's store; ner_unavailable: no service) is
             # an outage, not a busy slot: its own reason, and no retry. Only a 503 without an error is an older
