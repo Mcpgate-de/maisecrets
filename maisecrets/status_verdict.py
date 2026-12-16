@@ -642,8 +642,8 @@ def report(root: Path, claude_dir: Path | None = None, codex_home: Path | None =
 
 
 def older_verdict() -> Check | None:
-    """A note while an older maisecrets ran in the last day (it may still be open) and a gateway login was used
-    (maisecrets/older_versions.py): a warn, never a FAIL. None otherwise."""
+    """A note while an older maisecrets ran in the last day, after this version's first start (it may still be open),
+    with a gateway login or without one (maisecrets/older_versions.py, #121): a warn, never a FAIL. None otherwise."""
     from . import older_versions
     found = older_versions.status()
     if not found:
