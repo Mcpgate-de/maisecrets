@@ -2520,8 +2520,8 @@ def scan(text: str, enabled: set[str] | None = None, channel: str = "prompt", pa
         hits = _fields.added(text, hits, spans, lambda t: scan(t, enabled, channel, "", rule_list)) if spans else hits
         if channel == "tool" and rule_list is None and "|" in text:
             hits = _fields.md_key_value_hits(text, hits, lambda t: scan(t, enabled, channel, "", rule_list))
-    except ScanIncomplete:
-        raise ScanIncomplete(list(hits)) from None   # a nested scan of a field: its offsets are not this text's
+    except ScanIncomplete as cut:   # fields.added gives the hits of this text, also of the rows before (#203)
+        raise ScanIncomplete(list(cut.findings if cut.findings is not None else hits)) from None
     return hits
 
 
@@ -2691,6 +2691,8 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
             # before the rules of your own: a rule of your own never takes a span that a built-in step would have
             # found (review of the rebase on 0.6.21: a user rule cut an address that the copy saw whole)
             _personal_hits(text, enabled, found, taken_starts, taken_ends, overlaps, channel)
+            if until is not None and time.monotonic() > until:
+                raise ScanIncomplete(list(found))   # before the copy is built (#203)
             if channel == "tool" and not _copy:
                 try:
                     _scan_cleaned_copy(text, enabled, found, taken_starts, taken_ends, channel, path)
@@ -3047,9 +3049,9 @@ def _personal_hits(text: str, enabled, found: list, taken_starts: list, taken_en
     if not run:
         return
     every = personal.hits(text, channel, _pii_regions_cached(), company)
-    if bank and ":" in text and "\n" in text:
+    if bank and ":" in text and "\n" in text and not _deadline.passed():   # each part checks the deadline (#203)
         every += [(s, e, "name-after-label", personal.NAME) for s, e in names_above_bank(text)]
-    if kv:   # a name, a password or an id number after a key in structured data (#43, #45)
+    if kv and not _deadline.passed():   # a name, a password or an id number after a key in structured data (#43, #45)
         old = {h[:2] for h in every}
         every += [h for h in key_values.hits(text) if h[:2] not in old]
     every = sorted(every)
@@ -3057,10 +3059,10 @@ def _personal_hits(text: str, enabled, found: list, taken_starts: list, taken_en
     # nothing (Gate B of this change)
     company = [c for c in company if (enabled is None or c[4] in enabled or "personal:" + c[4] in enabled)
                and not (off and c[4] in off)]
-    if company:
+    if company and not _deadline.passed():   # a cut step lacks a name that keeps the mask (#203)
         _free_company_numbers(text, found, taken_starts, taken_ends, company,
                               [(s, e) for s, e, _, t in every if t == personal.NAME])
-    for start, end, kind, typ in every:
+    for start, end, kind, typ in every:   # no deadline check: it adds what the step found, also after a cut
         if enabled is not None and kind not in enabled and "personal:" + kind not in enabled:
             continue
         if typ == personal.PHONE:

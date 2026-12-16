@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## [0.9.63] - 2026-12-16
+
+### Fixes
+
+- a scan with a deadline stops sooner, also with fields= and many hits (af50495)
+- an image that an MCP server returns as an image block is no longer scanned as text (bc4c827)
+- a report hint in Codex names the terminal, not a typed command in Claude Code (854523d)
+- a stored value that a transcript spells with an unusual JSON escape no longer stays in it (a4a1dfe)
+- a terminal title escape that opens in one field of a record no longer hides the fields after it (55adcc1)
+- a server token noted while the computer's clock was ahead no longer gets another person's value (f9ac49e)
+
 ## [0.9.62] - 2026-12-16
 
 ### Features
