@@ -37,8 +37,8 @@ replace = "            if True:\n                continue\n            from .vau
 [[proof]]
 path = "the Codex block reason carries the redacted output"
 file = "maisecrets/hooks.py"
-find = "        text = new_response if isinstance(new_response, str) else json.dumps(new_response, ensure_ascii=False)"
-replace = "        text = response if isinstance(response, str) else json.dumps(response, ensure_ascii=False)"
+find = "        text = new_response if isinstance(new_response, str) else json.dumps(\n            _images_as_notes(new_response, binary), ensure_ascii=False)"
+replace = "        text = response if isinstance(response, str) else json.dumps(\n            _images_as_notes(response, binary), ensure_ascii=False)"
 
 [[proof]]
 path = "a deny reason that quotes the command"
