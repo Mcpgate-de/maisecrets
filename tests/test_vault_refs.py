@@ -548,7 +548,7 @@ class Online(OnlineBase):
     def test_p6_an_old_reference_is_expired_and_a_wrong_clock_is_named(self):
         self.ready()
         self.srv.mint("EMAIL_1", "a-new-person@example.org", minted_at=time.time() + 120)
-        self.assertIn("older than", self.denied(self.write(tok("EMAIL_1"))))
+        self.assertIn("no longer accepts the sighting", self.denied(self.write(tok("EMAIL_1"))))
         self.srv.clock_offset = 86400
         self.assertIn("clock of this computer", self.denied(self.write(tok("NAME_2"))))
 
@@ -818,7 +818,7 @@ class Online(OnlineBase):
         self.srv.mint("EMAIL_1", "another-person@example.org", minted_at=time.time())
         time.sleep(1.1)
         self.result("demo", tok("EMAIL_1"))           # a second sighting, after the new mint
-        self.assertIn("older than", self.denied(self.write(tok("EMAIL_1"))))
+        self.assertIn("no longer accepts the sighting", self.denied(self.write(tok("EMAIL_1"))))
         self.assertEqual(vault_refs.noted(["EMAIL_1"], "s1"), {}, "the 410 took the note")
         self.result("demo", tok("EMAIL_1"))           # a fresh sighting starts the time again
         out = self.write(tok("EMAIL_1"))
@@ -855,7 +855,7 @@ class Online(OnlineBase):
                     for k in notes:
                         self.assertEqual(now[origin][k]["seen"], notes[k]["seen"])
         self.srv.mint("EMAIL_1", "another-person@example.org", minted_at=time.time() + 5)
-        self.assertIn("older than", self.denied(self.write(tok("EMAIL_1"))))
+        self.assertIn("no longer accepts the sighting", self.denied(self.write(tok("EMAIL_1"))))
 
     def test_files_that_cannot_be_read_are_never_overwritten(self):
         self.ready()
@@ -1346,6 +1346,88 @@ class Online(OnlineBase):
         self.assertEqual(self.write(tok("EMAIL_1"))["hookSpecificOutput"]["updatedInput"]["content"], VALUES[0])
         # the server minted the key after the old sighting: the old seen_at would get 410, the new one gets the value
         self.assertEqual(vault_refs.noted(["EMAIL_1"], "s0"), {}, "the new note has this session only")
+
+    def _sighting_times(self, key):
+        notes = json.loads((HOME / "vault-refs" / "notes.json").read_text())
+        return [t for by_origin in notes.values() for by_key in by_origin.values()
+                for t in (by_key.get(key) or {}).get("seen", {}).values()]
+
+    def _move_sightings(self, seconds):
+        notes = HOME / "vault-refs" / "notes.json"
+        data = json.loads(notes.read_text())
+        when = vault_refs._now_iso(time.time() + seconds)
+        moved = [note for by_origin in data.values() for by_key in by_origin.values() for note in by_key.values()]
+        self.assertTrue(moved)
+        for note in moved:
+            note["seen"] = {u: when for u in note["seen"]}
+        notes.write_text(json.dumps(data))
+
+    def test_a_sighting_in_the_future_gives_no_value_and_the_next_one_starts_again(self):
+        # the clock was two days ahead at the sighting and is right now; the server minted the key again since (#202)
+        self.ready()
+        self._move_sightings(2 * 86400)
+        self.srv.mint("EMAIL_1", "another-person@example.org", minted_at=time.time() - 1)
+        before = len(self.srv.resolved)
+        self.assertIn("the clock of this computer", self.denied(self.write(tok("EMAIL_1"))))
+        self.assertEqual(len(self.srv.resolved), before, "no server was asked for a value")
+        self.result("demo", tok("EMAIL_1", "an•••"))
+        self.assertEqual(self.write(tok("EMAIL_1"))["hookSpecificOutput"]["updatedInput"]["content"],
+                         "another-person@example.org")
+
+    def test_a_sighting_in_the_future_goes_and_does_not_count_when_the_clock_reaches_it(self):
+        # Gate B probe X1: ignored only, the note was fresh again two hours later and gave another person's value
+        self.ready()
+        self._move_sightings(2 * 3600)
+        self.assertIn("the clock of this computer", self.denied(self.write(tok("EMAIL_1"))))
+        self.assertEqual(vault_refs.noted(["EMAIL_1"], "s1"), {})
+        self.assertIn("the clock of this computer", self.denied(self.write(tok("EMAIL_1"))),
+                      "the same call again: still denied, the token never goes into the file as text")
+        self.assertEqual(self._sighting_times("EMAIL_1"), [""])
+        self.srv.mint("EMAIL_1", "another-person@example.org", minted_at=time.time() + 3600)
+        later = time.time() + 3 * 3600
+        with mock.patch.object(vault_refs.time, "time", lambda: later):
+            self.assertNotIn("another-person@example.org", json.dumps(self.write(tok("EMAIL_1"))))
+
+    def test_the_session_start_takes_a_sighting_in_the_future_away(self):
+        self.ready()
+        self._move_sightings(2 * 3600)
+        vault_refs.session_check(load_config(), Vault().backend)
+        self.assertFalse(vault_refs.drop_ahead(), "nothing left, no second write")
+        self.assertEqual(self._sighting_times("EMAIL_1") + self._sighting_times("NAME_2"), ["", ""])
+
+    def test_a_result_of_the_server_takes_its_other_sightings_in_the_future_away(self):
+        self.ready()
+        self._move_sightings(2 * 3600)
+        self.srv.mint("PHONE_3", "+49 30 1234567")
+        self.result("demo", tok("PHONE_3", "+4•••"))
+        self.assertEqual(self._sighting_times("EMAIL_1"), [""])
+        self.assertNotEqual(self._sighting_times("PHONE_3"), [""])
+
+    def test_two_minutes_ahead_is_too_far(self):
+        self.ready()
+        self._move_sightings(120)
+        self.assertIn("the clock of this computer", self.denied(self.write(tok("EMAIL_1"))))
+
+    def test_the_server_refuses_two_minutes_ahead(self):
+        self.ready()
+        self._move_sightings(120)
+        with mock.patch.object(vault_refs, "CLOCK_STEP", 10 * 86400):
+            self.assertIn("no longer accepts the sighting", self.denied(self.write(tok("EMAIL_1"))))
+
+    def test_a_clock_that_went_back_a_few_seconds_costs_nothing(self):
+        self.ready()
+        self._move_sightings(20)
+        self.assertEqual(self.write(tok("EMAIL_1"))["hookSpecificOutput"]["updatedInput"]["content"], VALUES[0])
+
+    def test_the_server_calls_a_sighting_in_the_future_expired_and_the_client_forgets_it(self):
+        # a client without its own check: the server alone refuses, with the answer that starts the sighting again
+        self.ready()
+        self._move_sightings(2 * 86400)
+        before = len(self.srv.resolved)
+        with mock.patch.object(vault_refs, "CLOCK_STEP", 10 * 86400):
+            self.assertIn("no longer accepts the sighting", self.denied(self.write(tok("EMAIL_1"))))
+        self.assertEqual(len(self.srv.resolved), before)
+        self.assertEqual(vault_refs.noted(["EMAIL_1"], "s1"), {})
 
     def test_a_key_seen_with_two_displays_is_refused_and_starts_again(self):
         self.ready()

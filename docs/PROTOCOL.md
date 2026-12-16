@@ -208,6 +208,18 @@ The server corrects each `seen_at` by the difference between its own clock
 and `now`. If that difference is above 5 minutes, it answers `clock_skew`. A
 key whose value the server minted after the corrected `seen_at` is `expired`:
 the same key can name another value after the server's mapping restarts.
+A corrected `seen_at` more than a minute after the server's own time is
+`expired` too: it would pass for every value minted until then. The client
+then forgets the note, so the next sighting starts the time again (not for a
+key the model sent to that server in the last 24 hours). The client also voids
+the time of such a note itself when it meets one, but a note it never meets
+while it is ahead counts again once its time comes, and a re-mint inside the
+minute passes.
+
+The server SHOULD also record when it first sent each key to the `kid` in a
+tool result, and use the earlier of that time and the corrected `seen_at`.
+Without that record a client that lost its first sighting can send a later
+time, and the server cannot tell.
 
 ### 4.5 The answer
 
@@ -221,7 +233,7 @@ happens.
 | 403 | `{"error": "pending", "activates_at": "<ISO 8601>"}` | the binding waits for its cool-down |
 | 403 | `{"error": "clock_skew"}` | the client's clock is off by more than 5 minutes |
 | 404 | `{"error": "unknown_ref"}` | a key is not in the subject's mapping |
-| 410 | `{"error": "expired"}` | a key is newer than its `seen_at` |
+| 410 | `{"error": "expired"}` | a key is newer than its corrected `seen_at`, or that time is more than a minute after the server's |
 | 429 | `{"error": "rate_limited"}` and `Retry-After` | the cap is reached |
 | 503 | `{"error": "disabled"}` | the server has the feature off |
 
@@ -237,7 +249,10 @@ missing from a 200 answer.
   the time and the session, per client profile. A token that two servers sent
   is refused, also when the two share an origin. A token resolves only in a
   session that saw it from that server URL, and only for 24 hours after that
-  URL first showed it; in any other case the call is denied with that reason.
+  URL first showed it. A sighting more than a minute in the future counts as
+  none (the clock was ahead and went back); the vault voids its time at the
+  deny, at the next result of that origin that notes a token and at the
+  session start, and its token is denied until the server shows it again. In any other case the call is denied with that reason.
   An `expired` answer deletes the note of its keys, so the next sighting
   starts the time again. A sighting after the 24 hours starts a new note too,
   for its session only. A key that one server showed with two different
@@ -319,7 +334,7 @@ A server conforms when a client gets these answers:
 2. An MCP request with a new `kid` gives `pending` with `activates_at`.
 3. The client's OAuth token on the endpoint gives `unknown_key`.
 4. One `kid` with two subjects gives no value to either.
-5. A `seen_at` older than the value gives `expired`; a `now` one day off gives `clock_skew`.
+5. A `seen_at` older than the value gives `expired`, and so does one a day in the future; a `now` one day off gives `clock_skew`.
 6. A request with one unknown key among known ones gives `unknown_ref` and no value.
 
 The client side is tested against a fake server with both endpoints
