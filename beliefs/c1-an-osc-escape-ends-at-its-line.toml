@@ -1,0 +1,11 @@
+# c1-an-osc-escape-ends-at-its-line: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c1-an-osc-escape-ends-at-its-line"
+control = "C1"
+serves = ["M1.3"]
+statement = "An OSC terminal escape that opens in one field of a record and closes in a later one removes nothing between them from the cleaned copy, so a value there that only the copy reads whole is still found."
+runner = ["tests/test_record_osc.py::RecordOscTests::test_an_osc_across_fields_keeps_the_fields_between"]
+
+[proof]
+file = "maisecrets/detection/normalise.py"
+find = '''\x1b\][^\x07\x1b\r\n]*'''
+replace = '''\x1b\][^\x07\x1b]*'''
