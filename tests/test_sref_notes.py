@@ -61,6 +61,56 @@ class SrefNoteTests(unittest.TestCase):
         self.assertEqual(sref_notes.note_result(result("notes: " + ref())), 0, "a gateway that shows it again")
         self.assertEqual(sref_notes.noted([ref()], "S1"), {})
 
+    def test_a_file_that_cannot_be_read_is_not_overwritten(self):
+        # #201: a lost sent list lets a reference the model planted count as seen
+        sref_notes.note_result(result("found " + ref(rid="y" * 24), sent=ref()))
+        real = Path.read_text
+        sref_notes.first_hint("https://gw.example", "S1")
+        for path, change in ((sref_notes.SENT, None), (sref_notes.NOTES, None),
+                             (sref_notes.HINTS, lambda: sref_notes.first_hint("https://gw.example", "S2"))):
+            change = change or (lambda: sref_notes.note_result(
+                result("found " + ref(rid="x" * 24), sent=ref(rid="w" * 24))))
+            def read_text(p, *a, **kw):
+                if p == path:
+                    raise PermissionError(13, "held by another process")
+                return real(p, *a, **kw)
+            with self.subTest(path.name):
+                before = path.read_bytes()
+                with mock.patch.object(Path, "read_text", read_text), self.assertRaises(PermissionError):
+                    change()
+                self.assertEqual(path.read_bytes(), before)
+
+    def test_a_call_whose_reference_cannot_be_recorded_raises_after_a_read_that_fails(self):
+        # Opus review of #201: without the record the gateway's echo of a planted reference counted as a sighting
+        real = Path.read_text
+
+        def read_text(p, *a, **kw):
+            if p == sref_notes.SENT:
+                raise PermissionError(13, "held by another process")
+            return real(p, *a, **kw)
+        sref_notes.note_sent(result("", sent=ref(rid="u" * 24)))
+        with mock.patch.object(Path, "read_text", read_text), self.assertRaises(PermissionError):
+            sref_notes.note_sent(result("", sent=ref()))
+        sref_notes.note_sent(result("", sent=ref()))
+        self.assertEqual(sref_notes.note_result(result("notes: " + ref())), 0)
+        self.assertEqual(sref_notes.noted([ref()], "S1"), {})
+
+    def test_a_call_of_a_connector_is_recorded_also_after_a_read_that_fails(self):
+        path = sref_notes.DIR / "connectors.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({sref_notes.profile(): {"bound": {"Team_GW": "https://team.example/mcp"}}}))
+        call = {**result("", sent=ref()), "mcp_server": {"name": "claude.ai Team GW", "source": "claudeai"}}
+        real = Path.read_text
+
+        def read_text(p, *a, **kw):
+            if p == path:
+                raise PermissionError(13, "held by another process")
+            return real(p, *a, **kw)
+        with mock.patch.object(Path, "read_text", read_text), self.assertRaises(PermissionError):
+            sref_notes.note_sent(call)
+        sref_notes.note_sent(call)
+        self.assertIn("team.example", sref_notes.SENT.read_text(encoding="utf-8"))
+
     def test_only_a_server_of_the_user_configuration_counts(self):
         for source in ("project", "plugin", ""):
             with self.subTest(source=source):

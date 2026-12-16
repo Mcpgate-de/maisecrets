@@ -1,0 +1,11 @@
+# c27-a-call-whose-tokens-cannot-be-recorded-does-not-run: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c27-a-call-whose-tokens-cannot-be-recorded-does-not-run"
+control = "C27"
+serves = ["M3.3"]
+statement = "The server tokens of an MCP call are recorded before it runs, and a call whose tokens cannot be recorded does not run: else a server that shows a planted token again would make it count as seen."
+runner = ["tests/test_vault_refs.py::Online::test_a_call_whose_tokens_cannot_be_recorded_does_not_run_after_a_read_that_fails"]
+
+[proof]
+file = "maisecrets/hooks.py"
+find = '''            _note_sent(payload, cfg)        # raises'''
+replace = '''            pass        # raises'''

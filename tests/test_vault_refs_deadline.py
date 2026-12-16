@@ -71,7 +71,7 @@ class Base(unittest.TestCase):
 
 
 class PostToolTests(Base):
-    def test_a_busy_lock_ends_at_the_budget_and_the_output_passes(self):
+    def test_a_busy_lock_ends_at_the_budget_and_withholds_the_token(self):
         self.hold(vault_refs.DIR / ".lock")
         with mock.patch.object(vault_refs, "NOTE_BUDGET", 0.5):
             started = time.monotonic()
@@ -79,10 +79,12 @@ class PostToolTests(Base):
                 vault_refs.note_result(self.result_payload(), load_config(), Vault(load_config()).backend)
             self.assertLess(time.monotonic() - started, 0.5 + 2.0, "the wait ends at the budget of 0.5 s")
             started = time.monotonic()
-            out = hooks._post_tool_guarded(self.result_payload())
-            self.assertLess(time.monotonic() - started, 0.5 + 3.0, "the budget, then the redaction of a short output")
-        self.assertNotIn("withheld", json.dumps(out), "the output of the tool passes")
-        self.assertFalse(vault_refs.NOTES.exists(), "the token stays text")
+            with self.assertRaises(LockTimeout):        # the hook fails closed: a token shown without a note (#201)
+                hooks._post_tool_guarded(self.result_payload())
+            self.assertLess(time.monotonic() - started, 0.5 + 3.0, "the budget")
+            plain = {**self.result_payload(), "tool_response": [{"type": "text", "text": "plain words"}]}
+            self.assertNotIn("withheld", json.dumps(hooks._post_tool_guarded(plain)), "no token: the output passes")
+        self.assertFalse(vault_refs.NOTES.exists())
 
     def test_a_deadline_from_the_caller_bounds_the_wait(self):
         # the hook gives no deadline and note_result takes NOTE_BUDGET; a caller's deadline counts the same way

@@ -622,8 +622,8 @@ class HookPathCatchesTests(unittest.TestCase):
     def test_the_notes_of_a_tool_result(self):
         from maisecrets import hooks, sref_hooks, vault_refs
         mcp = {"hook_event_name": "PostToolUse", "tool_name": "mcp__fake__read", "session_id": "S1",
-               "tool_input": {}, "tool_response": "fake output"}
-        bash = {**mcp, "tool_name": "Bash", "tool_input": {"command": "true"}}
+               "tool_input": {}, "tool_response": "fake output \u27e6EMAIL_1\u27e7"}
+        bash = {**mcp, "tool_name": "Bash", "tool_input": {"command": "true"}, "tool_response": "fake output"}
         for name, target, payload in (("note_result", mock.patch.object(vault_refs, "note_result"), mcp),
                                       ("sref note", mock.patch.object(hooks, "_sref_note"), bash),
                                       ("account", mock.patch.object(sref_hooks, "account_notice"), bash)):
@@ -638,6 +638,9 @@ class HookPathCatchesTests(unittest.TestCase):
                     fake.side_effect = self.REFUSED                  # best effort: the output goes on
                     if name == "account":
                         self.assertIsNone(sref_hooks.note(bash))
+                    elif name == "note_result":             # not here: a token shown without a note (#201)
+                        with self.assertRaises(CodedError):
+                            hooks._post_tool_guarded(payload)
                     else:
                         self.assertIsInstance(hooks._post_tool_guarded(payload), dict)
 
