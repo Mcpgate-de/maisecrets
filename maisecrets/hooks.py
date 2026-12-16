@@ -1340,7 +1340,7 @@ def _consent_codex_refusal(payload: dict, c: dict) -> str:
                 "not run. Write the call directly, as ssh HOST 'remote command', so maisecrets can read its host.")
     code = consent_store.new_code(payload.get("session_id") or "", payload.get("agent_id"), c["hosts"])
     return (f"maisecrets: this command writes over ssh to {', '.join(c['named'])} ({c['why']}), and ssh consent is "
-            f"on. The command did not run. To allow writes to {', '.join(c['hosts'])} for "
+            f"on. The command did not run. {consent_store._AS_WRITTEN}To allow writes to {', '.join(c['hosts'])} for "
             f"{consent_store.APPROVAL_SECONDS // 3600} hours in this session, the user types exactly this, alone, as "
             f"the next prompt (valid for {consent_store.CODE_SECONDS // 60} minutes): "
             f"maisecrets: allow ssh {c['named'][0]} {code}")
