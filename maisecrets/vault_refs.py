@@ -56,6 +56,7 @@ NOTES = DIR / "notes.json"            # profile -> origin -> key -> {"type", "se
 SENT = DIR / "sent.json"              # profile -> origin -> key -> time: server keys the model sent in a call
 RELEASED = DIR / "released.json"      # session -> [{"name", "t"}]: the values a server gave, kept in the store 1 h
 NOTE_TTL = 24 * 3600                  # a token seen longer ago than this stays text
+CLOCK_STEP = 60                       # seconds a sighting may lie ahead: a time service moved the clock back a little
 RELEASE_WINDOW = 3600                 # a value a server gave is hunted in tool output this long after the session's
 #                                       last tool output, as a stored one
 RELEASE_CAP = 86400                   # and never longer than this after it was given, as the note of a reference
@@ -1084,6 +1085,7 @@ def _note_tokens(cfg: dict, backend, name: str, session: str, found: dict, asked
     with _own_lock(deadline):
         data = _read_or_raise(NOTES, deadline)
         mine = data.setdefault(profile(), {}).setdefault(origin, {})
+        _drop_ahead(mine, now)
         for key, (type_, displays) in found.items():
             old = mine.pop(key, None)           # re-inserted last: the oldest notes are first
             old = old if isinstance(old, dict) else {}
@@ -1093,9 +1095,10 @@ def _note_tokens(cfg: dict, backend, name: str, session: str, found: dict, asked
             by_url = old.get("sessions") if isinstance(old.get("sessions"), dict) else {}
             sessions = {u: [x for x in v if isinstance(x, str)] for u, v in by_url.items()
                         if isinstance(u, str) and isinstance(v, list)}
-            if url in where and not (_seen_time(where[url]) or 0) > now - NOTE_TTL:
-                # the sighting of this URL is older than NOTE_TTL: a new sighting starts it again, with this session
-                # only. Kept, the old first sighting refused the key for good, also after the tool was called again
+            if url in where and not _fresh_sighting(where[url], now):
+                # the sighting of this URL is older than NOTE_TTL, or in the future: a new sighting starts it
+                # again, with this session only. Kept, the old first sighting refused the key for good, also after
+                # the tool was called again
                 where.pop(url)
                 shown.pop(url, None)
                 sessions.pop(url, None)
@@ -1129,6 +1132,52 @@ def _seen_time(value: object) -> float | None:
         return None
 
 
+def _fresh_sighting(value: object, now: float) -> bool:
+    """A sighting in the last NOTE_TTL. One more than CLOCK_STEP in the future is none: the clock was ahead when it
+    was noted, and that time would pass the server's check for each value the server minted until then, also another
+    person's (#202)."""
+    t = _seen_time(value)
+    return t is not None and now - NOTE_TTL < t <= now + CLOCK_STEP
+
+
+def _ahead(value: object, now: float) -> bool:
+    t = _seen_time(value)
+    return t is not None and t > now + CLOCK_STEP
+
+
+def _drop_ahead(notes: dict, now: float) -> bool:
+    """Voids in one origin's notes each sighting more than CLOCK_STEP in the future. Ignored, it would count again once
+    the clock reaches its time, and then pass the server's check with another person's value (#202, Gate B). The note
+    stays with no time: its token is denied until the server shows it again, never written as text (Gate B round 2)."""
+    changed = False
+    for note in notes.values():
+        seen = note.get("seen") if isinstance(note, dict) else None
+        if not isinstance(seen, dict):
+            continue
+        for url in [u for u, t in seen.items() if _ahead(t, now)]:
+            seen[url] = ""
+            changed = True
+    return changed
+
+
+def drop_ahead(deadline: float | None = None) -> bool:
+    """_drop_ahead for every origin of this profile, under the lock; a write only when a sighting goes."""
+    now = time.time()
+    mine = (_read_json(NOTES) or {}).get(profile())
+    if not isinstance(mine, dict) or not any(
+            isinstance(n, dict) and isinstance(n.get("seen"), dict) and any(_ahead(t, now) for t in n["seen"].values())
+            for notes in mine.values() if isinstance(notes, dict) for n in notes.values()):
+        return False
+    with _own_lock(deadline):
+        data = _read_or_raise(NOTES, deadline)
+        mine = data.get(profile())
+        changed = isinstance(mine, dict) and any(
+            [_drop_ahead(notes, now) for notes in mine.values() if isinstance(notes, dict)])
+        if changed:
+            atomic_write(NOTES, json.dumps(data, indent=1))
+    return bool(changed)
+
+
 def _notes(session: str | None) -> dict:
     """origin -> key -> {"type", "seen": {url: seen_at}}: the URLs that showed a key to this session of this client
     profile in the last NOTE_TTL. A token that another session saw stays text here, as a stored value of another
@@ -1147,7 +1196,7 @@ def _notes(session: str | None) -> dict:
             seen = note.get("seen") if isinstance(note.get("seen"), dict) else {}
             by_url = note.get("sessions") if isinstance(note.get("sessions"), dict) else {}
             fresh = {u: t for u, t in seen.items()
-                     if isinstance(u, str) and (_seen_time(t) or 0) > now - NOTE_TTL
+                     if isinstance(u, str) and _fresh_sighting(t, now)
                      and isinstance(by_url.get(u), list) and session in by_url[u]}
             if fresh:
                 out.setdefault(origin, {})[key] = {"type": note.get("type"), "seen": fresh,
@@ -1177,8 +1226,14 @@ def noted_elsewhere(text: str, cfg: dict | None, session: str | None) -> list[st
     mine = (_read_json(NOTES) or {}).get(profile())
     if not isinstance(mine, dict):
         return []
-    return [k for k in refs if k not in here
-            and any(isinstance(notes, dict) and isinstance(notes.get(k), dict) for notes in mine.values())]
+    out = [k for k in refs if k not in here
+           and any(isinstance(notes, dict) and isinstance(notes.get(k), dict) for notes in mine.values())]
+    if out:
+        try:
+            drop_ahead(time.monotonic() + 1.0)      # this call is denied; the note must not count later (#202)
+        except (LockTimeout, OSError):
+            pass
+    return out
 
 
 def forget(keys: list[str], origin: str, url: str, deadline: float | None = None) -> None:
@@ -1435,7 +1490,7 @@ def _why(origin: str, status: int, code: str | None, body: dict, headers: dict, 
     if code == "unknown_ref":
         return f"{host} does not know one of {names}; use only tokens from a result of that server"
     if code == "expired":
-        return f"{names} are older than {host}'s data; read the data again and use the new tokens"
+        return f"{host} no longer accepts the sighting of {names}; read the data again and use the new tokens"
     if code == "audit_unavailable":
         # the server could not write the audit row of the release, so it gave no value: its audit store is down for a
         # moment, the binding holds (no new sign-in)
@@ -1685,6 +1740,10 @@ def _state_line(name: str, origin: str, rec: dict, why: str | None) -> str:
 def session_check(cfg: dict, backend) -> str | None:
     """At a session start: one status probe per origin with a header, all inside one BUDGET, and one line for each
     server whose state changed since the person last heard it. A server that does not answer gives no line."""
+    try:
+        drop_ahead(time.monotonic() + 1.0)      # a clock that was ahead and is right again (#202)
+    except (LockTimeout, OSError):
+        pass
     enabled = _enabled()
     if _off(cfg) or not enabled:
         return None                     # no server token seen yet: no config read, no request
