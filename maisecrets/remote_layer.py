@@ -277,7 +277,19 @@ def _prepare(cfg: dict, strings: list, scan, protect=None, use_fallback: bool = 
     time, source, kind, characters, names; never text. `deadline` (a prompt): one end for the setup of the source and
     the request; without it the request gets its own `timeout_ms` after the setup."""
     LAST_CONF["v"] = conf_of(cfg)
+    from . import ner_gateway
+    gw = bool(conf_of(cfg).get("gateway"))
+    ner_gateway.LAST.update(step="", cause="", began=None, ms={})   # this call's own steps only (Gate A of #207)
+    setup_began = time.monotonic()
     ner, why = from_config(cfg, deadline=deadline)
+    setup_ms = (time.monotonic() - setup_began) * 1000
+    # the setup ran out of time: the prompt's deadline passed while it ran, or the gateway's own wait of a tool result
+    # (cause slow); never when the deadline had passed before it began. The step named is the one that used the most
+    # time (Gate B of #207)
+    began_in_time = deadline is None or setup_began < deadline
+    passed = deadline is not None and time.monotonic() >= deadline
+    setup_late = began_in_time and (passed or ner_gateway.LAST.get("cause") == "slow")
+    late_step = ner_gateway.slowest() if gw and setup_late else ""
     if ner is None:
         if not why:
             return None                    # no source set: the rules alone, nothing to say
@@ -287,7 +299,10 @@ def _prepare(cfg: dict, strings: list, scan, protect=None, use_fallback: bool = 
         found = {s: list(scan(s)) for s in dict.fromkeys(strings)}
         # a prompt whose wait ended during the discovery or the token: no answer in time, as for a slow service
         late = "timeout" if deadline is not None and time.monotonic() >= deadline else "setup"
-        ner_setup.log("rules", kind, sum(len(s) for s in found), 0, why=late, ms=0.0)
+        # the time the setup took, the step it stood in when the time ran out (only then), and the gateway's cause: a
+        # 0 ms line told nothing about where the time went (#207)
+        ner_setup.log("rules", kind, sum(len(s) for s in found), 0, why=late, ms=setup_ms, step=late_step,
+                      cause=str(ner_gateway.LAST.get("cause") or "") if gw else "")
         return Layer(found, remote.RemoteStatus(state="unavailable", reason=late))
     from .detection.core import Match
     if any(s.strip() for s in strings):
@@ -356,9 +371,14 @@ def _prepare(cfg: dict, strings: list, scan, protect=None, use_fallback: bool = 
             source, asked = "fallback", fb
     from . import ner_setup
     partial = status.state == "partial"
+    # a setup that used up the deadline left no time to ask: its own time and step, not the 0 ms of the ask (#207)
+    no_time = setup_late and not status.available and not partial and status.ms < 1
     ner_setup.log(source if status.available or partial else "rules", kind, len(joined), len(spans),
-                  why="" if status.available else (status.reason or status.state), ms=status.ms,
-                  share=share(status) if partial else 0, cached=status.cached)
+                  why="" if status.available else (status.reason or status.state),
+                  ms=setup_ms if no_time else status.ms, share=share(status) if partial else 0,
+                  cached=status.cached, step=late_step if no_time else "",
+                  # no answer: the setup's own time too, so a setup that took most of the wait shows (Gate B of #207)
+                  setup=setup_ms if not status.available and not no_time else 0.0)
     starts = [off for _s, off in pieces]
     added: dict = {}
     # the allow list holds for the service's names as for the rules' findings: an exact value, never a part of one

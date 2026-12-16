@@ -1148,7 +1148,7 @@ def _version() -> str:
 
 
 def log(source: str, kind: str, chars: int, names: int, why: str = "", ms: float = 0.0, share: int = 0,
-        cached: int = 0) -> None:
+        cached: int = 0, step: str = "", cause: str = "", setup: float = 0.0) -> None:
     """`why`: the reason no service answered (timeout, too_long, refused …), for a line of the rules alone, or why
     the rest of a text was not checked. `share`: the checked share in percent of a text the service checked only in
     part (#105); 0 for a whole check. `cached`: the characters of the text that the line cache answered (#192)."""
@@ -1162,6 +1162,12 @@ def log(source: str, kind: str, chars: int, names: int, why: str = "", ms: float
         entry["share"] = int(share)
     if cached:
         entry["cached"] = int(cached)
+    if step:
+        entry["step"] = step[:16]     # the step of a late setup that used the most time: discovery, login, token
+    if cause:
+        entry["cause"] = cause[:32]       # renewal_uncertain has 17 characters (Gate A of #207)
+    if setup >= 1:
+        entry["setup_ms"] = round(setup)  # the setup's time of a check that got no answer (Gate B of #207)
     if VIA["v"]:
         entry["via"] = VIA["v"]
     line = json.dumps(entry)
@@ -1217,6 +1223,9 @@ def today_counts(now: float | None = None) -> dict:
         if d.get("source") == "rules":
             key = "why:" + str(d.get("why") or ("older version" if "v" not in d else "unknown"))
             counts[key] = counts.get(key, 0) + 1
+            if d.get("step") in ("discovery", "login", "token"):
+                key = "step:" + d["step"]       # where a setup ran out of time (#207)
+                counts[key] = counts.get(key, 0) + 1
         if d.get("kind") == "prompt":
             key = "prompt:" + str(d.get("source", "?"))
             counts[key] = counts.get(key, 0) + 1
