@@ -159,6 +159,11 @@ def _install_hook_window_reset() -> None:
         vault = sys.modules.get("maisecrets.vault")
         if vault is not None:
             vault.hook_deadline(None)
+        # the client of vault_refs is module state too: a Codex payload left "codex", and a later test that called
+        # the hooks past the dispatcher read Codex's server list (#205)
+        refs = sys.modules.get("maisecrets.vault_refs")
+        if refs is not None:
+            refs.use_client("claude")
         return run(self, result)
     run_outside_a_hook._resets_hook_window = True
     unittest.TestCase.run = run_outside_a_hook
