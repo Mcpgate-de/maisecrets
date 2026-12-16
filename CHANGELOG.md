@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+## [0.9.62] - 2026-12-16
+
+### Features
+
+- the local name service drops work that comes too late and answers prompts before tool results (c4ba801)
+- a name service learns how long maisecrets still waits, so it can drop work nobody reads (c40ed8d)
+
+### Fixes
+
+- an old server token no longer gets another person's value after a note file could not be read (91bddaf)
+- a refusal for lack of time teaches no rate when the line cache answered a part (1fdcc27)
+- no piece of a long text goes out after the name check gave its answer (0178e37)
+
 ## [0.9.61] - 2026-12-15
 
 ### Features
