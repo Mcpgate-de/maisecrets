@@ -44,7 +44,10 @@ _VCARD_END_RE = re.compile(r"(?im)^([ \t]*)END:VCARD[ \t]*\r?$")
 _BINARY_PROP_RE = re.compile(r"(?i)[ \t]*(?:[a-z0-9-]{1,64}\.)?(?:PHOTO|LOGO|SOUND|KEY)[;:]"
                              r"|[^:\n]{0,200};ENCODING=(?:b|base64)[;:]")
 
-_ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]")
+# an OSC (ESC ] ... BEL, or ESC and a backslash) is removed only within one line, in every text; the record scan is the
+# reason: it writes each field on a line, and across lines an OSC took the fields between an opening and a closing one
+# out of the cleaned copy (#199). Unclosed on its line, its payload stays in the copy, as the model reads it
+_ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b\r\n]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]")
 # zero-width and format characters a terminal does not show: soft hyphen, zero-width space and joiners, direction
 # marks and embeddings, word joiner and invisible operators, byte order mark. Tag characters and variation selectors
 # leave every tool result before the detector (hooks.strip_hidden)
