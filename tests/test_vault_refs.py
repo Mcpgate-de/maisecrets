@@ -824,6 +824,390 @@ class Online(OnlineBase):
         out = self.write(tok("EMAIL_1"))
         self.assertEqual(out["hookSpecificOutput"]["updatedInput"]["content"], "another-person@example.org")
 
+    def unreadable(self, path, times, after=0):
+        """The reads of path fail after the first `after`, `times` of them, as Windows refuses a file that another
+        process holds."""
+        real, left, good = Path.read_text, [times], [after]
+
+        def read_text(p, *a, **kw):
+            if p == path and good[0] > 0:
+                good[0] -= 1
+            elif p == path and left[0] > 0:
+                left[0] -= 1
+                raise PermissionError(13, "held by another process")
+            return real(p, *a, **kw)
+        return mock.patch.object(Path, "read_text", read_text)
+
+    def test_a_note_file_that_cannot_be_read_keeps_the_first_sighting(self):
+        # #201: the failed read counted as "no notes yet", the write lost every first sighting, and the old token got
+        # the value of the person the server minted it for later
+        self.ready()
+        # a read that works at the second try, and one that never does
+        for key, times in (("NAME_7", 1), ("NAME_8", 10**6)):
+            with self.subTest(times=times):
+                before = vault_refs.NOTES.read_text(encoding="utf-8")
+                with self.unreadable(vault_refs.NOTES, times):
+                    self.assertEqual(key in self.shown(tok(key)), times == 1)
+                self.assertEqual(key in vault_refs.NOTES.read_text(encoding="utf-8"), times == 1)
+                first = json.loads(before)[vault_refs.profile()]
+                now = json.loads(vault_refs.NOTES.read_text(encoding="utf-8"))[vault_refs.profile()]
+                for origin, notes in first.items():
+                    for k in notes:
+                        self.assertEqual(now[origin][k]["seen"], notes[k]["seen"])
+        self.srv.mint("EMAIL_1", "another-person@example.org", minted_at=time.time() + 5)
+        self.assertIn("older than", self.denied(self.write(tok("EMAIL_1"))))
+
+    def test_files_that_cannot_be_read_are_never_overwritten(self):
+        self.ready()
+        self.write(tok("EMAIL_1"))                   # a value of this session: RELEASED exists
+        hooks._post_tool_guarded({"tool_name": "mcp__demo__customers", "mcp_server": {"name": "demo", "source": "user"},
+                                  "session_id": "s1", **CLAUDE, "tool_input": {"query": tok("EMAIL_9")},
+                                  "tool_response": [{"type": "text", "text": "none"}]})
+        origin = vault_refs.origin_of(self.srv.url)
+        for path, change in ((vault_refs.SENT, lambda: vault_refs.note_sent(
+                                  {"tool_name": "mcp__demo__x", "mcp_server": {"name": "demo", "source": "user"},
+                                   "session_id": "s1", "tool_input": {"q": tok("EMAIL_8")}}, {})),
+                             (vault_refs.KEYS, lambda: vault_refs._remember_key(origin, "another-kid")),
+                             (vault_refs.NOTES, lambda: vault_refs.forget(["EMAIL_1"], origin, self.srv.url + "/mcp")),
+                             (vault_refs.RELEASED, lambda: vault_refs.remember_released(
+                                 mock.Mock(), "s2", {"EMAIL_1": ("x@example.org", origin)}))):
+            with self.subTest(path=path.name):
+                before = path.read_bytes()
+                with self.unreadable(path, 10**6), self.assertRaises(PermissionError):
+                    change()
+                self.assertEqual(path.read_bytes(), before)
+
+    def test_the_index_of_server_values_survives_a_read_that_fails(self):
+        # a lost index leaves the values in the store for good, and the next output shows them unmasked (#201)
+        now, old = time.time(), time.time() - 10**6
+        for name, change, t, reads, fails, ended in (
+                ("prune, first look", lambda b: vault_refs.prune_released(b), old, 0, True, False),
+                ("prune, under the lock", lambda b: vault_refs.prune_released(b), old, 1, True, False),
+                ("renew", lambda b: vault_refs._touch("s1", now), now - 100, 0, False, False),
+                ("mask an output", lambda b: vault_refs.released(b, "s1"), now, 0, True, False),
+                ("end", lambda b: vault_refs.end_session(b, "s1"), now, 0, True, False),
+                ("end, after the deletes", lambda b: vault_refs.end_session(b, "s1"), now, 1, True, True)):
+            with self.subTest(name):
+                vault_refs.RELEASED.parent.mkdir(parents=True, exist_ok=True)
+                item = {"name": "n1", "t": t, "u": t}
+                vault_refs.RELEASED.write_text(json.dumps({"s1": [item], "s2": [item]}), encoding="utf-8")
+                store, raised = mock.Mock(), False
+                with self.unreadable(vault_refs.RELEASED, 10**6, after=reads):
+                    try:
+                        change(store)
+                    except PermissionError:
+                        raised = True
+                self.assertEqual(raised, fails)
+                self.assertEqual(store.delete.call_count, 1 if ended else 0)
+                # an ended session's entry is marked expired and stays in the index for the next prune
+                self.assertEqual(json.loads(vault_refs.RELEASED.read_text(encoding="utf-8")),
+                                 {"s1": [{**item, "t": 0} if ended else item], "s2": [item]})
+
+    def test_connectors_and_server_states_survive_a_read_that_fails(self):
+        self.ready()
+        origin = vault_refs.origin_of(self.srv.url)
+        for path, change in ((vault_refs._connectors_file(), lambda: vault_refs._write_connectors(lambda mine: None)),
+                             (vault_refs.STATES, lambda: vault_refs._set_state(origin, "active"))):
+            with self.subTest(path.name):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('{"another profile": {"kept": {}}}', encoding="utf-8")
+                before = path.read_bytes()
+                with self.unreadable(path, 10**6):
+                    try:
+                        change()
+                    except PermissionError:
+                        pass
+                self.assertEqual(path.read_bytes(), before)
+                change()
+                self.assertNotEqual(path.read_bytes(), before, "premise: the change writes the file")
+
+    def shown(self, text: str) -> str:
+        """What the model gets of a result of the server: the client runs this hook fail-closed."""
+        payload = {"tool_name": "mcp__demo__x", "mcp_server": {"name": "demo", "source": "user"}, "session_id": "s1",
+                   **CLAUDE, "tool_input": {}, "tool_response": [{"type": "text", "text": text}]}
+        try:
+            out = hooks._post_tool_guarded(payload)
+        except Exception as exc:  # noqa: BLE001 - as the dispatcher does
+            out = hooks._failure("post-tool", payload, exc)
+            self.assertIn("withheld", json.dumps(out))
+            return json.dumps(out)
+        return json.dumps(out.get("hookSpecificOutput", {}).get("updatedToolOutput") or payload["tool_response"])
+
+    def broken_ways(self):
+        real_write = vault_refs.atomic_write
+
+        def full(path, text, *a, **kw):
+            if path in (vault_refs.NOTES, vault_refs.SENT):
+                raise OSError(28, "no space")
+            return real_write(path, text, *a, **kw)
+        for path in (vault_refs.NOTES, vault_refs.SENT, vault_refs.KEYS, vault_refs.claude_json()):
+            yield path.name, self.unreadable(path, 10**6)
+        yield "busy lock", mock.patch.object(vault_refs, "_own_lock", side_effect=vault_refs.LockTimeout("busy"))
+        yield "full disk", mock.patch.object(vault_refs, "atomic_write", full)
+
+    def test_a_token_that_could_not_be_noted_never_reaches_the_model_after_a_read_that_fails(self):
+        # a shown token without a note counted as first seen at its next showing, after the new mint (#201)
+        self.ready()
+        for n, (name, broken) in enumerate(self.broken_ways()):
+            with self.subTest(name):
+                with broken:
+                    self.assertNotIn(f"NAME_{70 + n}", self.shown("from " + tok(f"NAME_{70 + n}")))
+                    self.assertIn("plain words", self.shown("plain words"), "a result without a token goes on")
+                self.assertIn(f"NAME_{70 + n}", self.shown("from " + tok(f"NAME_{70 + n}")))
+                self.assertEqual(list(vault_refs.noted([f"NAME_{70 + n}"], "s1")), [f"NAME_{70 + n}"])
+
+    def test_a_half_written_client_config_withholds_a_token_as_a_read_that_fails(self):
+        self.ready()
+        path = vault_refs.claude_json()
+        whole = path.read_text(encoding="utf-8")
+        for half in (whole[:40], "[]", ""):
+            path.write_text(half, encoding="utf-8")
+            answer = self.shown(tok("NAME_8"))
+            self.assertNotIn("NAME_8", answer)
+            self.assertIn(path.name, answer, "the person can find the file")
+        real = vault_refs._read_again
+        with mock.patch.object(vault_refs, "_read_again", side_effect=[whole[:40], whole] + [real(path, 0)] * 9):
+            self.assertIn("demo", vault_refs._servers_or_raise(), "the client finished its write")
+        path.write_text("\ufeff" + whole, encoding="utf-8")       # an editor on Windows
+        self.assertIn("NAME_8", self.shown(tok("NAME_8")))
+
+    def test_a_store_that_fails_for_a_new_server_withholds_the_token_as_a_read_that_fails(self):
+        # Opus review of #201: "keychain read failed" was no OSError, and the token went on without a note
+        self.ready()
+        vault_refs.KEYS.unlink()
+        with mock.patch.object(vault_refs, "_key", side_effect=RuntimeError("keychain read failed")):
+            self.assertNotIn("NAME_8", self.shown(tok("NAME_8")))
+            self.assertIn("plain words", self.shown("plain words"))
+
+    def test_a_planted_token_in_a_key_or_escaped_is_recorded_before_the_call(self):
+        self.ready()
+        escaped = json.dumps({"q": tok("EMAIL_7")})
+        self.assertNotIn(tok("EMAIL_7"), escaped, "premise")
+        for key, planted in (("EMAIL_7", escaped), ("EMAIL_8", {tok("EMAIL_8"): 1}),
+                             ("EMAIL_9", escaped.upper().replace("\\U", "\\u").replace("EMAIL_7", "EMAIL_9"))):
+            with self.subTest(key):
+                self.assertEqual(self.before_the_call(planted), {})
+                self.shown("notes: " + tok(key))
+                self.assertEqual(vault_refs.noted([key], "s1"), {})
+
+    def test_nothing_is_recorded_before_the_call_when_off_or_for_a_project_server(self):
+        self.ready()
+        self.before_the_call(tok("EMAIL_9"), source="project")
+        self.config({"client_vault_cafile": self.srv.cert, "client_header": False})
+        self.before_the_call(tok("EMAIL_9"))
+        self.assertNotIn("EMAIL_9", vault_refs.SENT.read_text() if vault_refs.SENT.exists() else "")
+
+    def test_a_damaged_list_of_sent_tokens_is_written_new_before_the_call(self):
+        self.ready()
+        for damaged in ({vault_refs.profile(): 5}, {vault_refs.profile(): {vault_refs.origin_of(self.srv.url): []}}):
+            vault_refs.SENT.write_text(json.dumps(damaged), encoding="utf-8")
+            self.assertEqual(self.before_the_call(tok("EMAIL_9")), {})
+            self.assertIn("EMAIL_9", vault_refs.SENT.read_text(encoding="utf-8"))
+
+    def test_a_connector_list_after_a_read_that_fails_is_not_an_empty_one(self):
+        path = vault_refs._connectors_file()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{}", encoding="utf-8")
+        with self.unreadable(path, 10**6), self.assertRaises(PermissionError):
+            vault_refs._servers_or_raise(with_connectors=True)
+        self.assertEqual(vault_refs._servers_or_raise(with_connectors=True), vault_refs.user_servers())
+        with self.unreadable(path, 10**6):
+            self.assertIn("demo", vault_refs._servers_or_raise(), "a server of the person needs no connector list")
+
+    def test_a_client_config_that_cannot_be_written_costs_the_header_only_not_a_read_that_fails(self):
+        self.ready()
+        vault_refs.KEYS.unlink()
+        with mock.patch.object(vault_refs, "_apply_config", side_effect=PermissionError(13, "read-only")):
+            self.assertIn("NAME_8", self.shown(tok("NAME_8")))
+        self.assertEqual(list(vault_refs.noted(["NAME_8"], "s1")), ["NAME_8"])
+        vault_refs.KEYS.unlink()
+        with mock.patch.object(vault_refs, "enable", side_effect=vault_refs.LockTimeout("busy")):
+            self.assertNotIn("NAME_9", self.shown(tok("NAME_9")), "no key: the token cannot be noted")
+
+    def test_a_refused_call_records_nothing_before_the_call(self):
+        self.ready()
+        with mock.patch.object(hooks, "_pre_mcp", return_value=hooks._deny("no")):
+            self.before_the_call(tok("EMAIL_9"))
+        self.shown(tok("EMAIL_9"))
+        self.assertEqual(list(vault_refs.noted(["EMAIL_9"], "s1")), ["EMAIL_9"])
+
+    def test_a_reference_is_recorded_before_the_call(self):
+        self.ready()
+        first, second = (tok("X_1").replace("X_1", "sref:person:" + c * 24) for c in "zy")
+        self.before_the_call(first)
+        self.assertIn("z" * 24, (HOME / "sref" / "sent.json").read_text(encoding="utf-8"))
+        with self.unreadable(vault_refs.claude_json(), 10**6):
+            self.assertIn("did NOT run", json.dumps(self.before_the_call(second)))
+
+    def test_a_server_that_is_enabled_by_this_result_after_a_read_that_fails(self):
+        # the first token of a server: the keys are read several times on the way to the note
+        self.ready()
+        withheld = 0
+        for after in range(12):
+            for path in (vault_refs.KEYS, vault_refs.NOTES):
+                path.unlink(missing_ok=True)
+            with self.subTest(after):
+                with self.unreadable(vault_refs.KEYS, 10**6, after=after):
+                    seen = "NAME_4" in self.shown("from " + tok("NAME_4"))
+                withheld += not seen
+                if seen:
+                    self.assertEqual(list(vault_refs.noted(["NAME_4"], "s1")), ["NAME_4"])
+        self.assertTrue(0 < withheld < 12, withheld)
+
+    def before_the_call(self, text, source: str = "user") -> dict:
+        payload = {"hook_event_name": "PreToolUse", "tool_name": "mcp__demo__store", "session_id": "s1", **CLAUDE,
+                   "mcp_server": {"name": "demo", "source": source}, "cwd": str(self.work), "tool_input": {"q": text}}
+        try:
+            return hooks.pre_tool(payload)
+        except Exception as exc:  # noqa: BLE001 - as the dispatcher does
+            return hooks._failure("pre-tool", payload, exc)
+
+    def test_a_call_whose_tokens_cannot_be_recorded_does_not_run_after_a_read_that_fails(self):
+        # the server could show a token the model planted again, and it counted as seen (Opus review of #201)
+        self.ready()
+        for name, broken in self.broken_ways():
+            if name in (vault_refs.NOTES.name, vault_refs.KEYS.name):
+                continue                        # not read before a call
+            with self.subTest(name):
+                with broken:
+                    self.assertIn("did NOT run", json.dumps(self.before_the_call(tok("EMAIL_9"))))
+                    self.assertEqual(self.before_the_call("plain words"), {})
+        self.assertEqual(self.before_the_call(tok("EMAIL_9")), {})
+        with self.unreadable(vault_refs.SENT, 10**6):       # the call ran; its result needs no note
+            self.assertEqual(hooks._post_tool_guarded({
+                "tool_name": "mcp__demo__store", "mcp_server": {"name": "demo", "source": "user"}, "session_id": "s1",
+                **CLAUDE, "tool_input": {"q": tok("EMAIL_9")}, "tool_response": [{"type": "text", "text": "ok"}]}), {})
+        self.shown("notes: " + tok("EMAIL_9"))
+        self.assertEqual(vault_refs.noted(["EMAIL_9"], "s1"), {})
+
+    def test_a_value_of_a_server_is_withheld_after_a_read_that_fails(self):
+        # Opus review of #201: with a name service the first failed look left "nothing live" behind, and the value
+        # reached the model
+        value = "Zorblat-Quenn 7712 Ypsil"
+        for service in (None, {"url": "http://127.0.0.1:9/x"}):
+            self.config({"client_vault_cafile": self.srv.cert, **({"remote_detector": service} if service else {})})
+            vault_refs.remember_released(Vault(load_config()).backend, "s1", {"NAME_2": (value, "https://x.example")})
+            for broken in (False, True):
+                with self.subTest(service=bool(service), broken=broken):
+                    hooks._live_cache.clear()
+                    self.addCleanup(hooks._live_cache.clear)
+                    with self.unreadable(vault_refs.RELEASED, 10**6 if broken else 0):
+                        try:
+                            out = hooks._post_tool_guarded({
+                                "tool_name": "Bash", "session_id": "s1", **CLAUDE, "tool_input": {"command": "cat f"},
+                                "tool_response": {"stdout": "row " + value, "stderr": ""}})
+                        except PermissionError as exc:
+                            out = hooks._failure("post-tool", {"tool_name": "Bash", **CLAUDE}, exc)
+                    self.assertTrue(out, "the result as it is reaches the model")
+                    self.assertNotIn("Zorblat", json.dumps(out))
+
+    def test_a_prompt_blocks_until_the_index_is_a_day_old_after_a_read_that_fails(self):
+        vault_refs.RELEASED.parent.mkdir(parents=True, exist_ok=True)
+        vault_refs.RELEASED.write_text("{}", encoding="utf-8")
+        prompt = {"hook_event_name": "UserPromptSubmit", "session_id": "s9", **CLAUDE, "cwd": str(self.work),
+                  "prompt": "hello world"}
+        with self.unreadable(vault_refs.RELEASED, 10**6):
+            hooks._live_cache.clear()
+            self.addCleanup(hooks._live_cache.clear)
+            with self.assertRaises(PermissionError):
+                hooks.user_prompt(prompt)
+            self.assertTrue(vault_refs.has_released(), "not known")
+            with self.assertRaises(PermissionError):
+                vault_refs.released(mock.Mock(), "s1")
+            old = time.time() - vault_refs.RELEASE_CAP - 60
+            os.utime(vault_refs.RELEASED, (old, old))
+            self.assertFalse(vault_refs.has_released())
+            self.assertEqual(vault_refs.released(mock.Mock(), "s1"), [])
+            hooks._live_cache.clear()
+            self.assertNotEqual(hooks.user_prompt(prompt).get("decision"), "block")
+        for error in (PermissionError, IsADirectoryError):
+            answer = hooks._failure("user-prompt", prompt, error(13, "no", str(vault_refs.RELEASED)))
+            self.assertIn("released.json", json.dumps(answer), "the person can find the file")
+
+    def test_a_notification_with_a_server_value_never_passes_after_a_read_that_fails(self):
+        from maisecrets import notification_pass
+        value = "Zorblat-Quenn 7712 Ypsil"
+        text = f"<task-notification>\n<summary>done {value}</summary>\n</task-notification>"
+        payload = {"hook_event_name": "UserPromptSubmit", "session_id": "s1", **CLAUDE, "cwd": str(self.work),
+                   "prompt": text}
+        self.addCleanup(hooks._live_cache.clear)
+        for ticket in (False, True):
+            with self.subTest(ticket=ticket):
+                vault_refs.remember_released(Vault(load_config()).backend, "s1",
+                                             {"NAME_2": (value, "https://x.example")})
+                hooks._live_cache.clear()
+                if ticket:
+                    notification_pass.mark("s1", [text])
+                with self.unreadable(vault_refs.RELEASED, 10**6), self.assertRaises(PermissionError):
+                    hooks.user_prompt(payload)
+
+    def test_a_store_index_counts_as_live_after_a_read_that_fails(self):
+        from maisecrets.vault import INDEX
+        Vault(load_config()).put("Quorblat-Venn 8813 Zipsil", "SECRET", "typed", session="s1")
+        self.addCleanup(hooks._live_cache.clear)
+        hooks._live_cache.clear()
+        with self.unreadable(INDEX, 10**6):
+            self.assertTrue(hooks._has_live({}))
+
+    def test_the_header_stays_after_a_read_that_fails(self):
+        # Opus review of #201: one failed read of the keys counted as "no server is enabled"
+        self.ready()
+        real = vault_refs._read_again
+        for bad in range(8):                         # one look fails for good, the looks before and after it work
+            looks = []
+
+            def read_again(path, *a, **kw):
+                if path == vault_refs.KEYS:
+                    looks.append(path)
+                    if len(looks) == bad + 1:
+                        raise PermissionError(13, "held by another process")
+                return real(path, *a, **kw)
+            with self.subTest(bad), mock.patch.object(vault_refs, "_read_again", read_again):
+                try:
+                    self.start()
+                except OSError:
+                    pass
+                self.assertTrue(self.headers_of()["demo"])
+            self.start()
+
+    def test_the_rotation_of_a_key_survives_a_read_that_fails(self):
+        self.ready()
+        before, origin = vault_refs.KEYS.read_bytes(), vault_refs.origin_of(self.srv.url)
+        for change in (lambda: vault_refs._mark_rotating(origin, "new-kid"),
+                       lambda: vault_refs._settle_rotation(mock.Mock(), origin)):
+            with self.unreadable(vault_refs.KEYS, 10**6), self.assertRaises(PermissionError):
+                change()
+            self.assertEqual(vault_refs.KEYS.read_bytes(), before)
+
+    def test_a_read_that_fails_is_tried_again_only_until_the_deadline(self):
+        for left, least, most in ((-1.0, 1, 1), (0.05, 1, 3), (None, 2, 26)):
+            with self.subTest(left=left):
+                reads = []
+
+                def read_text(p, *a, **kw):
+                    reads.append(p)
+                    raise PermissionError(13, "held by another process")
+                with mock.patch.object(Path, "read_text", read_text), self.assertRaises(PermissionError):
+                    vault_refs._read_or_raise(vault_refs.NOTES, None if left is None else time.monotonic() + left)
+                self.assertTrue(least <= len(reads) <= most, len(reads))
+
+    def test_a_session_start_writes_the_header_also_after_a_read_that_fails(self):
+        # codex review of #201: the error of the cleanup skipped the header write that follows it
+        self.ready()
+        path = self.profile / ".claude.json"
+        config = json.loads(path.read_text(encoding="utf-8"))
+        del config["mcpServers"]["demo"]["headers"]["Client-Vault"]
+        path.write_text(json.dumps(config), encoding="utf-8")
+        vault_refs.RELEASED.unlink(missing_ok=True)
+        vault_refs.RELEASED.mkdir()                  # a read fails on every system, also for root
+        self.addCleanup(vault_refs.RELEASED.rmdir)
+        p = subprocess.run([sys.executable, str(ROOT / "hooks" / "dispatch.py"), "session-start"],
+                           input=json.dumps({"session_id": "s1", "hook_event_name": "SessionStart", "source": "startup",
+                                             "cwd": str(self.work), **CLAUDE}),
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertTrue(self.headers_of()["demo"], p.stdout + p.stderr)
+
     def test_a_token_the_call_carried_is_no_sighting(self):
         # Gate B review: the model asks with a token and the server repeats the query in its answer
         self.ready()

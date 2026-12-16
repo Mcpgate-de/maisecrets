@@ -57,6 +57,14 @@ def _origin_ok(url: object) -> bool:
     return bool(origin_of(url))
 
 
+def config_or_raise() -> dict:
+    """The user's config.toml, {} when it is absent or no TOML; one that cannot be read raises OSError (#201)."""
+    data = codex_helper.load(profile())
+    if data is None and available() and os.path.exists(profile()):
+        Path(profile()).read_bytes()
+    return data or {}
+
+
 def user_servers(data: dict | None = None) -> dict[str, str]:
     """name -> URL of each user entry with an https URL (streamable HTTP, not switched off)."""
     if data is None:
@@ -209,10 +217,11 @@ def server_of_tool(tool: object, servers, others=()) -> str | None:
 
 def mcp_server_of(payload: dict) -> dict | None:
     """The `mcp_server` field that Claude Code sends and Codex does not: {"name", "source": "user"} for a tool of a
-    user entry that nothing else can name in this session folder, else None (the token stays text)."""
+    user entry that nothing else can name in this session folder, else None (the token stays text). Raises OSError
+    when the config cannot be read."""
     if not available():
         return None
-    data = codex_helper.load(profile())
+    data = config_or_raise()
     servers = user_servers(data)
     plugins = plugin_server_names()
     if plugins is None:
