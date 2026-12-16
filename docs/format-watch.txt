@@ -141,8 +141,10 @@ dockerhub-personal-access-token
 doppler-api-token
 droneci-access-token
 dropbox-api-token
+dropbox-api-token-identifier
 dropbox-long-lived-api-token
 dropbox-short-lived-api-token
+dropbox-short-lived-api-token.2
 duffel-api-token
 dynatrace-api-token
 e2b-api-key
