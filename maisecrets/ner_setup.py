@@ -36,9 +36,9 @@ LOCAL_URL = "http://127.0.0.1:8765/"
 IMAGE = "mcpgate/ner"
 # the first tag whose container proves its secret (NER_CLIENT_SECRET, #1699)
 FIRST_SECRET_IMAGE = IMAGE + ":v2.0.3584"
-# what `run.sh ner start` runs: a fixed tag, pinned by its digest (multi-arch index on Docker Hub, 2026-11-07), never
+# what `run.sh ner start` runs: a fixed tag, pinned by its digest (multi-arch index on Docker Hub, 2026-12-16), never
 # `latest`, which docker does not pull again when an old one is on the machine
-SECRET_IMAGE = IMAGE + ":v2.0.3916@sha256:cde7bdb1d2dc753f41fbf6dd5179af56a570f62804bdc8d0da1021b83ae18a4b"
+SECRET_IMAGE = IMAGE + ":v2.0.4780@sha256:20699a2f3c69062a233a1fdf107b38b277b2d67ef1f1491ddd5bb64c9ba97b63"
 START = f"docker run -d --name ner --restart unless-stopped --cpus 2 --memory 1536m -p 127.0.0.1:8765:8765 {IMAGE}"
 # the keys a source sets; any other key of the setting is the person's tuning and stays
 SOURCE_KEYS = ("url", "format", "model", "allow_network", "mask", "ask_labels", "gateway", "gateway_url")

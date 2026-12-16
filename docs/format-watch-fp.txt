@@ -106,7 +106,7 @@ coveralls-personal-api-token	cb53a6cc97ec
 coveralls-repo-token	8daec5c6446f
 coveralls-repo-token-coveralls-yml	f2c4eaaa479e
 crates-io-api-key	dc7dff630be6
-curl-auth-header	574af7e21273
+curl-auth-header	50b1d14c8e97
 curl-auth-user	2de80d532b15
 cursor-api-key	3fb1cb8f1af8
 cypress-project-id	43e209641c36
@@ -2339,7 +2339,7 @@ salesmate	ac73960eabab
 sanity	8cb001cd2559
 satismeterprojectkey	cf66e780c069
 satismeterwritekey	f53edfa5bdee
-saucelabs	310ac7ba9c57
+saucelabs	0e44ce6bf08a
 scalewaykey	0691ff1c6554
 scalr	ac82ab82f4d9
 scrapeowl	177a84fe4fd8
@@ -2584,6 +2584,7 @@ cloudflareapitoken	b894f2119a86
 common	6eca203a747c
 cratesioapitoken	c404fb658366
 cursorapikey	409f801a490c
+deepseekapikey	63abebf3d186
 denopat	e6d32f8a8173
 digitaloceanapikey	480695cab988
 discordbottoken	acfe535139f6
@@ -2633,6 +2634,6 @@ stripeapikeys	0b433e2fca47
 supabase	531e8737ee4d
 telegrambotapitoken	b778201056ca
 tinkkeyset	75a633fc7914
-urlcreds	3ee610942b69
+urlcreds	64e96a8c4751
 vapid	7a881567cacc
 

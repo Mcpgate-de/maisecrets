@@ -246,8 +246,11 @@ missing from a 200 answer.
   that the model sent to that server, in this call or in any call of the
   last 24 hours (also before the server was in use), is no sighting and no
   trigger: a server that repeats or stores text would otherwise give it a new
-  time. The result does not change. A
-  token in any other result (a file read, a web page, a project-scope server)
+  time. The tokens of a call are recorded before it runs; if that fails, the
+  call does not run. The result does not change, but a result with a token that
+  cannot be noted (a locked or unreadable file) is withheld. A
+  token in an encoding other than a JSON escape is not seen. A
+  token in the output of a failed call, of an MCP resource or in any other result (a file read, a web page, a project-scope server)
   is not noted.
 - **Resolving.** Before a Write, Edit, MultiEdit, NotebookEdit or Bash call,
   the vault looks for noted tokens. It sends one request per origin and puts

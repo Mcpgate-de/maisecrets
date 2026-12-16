@@ -36,8 +36,9 @@ and OpenAI plugin directories.
   Stages validate (manifests, `claude plugin validate --strict`, commit
   subject format, no secrets in tree, ruff), test (unittest, the Claude Code
   harness and the Codex harness against their fake upstreams, with an empty
-  HOME and a dummy key, versions pinned), mirror, release. Runner capability
-  tag `docker` on the netcup host.
+  HOME and a dummy key, versions pinned), mirror, release. Two runner tags on two hosts:
+  `docker-tests` (the default) runs the jobs that get no credential, `docker` runs every job with an
+  environment or an OIDC token and the build of the published wheel.
 - A merge request pipeline stops at its first red job (`auto_cancel: on_job_failure: all`), so it frees
   the runner (15 runner minutes after the first red job in !591). The GitHub matrix that `windows_macos`
   started runs on: the repository is public, its minutes are free, and a green run of the same tree is
@@ -155,9 +156,11 @@ and OpenAI plugin directories.
   too large for CI.
 - **The release gate also guards coverage and time.** `--catalogs DIR` measures the candidate on the catalog clones
   of `docs/coverage.json`: per catalog, the rules found bare and after a label may not fall. `--time` measures the CPU
-  time of the last release and the candidate in turns on the same 1 MB text and a short prompt; the gate stops when the
-  candidate takes more than 1.2 times the base and more than 0.5 s (1 MB) or 1 ms (prompt) longer, and it reports the
-  load average. With `--keep` the gate writes the coverage of the release to `docs/coverage.json` and
+  time of the last release and the candidate in turns on the same 1 MB text; the gate stops when the candidate takes
+  more than 1.2 times the base and more than 0.5 s longer, and it reports the load average. The short prompt takes
+  less than 1 ms, and its CPU time moves with the state of the host by up to 42 % at the same code, so two worker
+  processes run blocks of it in turns, and the median ratio of the pairs may be at most 1.1
+  (`scripts/time_detector.py --prompt-pair`, about 9 s a round). With `--keep` the gate writes the coverage of the release to `docs/coverage.json` and
   `docs/coverage-rules.txt`. On Mondays the scheduled job `coverage_drift` measures `main` on the newest catalogs and
   turns red on a new catalog rule that maisecrets misses even after a label (docs/DETECTION-COVERAGE.md).
 - **New token formats are watched daily.** Renovate keeps the vendored rule sets current; the scheduled job

@@ -7,6 +7,7 @@ Every value is generated at run time, so no literal sits in the tree.
 from __future__ import annotations
 
 import contextvars
+import itertools
 import json
 import os
 import random
@@ -69,7 +70,10 @@ class RulesTests(unittest.TestCase):
             self.assertNotIn(m.value, dumped)
 
     def test_a_completed_scan_fills_the_record_it_was_asked_for(self):
-        with scan_timing() as rec:
+        # time.monotonic() on Windows moves in steps of about 16 ms, so a short scan can read 0.0.
+        # This clock moves 1 ms at each read.
+        ticks = itertools.count()
+        with mock.patch.object(time, "monotonic", lambda: next(ticks) / 1000), scan_timing() as rec:
             got = D.findings(self.t, channel="tool")
         self.assertEqual(got, self.full, "the record changes no finding")
         self.assertGreater(rec.rules_ms, 0.0)
@@ -424,7 +428,7 @@ class NameServiceTests(unittest.TestCase):
     def timed_out(self, timeout: float, parallel: int = 1, error=TimeoutError, reason: str = "timeout"):
         det = rm.RemoteDetector("http://127.0.0.1:9/", timeout=timeout, max_chars=300, parallel=parallel)
 
-        def at_once(body, cap, gate=None):
+        def at_once(body, cap, gate=None, skip=None):
             if error is None:
                 return b"[]"
             raise error   # the socket wait ended (or the service refused); the clock is not read
@@ -454,7 +458,7 @@ class NameServiceTests(unittest.TestCase):
         det = rm.RemoteDetector("http://127.0.0.1:9/", timeout=1.0)
         calls = []
 
-        def busy_then_timeout(body, cap, gate=None):
+        def busy_then_timeout(body, cap, gate=None, skip=None):
             calls.append(cap)
             if len(calls) == 1:
                 e = rm._HttpStatus(429, "busy")

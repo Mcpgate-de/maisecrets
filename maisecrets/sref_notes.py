@@ -13,8 +13,8 @@ import time
 
 from . import sref_client
 from .vault import HOME, _lock_for, atomic_write
-from .vault_refs import MAX_NOTES_PER_ORIGIN, MAX_SESSIONS_PER_NOTE, NOTE_BUDGET, NOTE_TTL, _bounded, _read_json, \
-    origin_of, profile, server_key, user_servers
+from .vault_refs import MAX_NOTES_PER_ORIGIN, MAX_SESSIONS_PER_NOTE, NOTE_BUDGET, NOTE_TTL, SENT_BUDGET, _bounded, \
+    _part, _plain_brackets, _read_json, _read_or_raise, _servers_or_raise, origin_of, profile, server_key, user_servers
 
 DIR = HOME / "sref"
 NOTES = DIR / "notes.json"            # profile -> origin -> "kind:id" -> {"t", "sessions": [ids], "url": MCP URL}
@@ -37,13 +37,13 @@ def ref_key(ref: str) -> str | None:
 def _keys(node, into: set) -> None:
     if isinstance(node, str):
         if "sref:" in node:
-            for m in sref_client.SREF_RE.finditer(node):
+            for m in sref_client.SREF_RE.finditer(_plain_brackets(node)):
                 into.add(f"{m.group('kind')}:{m.group('id')}")
     elif isinstance(node, list):
         for x in node:
             _keys(x, into)
     elif isinstance(node, dict):
-        for x in node.values():
+        for x in [*node, *node.values()]:
             _keys(x, into)
 
 
@@ -103,6 +103,39 @@ def displays(refs: list, session: str | None) -> dict:
     return out
 
 
+def note_sent(payload: dict, deadline: float | None = None) -> None:
+    """PreToolUse of an MCP tool: the references of this call are recorded before it runs (vault_refs.note_sent)."""
+    asked: set = set()
+    _keys(payload.get("tool_input"), asked)
+    if not asked:
+        return
+    deadline = deadline if deadline is not None else time.monotonic() + SENT_BUDGET
+    source = (payload.get("mcp_server") or {}).get("source") if isinstance(payload.get("mcp_server"), dict) else None
+    servers = _servers_or_raise(deadline, with_connectors=source == "claudeai")
+    origin = origin_of(servers.get(server_key(payload, servers)))
+    if origin:
+        with _lock(deadline):
+            _mark_sent(origin, asked, time.time(), deadline)
+
+
+def _mark_sent(origin: str, asked: set, now: float, deadline: float | None) -> dict:
+    """As vault_refs._mark_sent, for the references. Under the lock."""
+    sent_all = _read_or_raise(SENT, deadline)
+    sent = _part(_part(sent_all, profile()), origin)
+    stale = [k for k, t in sent.items() if not (isinstance(t, (int, float)) and t > now - NOTE_TTL)]
+    for k in stale:
+        del sent[k]
+    for k in asked:
+        sent.pop(k, None)
+        sent[k] = now
+    while len(sent) > MAX_NOTES_PER_ORIGIN:
+        del sent[next(iter(sent))]
+    if asked or stale:
+        DIR.mkdir(parents=True, exist_ok=True)
+        atomic_write(SENT, json.dumps(sent_all, indent=1))
+    return sent
+
+
 def note_result(payload: dict, deadline: float | None = None) -> int:
     """PostToolUse of an MCP tool: note each reference of the result for this session. Returns the number noted."""
     tool = str(payload.get("tool_name") or "")
@@ -124,23 +157,11 @@ def note_result(payload: dict, deadline: float | None = None) -> int:
     now = time.time()
     deadline = deadline if deadline is not None else time.monotonic() + NOTE_BUDGET
     with _lock(deadline):
-        sent_all = _read_json(SENT) or {}
-        sent = sent_all.setdefault(profile(), {}).setdefault(origin, {})
-        stale = [k for k, t in sent.items() if not (isinstance(t, (int, float)) and t > now - NOTE_TTL)]
-        for k in stale:
-            del sent[k]
-        for k in asked:
-            sent.pop(k, None)
-            sent[k] = now
-        while len(sent) > MAX_NOTES_PER_ORIGIN:
-            del sent[next(iter(sent))]
-        if asked or stale:
-            DIR.mkdir(parents=True, exist_ok=True)
-            atomic_write(SENT, json.dumps(sent_all, indent=1))
+        sent = _mark_sent(origin, asked, now, deadline)
         found = {k for k in found if k not in sent}
         if not found:
             return 0
-        data = _read_json(NOTES) or {}
+        data = _read_or_raise(NOTES, deadline)
         mine = data.setdefault(profile(), {}).setdefault(origin, {})
         for k in sorted(found):
             note = mine.pop(k, None)
@@ -166,7 +187,7 @@ def first_hint(origin: str, session: str | None, deadline: float | None = None, 
         return False
     deadline = deadline if deadline is not None else time.monotonic() + NOTE_BUDGET
     with _lock(deadline):
-        data = _read_json(HINTS) or {}
+        data = _read_or_raise(HINTS, deadline)
         told = data.setdefault(profile(), {}).setdefault(origin, [])
         if not isinstance(told, list) or session in told:
             return False

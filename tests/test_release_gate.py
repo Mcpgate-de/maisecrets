@@ -255,13 +255,55 @@ class CoverageAndTimeTests(unittest.TestCase):
 
     def test_more_than_a_fifth_more_cpu_time_stops_the_gate(self):
         med = {"base": {"tool_1mb": 4.0, "prompt": 0.5}, "candidate": {"tool_1mb": 4.4, "prompt": 0.65}}
-        # +30 % on a prompt is 0.15 ms: too small to stop a release
-        self.assertFalse(gate.time_report(med, "v1", 3, (1.0, 1.0), 8)[1])
+        # the paired ratio of the prompt decides, not the medians: +30 % in the medians, 1.05 in pairs
+        self.assertFalse(gate.time_report(med, "v1", 3, (1.0, 1.0), 8, {"prompt": 1.05})[1])
         med["candidate"]["tool_1mb"] = 4.9
         lines, failed = gate.time_report(med, "v1", 3, (1.0, 1.0), 8)
         self.assertTrue(failed)
         self.assertIn("**slower**", "\n".join(lines))
         self.assertIn("say little", "\n".join(gate.time_report(med, "v1", 3, (12.0, 3.0), 8)[0]))
+
+    def test_a_short_prompt_more_than_a_tenth_slower_in_pairs_stops_the_gate(self):
+        # 0.9.61 showed 1.19 from one block of 200 prompts at equal code; in pairs equal code stays within 0.94-1.04
+        med = {"base": {"tool_1mb": 4.0, "prompt": 0.39}, "candidate": {"tool_1mb": 4.0, "prompt": 0.39}}
+        lines, failed = gate.time_report(med, "v1", 3, (1.0, 1.0), 8, {"prompt": 1.12})
+        self.assertTrue(failed)
+        self.assertIn("| short prompt | 0.39 ms | 0.39 ms | 1.12 **slower** |", "\n".join(lines))
+        self.assertFalse(gate.time_report(med, "v1", 3, (1.0, 1.0), 8, {"prompt": 1.08})[1])
+
+    def test_the_paired_prompt_runs_both_checkouts_in_worker_processes(self):
+        # 200 prompts a block: the CPU clock of Windows moves in steps of about 16 ms
+        with tempfile.TemporaryDirectory() as d:
+            text = Path(d) / "t.txt"
+            text.write_text("deploy log line with a timeout on the build step\n" * 50, encoding="utf-8")
+            r = subprocess.run([sys.executable, "-I", str(ROOT / "scripts" / "time_detector.py"), "--prompt-pair",
+                                str(ROOT), str(ROOT), str(text), "2", "200"], capture_output=True, text=True,
+                               timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        got = json.loads(r.stdout)
+        self.assertEqual(sorted(got), ["base", "candidate", "ratio"])
+        self.assertGreater(got["base"], 0.0)
+        self.assertGreater(got["candidate"], 0.0)
+        self.assertTrue(0.2 < got["ratio"] < 5.0, got)
+
+    def test_the_time_check_takes_the_prompt_from_the_pairs_of_each_round(self):
+        calls, pairs = [], iter([{"base": 0.40, "candidate": 0.48, "ratio": 1.20},
+                                 {"base": 0.38, "candidate": 0.41, "ratio": 1.15},
+                                 {"base": 0.50, "candidate": 0.52, "ratio": 1.04}])
+
+        def run(cmd, **_k):
+            calls.append(cmd)
+            out = pairs.__next__() if "--prompt-pair" in cmd else {"tool_1mb": 4.0, "one_line": 0.3}
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(out), "")
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(gate.subprocess, "run", run), \
+                mock.patch.object(gate, "_git"), mock.patch.object(gate, "wait_for_quiet"), \
+                mock.patch.object(gate.os, "getloadavg", return_value=(1.0, 1.0, 1.0), create=True), \
+                mock.patch.object(gate, "_time_text", return_value=Path(d) / "t.txt"):
+            lines, failed = gate.time_check(Path(d), "v1", Path(d))
+        self.assertEqual(sum("--prompt-pair" in c for c in calls), 3, "one pair run in each round")
+        self.assertEqual(len(calls), 9)
+        self.assertTrue(failed, "the median of the paired ratios is 1.15: above 1.1")
+        self.assertIn("| short prompt | 0.4 ms | 0.48 ms | 1.15 **slower** |", "\n".join(lines))
 
 
 if __name__ == "__main__":

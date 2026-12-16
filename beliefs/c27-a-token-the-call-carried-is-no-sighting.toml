@@ -7,5 +7,7 @@ runner = ["tests/test_vault_refs.py::Online::test_a_token_the_call_carried_is_no
 
 [proof]
 file = "maisecrets/vault_refs.py"
-find = '''    walk(payload.get("tool_input"), into_input=True)'''
-replace = '''    pass'''
+find = '''    asked = _tokens(payload.get("tool_input"), {})
+    for key in asked:'''
+replace = '''    asked = {}
+    for key in asked:'''

@@ -4,6 +4,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import re
 import subprocess
 import sys
 import unittest
@@ -225,6 +226,28 @@ class ListingManifestTests(unittest.TestCase):
         for check in ("git diff --name-only HEAD^ HEAD", "^chore(release): v", "ci@maisecrets.local",
                       "git merge-base --is-ancestor HEAD origin/main", "tag and manifest version differ"):
             self.assertIn(check, vr, check)
+
+    def test_a_job_that_gets_a_credential_never_runs_on_the_test_runner(self):
+        """The default tag is the test runner, which runs third-party packages of every merge request. A job with an
+        environment (its scoped variables) or an OIDC token names the other runner itself."""
+        ci = (ROOT / ".gitlab-ci.yml").read_text(encoding="utf-8")
+        jobs, name = {}, None
+        for line in ci.splitlines():
+            if line and not line[0].isspace() and not line.startswith("#"):
+                m = re.match(r"([\w.]+):", line)
+                name = m.group(1) if m else None
+                if name:
+                    jobs[name] = []
+            elif name:
+                jobs[name].append(line)
+        self.assertIn("    - docker-tests", jobs["default"])
+        credential = {n for n, body in jobs.items() if any(re.match(r"  (environment|id_tokens):", x) for x in body)}
+        self.assertLessEqual({"release", "windows_macos", "renovate", "pypi_publish", ".mirror_base"}, credential)
+        for n in sorted(credential | {"pypi_build"}):
+            self.assertIn("  tags: [docker]", jobs[n], n)
+        for n in ("mirror", "mirror_tag", "release_codex"):
+            self.assertIn("  <<: *mirror_base", jobs[n], n)
+            self.assertFalse([x for x in jobs[n] if x.startswith("  tags:")], n)
 
     def test_the_matrix_runs_in_a_release_merge_request_and_wherever_the_tests_read_code(self):
         """windows_macos runs in every merge request into main and, into next, for every change outside the

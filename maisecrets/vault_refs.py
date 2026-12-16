@@ -21,6 +21,7 @@ import base64
 import contextlib
 import copy
 import hashlib
+import errno
 import json
 import os
 import re
@@ -65,6 +66,7 @@ DISCOVERY_BUDGET = 4.0                # the one metadata request of the post-too
 # waited up to its own 6 s before, one after the other: more than 16 s in the worst case, and then the watchdog
 # withheld the output of the tool (L1, 2026-10-16). The rest of the hook (the redaction) keeps the other 8 s
 NOTE_BUDGET = 8.0
+SENT_BUDGET = 2.0       # the tokens of a call, before it runs (note_sent): the pre-tool watchdog ends at 7 s
 ENDPOINTS = DIR / "endpoints.json"    # origin + path -> {"endpoint", "t"}
 
 
@@ -186,11 +188,40 @@ def origin_of(url: object) -> str | None:
 
 
 def _read_json(path: Path) -> dict | None:
+    """For a look only. None: absent, damaged, or not readable now."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) else None
+
+
+def _read_again(path: Path, seconds: float, deadline: float | None = None) -> str:
+    """The text of a file; a file that is there and cannot be read (Windows refuses a file that another process
+    holds) is tried again for these seconds, never past the deadline."""
+    last = time.monotonic() + seconds
+    last = last if deadline is None else min(last, deadline)
+    while True:
+        try:
+            return path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            raise
+        except OSError:
+            if time.monotonic() + 0.02 > last:
+                raise
+            time.sleep(0.02)
+
+
+def _read_or_raise(path: Path, deadline: float | None = None) -> dict:
+    """The file's data, {} only for a file that is absent (or damaged: the data is gone). A file that cannot be read
+    now still holds its data: {} before a write would overwrite it (a lost first sighting let an old token get
+    another person's value, #201), and {} for the values to mask would show them. After 0.5 s of tries, or at the
+    deadline, the error goes to the caller."""
+    try:
+        data = json.loads(_read_again(path, 0.5, deadline))
+    except (FileNotFoundError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def user_servers(config: dict | None = None) -> dict[str, str]:
@@ -208,6 +239,32 @@ def user_servers(config: dict | None = None) -> dict[str, str]:
     own = {name: spec["url"] for name, spec in servers.items()
            if isinstance(spec, dict) and origin_of(spec.get("url"))} if isinstance(servers, dict) else {}
     return {**(connectors() if config is None else {}), **own}
+
+
+def _servers_or_raise(deadline: float | None = None, with_connectors: bool = False) -> dict[str, str]:
+    """user_servers(), but a config that is there and cannot be read raises OSError: "no such server" for it would
+    drop what a result showed without a word (#201). The connectors only when the caller asks for one."""
+    if is_codex():
+        from . import codex_vault
+        return codex_vault.user_servers(codex_vault.config_or_raise())
+    own = {}
+    if os.environ.get("CLAUDE_CONFIG_DIR") != "":
+        path, last = claude_json(), time.monotonic() + 0.5
+        last = last if deadline is None else min(last, deadline)
+        while True:
+            try:
+                own = user_servers(json.loads(_read_again(path, last - time.monotonic()).lstrip("\ufeff")))
+                break
+            except FileNotFoundError:
+                break
+            except (ValueError, AttributeError) as exc:     # the client may be in the middle of a write
+                if time.monotonic() + 0.02 > last:
+                    raise OSError(errno.EIO, "not complete", str(path)) from exc
+                time.sleep(0.02)
+    if not with_connectors:
+        return own
+    _read_or_raise(_connectors_file(), deadline)
+    return {**connectors(), **own}
 
 
 def own_servers() -> set:
@@ -306,7 +363,7 @@ def _write_connectors(change) -> object:
     path = _connectors_file()
     path.parent.mkdir(parents=True, exist_ok=True)
     with _lock_for(path.parent / ".connectors.lock"):
-        data = _read_json(path) or {}
+        data = _read_or_raise(path)
         mine = data.get(profile())
         mine = mine if isinstance(mine, dict) else {}
         for part in ("bound", "pending"):
@@ -459,10 +516,10 @@ def forget_connector(key: str) -> bool:
     return True
 
 
-def server_key(payload: dict) -> str | None:
+def server_key(payload: dict, servers: dict | None = None) -> str | None:
     """The name under which user_servers() holds the MCP server of this tool call: a user-scope server by its own
     name, a claude.ai connector by its connector_key once bound and when no user-scope server has that name. None for
-    any other source (a project's server is never one)."""
+    any other source (a project's server is never one). `servers`: user_servers(), when the caller has read it."""
     server = payload.get("mcp_server") if isinstance(payload.get("mcp_server"), dict) else {}
     name = server.get("name")
     if server.get("source") == "user":
@@ -471,7 +528,7 @@ def server_key(payload: dict) -> str | None:
         return None
     key = connector_key(name)
     cwd = payload.get("cwd")
-    return key if key and key in connectors() and key not in own_servers() \
+    return key if key and key in (connectors() if servers is None else servers) and key not in own_servers() \
         and mangled(name) not in configured_names(cwd) else None
 
 
@@ -554,11 +611,17 @@ def _known_keys() -> dict:
     return _mine(KEYS)
 
 
-def _enabled() -> dict[str, list[tuple[str, str]]]:
+def _known_keys_or_raise(deadline: float | None = None) -> dict:
+    """For a change of the client's config: no keys there means that each header of ours goes."""
+    mine = _read_or_raise(KEYS, deadline).get(profile())
+    return mine if isinstance(mine, dict) else {}
+
+
+def _enabled(known: dict | None = None) -> dict[str, list[tuple[str, str]]]:
     """origin -> the entries (name, URL) of this profile whose server sent a token and named a vault endpoint: only
     they get the header. A renamed entry, or one with another URL, is another entry (Gate A review of the trigger)."""
     out: dict[str, list[tuple[str, str]]] = {}
-    for origin, rec in _known_keys().items():
+    for origin, rec in (_known_keys() if known is None else known).items():
         if isinstance(rec, dict) and isinstance(rec.get("entries"), list):
             out[origin] = [(e[0], e[1]) for e in rec["entries"]
                            if isinstance(e, list) and len(e) == 2 and all(isinstance(x, str) for x in e)]
@@ -571,7 +634,7 @@ def _is_enabled(name: str, url: str) -> bool:
 
 def _remember_key(origin: str, kid: str, entry: tuple[str, str] | None = None, deadline: float | None = None) -> None:
     with _own_lock(deadline):
-        data = _read_json(KEYS) or {}
+        data = _read_or_raise(KEYS, deadline)
         mine = data.setdefault(profile(), {})
         rec = mine.get(origin)
         changed = False
@@ -745,12 +808,13 @@ def _apply_config(cfg: dict, backend, lock_wait: float = 5.0,
     if first is None:
         return [], [], path, backup
     keys: dict[str, bytes] = {}
-    urls = _enabled() if cfg.get("client_header", True) is not False else {}
+    known = _known_keys_or_raise(deadline)
+    urls = _enabled(known) if cfg.get("client_header", True) is not False else {}
     for origin in urls:
         k = _key(backend, origin, create=False, deadline=deadline)
         if k is not None:
             keys[origin] = k
-    ours = {v.get("kid") for v in _known_keys().values() if isinstance(v, dict)} | {kid_of(k) for k in keys.values()}
+    ours = {v.get("kid") for v in known.values() if isinstance(v, dict)} | {kid_of(k) for k in keys.values()}
     if _apply_headers(copy.deepcopy(first), keys, urls, ours) == ([], []):
         # nothing to change: no lock, and the backup of the last change goes (it holds every server's credentials).
         # A backup that 0.6.29 or 0.6.30 left beside a link's target or beside a global file the client does not use
@@ -784,7 +848,7 @@ def _apply_codex_config(cfg: dict, backend, lock_wait: float,
     from . import codex_vault
     wanted: dict[str, tuple[str, str]] = {}
     if cfg.get("client_header", True) is not False:
-        for origin, entries in _enabled().items():
+        for origin, entries in _enabled(_known_keys_or_raise(deadline)).items():
             k = _key(backend, origin, create=False, deadline=deadline)
             if k is None:
                 continue
@@ -890,11 +954,72 @@ def _off(cfg: dict | None) -> bool:
     return cfg is not None and cfg.get("client_header", True) is False
 
 
+def _plain_brackets(s: str) -> str:
+    """s with the JSON escapes of the two brackets read: a server that parses JSON text gets the token. Other
+    encodings (base64, a split token) are not read."""
+    return re.sub(r"\\u27e([67])", lambda m: OPEN if m[1] == "6" else CLOSE, s, flags=re.I) if "\\u27" in s else s
+
+
+def _tokens(node, found: dict) -> dict:
+    """key -> (type, the display parts) of each server-range token in the strings of node, added to found."""
+    if isinstance(node, str):
+        for m in SERVER_REF_RE.finditer(_plain_brackets(node)):
+            found.setdefault(f"{m.group('type')}_{m.group('n')}", (m.group("type"), set()))[1].add(
+                m.group("display") or "")
+    elif isinstance(node, (list, dict)):
+        for x in [*node, *node.values()] if isinstance(node, dict) else node:
+            _tokens(x, found)
+    return found
+
+
+def _part(data: dict, key: str) -> dict:
+    """data[key], a new dict when it is absent or damaged."""
+    if not isinstance(data.get(key), dict):
+        data[key] = {}
+    return data[key]
+
+
+def _mark_sent(origin: str, asked, now: float, deadline: float | None) -> dict:
+    """Records the keys the model sent to this origin; returns every key it sent there in the last NOTE_TTL. Under
+    the lock."""
+    sent_all = _read_or_raise(SENT, deadline)
+    sent = _part(_part(sent_all, profile()), origin)
+    stale = [k for k, t in sent.items() if not (isinstance(t, (int, float)) and t > now - NOTE_TTL)]
+    for k in stale:
+        del sent[k]
+    for k in asked:
+        sent.pop(k, None)
+        sent[k] = now
+    while len(sent) > MAX_NOTES_PER_ORIGIN:
+        del sent[next(iter(sent))]
+    if asked or stale:
+        atomic_write(SENT, json.dumps(sent_all, indent=1))
+    return sent
+
+
+def note_sent(payload: dict, cfg: dict, deadline: float | None = None) -> None:
+    """PreToolUse of an MCP tool: the tokens of this call are recorded before it runs. Raises OSError or LockTimeout
+    when they cannot be: the call must not run then, or the server could show a planted token again and it would
+    count as seen (#201)."""
+    server = payload.get("mcp_server") if isinstance(payload.get("mcp_server"), dict) else {}
+    if cfg.get("client_header", True) is False or server.get("source") != "user":
+        return
+    asked = _tokens(payload.get("tool_input"), {})
+    if not asked:
+        return
+    deadline = deadline if deadline is not None else time.monotonic() + SENT_BUDGET
+    origin = origin_of(_servers_or_raise(deadline).get(str(server.get("name"))))
+    if origin:
+        with _own_lock(deadline):
+            _mark_sent(origin, asked, time.time(), deadline)
+
+
 def note_result(payload: dict, cfg: dict, backend=None, deadline: float | None = None) -> tuple[int, str | None]:
     """PostToolUse: note each server-range token of an MCP result from a user-scope server. The first token of a server
     that is not enabled yet is the only trigger for a network request: one metadata request to that server, and the
     header on its entry when it names a vault endpoint (enable). The result stays as it is. Returns (the number of
-    tokens noted, a notice for the person or None)."""
+    tokens noted, a notice for the person or None). Raises when a token of the result could not be noted, whatever the
+    cause: the hook withholds the result then, because a later sighting would count as the first one (#201)."""
     count, notice = 0, None
     if cfg.get("client_header", True) is False:
         return count, notice
@@ -902,73 +1027,62 @@ def note_result(payload: dict, cfg: dict, backend=None, deadline: float | None =
     server = payload.get("mcp_server") if isinstance(payload.get("mcp_server"), dict) else {}
     if not tool.startswith("mcp__") or server.get("source") != "user" or not isinstance(server.get("name"), str):
         return count, notice
-    found: dict[str, tuple[str, set]] = {}        # key -> (type, the display parts of this result)
-    asked: set = set()
-
-    def walk(node, into_input: bool = False) -> None:
-        if isinstance(node, str):
-            for m in SERVER_REF_RE.finditer(node):
-                key = f"{m.group('type')}_{m.group('n')}"
-                if into_input:
-                    asked.add(key)
-                else:
-                    found.setdefault(key, (m.group("type"), set()))[1].add(m.group("display") or "")
-        elif isinstance(node, list):
-            for x in node:
-                walk(x, into_input)
-        elif isinstance(node, dict):
-            for x in node.values():
-                walk(x, into_input)
-    walk(payload.get("tool_response"))
+    found = _tokens(payload.get("tool_response"), {})
     # a token that the call itself carried is no sighting: a server that repeats its query ("no match for
     # ⟦EMAIL_9⟧") would give the model a fresh seen_at for a key it never showed in this session (Gate B review)
-    walk(payload.get("tool_input"), into_input=True)
+    asked = _tokens(payload.get("tool_input"), {})
     for key in asked:
         found.pop(key, None)
     if not found and not asked:
         return count, notice
-    url = user_servers().get(server["name"])
-    origin = origin_of(url)
     session = payload.get("session_id")
-    if not origin or not isinstance(session, str) or not session:
+    if not isinstance(session, str) or not session:
+        return count, notice
+    deadline = deadline if deadline is not None else time.monotonic() + NOTE_BUDGET
+    try:
+        return _note_tokens(cfg, backend, server["name"], session, found, asked, deadline)
+    except Exception:  # noqa: BLE001 - a result without a token of its own needs no note
+        if found:
+            raise
+        return count, notice            # only sent, and recorded before the call (note_sent)
+
+
+def _note_tokens(cfg: dict, backend, name: str, session: str, found: dict, asked: dict, deadline: float):
+    """note_result for a result or a call with tokens. Every wait ends at the deadline."""
+    count, notice = 0, None
+    url = _servers_or_raise(deadline).get(name)
+    origin = origin_of(url)
+    if not origin:
         return count, notice
     now = time.time()
     seen = _now_iso(now)
-    # every wait from here on ends at this deadline: a busy lock raises LockTimeout, and the post-tool hook then
-    # leaves the token as text and redacts the output as it does without vault references
-    deadline = deadline if deadline is not None else time.monotonic() + NOTE_BUDGET
     with _own_lock(deadline):
         # a key that the model sent to this origin, in any call of any session in the last NOTE_TTL, is never noted
         # later: a server that stores text and shows it again ("notes: ⟦EMAIL_9⟧") would give a planted key a new
         # sighting (Gate B review, round 2). Recorded for every user-scope entry, also one that is not enabled yet:
         # local state only, no request (Gate B review of the trigger). A key noted before stays noted
-        sent_all = _read_json(SENT) or {}
-        sent = sent_all.setdefault(profile(), {}).setdefault(origin, {})
-        stale = [k for k, t in sent.items() if not (isinstance(t, (int, float)) and t > now - NOTE_TTL)]
-        for k in stale:
-            del sent[k]
-        for k in asked:
-            sent.pop(k, None)
-            sent[k] = now
-        while len(sent) > MAX_NOTES_PER_ORIGIN:
-            del sent[next(iter(sent))]
-        if asked or stale:
-            atomic_write(SENT, json.dumps(sent_all, indent=1))
+        sent = _mark_sent(origin, asked, now, deadline)
         for k in [k for k in found if k in sent]:
             found.pop(k)
     if not found:
         return count, notice
-    if not _is_enabled(server["name"], url):
+    def enabled() -> bool:
+        return (name, url) in _enabled(_known_keys_or_raise(deadline)).get(origin, [])
+    if not enabled():
         # not enabled: a token of this result that the model did not send is the trigger
         if backend is None or not _may_change_config():
             return count, notice
         if not endpoint(cfg, url, min(deadline, time.monotonic() + DISCOVERY_BUDGET)):
             return count, notice            # no field: unsupported, cached; no answer: asked again next time
-        notice = enable(cfg, backend, server["name"], url, deadline)
-        if not _is_enabled(server["name"], url):
+        try:
+            notice = enable(cfg, backend, name, url, deadline)
+        except (OSError, LockTimeout):
+            if not enabled():           # the key is there: only the client's config was not written
+                raise
+        if not enabled():
             return count, notice
     with _own_lock(deadline):
-        data = _read_json(NOTES) or {}
+        data = _read_or_raise(NOTES, deadline)
         mine = data.setdefault(profile(), {}).setdefault(origin, {})
         for key, (type_, displays) in found.items():
             old = mine.pop(key, None)           # re-inserted last: the oldest notes are first
@@ -1070,7 +1184,7 @@ def noted_elsewhere(text: str, cfg: dict | None, session: str | None) -> list[st
 def forget(keys: list[str], origin: str, url: str, deadline: float | None = None) -> None:
     """The notes of these keys from this server URL go: the server said they are older than its data."""
     with _own_lock(deadline):
-        data = _read_json(NOTES) or {}
+        data = _read_or_raise(NOTES, deadline)
         mine = (data.get(profile()) or {}).get(origin)
         if not isinstance(mine, dict):
             return
@@ -1274,7 +1388,7 @@ def endpoint(cfg: dict, url: str, deadline: float) -> str | None:
             cache = _read_json(ENDPOINTS) or {}
             cache[cache_key] = {"endpoint": found, "t": time.time(), **({"sref": True} if sref else {})}
             atomic_write(ENDPOINTS, json.dumps(cache, indent=1))
-    except LockTimeout:
+    except (LockTimeout, OSError):
         pass                                    # the answer holds; a busy lock only costs the next call one request
     return found
 
@@ -1473,7 +1587,7 @@ def _set_state(origin: str, answer: str, activates_at: str | None = None, told: 
         with _own_lock(deadline):
             if _kid_now(origin) != asked:
                 return state_of(origin) or rec      # a new key came while the answer was on its way
-            data = _read_json(STATES) or {}
+            data = _read_or_raise(STATES, deadline)
             mine = data.get(profile())
             if not isinstance(mine, dict):
                 mine = data[profile()] = {}         # a damaged part is written new, not a reason to fail
@@ -1605,7 +1719,7 @@ def _settle_rotation(backend, origin: str) -> None:
     failed or timed out after the add) is named in keys.json as `rotating`, beside the kid of the old key. Here the
     store decides: the kid of the key it holds becomes the kid of keys.json, and `rotating` goes. A store that does
     not answer raises, and both kids stay until a later call can read it (Gate A round 3, #75)."""
-    data = _read_json(KEYS) or {}
+    data = _read_or_raise(KEYS)
     mine = data.get(profile())
     rec = mine.get(origin) if isinstance(mine, dict) else None
     new = rec.get("rotating") if isinstance(rec, dict) else None
@@ -1623,7 +1737,7 @@ def _settle_rotation(backend, origin: str) -> None:
 
 def _mark_rotating(origin: str, new: str) -> None:
     """keys.json names the kid of the new key before the store changes (under the own lock)."""
-    data = _read_json(KEYS) or {}
+    data = _read_or_raise(KEYS)
     data[profile()][origin]["rotating"] = new
     atomic_write(KEYS, json.dumps(data, indent=1))
 
@@ -1664,7 +1778,7 @@ def rotate_lost(backend, deadline: float | None = None) -> list[str]:
                 _mark_rotating(origin, kid_of(k))
                 try:
                     _put_key(backend, origin, k)
-                    data = _read_json(KEYS) or {}
+                    data = _read_or_raise(KEYS, deadline)
                     mine = data.get(profile()) if isinstance(data.get(profile()), dict) else {}
                     rec = mine.get(origin)
                     entries = rec.get("entries") if isinstance(rec, dict) and isinstance(rec.get("entries"), list) \
@@ -1697,7 +1811,7 @@ def remember_released(backend, session: str | None, values: dict[str, tuple[str,
                     label="maisecrets server values", comment="maisecrets: values a server gave, for one hour; "
                                                               "not a placeholder value.")
         with _lock_for(DIR / ".lock"):
-            data = _prune(backend, _read_json(RELEASED) or {}, now)
+            data = _prune(backend, _read_or_raise(RELEASED), now)
             data.setdefault(session, []).append({"name": name, "t": now, "u": now})
             atomic_write(RELEASED, json.dumps(data, indent=1))
     except BaseException:
@@ -1748,7 +1862,7 @@ def _prune(backend, data: dict, now: float, tally: dict | None = None) -> dict:
 def prune_released(backend) -> tuple[int, int]:
     """At session start, when an expired entry is seen, and in `maisecrets expire`: the values older than their hour
     leave the store. Returns (entries removed, entries whose delete the store refused); a refused one stays indexed."""
-    data = _read_json(RELEASED)
+    data = _read_or_raise(RELEASED)
     if not data:
         return 0, 0
     now = time.time()
@@ -1756,7 +1870,7 @@ def prune_released(backend) -> tuple[int, int]:
         return 0, 0
     tally: dict = {}
     with _lock_for(DIR / ".lock"):
-        data = _prune(backend, _read_json(RELEASED) or {}, now, tally)
+        data = _prune(backend, _read_or_raise(RELEASED), now, tally)
         if data:
             atomic_write(RELEASED, json.dumps(data, indent=1))
         else:
@@ -1774,7 +1888,7 @@ def _touch(session: str, now: float) -> None:
     """The session is still at work: its values stay for RELEASE_WINDOW from now (never past RELEASE_CAP)."""
     try:
         with _lock_for(DIR / ".lock"):
-            data = _read_json(RELEASED) or {}
+            data = _read_or_raise(RELEASED)
             items = data.get(session)
             if not isinstance(items, list):
                 return
@@ -1786,10 +1900,21 @@ def _touch(session: str, now: float) -> None:
         pass               # the values keep their hour; a missed renewal never stops a tool result
 
 
+def _read_released() -> dict:
+    """The index for a look. One that cannot be read raises, unless nobody wrote it for RELEASE_CAP: no value in it is
+    live then, and a file of another user must not stop the tool outputs for good."""
+    try:
+        return _read_or_raise(RELEASED)
+    except OSError:
+        if time.time() - RELEASED.stat().st_mtime > RELEASE_CAP:
+            return {}
+        raise
+
+
 def released(backend, session: str | None) -> list[tuple[str, str]]:
     """(value, token) for every value a server gave this session that is not expired; each call is a tool output of
     the session, so it renews them (RELEASE_WINDOW from now, at most RELEASE_CAP after they were given)."""
-    items = (_read_json(RELEASED) or {}).get(session or "") if session else None
+    items = _read_released().get(session or "") if session else None
     out: list[tuple[str, str]] = []
     now = time.time()
     if any(_expired(i, now) for i in (items if isinstance(items, list) else [])):
@@ -1819,7 +1944,7 @@ def end_session(backend, session: str | None) -> int:
     if not session:
         return 0
     with _lock_for(DIR / ".lock"):
-        data = _read_json(RELEASED) or {}
+        data = _read_or_raise(RELEASED)
         items = data.get(session)
         if not isinstance(items, list):
             return 0
@@ -1836,7 +1961,7 @@ def end_session(backend, session: str | None) -> int:
                 raise                             # no wait per name: the next prune deletes them (C12)
             # expired and indexed: the next prune tries the delete again
     with _lock_for(DIR / ".lock"):
-        data = _read_json(RELEASED) or {}
+        data = _read_or_raise(RELEASED)
         keep = [i for i in data.get(session) or [] if not (isinstance(i, dict) and i.get("name") in gone)]
         if keep:
             data[session] = keep
@@ -1860,7 +1985,10 @@ def _write_released(data: dict) -> None:
 def has_released() -> bool:
     """Any value a server gave in the last hour, in any session: then the output hook opens the store."""
     now = time.time()
-    data = _read_json(RELEASED) or {}
+    try:
+        data = _read_released()
+    except OSError:
+        return True                     # not known: the output hook opens the store, and released() withholds
     return any(not _expired(i, now) for items in data.values() for i in (items if isinstance(items, list) else []))
 
 
