@@ -15,6 +15,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _isolate  # noqa: E402,F401  first: a temp vault home, never the real one
 
 from maisecrets import second_net  # noqa: E402
+# each module that binds HOME at its import, loaded before a test here points HOME elsewhere: one that a hook first
+# imported inside that window kept a temp home for the rest of the process (#137: the allow list of test_hub)
+for _name in ("demo", "events", "hub", "ner_health", "not_a_secret", "older_versions", "settings", "star",
+              "status_verdict", "term_files", "terms", "user_rules", "value_files", "values", "vault"):
+    __import__("maisecrets." + _name)
 from maisecrets.hooks import client_of  # noqa: E402
 
 
