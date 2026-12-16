@@ -36,8 +36,9 @@ and OpenAI plugin directories.
   Stages validate (manifests, `claude plugin validate --strict`, commit
   subject format, no secrets in tree, ruff), test (unittest, the Claude Code
   harness and the Codex harness against their fake upstreams, with an empty
-  HOME and a dummy key, versions pinned), mirror, release. Runner capability
-  tag `docker` on the netcup host.
+  HOME and a dummy key, versions pinned), mirror, release. Two runner tags on two hosts:
+  `docker-tests` (the default) runs the jobs that get no credential, `docker` runs every job with an
+  environment or an OIDC token and the build of the published wheel.
 - A merge request pipeline stops at its first red job (`auto_cancel: on_job_failure: all`), so it frees
   the runner (15 runner minutes after the first red job in !591). The GitHub matrix that `windows_macos`
   started runs on: the repository is public, its minutes are free, and a green run of the same tree is

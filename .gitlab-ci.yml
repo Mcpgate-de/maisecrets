@@ -1,4 +1,6 @@
-# maisecrets CI. Runs on the netcup docker runner (capability tag "docker").
+# maisecrets CI. Two runner tags: "docker-tests" (the default) runs the jobs that see no credential; "docker" runs
+# every job that gets one (an environment or an OIDC token) and the build of the published wheel, on another host
+# (tests/test_release_tools.py holds the split).
 # The hook harnesses run here too (harness_claude, harness_codex: a real binary against a
 # fake upstream, no login needed) and in the pre-push hook.
 #
@@ -60,7 +62,7 @@ variables:
 default:
   image: python:3.12-slim
   tags:
-    - docker
+    - docker-tests
   interruptible: true
   retry:
     max: 2
@@ -486,6 +488,7 @@ harness_codex:
 # The label no-public-ci keeps a merge request off GitHub (a fix that must stay private until it is released).
 windows_macos:
   stage: test
+  tags: [docker]
   image: alpine:3.20
   needs: []
   # the push and the cleanup take seconds; the wait for GitHub is windows_macos_wait
@@ -586,6 +589,7 @@ windows_macos_wait:
 # through the release gate.
 renovate:
   stage: validate
+  tags: [docker]
   image: renovate/renovate:39-full@sha256:1edf111e93a966416e03e0165b7d8b3fbd0f284233ce7be94f8331c5186ef8f4
   interruptible: false
   environment:
@@ -643,6 +647,7 @@ format_watch:
 # per entry for a person. RENOVATE_TOKEN (environment renovate, see renovate) can open both and merge into next only.
 format_watch_publish:
   stage: validate
+  tags: [docker]
   interruptible: false
   needs:
     - job: format_watch
@@ -711,6 +716,7 @@ format_intake:
 
 release:
   stage: release
+  tags: [docker]
   image: alpine:3.20
   interruptible: false
   environment:
@@ -804,6 +810,7 @@ verify_release:
 
 notify_marketplace:
   stage: mirror
+  tags: [docker]
   # the claude.ai organisation marketplace re-syncs on a signed push event; gitlab.com's own
   # webhook carries no signature and is answered 403, so the release pipeline sends it.
   # Only after the tag is verified and mirrored.
@@ -822,6 +829,7 @@ notify_marketplace:
 # deploy key reaches only that repository, and its main is protected: no change lands there without that pipeline
 notify_website:
   stage: mirror
+  tags: [docker]
   image: alpine:3.20
   interruptible: false
   environment:
@@ -844,6 +852,7 @@ notify_website:
 
 pypi_build:
   stage: test
+  tags: [docker]
   interruptible: false
   rules: *pypi_rules_build
   # the release gates of mirror_tag: nothing goes to an index that the public mirror would not get
@@ -862,6 +871,7 @@ pypi_build:
 
 pypi_testpypi:
   stage: mirror
+  tags: [docker]
   interruptible: false
   rules: *pypi_rules_build
   needs: [pypi_build]
@@ -877,6 +887,7 @@ pypi_testpypi:
 
 pypi_publish:
   stage: release
+  tags: [docker]
   interruptible: false
   rules:
     - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+$/ && $MAISECRETS_PYPI == "pypi"
@@ -894,6 +905,7 @@ pypi_publish:
 
 .mirror_base: &mirror_base
   stage: mirror
+  tags: [docker]
   image: alpine:3.20
   interruptible: false
   environment:
