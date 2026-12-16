@@ -2138,31 +2138,49 @@ def _form_hits(text: str, channel: str, regions: tuple, want, company=None) -> l
     out = []
     if "secret-password-with-sign" in want and any(w in text.lower() for w in ("pass", "pwd", "kennwort")):
         for m in _label_starts.finditer(_PW_REFERENCE_RE, text):
+            if _deadline.passed():
+                return out
             v = m.group(1).rstrip(".,;:)")   # a stop of the sentence; `!` and `?` end many passwords and stay
             if len(v) >= 6 and _PW_WITH_SIGN_RE.fullmatch(v) and not _EMAIL_SHAPE_RE.fullmatch(v) \
                     and not _PW_REFERENCE_VALUE_RE.fullmatch(v) \
                     and not v.startswith(("$", "%", "{", "<", "*")) and not re.match(r"#\d", v):   # #1-Regel: a rank
                 out.append((m.start(1), m.start(1) + len(v), "secret-password-with-sign", "SECRET"))
+    if _deadline.passed():
+        return out          # past the deadline: what was found so far; the scan stops before its next rule (#203)
     if "secret-add-mask" in want and "::add-mask::" in text:
         for m in _ADD_MASK_RE.finditer(text):
             # ::add-mask:: declares its value a secret: a password made of words stays one
+            if _deadline.passed():
+                return out
             if _random_value(m.group(1)):
                 out.append((m.start(1), m.end(1), "secret-add-mask", "SECRET"))
+    if _deadline.passed():
+        return out
     if "secret-shared-access-key" in want and "haredaccesskey=" in text.lower():
         for m in _SAS_KEY_RE.finditer(text):
+            if _deadline.passed():
+                return out
             v = m.group(1)
             if _random_value(v, 16) and not re.fullmatch(r"[A-Z0-9_]+", v) and not _words_inside(v):
                 out.append((m.start(1), m.end(1), "secret-shared-access-key", "SECRET"))
+    if _deadline.passed():
+        return out
     if "secret-postman-variable" in want and "\"value\"" in text:
         for m in _KV_SECRET_RE.finditer(text):
+            if _deadline.passed():
+                return out
             name, v = m.group(1), m.group(2)
             strong = bool(set(_name_parts(name)) & {"password", "passwd", "pwd", "passphrase"})
             if _secret_name(name) and not _META_NAME_RE.search(name.rstrip("0123456789")) and _random_value(v) \
                     and "://" not in v and not _HOST_RE.fullmatch(v) and (strong or not _words_inside(v)):
                 out.append((m.start(2), m.end(2), "secret-postman-variable", "SECRET"))
     low = text.lower()
+    if _deadline.passed():
+        return out
     if "secret-hex48-after-token-word" in want and any(w in low for w in ("token", "code", "secret", "key")):
         for m in _label_starts.finditer(_HEX48_RE, text):
+            if _deadline.passed():
+                return out
             v = m.group(2)
             if _DIGEST_WORD_RE.search(text, max(field_start(text, m.start()), m.start() - 16), m.start(2)):
                 continue   # a hash: cache key, key fingerprint, the digest of a build
@@ -2170,33 +2188,51 @@ def _form_hits(text: str, channel: str, regions: tuple, want, company=None) -> l
                 out.append((m.start(2), m.end(2), "secret-hex48-after-token-word", "SECRET"))
     if channel != "tool":
         return out + _phone_word_hits(text, low, regions, want, prompt=True)
+    if _deadline.passed():
+        return out
     if "secret-in-login-code" in want:
         for rx, g in ((_REDIS_AUTH_RE, 1), (_LOGIN_CALL_RE, 3), (_OP_FIELDS_RE, 1)):
             for m in rx.finditer(text):
+                if _deadline.passed():
+                    return out
                 v = m.group(g)
                 if _complex(v) and not v.startswith(_NOT_A_VALUE_START) and "{{" not in v:
                     out.append((m.start(g), m.end(g), "secret-in-login-code", "SECRET"))
         for m in _SQL_CREDS_RE.finditer(text):
+            if _deadline.passed():
+                return out
             cells = list(re.finditer(r"'([^'\n]{6,128})'", m.group(1)))
             if cells and _complex(cells[-1].group(1)) and not cells[-1].group(1).startswith(_NOT_A_VALUE_START):
                 c = cells[-1]
                 out.append((m.start(1) + c.start(1), m.start(1) + c.end(1), "secret-in-login-code", "SECRET"))
+    if _deadline.passed():
+        return out
     if "secret-after-user-slash" in want and " / " in text:
         for m in _USER_SLASH_RE.finditer(text):
+            if _deadline.passed():
+                return out
             v = m.group(1)
             if _complex(v) and any(c.isdigit() for c in v) and "/" not in v and not _words_inside(v):
                 out.append((m.start(1), m.end(1), "secret-after-user-slash", "SECRET"))
+    if _deadline.passed():
+        return out
     if "id-number-fhir-identifier" in want and "\"system\"" in text:
         for m in _FHIR_RE.finditer(text):
+            if _deadline.passed():
+                return out
             v = m.group(2)
             if not _in_identifier_array(text, m.start()):
                 continue   # a FHIR identifier stands in an `identifier` array; `{"system": "license", ...}` is metadata
             if _FHIR_SYSTEM_RE.search(m.group(1)) and sum(c.isdigit() for c in v) >= 5 and not _VERSION_RE.match(v) \
                     and not v.startswith(_NOT_A_VALUE_START) and not _placeholder_digits(v):
                 out.append((m.start(2), m.end(2), "id-number-fhir-identifier", ID_NUMBER))
+    if _deadline.passed():
+        return out
     if any(w in low for w in ("member", "record", "patient", "account", "insurance", "nid", "dl")):
         if "id-number-after-record-label" in want:
             for m in _label_starts.finditer(_RECORD_LABEL_RE, text):
+                if _deadline.passed():
+                    return out
                 v = _cut_at_a_word(m.group(1))
                 digits = sum(c.isdigit() for c in v)
                 if _a_date(v):
@@ -2211,6 +2247,8 @@ def _form_hits(text: str, channel: str, regions: tuple, want, company=None) -> l
                     out.append((m.start(1), m.start(1) + len(v), "id-number-after-record-label", ID_NUMBER))
         if "id-letters-after-label" in want:
             for m in _label_starts.finditer(_ID_LETTERS_RE, text):
+                if _deadline.passed():
+                    return out
                 v = m.group(1)
                 nd = sum(c.isdigit() for c in v)
                 # letters after a digit (MBR-4XK7Q2): TEAM-ALPHA-2024 and PLAN-2024 are names and years
@@ -2219,12 +2257,18 @@ def _form_hits(text: str, channel: str, regions: tuple, want, company=None) -> l
                     out.append((m.start(1), m.end(1), "id-letters-after-label", ID_NUMBER))
         if "id-number-in-member-parentheses" in want:
             for m in _MEMBER_PAREN_RE.finditer(text):
+                if _deadline.passed():
+                    return out
                 v = m.group(1)
                 # a member number mixes letters into its digits (ABC-4XY5Z6): TEAM-4821 and RUNNER-0042 are names
                 if sum(c.isdigit() for c in v) >= 2 and re.search(r"\d[A-Z]", v):
                     out.append((m.start(1), m.end(1), "id-number-in-member-parentheses", ID_NUMBER))
+    if _deadline.passed():
+        return out
     if ("id-number-under-sql-alias" in want or "address-under-sql-alias" in want) and "'" in text:
         for m in _SQL_ALIAS_RE.finditer(text):
+            if _deadline.passed():
+                return out
             v, al = m.group(1), m.group(2).lower()
             if "addr" in al:
                 if "address-under-sql-alias" in want and any(c.isdigit() for c in v) and "," in v \
@@ -2233,15 +2277,23 @@ def _form_hits(text: str, channel: str, regions: tuple, want, company=None) -> l
             elif "id-number-under-sql-alias" in want and sum(c.isdigit() for c in v) >= 5 \
                     and not _placeholder_digits(v):
                 out.append((m.start(1), m.end(1), "id-number-under-sql-alias", ID_NUMBER))
+    if _deadline.passed():
+        return out
     if "address-jp-postcode" in want and "〒" in text:
         for m in _JP_ADDRESS_RE.finditer(text):
+            if _deadline.passed():
+                return out
             line = _line_back(text, m.start())
             if not _JP_COMPANY_RE.search(text, line, m.end()):
                 out.append((m.start(), m.end(), "address-jp-postcode", ADDRESS))
+    if _deadline.passed():
+        return out
     if "address-after-label" in want and any(w in low for w in _ADDRESS_WORDS):
         done: set = set()
         for rx in (_ADDRESS_LABEL_RE, _ADDRESS_LABEL_SHORT_RE):
             for m in _label_starts.finditer(rx, text):
+                if _deadline.passed():
+                    return out
                 if m.start() in done:
                     continue
                 if re.match(r"(?i)adr(?![a-z])", m.group(1)) and not m.group(2):
@@ -2268,29 +2320,49 @@ def _form_hits(text: str, channel: str, regions: tuple, want, company=None) -> l
                     out.append((s0, s0 + len(v), "address-after-label", ADDRESS))
                 else:
                     _company_window(text, line, s0, s0 + len(v), "address-after-label", company)
+    if _deadline.passed():
+        return out
     if any(f in want for f in _VCARD_FORMS) and ("VCARD" in text.upper() or (
             _VCARD_BARE_WORDS_RE.search(text) and _VCARD_BARE_HINT_RE.search(text))):
         out += _vcard_hits(text, want)
+    if _deadline.passed():
+        return out
     if "address-in-form" in want and "in" in regions:
         for m in _IN_ADDRESS_RE.finditer(text):
+            if _deadline.passed():
+                return out
             line = max(_line_back(text, m.start()), field_start(text, m.start()))
             if m.group().count(",") >= 3 and not _NOT_A_HOME_RE.search(
                     text, line, min(field_end(text, m.start()), m.end() + 80)):
                 out.append((m.start(), m.end(), "address-in-form", ADDRESS))
+    if _deadline.passed():
+        return out
     if "name-non-latin-after-label" in want and not text.isascii():
         for m in _NONLATIN_LABEL_RE.finditer(text):
+            if _deadline.passed():
+                return out
             if m.group(1).lower() not in _AUTONYMS:
                 out.append((m.start(1), m.end(1), "name-non-latin-after-label", NAME))
+    if _deadline.passed():
+        return out
     if "phone-url-encoded" in want and "%2" in text.upper():
         for m in _PHONE_URL_RE.finditer(text):
+            if _deadline.passed():
+                return out
             d = m.group(1)[3:]
             if 8 <= len(d) <= 15 and len(set(d)) > 2:
                 out.append((m.start(1), m.end(1), "phone-url-encoded", PHONE))
+    if _deadline.passed():
+        return out
     out += _phone_word_hits(text, low, regions, want)
+    if _deadline.passed():
+        return out
     if "name-single-after-label" in want and ("name" in low or "nom" in low or "apellido" in low or "cognome" in low
                                               or "voornaam" in low or "achternaam" in low or "namn" in low):
         found, wordy = [], []
         for m in _label_starts.finditer(_SINGLE_NAME_RE, text):
+            if _deadline.passed():
+                return out
             v = m.group(1)
             low_v = v.lower().strip("'’-")
             if low_v in _NAME_LABEL_TRANSLATIONS:
@@ -2323,8 +2395,12 @@ def _form_hits(text: str, channel: str, regions: tuple, want, company=None) -> l
             lo, hi = max(0, h[0] - _WORD_NAME_NEAR), h[0] + _WORD_NAME_NEAR
             if any(abs(f[0] - h[0]) <= _WORD_NAME_NEAR for f in found) or text.find("@", lo, hi + 1) >= 0:
                 out.append(h)
+    if _deadline.passed():
+        return out
     if "username-after-label" in want and ("name" in low or _USER_ID_WORD_RE.search(low)):
         for m in _label_starts.finditer(_USERNAME_LABEL_RE, text):
+            if _deadline.passed():
+                return out
             g = next(i for i in (2, 3, 4) if m.group(i) is not None)
             # inside an `example:` value (OpenAPI, Swagger): the value of the documentation, not of a person
             if _under_example_key(text, m.start()):
@@ -2332,12 +2408,16 @@ def _form_hits(text: str, channel: str, regions: tuple, want, company=None) -> l
             if _username_value_ok(m.group(g), g != 4, m.group(1)):
                 out.append((m.start(g), m.end(g), "username-after-label", USERNAME))
         for m in _USER_ID_LABEL_RE.finditer(text):
+            if _deadline.passed():
+                return out
             g = next(i for i in (2, 3, 4) if m.group(i) is not None)
             v = m.group(g)
             if re.search(r"[\d._]", v) and not _under_example_key(text, m.start()) \
                     and _username_value_ok(v, g != 4, m.group(1)):
                 out.append((m.start(g), m.end(g), "username-after-label", USERNAME))
         for m in _USERNAME_PROSE_RE.finditer(text):
+            if _deadline.passed():
+                return out
             v = m.group("v")
             # an apposition after `user_name` is the next argument of a call (login(user_name, api_key)), and
             # (e.g. …) is no value
@@ -2347,8 +2427,12 @@ def _form_hits(text: str, channel: str, regions: tuple, want, company=None) -> l
                     and not _under_example_key(text, m.start())
                     and _username_value_ok(v, False, " ")):
                 out.append((m.start("v"), m.end("v"), "username-after-label", USERNAME))
+    if _deadline.passed():
+        return out
     if "address-street-after-label" in want and any(w in low for w in _STREET_LABEL_WORDS):
         for m in _label_starts.finditer(_STREET_LABEL_RE, text):
+            if _deadline.passed():
+                return out
             g = 1 if m.group(1) is not None else 2
             v = m.group(g)
             fs = field_start(text, m.start())
@@ -2374,22 +2458,40 @@ def _form_hits(text: str, channel: str, regions: tuple, want, company=None) -> l
                 out.append((m.start(g), m.end(g), "address-street-after-label", ADDRESS))
             else:
                 _company_window(text, line, m.start(g), m.end(g), "address-street-after-label", company)
+    if _deadline.passed():
+        return out
     if "md-table-personal-column" in want and "|" in text and "---" in text:
         out += _md_table_hits(text)
+    if _deadline.passed():
+        return out
     if "sql-insert-personal-column" in want and "(" in text and ("INSERT" in text or "insert" in text):
         out += _sql_insert_hits(text)
+    if _deadline.passed():
+        return out
     if "html-table-personal-column" in want and "<t" in text:
         out += _html_table_hits(text)
+    if _deadline.passed():
+        return out
     if "json-personal-field" in want and "{" in text and '":' in text.replace('" :', '":'):
         out += _json_record_hits(text)
+    if _deadline.passed():
+        return out
     if "xml-personal-field" in want and ("</" in text or "/>" in text):
         out += _xml_record_hits(text)
+    if _deadline.passed():
+        return out
     if "json-personal-field" in want and ('\\":' in text or "{'" in text):
         out += _quoted_json_hits(text)
+    if _deadline.passed():
+        return out
     if "kv-personal-field" in want:
         out += _kv_record_hits(text)
+    if _deadline.passed():
+        return out
     if "phone-wrapped-line" in want and "-\n" in text:
         for m in _PHONE_WRAP_RE.finditer(text):
+            if _deadline.passed():
+                return out
             d = re.sub(r"\D", "", m.group())
             # after a phone word: `delta: +12 345-` and a next line of digits is arithmetic in a log
             if 8 <= len(d) <= 15 and len(set(d)) > 2 and _PHONE_WORD_RE.search(text, max(0, m.start() - 30),
@@ -2472,6 +2574,8 @@ def _hits(text: str, channel: str, regions: tuple, company: list | None = None) 
     out = []
     if "phone-one-digit-groups" in want and "+" in text:
         for m in _label_starts.finditer(_PHONE_GROUPS_RE, text):
+            if _deadline.passed():
+                return out
             d = re.sub(r"\D", "", m.group())
             groups = re.findall(r"\d+", m.group())[1:]
             # a group of two digits or more after the country code: "+1 0 0 1 2 3 4 5" is a row of a matrix
@@ -2481,6 +2585,8 @@ def _hits(text: str, channel: str, regions: tuple, company: list | None = None) 
                 out.append((m.start(), m.end(), "phone-one-digit-groups", PHONE))
     if "phone-us-national" in want and _US_PHONE_REGIONS.intersection(regions) and "(" in text:
         for m in _US_PHONE_RE.finditer(text):
+            if _deadline.passed():
+                return out
             if re.search(r"\)\s?555[-. ]", m.group()):
                 continue
             if _PHONE_WORD_RE.search(text, max(0, m.start() - 30), m.start()):
@@ -2491,14 +2597,20 @@ def _hits(text: str, channel: str, regions: tuple, company: list | None = None) 
     low = text.lower()
     if "birth-date-after-label" in want and any(k in low for k in _BIRTH_WORDS):
         for m in _label_starts.finditer(_BIRTH_RE, text):
+            if _deadline.passed():
+                return out
             if _placeholder_digits(m.group(1), dates=True) or not _past_year(m.group(1)):
                 continue
             # YYYYMMDD: a real past day; after a vCard BDAY it stays with birth-date-vcard-compact (its rule id)
             if m.group(1).isdigit() and (not _compact_birth_date(m.group(1)) or "bday" in m.group(0).lower()):
                 continue
             out.append((m.start(1), m.end(1), "birth-date-after-label", BIRTH_DATE))
+    if _deadline.passed():
+        return out
     if "id-number-after-label" in want and any(k in low for k in _ID_WORDS):
         for m in _label_starts.finditer(_ID_RE, text):
+            if _deadline.passed():
+                return out
             v = m.group(1)
             # 17 digits and more: a snowflake id of a chat platform or a database key, no document number
             # four digits with a letter prefix are an id too (A-4817, a medical record number); four alone a year
@@ -2509,24 +2621,36 @@ def _hits(text: str, channel: str, regions: tuple, company: list | None = None) 
                 # MRN4829173: the label glued to the number is the id's own prefix, masked with it
                 start = m.start() if text[m.start():m.start(1)].isalpha() else m.start(1)
                 out.append((start, m.end(1), "id-number-after-label", ID_NUMBER))
+    if _deadline.passed():
+        return out
     if "user-in-url" in want and "://" in text:
         for m in _URL_USER_RE.finditer(text):
+            if _deadline.passed():
+                return out
             u = m.group(1)
             # __token__ is PyPI's user for an API token; a template or a variable is no user
             # __token__ is PyPI's; an app key or an account id (four digits and more) names no person (CredData)
             if _service_user(u):
                 continue
             out.append((m.start(1), m.end(1), "user-in-url", USERNAME))
+    if _deadline.passed():
+        return out
     if "user-in-home-path" in want and ("/home/" in text or "/Users/" in text or "Users\\" in text):
         own = _own_user()
         for m in _HOME_USER_RE.finditer(text):
+            if _deadline.passed():
+                return out
             u = m.group(1).lower()
             # the person's own home: the client tells the model the working directory, so masking it protects nothing
             if _service_user(u) or u == own:
                 continue
             out.append((m.start(1), m.end(1), "user-in-home-path", USERNAME))
+    if _deadline.passed():
+        return out
     if "address-us-two-lines" in want and "\n" in text and "us" in regions:
         for m in _anchor_lines.finditer(_US_TWO_LINES_RE, text, 1):
+            if _deadline.passed():
+                return out
             line = text.rfind("\n", 0, m.start()) + 1
             lo = max(_block_back(text, line), m.start() - 160, field_start(text, m.start()))
             # a company, an office or a public place on the lines above or before it keeps the address text
@@ -2535,8 +2659,12 @@ def _hits(text: str, channel: str, regions: tuple, company: list | None = None) 
                 _company_window(text, lo, m.start(), m.end(), "address-us-two-lines", company)
             else:
                 out.append((m.start(), m.end(), "address-us-two-lines", ADDRESS))
+    if _deadline.passed():
+        return out
     if "address-us-one-line" in want and "us" in regions and ", " in text:
         for m in _anchor_lines.finditer(_US_ONE_LINE_RE, text, 0):
+            if _deadline.passed():
+                return out
             line = text.rfind("\n", 0, m.start()) + 1
             lo = max(_block_back(text, line), m.start() - 160, field_start(text, m.start()))
             # "at the Harbor View Inn, 12 …": a named place before the address, as a venue's name on the line above
@@ -2546,11 +2674,17 @@ def _hits(text: str, channel: str, regions: tuple, company: list | None = None) 
                 _company_window(text, lo, m.start(), m.end(), "address-us-one-line", company)
             else:
                 out.append((m.start(), m.end(), "address-us-one-line", ADDRESS))
+    if _deadline.passed():
+        return out
     if "street-address" in want:
         for regs, rx in _ADDRESS_FORMS:
             if not regs.intersection(regions):
                 continue
+            if _deadline.passed():
+                return out          # one block over every address form: 1.3 s on a MiB of addresses (Gate B, #203)
             for m in rx.finditer(text):
+                if _deadline.passed():
+                    return out
                 line = text.rfind("\n", 0, m.start()) + 1
                 prev = text.rfind("\n", 0, max(0, line - 1)) + 1
                 # the line before counts too: a heading (Acme Corp Niederlassung München), a label (Venue: Empire
@@ -2567,6 +2701,8 @@ def _hits(text: str, channel: str, regions: tuple, company: list | None = None) 
                 out.append((m.start(), end, "street-address", ADDRESS))
         if company is not None and {"de", "at", "ch"}.intersection(regions) and "\n" in text:
             for m in _DE_TWO_LINES_RE.finditer(text):
+                if _deadline.passed():
+                    return out
                 line = text.rfind("\n", 0, m.start()) + 1
                 if not line or text[line:m.start()].strip():
                     continue   # the street starts its line, after the line of the company's name
@@ -2580,8 +2716,12 @@ def _hits(text: str, channel: str, regions: tuple, company: list | None = None) 
                 if above >= 0 and text[above:lo].strip() and not _ADDRESS_HEADING_RE.fullmatch(text, above, lo - 1):
                     continue   # the line above the company's name may be a person's
                 _company_window(text, lo, m.start(), m.end(1), "street-address", company)
+    if _deadline.passed():
+        return out
     if "name-after-label" in want and (":" in text or "=" in text):
         for m in _label_starts.finditer(_NAME_LABEL_RE, text):
+            if _deadline.passed():
+                return out
             v = m.group(3).rstrip("'’")   # tenant: 'Jonas Wendler': the closing quote is no part of the name
             # after a person label (patient, full_name) a surname may be a word (Sarah Park): only a value of words
             # alone (Product Owner) is no name. After a weak label (name, owner) one word is enough
@@ -2604,15 +2744,23 @@ def _hits(text: str, channel: str, regions: tuple, company: list | None = None) 
                 continue   # Student: Informatik Bachelor an der …: a course of study in a sentence, not a name
             if _name_ok(v) and not words_only:
                 out.append((m.start(3), m.start(3) + len(v), "name-after-label", NAME))
+    if _deadline.passed():
+        return out
     if "name-after-label" in want and (":" in text or "=" in text):
         for m in _label_starts.finditer(_ROLE_KEY_NAME_RE, text):
+            if _deadline.passed():
+                return out
             v = m.group(1).rstrip("'’")
             plain = re.sub(r"-[^\s]*", "", v)
             if _name_ok(v) and not (_reads_as_words(v, every=True) and _reads_as_words(plain, every=True)):
                 out.append((m.start(1), m.start(1) + len(v), "name-after-label", NAME))
+    if _deadline.passed():
+        return out
     if "name-after-label" in want and "name" in low and (":" in text or "=" in text):
         # account_holder_name: …, "investorName": "…": a key whose last words name a person in a role and a name
         for m in _COMPOUND_NAME_KEY_RE.finditer(text):
+            if _deadline.passed():
+                return out
             key = re.sub(r"[_\s.-]+", "_", re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", m.group(1)).lower()).strip("_")
             if not _COMPOUND_PERSON_KEY_RE.fullmatch(key):
                 continue
@@ -2624,9 +2772,13 @@ def _hits(text: str, channel: str, regions: tuple, company: list | None = None) 
                 out.append((m.start(2), m.start(2) + len(v), "name-after-label", NAME))
         from .role_names import one_word_names
         out.extend((s, e, "name-after-label", NAME) for s, e in one_word_names(text))
+    if _deadline.passed():
+        return out
     if "name-after-label" in want and "</" in text:
         # <card_holder>Jane Roe</card_holder>: the element's name is the label of its text
         for m in _XML_NAME_ELEMENT_RE.finditer(text):
+            if _deadline.passed():
+                return out
             person = _PERSON_TAG_RE.fullmatch(m.group(1).rsplit(":", 1)[-1])
             if not person:
                 continue
@@ -2637,6 +2789,8 @@ def _hits(text: str, channel: str, regions: tuple, company: list | None = None) 
             every = bool(person.group(1))
             if _name_ok(v) and not (_reads_as_words(v, every=every) and _reads_as_words(plain, every=every)):
                 out.append((m.start(2), m.start(2) + len(v), "name-after-label", NAME))
+    if _deadline.passed():
+        return out
     if "name-next-to-a-person-cue" in want and any(w in low for w in ("i, ", "name is", "born", "resid", "lives", "mr",
                                                                          "ms", "mx", "miss", "dear", "hi ", "hello",
                                                                          "hey ", "name ist", "appelle",
@@ -2647,6 +2801,8 @@ def _hits(text: str, channel: str, regions: tuple, company: list | None = None) 
                                                                          "nimeni", "numele", "numesc")):
         for rx in _PERSON_CUE_RES:
             for m in _label_starts.finditer(rx, text):
+                if _deadline.passed():
+                    return out
                 words, start = m.group(1).split(" "), m.start(1)
                 # a word before the name that is no part of it (Patient Dana Okafor, born on): drop it
                 while len(words) > 1 and _reads_as_words(words[0]) and words[0].lower() not in _GIVEN_NAME_WORDS:
@@ -2672,20 +2828,34 @@ def _hits(text: str, channel: str, regions: tuple, company: list | None = None) 
                 if rx is _PERSON_CUE_RES[-1] and any(w.lower() in _ROLE_WORDS for w in words):
                     continue
                 out.append((start, start + len(v), "name-next-to-a-person-cue", NAME))
+    if _deadline.passed():
+        return out
     if "name-after-german-title" in want:
         out += _de_title_names(text, regions)
+    if _deadline.passed():
+        return out
     if "name-before-email" in want and "@" in text:
         for m in _NAME_MAIL_RE.finditer(text):
+            if _deadline.passed():
+                return out
             if _SERVICE_LOCAL_RE.match(m.group(2)) or not _name_ok(m.group(1)) or _reads_as_words(m.group(1)):
                 continue
             out.append((m.start(1), m.end(1), "name-before-email", NAME))
+    if _deadline.passed():
+        return out
     if "csv-personal-column" in want and "\n" in text:
         out += _csv_hits(text)
+    if _deadline.passed():
+        return out
     if "secret-under-password-column" in want and "\n" in text and ("|" in text or "\t" in text):
         from .secret_table import secret_table_hits
         out += secret_table_hits(text)
+    if _deadline.passed():
+        return out
     if "address-street-postcode-city" in want and "," in text:
         for m in _STREET_POSTCODE_CITY_RE.finditer(text):
+            if _deadline.passed():
+                return out
             if not _STREET_WORD_RE.search(m.group(1)):
                 continue
             line = _line_back(text, m.start())
@@ -2698,6 +2868,8 @@ def _hits(text: str, channel: str, regions: tuple, company: list | None = None) 
                 out.append((m.start(), end, "address-street-postcode-city", ADDRESS))
             else:
                 _company_window(text, line, m.start(), end, "address-street-postcode-city", company)
+    if _deadline.passed():
+        return out
     return _address_with_its_place(text, out)
 
 

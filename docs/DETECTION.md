@@ -437,7 +437,33 @@ Past the deadline the scan stops between rules, between the hits of a rule (sinc
 personal data, the cleaned copy, the terms) and between record segments. `findings_by_leaf()` also checks it before
 and while it prepares the scan (since 0.9.42, #152): before the JSON text, after each record, and before the rules of
 the response. A deadline that has passed at the call stops there, with no findings, before any text is built; in layout
-`lines` this holds also for an object with no string, which returned `[]` before. It raises `maisecrets.detection.ScanIncomplete`:
+`lines` this holds also for an object with no string, which returned `[]` before. The step of the personal data
+checks it at each hit of each of its regular expressions too, and a cut step frees no number of a company (since the
+next release, #203). How far past the deadline a scan can run is the time of the step that is running then; a regular
+expression of one rule always runs over the whole text. Measured on the reference host (`bench/`, a quiet Zen 5 core)
+on synthetic tool results of 1, 2 and 4 MiB (code, a password export, a password table over the whole text, prose,
+one run of characters without a space, a table of names, addresses and passwords), deadlines of 0.5 s and 2 s, the
+most of 3 runs per cell, 36 cells per run and two runs of each version (#203):
+
+| | Most past the deadline | Median |
+|---|---:|---:|
+| before the checks inside the personal step | 851 ms (the password table of 1 MiB) | 30 ms |
+| with them | 496 ms (the run without a space of 1 MiB) | 37 ms |
+
+These are measurements of these shapes, not a guarantee. Before the checks at each hit, a reviewer's table with a
+password and a street, postcode and city in each row ran 1.9 s in one block of the personal step on a busy laptop;
+the address table above did not reach that block's slow path on the reference host. The longest steps left are single regular expressions over
+a run without a space (`email`, `generic-api-key`: about 0.6 s per MiB each). So plan with about 0.6 s past the
+deadline on the reference host for a text up to 1 MiB; of the shapes measured, only such a run made it grow with the
+size, and a slower host takes longer in proportion. On a busy host one step stretches with the load: a caller measured
+2.6 s past the deadline on a laptop at load 25. With `fields=` the step of the fields checks the deadline at each hit
+too (since the next release, #203): on 800,000 characters with 21,616 hits and a field over the whole text, a deadline
+at 0.7 to 0.97 of the scan returned "done" 3.2 to 7.2 s late before, and now stops 67 to 112 ms after it; the whole
+scan took 19.5 s before and 12.5 s now (a test of each hit against all hits before it is gone). After a cut inside the personal step,
+the scan still adds what the step found, so the time past the deadline also grows with its number of hits (about
+0.35 s for 27,000 hits on a laptop). Measure an overrun with a deadline late in the scan and with many hits too, not
+only early. It raises
+`maisecrets.detection.ScanIncomplete`:
 
 - `findings`: what it found so far, in the call's return shape and offsets (`Match` for `findings()`,
   `(leaf, Match)` for `findings_by_leaf()`);
