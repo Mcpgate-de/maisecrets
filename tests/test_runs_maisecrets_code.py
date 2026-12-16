@@ -65,6 +65,100 @@ class RunsMaisecretsCodeTests(unittest.TestCase):
                 self.assertEqual(decision(cmd, self.cwd), "deny")
                 self.assertEqual(decision(cmd, self.cwd, CODEX), "deny")
 
+    def test_a_script_that_the_same_command_copies_is_checked_by_its_source(self):
+        # #154: the copy does not exist when the guard decides, so it read nothing and the script ran
+        for cmd in ("cp binds.py b.py && python3 b.py", "mv binds.py b.py; python3 b.py",
+                    "ln -s binds.py b.py && python3 b.py", "mkdir -p sub && cp binds.py sub/ && python3 sub/binds.py",
+                    "cp binds.py b.py && cp b.py c.py && python3 c.py", "install -m 755 binds.py b.py && python3 b.py",
+                    "mkdir -p sub && cp -t sub binds.py && python3 sub/binds.py"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(decision(cmd, self.cwd), "deny")
+        Path(self.cwd, "plain.py").write_text("print(1)\n")
+        Path(self.cwd, "sub0").mkdir()
+        Path(self.cwd, "sub0", "binds.py").write_text("print(1)\n")
+        Path(self.cwd, "pkg").mkdir()
+        Path(self.cwd, "pkg", "binds.py").write_text(Path(self.cwd, "binds.py").read_text())
+        # Gate B of #154: a copy never replaces an earlier source (it may fail or keep the file), a run reads the
+        # sources the copies gave so far, a folder made by the same command, a folder copy, a relative link, a glob
+        for cmd in ("cp plain.py b.py && python3 b.py && cp binds.py b.py && python3 b.py",
+                    "cp binds.py b.py; cp missing.py b.py; python3 b.py",
+                    "cp binds.py b.py && ln -s plain.py b.py; python3 b.py",
+                    "cp binds.py b.py && cp -n plain.py b.py && python3 b.py",
+                    "cp binds.py b.py && cp b.py c.py && cp plain.py b.py && python3 c.py",
+                    "mkdir -p sub && cp binds.py sub && python3 sub/binds.py",
+                    "cp -r pkg pkg2 && python3 pkg2/binds.py",
+                    "ln -s ../binds.py sub0/b.py && python3 sub0/b.py",
+                    "cp bind*.py b.py && python3 b.py",
+                    "git mv binds.py b.py && python3 b.py",
+                    "rsync binds.py b.py && python3 b.py",
+                    "install -b -B .old binds.py b.py && python3 b.py"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(decision(cmd, self.cwd), "deny")
+                self.assertEqual(decision(cmd, self.cwd, CODEX), "deny")
+        self.assertEqual(decision("ln -s binds.py sub0/b.py; python3 sub0/b.py", self.cwd), "pass",
+                         "the link points at sub0/binds.py, a plain script")
+        # Gate B round 2 of #154: a redirection is no file of the copy, a source with / or /. copies its contents,
+        # an absolute source is resolved, a brace form, ln -sr, git -C DIR mv
+        Path(self.cwd, "dist").mkdir()
+        Path(self.cwd, "dist", "binds.py").write_text(Path(self.cwd, "binds.py").read_text())
+        for cmd in ("cp binds.py b.py 2>/dev/null && python3 b.py", "cp binds.py b.py 2>&1 && python3 b.py",
+                    "cp binds.py b.py > /dev/null && python3 b.py", "mv binds.py b.py 2> err.log; python3 b.py",
+                    "cp -r pkg/ pkg2/ && python3 pkg2/binds.py", "cp -r pkg/. pkg2/ && python3 pkg2/binds.py",
+                    "rsync -a pkg/ pkg2/ && python3 pkg2/binds.py", "cp -r pkg pkg2/ && python3 pkg2/binds.py",
+                    f"cp binds.py {self.cwd}/b.py && cp {self.cwd}/b.py {self.cwd}/c.py && python3 {self.cwd}/c.py",
+                    "cp binds{,2}.py && python3 binds2.py", "ln -sr binds.py sub0/b.py && python3 sub0/b.py",
+                    "git -C . mv binds.py b.py && python3 b.py"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(decision(cmd, self.cwd), "deny")
+        # Gate B round 3: git -C DIR mv, a folder copied into a folder below it, a full redirection before the
+        # paths, flags with a value option last, two contents copies into one folder
+        Path(self.cwd, "sub0", "binds.py").write_text(Path(self.cwd, "binds.py").read_text())
+        for cmd in ("git -C sub0 mv binds.py b.py && python3 sub0/b.py",
+                    "rsync -a . out/ && python3 out/binds.py", "cp -r . out; python3 out/binds.py",
+                    "cp 2>&1 binds.py b.py && python3 b.py", "cp binds.py >&2 b.py && python3 b.py",
+                    "install -Dm 755 binds.py b.py && python3 b.py",
+                    "cp -r pkg/. . ; cp -r sub0/. . ; cp binds.py run.py; python3 run.py"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(decision(cmd, self.cwd), "deny")
+        Path(self.cwd, "sub0", "binds.py").write_text("print(1)\n")
+        # Gate B round 4: rsync letters that take no value, one folder copy needed twice in a chain, &>>, two -C
+        Path(self.cwd, "stage", "inner").mkdir(parents=True)
+        Path(self.cwd, "stage", "inner", "run.py").write_text(Path(self.cwd, "binds.py").read_text())
+        Path(self.cwd, "sub1").mkdir()
+        Path(self.cwd, "sub1", "binds.py").write_text(Path(self.cwd, "binds.py").read_text())
+        for cmd in ("rsync -rt binds.py b.py && python3 b.py", "rsync -rlptgo pkg/ out/ && python3 out/binds.py",
+                    "rsync -am pkg/ out/ && python3 out/binds.py", "rsync -t binds.py b.py && python3 b.py",
+                    "cp -r stage/. out; cp -r out/inner/. out; python3 out/run.py",
+                    "cp binds.py b.py &>> log && python3 b.py",
+                    "git -C sub1 -C . mv binds.py b.py && python3 sub1/b.py"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(decision(cmd, self.cwd), "deny")
+        # Gate B round 5: an option with its value outside the list, git global options, one walk budget per command
+        for cmd in ("rsync -a --exclude tmp binds.py b.py && python3 b.py", "rsync -e sh binds.py b.py && python3 b.py",
+                    "git --no-pager mv binds.py b.py && python3 b.py", "git -P mv binds.py b.py && python3 b.py",
+                    "git --git-dir .git mv binds.py b.py && python3 b.py"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(decision(cmd, self.cwd), "deny")
+        import time
+        many = " ; ".join([f"cp -r v{i}/. ." for i in range(6)] + [f"python3 s{i}.py" for i in range(200)])
+        t = time.monotonic()
+        shell_commands._scripts_run(many, self.cwd)
+        self.assertLess(time.monotonic() - t, 3.0, "one walk budget for the whole command")
+        # a folder copied into a folder of its own ends (it ran without end before)
+        import time
+        for cmd in ("mkdir -p build/dist && cp -r build/dist/* build && python3 build/main.py",
+                    "cp -r dist . && python3 dist/binds.py", "rsync -a w/x w && python3 w/y/z.py",
+                    "cp -a o/t/. o && python3 o/main.py"):
+            with self.subTest(cmd=cmd):
+                t = time.monotonic()
+                decision(cmd, self.cwd)
+                self.assertLess(time.monotonic() - t, 2.0)
+        many = " && ".join(["cp plain.py b.py"] + ["python3 b.py"] * 200)
+        self.assertEqual(shell_commands._scripts_run(many, self.cwd).count(os.path.realpath(
+            os.path.join(self.cwd, "b.py"))), 1, "each path once")
+        self.assertEqual(decision("cp plain.py b.py && python3 b.py", self.cwd), "pass",
+                         "a copy of a plain script runs")
+
     def test_a_script_run_by_path_that_imports_maisecrets_is_refused(self):
         # a path as Git Bash on Windows takes it: with slashes (an unquoted backslash is an escape there too)
         other = tempfile.mkdtemp(prefix="ms98-other-")
