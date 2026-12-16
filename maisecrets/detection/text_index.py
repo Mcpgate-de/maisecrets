@@ -126,6 +126,30 @@ def value_starts(text: str) -> tuple:
     return fields[2]
 
 
+_SPANS: contextvars.ContextVar = contextvars.ContextVar("maisecrets_field_spans", default=None)
+
+
+@contextlib.contextmanager
+def field_spans(text: str, starts: list):
+    """In this block, line_starts_inside(text) also names the start of each `fields=` span of `text`."""
+    token = _SPANS.set((text, tuple(starts)))
+    try:
+        yield
+    finally:
+        _SPANS.reset(token)
+
+
+def line_starts_inside(text: str) -> list:
+    """The starts of a field inside a line, ascending: each value start of a record scan and each start of a `fields=`
+    span that no line break comes just before. A table or an export that starts a field starts its line there, as a
+    scan of the string alone sees it (#208, ai-gateway #2624)."""
+    spans = _SPANS.get()
+    extra = set(value_starts(text))
+    if spans is not None and spans[0] is text:
+        extra.update(spans[1])
+    return sorted(s for s in extra if 0 < s < len(text) and text[s - 1] != "\n")
+
+
 @contextlib.contextmanager
 def record_fields(text: str, starts: list, values: list = ()):
     """In this block, field_start() knows the fields of `text` (the line start of each one, ascending) and

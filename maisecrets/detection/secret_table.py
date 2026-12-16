@@ -49,10 +49,16 @@ def secret_table_hits(text: str) -> list:
     only; each row has the header's number of cells, and an empty line or another shape ends the table."""
     from .personal import _CSV_ROWS, _md_column, _password_cell
     out = []
-    lines = text.split("\n")
-    pos = [0]
-    for ln in lines:
-        pos.append(pos[-1] + len(ln) + 1)
+    from .text_index import line_starts_inside
+    # the lines, also cut where a field starts inside a line: a table that starts a field starts its line (#208)
+    lines, pos, at = [], [0], 0
+    inside = line_starts_inside(text)
+    for ln in text.split("\n"):
+        cuts = [s - at for s in inside if at < s < at + len(ln)]
+        for a, b in zip([0] + cuts, cuts + [len(ln)]):
+            lines.append(ln[a:b])
+            pos.append(at + b + (1 if b == len(ln) else 0))
+        at += len(ln) + 1
     li = 0
     while li < len(lines) - 1:
         hdr = lines[li]
