@@ -818,7 +818,7 @@ class Online(OnlineBase):
         # maisecrets withhold that result without a note, and then the later sighting is the first one (#197, twice
         # on windows-latest): show it once more, and say so if it still has no note
         if not vault_refs.noted(["EMAIL_1"], "s1"):
-            self.result("demo", tok("EMAIL_1"))
+            self.result("demo", f"customers: {tok('EMAIL_1', 'va•••')} {tok('NAME_2')}")   # the same result again
         self.assertTrue(vault_refs.noted(["EMAIL_1"], "s1"), "premise: the first sighting has a note")
         time.sleep(1.1)
         self.srv.mint("EMAIL_1", "another-person@example.org", minted_at=time.time())
