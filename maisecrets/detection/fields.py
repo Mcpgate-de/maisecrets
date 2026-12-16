@@ -26,8 +26,10 @@ cursor each became a SECRET):
 """
 from __future__ import annotations
 
+import bisect
 import dataclasses
 
+from . import deadline as _deadline
 from .lazy_regex import LazyRx as _LazyRx
 from .wordlists import words as _words, word_tuple as _word_tuple
 
@@ -276,32 +278,76 @@ def added(text: str, hits: list, spans: tuple, scan, same_scan: bool = False) ->
     """`hits` (the scan of the text) with the hits the field labels add; `scan(text)` scans a text with the rules,
     the channel and the rule list of the call. With `same_scan`, `hits` came from `scan(text)` itself: a field over
     the whole text then reuses them as its bare scan (one scan per field, not two)."""
-    taken = [(m.start, m.end) for m in hits]
-    whole = list(taken) if same_scan else None
+    taken = _Spans((m.start, m.end) for m in hits)
+    whole = _Spans(taken.pairs()) if same_scan else None
     extra = []
-    for start, end, label in spans:
-        value = text[start:end]
-        if not value.strip():
-            continue
-        lead = len(label) + 2
-        bare = whole if whole is not None and (start, end) == (0, len(text)) else None
-        for m in scan(f"{label}: {value}"):
-            a, b = m.start - lead, m.end - lead
-            if a < 0 or b > len(value) or text[a + start:b + start] != m.value \
-                    or any(a + start < y and x < b + start for x, y in taken):
-                continue   # in the label, or the text has a hit there already
-            if bare is None:
-                # the bare value is scanned only for a hit the label gave: most fields give none, and the scan of
-                # each value was half the cost of a field (gateway corpus, 2026-11-02)
-                bare = [(m.start, m.end) for m in scan(value)]
-            if any(a < y and x < b for x, y in bare):
-                continue   # the bare value has a hit there: the field gives no evidence for it
-            a, b = a + start, b + start
-            taken.append((a, b))
-            extra.append(dataclasses.replace(m, start=a, end=b))
+
+    def so_far() -> list:
+        return sorted(hits + extra, key=lambda m: m.start)
+    try:
+        for start, end, label in spans:
+            if _deadline.passed():
+                raise _deadline.ScanIncomplete(so_far())   # also before a field that gives no hit
+            value = text[start:end]
+            if not value.strip():
+                continue
+            lead = len(label) + 2
+            bare = whole if whole is not None and (start, end) == (0, len(text)) else None
+            for m in scan(f"{label}: {value}"):
+                if _deadline.passed():
+                    raise _deadline.ScanIncomplete(so_far())   # many hits: this loop ran seconds unchecked (#203)
+                a, b = m.start - lead, m.end - lead
+                if a < 0 or b > len(value) or text[a + start:b + start] != m.value \
+                        or taken.overlaps(a + start, b + start):
+                    continue   # in the label, or the text has a hit there already
+                if bare is None:
+                    # the bare value is scanned only for a hit the label gave: most fields give none, and the scan of
+                    # each value was half the cost of a field (gateway corpus, 2026-11-02)
+                    bare = _Spans((m.start, m.end) for m in scan(value))
+                if bare.overlaps(a, b):
+                    continue   # the bare value has a hit there: the field gives no evidence for it
+                a, b = a + start, b + start
+                taken.add(a, b)
+                extra.append(dataclasses.replace(m, start=a, end=b))
+    except _deadline.ScanIncomplete:
+        raise _deadline.ScanIncomplete(so_far()) from None   # a cut inner scan has the offsets of its own text
+    if _deadline.passed():
+        raise _deadline.ScanIncomplete(so_far())   # the last field's scans ran past it: no "done" after the deadline
     if not extra:
         return hits
-    return sorted(hits + extra, key=lambda m: m.start)
+    return so_far()
+
+
+class _Spans:
+    """Spans that may overlap, with an overlap test by bisect: a test against every span was quadratic in the hits
+    (800,000 characters with 21,000 hits: seconds, #203)."""
+
+    def __init__(self, pairs) -> None:
+        self._s = sorted(pairs)
+        self._starts = [a for a, _ in self._s]
+        self._ends = []
+        top = -1
+        for _, b in self._s:                # the largest end so far: an earlier wide span can reach past later ones
+            top = max(top, b)
+            self._ends.append(top)
+
+    def pairs(self) -> list:
+        return list(self._s)
+
+    def overlaps(self, a: int, b: int) -> bool:
+        i = bisect.bisect_left(self._starts, b)            # the spans that start before b
+        return i > 0 and self._ends[i - 1] > a
+
+    def add(self, a: int, b: int) -> None:
+        i = bisect.bisect_left(self._starts, a)
+        self._s.insert(i, (a, b))
+        self._starts.insert(i, a)
+        top = self._ends[i - 1] if i else -1
+        self._ends.insert(i, max(top, b))
+        for k in range(i + 1, len(self._ends)):            # the running maximum after it
+            if self._ends[k] >= self._ends[k - 1]:
+                break
+            self._ends[k] = self._ends[k - 1]
 
 
 # a row of a two-column Markdown table whose first cell names the second: | Date of Birth | 1984-07-12 |. The cell is
@@ -322,7 +368,12 @@ def md_key_value_hits(text: str, hits: list, scanner) -> list:
         return hits
     from .vocabulary import TYPES
     before = {(h.start, h.end) for h in hits}
-    out = added(text, hits, tuple(spans), scanner)
-    # a name stays with the record rules of the Markdown table: a first name alone in a form is no person
-    return [h for h in out if (h.start, h.end) in before
-            or (h.type != "NAME" and TYPES.get(h.type, {}).get("family") == "pii")]
+
+    def kept(out: list) -> list:
+        # a name stays with the record rules of the Markdown table: a first name alone in a form is no person
+        return [h for h in out if (h.start, h.end) in before
+                or (h.type != "NAME" and TYPES.get(h.type, {}).get("family") == "pii")]
+    try:
+        return kept(added(text, hits, tuple(spans), scanner))
+    except _deadline.ScanIncomplete as cut:     # the rows before the cut keep their hits, under the same filter
+        raise _deadline.ScanIncomplete(kept(cut.findings)) from None

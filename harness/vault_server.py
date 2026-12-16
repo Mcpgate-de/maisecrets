@@ -222,7 +222,8 @@ class VaultServer:
                     if ref["key"] not in server.values:
                         return self._send(404, {"error": "unknown_ref"})
                     value, minted = server.values[ref["key"]]
-                    if minted > _parse(ref["seen_at"]) + skew:
+                    seen = _parse(ref["seen_at"]) + skew
+                    if minted > seen or seen > now + 60:         # a sighting in the future proves nothing (#202)
                         return self._send(410, {"error": "expired"})
                     values[ref["key"]] = value
                 server.resolved.append(values)

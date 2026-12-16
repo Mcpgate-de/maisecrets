@@ -2301,6 +2301,18 @@ def _remote_layer(cfg: dict, response, binary, strip: bool, scan_tool, session: 
         return None
 
 
+def _images_as_notes(resp, paths: set, at: tuple = ()):
+    """A copy of a tool result with each binary path (an image, or the base64 of a Read file) as a short note: Codex
+    shows a replaced result as the text of a block reason, and an image there was megabytes of base64 (#206)."""
+    if at in paths and isinstance(resp, str):
+        return f"[a file of {len(resp):,} characters of base64; Codex cannot show a replaced result with it]"
+    if isinstance(resp, dict):
+        return {k: _images_as_notes(v, paths, at + (k,)) for k, v in resp.items()}
+    if isinstance(resp, list):
+        return [_images_as_notes(v, paths, at + (i,)) for i, v in enumerate(resp)]
+    return resp
+
+
 def post_tool(payload: dict) -> dict:
     from . import remote_layer as _rl, second_net as _sn, tool_withhold as _tw
     _rl.NER_DOWN["v"] = False
@@ -2475,7 +2487,8 @@ def post_tool(payload: dict) -> dict:
         _scrub_transcript_later(tpath, [], [], hidden=True)
     if not hit["n"]:
         if client_of(payload) == "codex":
-            cleaned = new_response if isinstance(new_response, str) else json.dumps(new_response, ensure_ascii=False)
+            cleaned = new_response if isinstance(new_response, str) else json.dumps(
+                _images_as_notes(new_response, binary), ensure_ascii=False)
             return {"decision": "block",
                     "reason": f"[maisecrets: the tool ran and finished; this is not an error. {note}]\n\n{cleaned}"}
         return {
@@ -2502,7 +2515,8 @@ def post_tool(payload: dict) -> dict:
         # Codex also writes the raw command output into its rollout file before this hook runs
         # (item_completed / CommandExecution), so that file is scrubbed too, with every matched
         # form, not only the detector values (review, 2026-09-26).
-        text = new_response if isinstance(new_response, str) else json.dumps(new_response, ensure_ascii=False)
+        text = new_response if isinstance(new_response, str) else json.dumps(
+            _images_as_notes(new_response, binary), ensure_ascii=False)
         if swap:
             text = file_reads.as_text(new_response)
         if cfg.get("scrub_transcript", True):

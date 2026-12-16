@@ -1,0 +1,11 @@
+# c28-an-image-in-any-tool-result-skips-the-text-scan: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c28-an-image-in-any-tool-result-skips-the-text-scan"
+control = "C28"
+serves = ["M1.4"]
+statement = "An image at a place the client sends to the model as an image (an input_image data URI or the data of an image block in the result's top-level content list) is not scanned as text, so a generated image of 2 MB passes inside the watchdog; a string shaped like an image anywhere else (a shell output, a text block, structuredContent) is scanned as text, and a Bash output counts as an image only by the client's isImage flag."
+runner = ["tests/test_image_results.py::ImagePathsTests::test_an_input_image_and_an_mcp_image_block_are_binary", "tests/test_image_results.py::PostToolTests::test_a_large_image_result_passes_well_inside_the_watchdog", "tests/test_image_results.py::PostToolTests::test_an_image_in_the_content_list_of_a_result_object_is_binary"]
+
+[proof]
+file = "maisecrets/tool_output.py"
+find = '''        if b.get("type") == "input_image" and isinstance(b.get("image_url"), str):'''
+replace = '''        if False:'''

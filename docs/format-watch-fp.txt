@@ -141,8 +141,10 @@ dockerhub-personal-access-token	8b5b04d5d0e8
 doppler-api-token	602915d56c7f
 droneci-access-token	5d58d5afd89c
 dropbox-api-token	f6517edb9b5a
+dropbox-api-token-identifier	055a80289744
 dropbox-long-lived-api-token	12e37eda0781
-dropbox-short-lived-api-token	e33f72a3d7ec
+dropbox-short-lived-api-token	1d4a7b01094c
+dropbox-short-lived-api-token.2	90e0ed1f4e38
 duffel-api-token	eda2f9566b71
 dynatrace-api-token	ef3e5664ffed
 e2b-api-key	52dc7ad05225

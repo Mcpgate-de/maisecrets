@@ -7,5 +7,5 @@ runner = ["tests/test_vault_refs.py::Online::test_a_sighting_after_the_24_hours_
 
 [proof]
 file = "maisecrets/vault_refs.py"
-find = '''            if url in where and not (_seen_time(where[url]) or 0) > now - NOTE_TTL:'''
+find = '''            if url in where and not _fresh_sighting(where[url], now):'''
 replace = '''            if False:'''

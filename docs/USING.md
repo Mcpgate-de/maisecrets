@@ -1072,6 +1072,16 @@ to the model too (Claude Code shows it as one and marks it `isImage`);
 error output of the same command is redacted as usual. `ask` cannot ask
 after the command ran, so it withholds the output, like `block`.
 
+An image that an MCP server returns as an image block (a screenshot, a
+generated image) is not scanned as text either,
+when the block stands in the result's top-level list or `content` list and its
+data is a whole image of the type it names. The text beside it is redacted as
+usual. Text that only looks like an image is scanned, except inside such an image
+block, which the client sends to the model as an image. `read_image` does not
+decide about such an image yet. At most 64 images in one result are found this
+way. In Codex, when maisecrets has to replace a value in such a
+result, the AI gets the result as text with a short note in place of each image.
+
 A notebook (`.ipynb`) whose output cells hold an image: with `ask` Claude
 Code asks you first, and with `block` the AI gets the cells as text and each
 image as a note that it was withheld. The cells are always redacted; the image

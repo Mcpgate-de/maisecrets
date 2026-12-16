@@ -1768,6 +1768,32 @@ class EventsTests(unittest.TestCase):
                     redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
                 self.assertEqual(cli.cmd_report(list(args)), 0)
 
+    def test_a_report_hint_in_codex_names_the_terminal_not_claude_code(self):
+        # #206: a Codex user was told to type the command in Claude Code
+        from maisecrets import cli
+        for env, claude in (({"CODEX_THREAD_ID": "t1"}, False), ({"CLAUDECODE": "1"}, True)):
+            for call in (lambda: cli.cmd_report(["incident"]), lambda: cli.cmd_entry(["report", "incident"])):
+                out = io.StringIO()
+                out.isatty = lambda: False
+                clean = {k: v for k, v in os.environ.items() if not k.startswith("CODEX_") and k != "CLAUDECODE"}
+                with self.subTest(env=env), mock.patch.dict(os.environ, {**clean, **env}, clear=True), \
+                        mock.patch.object(sys, "stdout", out):
+                    call()
+                text = out.getvalue()
+                self.assertEqual("Claude Code" in text or "/maisecrets:report" in text, claude, text)
+                if not claude:
+                    self.assertIn("report incident in a terminal", text)
+        clean = {k: v for k, v in os.environ.items() if not k.startswith("CODEX_") and k != "CLAUDECODE"}
+        for words, want in ((["report", "bug"], "report bug in a terminal"),
+                            (["report", "x1"], "report in a terminal")):
+            out = io.StringIO()
+            with mock.patch.dict(os.environ, {**clean, "CODEX_THREAD_ID": "t1"}, clear=True), \
+                    mock.patch.object(sys, "stdout", out):
+                cli.cmd_entry(words)
+            self.assertIn(want, out.getvalue(), "the form asked for, never the person's own word")
+        with mock.patch.dict(os.environ, {**clean, "CODEX_HOME": "/tmp/c"}, clear=True):
+            self.assertFalse(cli._under_codex(), "a Codex config folder alone is no Codex run")
+
     def test_the_incident_report_prints_to_a_terminal_only_and_starts_nothing_there(self):
         # the terminal branch (codex and Opus, code review round 1: no test reached it)
         from maisecrets import cli, incidents

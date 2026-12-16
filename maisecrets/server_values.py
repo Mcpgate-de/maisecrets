@@ -62,8 +62,9 @@ def _server_release(vault: Vault, got: dict, session: str | None, tool: str, con
 
 def _elsewhere_reason(keys: list[str]) -> str:
     names = ", ".join(f"⟦{k}⟧" for k in keys)
-    return (f"maisecrets: {names} came from a server in another session or more than 24 hours ago, so it does not "
-            "resolve here. Call that server's tool again in this session and use the new tokens.")
+    return (f"maisecrets: {names} came from a server in another session or more than 24 hours ago, or its time lies "
+            "ahead of the clock of this computer, so it does not resolve here. Call that server's tool again in this "
+            "session and use the new tokens.")
 
 
 def _all_refs(text: str, values: dict) -> list[tuple[str, int, int]]:

@@ -10,7 +10,7 @@ import sys
 
 from . import incidents
 from .debug_log import _debug
-from .json_lines import _safe_spans, mask_digits_in_content, mask_in_content
+from .json_lines import _safe_spans, has_odd_escape, mask_digits_in_content, mask_in_content
 from .lazy_regex import LazyRx as _LazyRx
 
 _SESSION_ID_RE = _LazyRx(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
@@ -220,6 +220,7 @@ def _by_line(fd: int, needles: list[bytes], mask, limit: int | None = None, tail
     middle of a tool name the client then finishes would stay, #187); the watcher's last pass masks it anyway.
     `until` (a time.monotonic() value) ends the pass early: the watcher reads the whole file after it."""
     import time
+    odd = mask is mask_in_content     # a value in an escape the client does not write holds no form's bytes (#188)
     hits, pos, buf, read = 0, start_at, b"", start_at
     os.lseek(fd, start_at, os.SEEK_SET)
     while True:
@@ -240,7 +241,8 @@ def _by_line(fd: int, needles: list[bytes], mask, limit: int | None = None, tail
             last = nl < 0
             if until is not None and len(line) > INLINE_LINE_BYTES:
                 line = b""                       # its decode can outlast the hook's watchdog: the watcher reads it
-            if line and any(d in line for d in needles) and not (last and tail_waits and _safe_spans(line) is None):
+            if line and (any(d in line for d in needles) or (odd and has_odd_escape(line))) \
+                    and not (last and tail_waits and _safe_spans(line) is None):
                 masked, n = mask(line, needles)
                 if n:
                     here = os.lseek(fd, 0, os.SEEK_CUR)      # os.pwrite is POSIX only (Windows has none)

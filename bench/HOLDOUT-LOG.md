@@ -243,3 +243,4 @@ are not published: the numbers of record come from the release baseline (`script
 | 2026-12-07 | maisecrets 0.9.52+37e7c36c 37e7c36c4ca066853a4968c4e2d51105c6ddbd5f | holdout-v2 | 872 | 0.6594 | 0.9972 | 2 |
 | 2026-12-08 | maisecrets 0.9.53+dcdec753 dcdec753341f22b4d5792aceb4485a3d93b1a142 | holdout-v2 | 872 | 0.6594 | 0.9972 | 2 |
 | 2026-12-09 | maisecrets 0.9.54+0b5a0e7a 0b5a0e7a2cdc7878b7e3c91558b70130179a126e | holdout-v2 | 872 | 0.6594 | 0.9972 | 2 |
+| 2026-12-16 | maisecrets 0.9.61+fe5cd842 fe5cd842d14e553e5c8b01be01762c9491ff956d | holdout-v2 | 872 | 0.6594 | 0.9972 | 2 |

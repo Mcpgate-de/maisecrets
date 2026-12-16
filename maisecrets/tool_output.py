@@ -610,6 +610,24 @@ _IMAGE_MAGIC = {"png": (b"\x89PNG\r\n\x1a\n",), "jpeg": (b"\xff\xd8\xff",), "gif
 _IMAGE_TRAILER = {"png": b"IEND\xaeB`\x82", "jpeg": b"\xff\xd9", "gif": b";"}
 
 
+def _is_image_base64(body: Any, kind: str) -> bool:
+    """`body` is base64 that decodes whole to a file of `kind` (png, jpeg, gif, webp): its magic number at the start
+    and the end of its format at the end, as for a data URI (_is_image_data_uri)."""
+    if not isinstance(body, str) or kind not in _IMAGE_MAGIC:
+        return False
+    import base64
+    import binascii
+    try:
+        raw = base64.b64decode("".join(body.split()), validate=True)
+    except (ValueError, binascii.Error):
+        return False
+    if not raw.startswith(_IMAGE_MAGIC[kind]):
+        return False
+    if kind == "webp":
+        return raw[8:12] == b"WEBP" and int.from_bytes(raw[4:8], "little") + 8 == len(raw)
+    return raw.endswith(_IMAGE_TRAILER[kind])
+
+
 def _is_image_data_uri(s: Any) -> bool:
     """The whole text is a data URI whose whole body decodes as base64 to a file of its image type: the magic number
     at the start and the end of the format at the end (the IEND chunk of a PNG, the EOI marker of a JPEG, the trailer
@@ -620,20 +638,7 @@ def _is_image_data_uri(s: Any) -> bool:
     if not isinstance(s, str):
         return False
     m = _DATA_URI_RE.fullmatch(s)
-    if not m:
-        return False
-    import base64
-    import binascii
-    try:
-        raw = base64.b64decode("".join(m.group(2).split()), validate=True)
-    except (ValueError, binascii.Error):
-        return False
-    kind = m.group(1)
-    if not raw.startswith(_IMAGE_MAGIC[kind]):
-        return False
-    if kind == "webp":
-        return raw[8:12] == b"WEBP" and int.from_bytes(raw[4:8], "little") + 8 == len(raw)
-    return raw.endswith(_IMAGE_TRAILER[kind])
+    return bool(m) and _is_image_base64(m.group(2), m.group(1))
 
 
 def _binary_paths(payload: dict) -> set:
@@ -641,8 +646,9 @@ def _binary_paths(payload: dict) -> set:
     image or a PDF, and the stdout of a Bash output that the client sends as an image (`isImage` true and the
     whole stdout an image data URI). Every other field is scanned as before; stderr always."""
     resp = payload.get("tool_response")
+    mcp = bool(payload.get("mcp_server")) or str(payload.get("tool_name") or "").startswith("mcp__")
     if not isinstance(resp, dict):
-        return set()
+        return _image_paths(resp) if mcp else set()
     tool = payload.get("tool_name")
     if tool == "Read" and resp.get("type") in _BINARY_READ_TYPES:
         out = set()
@@ -653,9 +659,40 @@ def _binary_paths(payload: dict) -> set:
             if isinstance(page, dict) and isinstance(page.get("base64"), str):
                 out.add(("pages", i, "base64"))
         return out
-    if tool == "Bash" and resp.get("isImage") is True and _is_image_data_uri(resp.get("stdout")):
-        return {("stdout",)}
-    return set()
+    if tool == "Bash":   # only the client's own flag makes a Bash output an image (review of the 0.6.15 fixes)
+        return {("stdout",)} if resp.get("isImage") is True and _is_image_data_uri(resp.get("stdout")) else set()
+    return _image_paths(resp) if mcp else set()     # an MCP server's image blocks only (Gate B of #206)
+
+
+_MIME_KIND = {"image/png": "png", "image/jpeg": "jpeg", "image/gif": "gif", "image/webp": "webp"}
+_MAX_IMAGE_PATHS = 64
+
+
+def _image_paths(resp: Any) -> set:
+    """The places that a client sends to the model as an image, and that hold a whole image: an element of the result's
+    top-level list or of its top-level `content` list that is an `input_image` with a data URI in `image_url`, or an
+    `image` block whose `data` decodes to the image its `mimeType` names. A Codex result of 2 MB of image took 16 s of
+    rules and was withheld (#206). Never a bare string, a text leaf or `structuredContent`: there the client sends text,
+    and a string shaped like an image let readable values through (Gate B of #206). No white space in the base64."""
+    out: set = set()
+    if isinstance(resp, list):
+        blocks, base = resp, ()
+    elif isinstance(resp, dict) and isinstance(resp.get("content"), list):
+        blocks, base = resp["content"], ("content",)
+    else:
+        return out
+    for i, b in enumerate(blocks[:_MAX_IMAGE_PATHS * 4]):
+        if len(out) >= _MAX_IMAGE_PATHS or not isinstance(b, dict):
+            continue
+        if b.get("type") == "input_image" and isinstance(b.get("image_url"), str):
+            uri = b["image_url"]
+            if uri.startswith("data:image/") and not any(c.isspace() for c in uri) and _is_image_data_uri(uri):
+                out.add(base + (i, "image_url"))
+        elif b.get("type") == "image" and isinstance(b.get("data"), str):
+            kind = _MIME_KIND.get(str(b.get("mimeType") or "").lower())
+            if kind and not any(c.isspace() for c in b["data"]) and _is_image_base64(b["data"], kind):
+                out.add(base + (i, "data"))
+    return out
 
 
 # #31: the ids and the output file that Claude Code writes into the result of an Agent, Task or SendMessage call. The

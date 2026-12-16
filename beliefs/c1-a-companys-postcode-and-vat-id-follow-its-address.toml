@@ -9,7 +9,7 @@ runner = ["tests/test_company_numbers_follow_the_address.py::CompanyNumberTests:
 [[proof]]
 path = "the scan no longer asks the company check"
 file = "maisecrets/detection/core.py"
-find = '''    if company:
+find = '''    if company and not _deadline.passed():   # a cut step lacks a name that keeps the mask (#203)
         _free_company_numbers('''
 replace = '''    if False:
         _free_company_numbers('''
