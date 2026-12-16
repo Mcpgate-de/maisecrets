@@ -1,0 +1,26 @@
+{
+  "version": "0.9.62",
+  "commit": "fe5cd842d14e553e5c8b01be01762c9491ff956d",
+  "trees": [
+    {
+      "dir": "maisecrets",
+      "tree": "6f93b8f733b075748bf817f8c90e945201a753ce"
+    },
+    {
+      "dir": "hooks",
+      "tree": "e4fd75c4bc7efea7efff4f05ef885a4ecf29e350"
+    },
+    {
+      "dir": "claude-mod",
+      "tree": "91d6e8322929853cc7b0de63906a6f77a618c18d"
+    },
+    {
+      "dir": "commands",
+      "tree": "80ff44ca184b8a892898fc8d95aaa0093633e194"
+    },
+    {
+      "dir": "skills",
+      "tree": "afc4aebda227ed398a1c7c90ea85e519ab2568ed"
+    }
+  ]
+}
