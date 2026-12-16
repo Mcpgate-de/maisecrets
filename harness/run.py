@@ -1749,7 +1749,8 @@ def run_scenario(name: str, sc: dict, update_golden: bool) -> list[str]:
             # toolsUsed is there only when the script called a tool, error only when it threw
             resp = {k: v for k, v in resp.items() if k not in ("toolsUsed", "error")}
         keys = {
-            "top": sorted(payload),
+            # not in 2.1.330, there in 2.1.348: how full the context is, the model, and the images of a prompt
+            "top": sorted(k for k in payload if k not in ("context_window", "model", "attachments")),
             "tool_input": sorted((payload.get("tool_input") or {}).keys()),
             "tool_response": sorted(resp.keys()) if isinstance(resp, dict) else type(resp).__name__,
         }
