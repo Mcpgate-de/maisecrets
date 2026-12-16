@@ -1,6 +1,7 @@
 """Byte-level helpers for the JSON lines of a transcript (moved out of hooks.py, which is near its size limit)."""
 from __future__ import annotations
 
+import itertools
 import json
 
 from .lazy_regex import LazyRx as _LazyRx      # compiled at first use: the hook start counts each (test_hook_start)
@@ -67,6 +68,37 @@ def _mask_digits_in_strings(data: bytes, digits: list[bytes]) -> tuple[bytes, in
 # one JSON string (its inner bytes in group 1, the closing quote in group 2), or one sign
 _TOKEN_RE = _LazyRx(rb'"((?:[^"\\\x00-\x1f]|\\["\\/bfnrt]|\\u[0-9a-fA-F]{4})*)("?)|[{}\[\]:,]')
 _ESCAPE_RE = _LazyRx(rb"\\u[0-9a-fA-F]{4}|\\.")
+# an escape that json.dumps never writes, though JSON allows it: a printable ASCII character as \u0061 (json.dumps
+# writes \u007f itself), a control character it writes short (\u000a for \n), hex in capitals (\u00FC), an escaped
+# slash (#188). Only the strings that hold one are decoded
+_ODD_ESCAPE_RE = _LazyRx(rb"\\(?:u00(?:[2-6][0-9a-fA-F]|7[0-9a-eA-E]|0[89acd])"
+                         rb"|u(?:[A-F][0-9a-fA-F]{3}|[0-9a-f][A-F][0-9a-fA-F]{2}|[0-9a-f]{2}[A-F][0-9a-fA-F]|[0-9a-f]{3}[A-F])"
+                         rb"|/)")
+_HIGH_ESCAPE_RE = _LazyRx(rb"\\u(?!00[0-7])[0-9a-fA-F]{4}")
+
+
+def has_odd_escape(raw: bytes) -> bool:
+    """Whether raw JSON text holds such an escape. A backslash before it that is itself escaped makes it text. The
+    look for a backslash first: a long transcript line pays the pattern only when it holds `\\u` or `\\/` (18.6 MB
+    with an ANSI escape in each record: 0.05 s; the pattern alone with a look-behind took 0.3 s)."""
+    if b"\\u" not in raw and b"\\/" not in raw:
+        return False
+    found = _ODD_ESCAPE_RE.finditer(raw)
+    if not raw.isascii():
+        # an escape of a character from U+0080 beside raw non-ASCII: json.dumps writes such a string one way or the
+        # other, never both (Gate B). Not a control character like the ANSI \u001b: Claude Code writes that beside an
+        # umlaut, and the decoder would read every such line (22 to 30 times the time, Gate B round 2)
+        found = itertools.chain(found, _HIGH_ESCAPE_RE.finditer(raw))
+    for m in found:
+        k = m.start()
+        while k > 0 and raw[k - 1] == 0x5C:
+            k -= 1
+        if (m.start() - k) % 2 == 0:
+            return True
+    return False
+
+
+_SHORT = {ord("n"): "\n", ord("t"): "\t", ord("r"): "\r", ord("b"): "\b", ord("f"): "\f"}
 _BLANK = b" \t\r\n"                                           # the white space of JSON
 
 _ID = _LazyRx(r"[A-Za-z0-9_./:-]{1,128}")
@@ -535,6 +567,91 @@ def _mask_segment(seg: bytes, forms: list[bytes]) -> tuple[bytes, int]:
     return bytes(buf), hits
 
 
+def _hex4(b: bytes) -> bool:
+    """Four hex digits, as JSON wants them after \\u: int() would also take a sign, a space or an underscore."""
+    return len(b) == 4 and all(c in b"0123456789abcdefABCDEF" for c in b)
+
+
+def _needles(forms: list[bytes]) -> list[str]:
+    """The texts to look for in a decoded string: each form decoded once (the value itself, and one level deeper the
+    escaped text of a value). A value with a backslash in it has only escaped forms, and was missed (Gate B)."""
+    out: list[str] = []
+    for f in forms:
+        try:
+            text = json.loads(b'"' + f + b'"') if b"\\" in f or b'"' in f else f.decode("utf-8")
+        except ValueError:
+            continue
+        if isinstance(text, str) and len(text) >= 4 and text not in out:      # the floor of _scrub_forms
+            out.append(text)
+    return out
+
+
+def _decoded(seg: bytes):
+    """The inner bytes of one JSON string decoded, and the raw byte where each character starts (one entry more: the
+    end). A surrogate pair is one character; a byte that is no UTF-8 is one character of its own. A run without a
+    backslash is decoded at once, and the starts are one packed array: a large tool output costs about 8 bytes a
+    character here, not three lists (Gate A review)."""
+    from array import array
+    parts: list[str] = []
+    starts = array("q")
+    i, n = 0, len(seg)
+    while i < n:
+        k = seg.find(b"\\", i)
+        k = n if k < 0 else k
+        if k > i:
+            run = seg[i:k]
+            if run.isascii():
+                parts.append(run.decode("ascii"))
+                starts.extend(range(i, k))
+            else:
+                text = run.decode("utf-8", "surrogateescape")
+                parts.append(text)
+                pos = i
+                for ch in text:
+                    starts.append(pos)
+                    pos += len(ch.encode("utf-8", "surrogateescape"))
+            i = k
+            continue
+        if i + 1 >= n:                                   # a lone backslash at the end: one character
+            parts.append("\\")
+            starts.append(i)
+            i += 1
+            continue
+        j = i + 2
+        ch = _SHORT.get(seg[i + 1], chr(seg[i + 1]))
+        if seg[i + 1] == 0x75 and i + 6 <= n:
+            cp = int(seg[i + 2:i + 6], 16) if _hex4(seg[i + 2:i + 6]) else None
+            if cp is not None:
+                j = i + 6
+                if 0xD800 <= cp < 0xDC00 and seg[j:j + 2] == b"\\u":
+                    low = int(seg[j + 2:j + 6], 16) if _hex4(seg[j + 2:j + 6]) else 0
+                    if 0xDC00 <= low < 0xE000:
+                        cp, j = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00), j + 6
+                ch = chr(cp)
+        parts.append(ch)
+        starts.append(i)
+        i = j
+    starts.append(n)
+    return "".join(parts), starts
+
+
+def _mask_decoded(seg: bytes, values: list[str], into: bytes) -> tuple[bytes, int]:
+    """Mask each value where the decoded string `seg` holds it, over the whole raw escapes of its characters, with `*`
+    of the same byte length, in `into` (the same string after the byte pass): the string stays valid JSON (#188). The
+    text is read from `seg`, not from `into`: a shorter value the byte pass masked first hid a longer one (Gate B)."""
+    text, starts = _decoded(seg)
+    buf, hits = bytearray(into), 0
+    for v in sorted(values, key=len, reverse=True):
+        k = text.find(v)
+        while k >= 0:
+            a, b = starts[k], starts[k + len(v)]
+            if set(buf[a:b]) != {0x2A}:
+                buf[a:b] = b"*" * (b - a)
+                hits += 1
+            k = text.find(v, k + len(v))
+    return bytes(buf), hits
+
+
 def mask_in_content(line: bytes, forms: list[bytes]) -> tuple[bytes, int]:
     """Mask each form (longest first, as given) with `*` of the same length, only in the content of one JSON line
     (content_spans); a line that is no valid JSON is masked wherever a form stands."""
@@ -555,14 +672,18 @@ def mask_in_content(line: bytes, forms: list[bytes]) -> tuple[bytes, int]:
                 line = line.replace(f, b"*" * len(f))
         return line, hits
     buf, hits = bytearray(line), 0
+    plain = None
     for a, b in spans:
         seg = line[a:b]
-        if not any(f in seg for f in forms):
-            continue
-        new, n = _mask_segment(seg, forms)
-        if n:
+        if any(f in seg for f in forms):
+            seg, n = _mask_segment(seg, forms)
             hits += n
-            buf[a:b] = new
+        if has_odd_escape(line[a:b]):
+            plain = _needles(forms) if plain is None else plain
+            seg, n = _mask_decoded(line[a:b], plain, seg)      # a value in an escape the client does not write (#188)
+            hits += n
+        if seg != line[a:b]:
+            buf[a:b] = seg
     for a, b in numbers:                  # a value written as a JSON number: a 0 of the same width keeps it valid
         if any(f in line[a:b] for f in forms):
             buf[a:b] = b"0" + b" " * (b - a - 1)

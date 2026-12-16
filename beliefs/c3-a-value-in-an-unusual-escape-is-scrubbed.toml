@@ -1,0 +1,11 @@
+# c3-a-value-in-an-unusual-escape-is-scrubbed: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c3-a-value-in-an-unusual-escape-is-scrubbed"
+control = "C3"
+serves = ["M2.1"]
+statement = "A content string that spells a stored value with a JSON escape the client does not write (an ASCII letter as an escape, hex in capitals, an escaped slash) is masked over its whole escapes, the line keeps its length and stays valid JSON, so the value does not stay in the transcript."
+runner = ["tests/test_scrub_escapes.py::ScrubEscapesTests::test_an_escaped_ascii_letter_is_masked", "tests/test_scrub_escapes.py::ScrubEscapesTests::test_upper_case_hex_is_masked", "tests/test_scrub_escapes.py::ScrubEscapesTests::test_an_escaped_slash_is_masked"]
+
+[proof]
+file = "maisecrets/json_lines.py"
+find = '''        if has_odd_escape(line[a:b]):'''
+replace = '''        if False:'''
