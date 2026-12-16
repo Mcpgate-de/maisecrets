@@ -130,9 +130,11 @@ _SPANS: contextvars.ContextVar = contextvars.ContextVar("maisecrets_field_spans"
 
 
 @contextlib.contextmanager
-def field_spans(text: str, starts: list):
-    """In this block, line_starts_inside(text) also names the start of each `fields=` span of `text`."""
-    token = _SPANS.set((text, tuple(starts)))
+def field_spans(text: str, spans: list):
+    """In this block, line_starts_inside(text) also names the start of each `fields=` span of `text` ((start, end)
+    pairs), and table_end() its end."""
+    spans = sorted(spans)
+    token = _SPANS.set((text, tuple(s for s, _ in spans), tuple(e for _, e in spans)))
     try:
         yield
     finally:
@@ -148,6 +150,22 @@ def line_starts_inside(text: str) -> list:
     if spans is not None and spans[0] is text:
         extra.update(spans[1])
     return sorted(s for s in extra if 0 < s < len(text) and text[s - 1] != "\n")
+
+
+def table_end(text: str, pos: int) -> int:
+    """Where a table whose header is at `pos` must end: the end of the field that holds `pos` (the next field of a
+    record scan, the end of the `fields=` span), else the end of the text. A header in one field read the next field as
+    its rows, a finding that no field alone gives (Gate A of #208)."""
+    end = field_end(text, pos) if in_record(text) else len(text)
+    spans = _SPANS.get()
+    if spans is not None and spans[0] is text:
+        ends = spans[2]
+        for s, e in zip(spans[1], ends):
+            if s <= pos < e:
+                end = min(end, e)
+            elif s > pos:
+                end = min(end, s)     # the next field starts a new text
+    return end
 
 
 @contextlib.contextmanager

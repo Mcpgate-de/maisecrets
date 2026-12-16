@@ -2517,7 +2517,7 @@ def scan(text: str, enabled: set[str] | None = None, channel: str = "prompt", pa
     # the channel and the path travel as arguments: a nested scan (is_fixture) or a scan in another thread has its own
     from .text_index import field_spans
     # an export that starts a field starts a line (#208); without fields of its own the caller's spans hold
-    with field_spans(text, [s for s, _e, _n in spans]) if spans else contextlib.nullcontext():
+    with field_spans(text, [(s, e) for s, e, _n in spans]) if spans else contextlib.nullcontext():
         hits = _scan(text, enabled, rule_list=rule_list, channel="tool" if channel == "tool" else "prompt",
                      path=path or "")
     try:
@@ -2575,7 +2575,7 @@ def _export_hits(text: str, low: str, path: str = "") -> list:
     out = []
     pos = 0
     n = len(text)
-    from .text_index import line_starts_inside
+    from .text_index import line_starts_inside, table_end
     inside = line_starts_inside(text)   # a field that starts inside a line starts a line too (#208)
     while pos < n:
         end = text.find("\n", pos)
@@ -2609,7 +2609,8 @@ def _export_hits(text: str, low: str, path: str = "") -> list:
         secret_cols = [i for i, k in enumerate(kinds) if k == "SECRET"]
         width = len(cells)
         weak = width == 2 and not by_name
-        while pos < n:
+        limit = table_end(text, cells[0][0])   # the rows end with the field of the header (Gate A of #208)
+        while pos < limit:
             if text.startswith(("\n", "\r\n"), pos):
                 break   # an empty line ends the table
             row, nxt = _csv_cells(text, pos, delim)
@@ -3351,7 +3352,7 @@ def findings(text: str, channel: str = "prompt", path: str = "", *, fields=None,
     cut = None
     try:
         from .text_index import field_spans
-        with field_spans(text, [sp[0] for sp in spans]):   # an export that starts a field starts a line (#208)
+        with field_spans(text, [(sp[0], sp[1]) for sp in spans]):   # an export that starts a field starts a line (#208)
             hits = scan(text, channel=channel, path=path)   # the call of before: a caller may wrap detect.scan
         if spans:
             hits = _fields.added(text, hits, spans, lambda t: scan(t, channel=channel, path=""), same_scan=not path)

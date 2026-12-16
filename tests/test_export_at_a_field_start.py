@@ -44,8 +44,10 @@ class FieldsTests(unittest.TestCase):
                 self.assertEqual(found(d.findings("notes: \n" + body, "tool"), "notes: \n" + body), SECRETS,
                                  "premise: with a line break after the label every cell is found")
                 text = "notes: " + body
-                got = found(d.findings(text, "tool", fields=[(7, len(text), ("notes",))]), text)
-                self.assertEqual(got, SECRETS)
+                ms = d.findings(text, "tool", fields=[(7, len(text), ("notes",))])
+                want = sorted((text.index(v), text.index(v) + len(v)) for v in SECRETS)
+                self.assertEqual(sorted((m.start, m.end) for m in ms if m.type == "SECRET"), want,
+                                 "each password once, at its place, and no other secret")
 
 
 class RecordTests(unittest.TestCase):
@@ -68,6 +70,28 @@ class RecordTests(unittest.TestCase):
                 got = {leaf.value[m.start:m.end] for leaf, m in leaves.findings_by_leaf(d, {"notes": body})
                        if leaf is not None} & SECRETS
                 self.assertEqual(got, SECRETS)
+
+
+class FieldBoundaryTests(unittest.TestCase):
+    """Gate A of #208: a header in one field read the next field as its rows. Each field alone gives nothing, so the
+    two together must give nothing either."""
+
+    def test_two_fields_never_form_a_table_together(self):
+        d = Detector()
+        for first, second in (("service\tpassword", "build\trelease208\n"),
+                              ("url,username,password\n", "build,job,release208\n")):
+            with self.subTest(first=first):
+                text = "notes: " + first + second
+                a, b = 7, 7 + len(first)
+                spans = [(a, b, ("notes",)), (b, len(text), ("more",))]
+                got = [text[m.start:m.end] for m in d.findings(text, "tool", fields=spans) if m.type == "SECRET"]
+                self.assertNotIn("release208", got)
+
+    def test_two_strings_of_a_record_never_form_a_table_together(self):
+        d = Detector()
+        got = [m for leaf, m in leaves.findings_by_leaf(d, {"a": "service\tpassword", "b": "build\trelease208"})
+               if leaf is not None and m.type == "SECRET"]
+        self.assertEqual(got, [])
 
 
 class NoNewHitsTests(unittest.TestCase):
