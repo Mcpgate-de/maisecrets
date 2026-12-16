@@ -108,11 +108,11 @@ def worker(args) -> int:
 
     lock = threading.Lock()              # the pieces of one text go in threads of their own (#105)
 
-    def request(self, body, deadline, gate=None):
+    def request(self, body, deadline, gate=None, skip=None):
         with lock:
             count["requests"] += 1
         try:
-            return real_request(self, body, deadline, gate)
+            return real_request(self, body, deadline, gate, skip)
         except remote._HttpStatus as exc:
             with lock:
                 count["refused"][remote._why(exc)] += 1

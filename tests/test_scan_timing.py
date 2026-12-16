@@ -428,7 +428,7 @@ class NameServiceTests(unittest.TestCase):
     def timed_out(self, timeout: float, parallel: int = 1, error=TimeoutError, reason: str = "timeout"):
         det = rm.RemoteDetector("http://127.0.0.1:9/", timeout=timeout, max_chars=300, parallel=parallel)
 
-        def at_once(body, cap, gate=None):
+        def at_once(body, cap, gate=None, skip=None):
             if error is None:
                 return b"[]"
             raise error   # the socket wait ended (or the service refused); the clock is not read
@@ -458,7 +458,7 @@ class NameServiceTests(unittest.TestCase):
         det = rm.RemoteDetector("http://127.0.0.1:9/", timeout=1.0)
         calls = []
 
-        def busy_then_timeout(body, cap, gate=None):
+        def busy_then_timeout(body, cap, gate=None, skip=None):
             calls.append(cap)
             if len(calls) == 1:
                 e = rm._HttpStatus(429, "busy")

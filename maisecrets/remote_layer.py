@@ -18,6 +18,7 @@ import contextlib
 import math
 import re
 import time
+from dataclasses import replace
 
 from .detection import remote
 
@@ -335,7 +336,14 @@ def _prepare(cfg: dict, strings: list, scan, protect=None, use_fallback: bool = 
         budget = deadline is not None and deadline - asked_at < ner.timeout
         at_once = long and getattr(ner, "parallel", 1) > 1
         if (status.available and not at_once) or (not long and not budget and status.state == "unavailable"):
-            note_rate(len(joined) - status.cached, status)
+            if status.late:
+                # the service refused at once what it cannot finish (#200): the sample is the whole wait. A few ms would
+                # teach a fast service, a shorter wait and more refusals. No sample when the line cache answered a part:
+                # the wait was for the whole text, the refusal for the few characters that were sent
+                if status.late == len(joined):
+                    note_rate(status.late, replace(status, ms=max(status.ms, ner.timeout * 1000)))
+            else:
+                note_rate(len(joined) - status.cached, status)
     source = "gateway" if conf_of(cfg).get("gateway") else ("local" if remote.is_local(ner.url) else "url")
     asked = ner
     # only a local service that nothing answers for (refused: not running) hands over: never a network primary, a

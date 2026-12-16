@@ -634,13 +634,21 @@ response = contract.result_response(detector, result)    # the same as JSON (mai
   to the deadline of the text instead: the pieces queue in the service behind each other and behind other sessions,
   and a later one would pass its own `timeout` long before the deadline. A long text whose pieces went at once
   gives no sample of the rate (`remote_layer.note_rate`): its time is not the sum of its pieces. A 504 of the service (the gateway's own deadline) is the reason `timeout`.
+- **The time left.** Each request carries `X-Request-Timeout-Ms`: the whole milliseconds until its own end, less 20 ms
+  for the way of the answer (50 ms for a service that is not on this computer; never more than a quarter of the time),
+  read after the connection stands. A service that knows the header can drop a text whose caller will be gone; another
+  one ignores it. When less than 1 ms would be told, the text does not go out. A 503 with the `error` `deadline` (the
+  text cannot finish in that time) is the reason `timeout`, without a retry; `RemoteStatus.late` holds the characters
+  of the refused text. Where a timeout is a sample of the service's rate (a tool result in one piece, the wait scaled
+  by its length), such a refusal counts with the whole wait, not with the few milliseconds it took, and not at all
+  when the line cache answered a part of the text.
 - **Retry-After once per piece.** A 429 or 503 that names `busy` (or a 503 without an `error`, an older gateway's
   busy slot) and a time to come back (the header `Retry-After`
   in seconds, or the body field `retry_after`) is sent again once, when the wait and the expected time of the piece
   still fit the deadline. The expected time is the measured time of the piece before it in the same text, and for the
   first piece 60 ms per 1,000 characters times 1.5. After `rate_limited` no further piece of the text is sent. A 503
-  with another `error` (`temporarily_unavailable`, `ner_unavailable`) is an outage: the reason `unavailable`, and no
-  retry.
+  with another `error` (`temporarily_unavailable`, `ner_unavailable`; not `deadline`, see above) is an outage: the
+  reason `unavailable`, and no retry.
 - **The checked share.** `RemoteStatus.checked_to` is the offset in the text (escapes included) where the first
   unchecked character stands, `total` its length; both are 0 in a status made without them. The state is `partial`
   when `0 < checked_to < total`: the spans of the checked pieces are kept, `reason` says why the rest was not
