@@ -817,7 +817,7 @@ class Online(OnlineBase):
         # the premise: the first sighting was noted. On Windows a file another process holds for a moment (#201) makes
         # maisecrets withhold that result without a note, and then the later sighting is the first one (#197, twice
         # on windows-latest): show it once more, and say so if it still has no note
-        if not vault_refs.noted(["EMAIL_1"], "s1"):
+        if os.name == "nt" and not vault_refs.noted(["EMAIL_1"], "s1"):     # only there (Gate B of #208)
             self.result("demo", f"customers: {tok('EMAIL_1', 'va•••')} {tok('NAME_2')}")   # the same result again
         self.assertTrue(vault_refs.noted(["EMAIL_1"], "s1"), "premise: the first sighting has a note")
         time.sleep(1.1)

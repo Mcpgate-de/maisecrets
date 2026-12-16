@@ -2680,6 +2680,12 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
             lap("export", time.monotonic())
         for m in _export_hits(text, low, path):
             take(m)
+        from .text_index import spans_of
+        for a, b in spans_of(text):        # each fields= span alone, as a scan of its string (#208)
+            seg = text[a:b]
+            for m in _export_hits(seg, seg.lower(), path):
+                if not overlaps(m.start + a, m.end + a):
+                    take(_replace(m, start=m.start + a, end=m.end + a))
         if lap:
             lap(None, time.monotonic())
     until = _deadline.current()

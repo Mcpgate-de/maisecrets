@@ -131,41 +131,33 @@ _SPANS: contextvars.ContextVar = contextvars.ContextVar("maisecrets_field_spans"
 
 @contextlib.contextmanager
 def field_spans(text: str, spans: list):
-    """In this block, line_starts_inside(text) also names the start of each `fields=` span of `text` ((start, end)
-    pairs), and table_end() its end."""
-    spans = sorted(spans)
-    token = _SPANS.set((text, tuple(s for s, _ in spans), tuple(e for _, e in spans)))
+    """In this block, spans_of(text) names the `fields=` spans of `text`, (start, end) pairs."""
+    token = _SPANS.set((text, tuple(sorted(spans))))
     try:
         yield
     finally:
         _SPANS.reset(token)
 
 
-def line_starts_inside(text: str) -> list:
-    """The starts of a field inside a line, ascending: each value start of a record scan and each start of a `fields=`
-    span that no line break comes just before. A table or an export that starts a field starts its line there, as a
-    scan of the string alone sees it (#208, ai-gateway #2624)."""
+def spans_of(text: str) -> tuple:
+    """The `fields=` spans of `text`, or (). A rule that reads a table from a line start reads each span's text alone
+    too, as a scan of that string alone would: a table that starts a field behind its label (#208, ai-gateway
+    #2624). Cutting the whole text at span starts and ends broke tables a span did not own (Gate B of #208)."""
     spans = _SPANS.get()
-    extra = set(value_starts(text))
-    if spans is not None and spans[0] is text:
-        extra.update(spans[1])
-    return sorted(s for s in extra if 0 < s < len(text) and text[s - 1] != "\n")
+    return spans[1] if spans is not None and spans[0] is text else ()
+
+
+def line_starts_inside(text: str) -> list:
+    """The value starts of a record scan that no line break comes just before, ascending. A table or an export that
+    starts a field starts its line there, as a scan of the string alone sees it (#208, ai-gateway #2624)."""
+    return sorted(s for s in set(value_starts(text)) if 0 < s < len(text) and text[s - 1] != "\n")
 
 
 def table_end(text: str, pos: int) -> int:
-    """Where a table whose header is at `pos` must end: the end of the field that holds `pos` (the next field of a
-    record scan, the end of the `fields=` span), else the end of the text. A header in one field read the next field as
+    """Where a table whose header is at `pos` must end: the start of the next field of a record scan, else the end of
+    the text. A header in one field read the next field as
     its rows, a finding that no field alone gives (Gate A of #208)."""
-    end = field_end(text, pos) if in_record(text) else len(text)
-    spans = _SPANS.get()
-    if spans is not None and spans[0] is text:
-        ends = spans[2]
-        for s, e in zip(spans[1], ends):
-            if s <= pos < e:
-                end = min(end, e)
-            elif s > pos:
-                end = min(end, s)     # the next field starts a new text
-    return end
+    return field_end(text, pos) if in_record(text) else len(text)
 
 
 @contextlib.contextmanager

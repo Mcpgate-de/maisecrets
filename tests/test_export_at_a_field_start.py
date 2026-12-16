@@ -84,14 +84,55 @@ class FieldBoundaryTests(unittest.TestCase):
                 text = "notes: " + first + second
                 a, b = 7, 7 + len(first)
                 spans = [(a, b, ("notes",)), (b, len(text), ("more",))]
-                got = [text[m.start:m.end] for m in d.findings(text, "tool", fields=spans) if m.type == "SECRET"]
-                self.assertNotIn("release208", got)
+                got = [m for m in d.findings(text, "tool", fields=spans) if m.type == "SECRET" and m.end > b]
+                self.assertEqual(got, [], "no finding in the second span")
 
     def test_two_strings_of_a_record_never_form_a_table_together(self):
         d = Detector()
         got = [m for leaf, m in leaves.findings_by_leaf(d, {"a": "service\tpassword", "b": "build\trelease208"})
                if leaf is not None and m.type == "SECRET"]
         self.assertEqual(got, [])
+
+
+class GateBTests(unittest.TestCase):
+    """Gate B of #208: the first repair cut the whole text at span starts and ends."""
+
+    def test_a_span_inside_a_row_does_not_cut_a_table_it_does_not_own(self):
+        d = Detector()
+        text = "f: intro line\n" + EXPORT
+        third = text.index(ROWS[2][0])
+        for spans in ([(third, third + 10, ("x",))], [(0, len(text), ("f",)), (third, third + 10, ("x",))]):
+            with self.subTest(spans=len(spans)):
+                self.assertEqual(found(d.findings(text, "tool", fields=spans), text), SECRETS)
+
+    def test_text_after_the_span_on_its_line_does_not_change_the_last_row(self):
+        d = Detector()
+        for body in (EXPORT, TABLE):
+            for tail in ('"}', "</notes>", " (end)", ",more", "'"):
+                with self.subTest(tail=tail, body=body[:5]):
+                    text = '{"notes": "' + body + tail
+                    a = len('{"notes": "')
+                    ms = d.findings(text, "tool", fields=[(a, a + len(body), ("notes",))])
+                    got = sorted((m.start, m.end) for m in ms if m.type == "SECRET")
+                    want = sorted((text.index(v), text.index(v) + len(v)) for v in SECRETS)
+                    self.assertEqual(got, want)
+
+    def test_many_fields_cost_about_as_much_as_none(self):
+        import time
+        d = Detector()
+        rows = [f"service{i}\tpassword\nsvc\t{pw()}" for i in range(2000)]
+        text = "\n".join(rows)
+        spans, at = [], 0
+        for r in rows:
+            spans.append((at, at + len(r), ("f",)))
+            at += len(r) + 1
+        t = time.process_time()
+        d.findings(text, "tool")
+        plain = time.process_time() - t
+        t = time.process_time()
+        d.findings(text, "tool", fields=spans)
+        with_spans = time.process_time() - t
+        self.assertLess(with_spans, 5 * plain + 2.0, f"{with_spans:.2f} s with spans, {plain:.2f} s without")
 
 
 class NoNewHitsTests(unittest.TestCase):
