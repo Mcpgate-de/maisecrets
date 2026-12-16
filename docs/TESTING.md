@@ -191,7 +191,7 @@ load during the run.
 
 ```bash
 docker run -d --name ner-load --cpus 4 --memory 1536m -p 127.0.0.1:8766:8765 \
-  mcpgate/ner:v2.0.3916@sha256:cde7bdb1d2dc753f41fbf6dd5179af56a570f62804bdc8d0da1021b83ae18a4b
+  mcpgate/ner:v2.0.4780@sha256:20699a2f3c69062a233a1fdf107b38b277b2d67ef1f1491ddd5bb64c9ba97b63
 python3 bench/ner/load.py --url http://127.0.0.1:8766 --wait-quiet --duration 600 \
   --out bench/results/<date>-ner-load-local
 docker rm -f ner-load
