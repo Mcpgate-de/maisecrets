@@ -377,6 +377,12 @@ def _forget_the_false_positive(ev: dict) -> None:
               + " ".join(f"/maisecrets forget {k}" for k in keys))
 
 
+def _under_codex() -> bool:
+    """Whether a Codex shell runs this command (a CODEX_ variable, and not Claude Code's CLAUDECODE): Codex shows no
+    answer to a typed maisecrets command yet, so a hint there names the terminal form (#206)."""
+    return any(k.startswith("CODEX_") for k in os.environ) and not os.environ.get("CLAUDECODE")
+
+
 def _report_incident(kind: str, selector: str | None) -> int:
     """The incident report in a terminal. Only to a terminal: through a pipe (a model's Bash call) it prints one
     line, so the report does not end up in the model's context by accident. That is no check of a person: a model
@@ -386,8 +392,12 @@ def _report_incident(kind: str, selector: str | None) -> int:
         print(incidents.USAGE)
         return 0
     if not sys.stdout.isatty():
-        print("maisecrets: the incident report is shown to a person only: type maisecrets: report incident "
-              "as your prompt in Claude Code, or run this command in a terminal.")
+        if _under_codex():
+            print(f"maisecrets: the incident report is shown to a person only: run {incidents._launcher()} report "
+                  "incident in a terminal of your own (Codex shows no answer to a typed maisecrets command yet).")
+        else:
+            print("maisecrets: the incident report is shown to a person only: type maisecrets: report incident "
+                  "as your prompt in Claude Code, or run this command in a terminal.")
         return 0
     if kind == "clear":
         n = incidents.clear()
@@ -1927,6 +1937,10 @@ def cmd_entry(args: list[str]) -> int:
             words = f"{what} {server}" if what == "login" else what
             print(f"maisecrets: the AI does not start a {what}. Type it as text, as your own prompt: maisecrets: "
                   f"sref {words}. The slash form /maisecrets sref {words} needs the maisecrets mod of Claude Code.")
+        elif not cowork.active() and name == "report" and _under_codex():
+            from . import incidents
+            print(f"maisecrets: the AI does not start a report. Run {incidents._launcher()} report incident in a "
+                  "terminal of your own (Codex shows no answer to a typed maisecrets command yet).")
         elif not cowork.active():
             print(f"maisecrets: the AI does not start a {what}. Send /maisecrets:{name} with its words as your own "
                   "prompt.")
