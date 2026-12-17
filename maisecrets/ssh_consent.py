@@ -605,6 +605,49 @@ def _opts_then(args: list[str], spec: "tuple[set[str], set[str]]") -> "list[str]
     return args[k:]
 
 
+def _opts_anywhere(args: list[str], spec: "tuple[set[str], set[str]]") -> "list[str] | None":
+    """The same for a verb whose options may follow its free words (docker logs NAME --tail 50), read one word at a
+    time as docker's flag parser does: `--` ends the options at any place, short flags combine (-tn 50, -n50), a flag
+    takes =true or =false. Never for a verb whose free words run a program (exec, run)."""
+    flags, valued = spec
+    free: list[str] = []
+    k = 0
+    while k < len(args):
+        a = args[k]
+        if a == "--":
+            return free + args[k + 1:]
+        if a.startswith("--"):
+            name, eq, val = a.partition("=")
+            if name in flags and (not eq or val in ("true", "false")):
+                k += 1
+            elif name in valued:
+                if not eq and k + 1 >= len(args):
+                    return None
+                k += 1 if eq else 2
+            else:
+                return None
+            continue
+        if a.startswith("-") and a != "-":
+            letters, n = a[1:], 0
+            while n < len(letters):
+                flag = "-" + letters[n]
+                if flag in flags:
+                    n += 1
+                    continue
+                if flag not in valued:
+                    return None
+                if n + 1 == len(letters):        # the value is the next word
+                    if k + 1 >= len(args):
+                        return None
+                    k += 1
+                break                            # the rest of the word is the value
+            k += 1
+            continue
+        free.append(a)
+        k += 1
+    return free
+
+
 def _inspect_ok(args: list[str]) -> bool:
     template, names, k = None, [], 0
     while k < len(args):
@@ -648,8 +691,8 @@ def _docker_ok(args: list[str], piped: bool, root: bool = False) -> bool:
         fmt = [rest[i + 1] for i, a in enumerate(rest[:-1]) if a == "--format"] + \
             [a.split("=", 1)[1] for a in rest if a.startswith("--format=")]
         return all(_template_ok(f, _PS_FIELDS) for f in fmt)
-    if verb == "logs":
-        free = _opts_then(rest, _DOCKER_LOGS)
+    if verb == "logs":                       # #141: options after the name too (docker logs web --tail 50)
+        free = _opts_anywhere(rest, _DOCKER_LOGS)
         return free is not None and (len(free) == 1 or compose) and all(_NAME_RE.match(n) for n in free)
     if verb == "inspect" and not compose:
         return _inspect_ok(rest)

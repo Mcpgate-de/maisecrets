@@ -672,6 +672,36 @@ class MetadataReadsAndNoOpsOfIssue141Tests(unittest.TestCase):
                 self.assertEqual(_calls(command), want)
 
 
+class DockerLogsOptionsAfterTheNameOfIssue141Tests(unittest.TestCase):
+    """#141 proposal 6 (field data): docker takes the options of `logs` after the container name too; the same
+    options in that place give the same verdict, and a follow, an unknown option or a second name keeps the ask."""
+
+    def test_the_options_after_the_name_are_read_like_before_it(self):
+        for remote in ("docker logs web --tail 50", "docker logs web -n 20 --timestamps", "docker logs web --tail=5",
+                       "docker logs --since 10m web --tail 5", "docker logs web --since 2026-12-01 --until 1h",
+                       "docker compose logs api --tail 20", "sudo -n docker logs web --tail 50 2>&1",
+                       "docker logs -- web", "docker logs --tail 5 -- web", "docker logs web --tail 5 --",
+                       "docker logs web -n50", "docker logs web -tn 50", "docker logs web -tn50",
+                       "docker logs web --timestamps=true", "docker compose logs api worker --tail 20",
+                       "docker compose logs api --tail 20 worker", "docker compose logs --tail 20",
+                       "docker compose logs -- api", "docker logs web --", "docker exec web ls -t"):
+            with self.subTest(remote):
+                self.assertEqual(_calls("ssh lb1 " + shlex_quote(remote)), [("lb1", "read")])
+
+    def test_a_follow_an_unknown_option_a_missing_value_or_a_second_name_keeps_the_ask(self):
+        for remote in ("docker logs web -f", "docker logs web --tail 5 --follow", "docker logs web --details",
+                       "docker logs web --tail", "docker logs web other --tail 5", "docker logs web --tail 5 -- -f",
+                       "docker logs web --tail 5 > /tmp/x", "docker exec web ls --tail 5 -- rm",
+                       "docker logs -- -f", "docker logs web -- --tail 5", "docker logs web -tf",
+                       "docker logs web -ft", "docker logs web -n", "docker logs web --timestamps=yes",
+                       "docker logs web --follow=true", "docker compose logs api worker --follow",
+                       "docker exec web -i ls",
+                       # exec keeps its options before the program: -i here is an option of cat (Gate B)
+                       "docker exec web cat /etc/hostname -i", "docker compose logs api -- -f"):
+            with self.subTest(remote):
+                self.assertEqual(_calls("ssh lb1 " + shlex_quote(remote)), [("lb1", "write")])
+
+
 class FieldMentionsOfIssue141Tests(unittest.TestCase):
     """#141: two asks of 2026-12-02 where the line starts no ssh. The word sat in a sed and a grep pattern of a line
     whose loop runs $s over shell names, and in a path in PYTHONPATH before a command."""
