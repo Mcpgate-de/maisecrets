@@ -677,7 +677,7 @@ def _check_server(rec: dict, found: dict) -> bool:
         return True
     if mine[1] == bound[1]:
         return False
-    raise Refused(f"the login at {urlsplit(found['origin']).hostname} belongs to another MCP server of that host; "
+    raise _OtherServer(f"the login at {urlsplit(found['origin']).hostname} belongs to another MCP server of that host; "
                   "maisecrets keeps one login for each host, and /maisecrets sref login with the name of this server "
                   "replaces it")
 
@@ -724,6 +724,10 @@ def could_allow(found: dict) -> list:
 
 class _Revoked(Refused):
     """The authorization server refused the refresh token for good (invalid_grant): the login is gone."""
+
+
+class _OtherServer(Refused):
+    """The login of the origin belongs to another MCP server there (_check_server): it is not used for this one."""
 
 
 class Unreachable(Refused):
@@ -1438,8 +1442,8 @@ def login_check(cfg: dict, backend, found: dict, deadline: float) -> str:
     it expired, or after a 401): its token check (ai-gateway #2337), or one resolve request without a reference where
     the gateway names none. "yes" for an answer past the token check (200; of a resolve also 400, 409, 413); "gone"
     when the gateway refused the refresh token (invalid_grant) or the token after a renewal (401); "unknown" for any
-    other answer, also for a 403: the contract says to keep the login then and not to say "signed in" (#219). It
-    forgets nothing."""
+    other answer, also for a 403: the contract says to keep the login then and not to say "signed in" (#219);
+    "other" when the login belongs to another MCP server of the origin (#218). It forgets nothing."""
     url, check = found.get("resolve"), found.get("token_check")
     if not isinstance(url, str) or origin_of(url) != found["origin"]:
         return "unknown"
@@ -1449,6 +1453,8 @@ def login_check(cfg: dict, backend, found: dict, deadline: float) -> str:
             _post(cfg, backend, found, url, _CHECK_BODY, deadline)
     except _Revoked:
         return "gone"
+    except _OtherServer:
+        return "other"
     except (Refused, RuntimeError, OSError):
         return "unknown"
     if status == 401:

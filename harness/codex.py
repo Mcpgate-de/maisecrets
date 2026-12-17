@@ -738,6 +738,13 @@ def _codex_session(work: Path, env: dict, cwd: Path, turns: list, tag: str) -> t
     return "".join(p.read_text(errors="ignore") for p in read), text
 
 
+def _patch_hooks(home: Path) -> int:
+    """The PreToolUse runs on apply_patch that hooks.log of the scenario's home records."""
+    log = home / "hooks.log"
+    return sum("\tpre-tool\t" in ln and "\tapply_patch\t" in ln for ln in log.read_text().splitlines()) \
+        if log.exists() else 0
+
+
 def run_sensitive_references() -> list[str]:
     """Sensitive References in Codex, end to end (maisecrets/sref_hooks.py, codex_servers.py).
 
@@ -795,7 +802,7 @@ def run_sensitive_references() -> list[str]:
             fails.append("the reference never reached the model (did the MCP tool run?)")
         fails += [f"LEAK: {v[:6]}... is in a request body or the rollout" for v in SREF_VALUES if v in seen]
         # where Codex maps apply_patch to Write too, both PreToolUse groups run on one patch (docs/CLIENTS.md)
-        released = len(srv.resolved)
+        released, tries, patched = len(srv.resolved), srv.resolve_tries, _patch_hooks(home)
         if {(r["sink_type"], r["destination"]) for r in srv.resolved} != {("local_file", "customers.csv"),
                                                                           ("process", "printf")}:
             fails.append(f"the gateway released for {srv.resolved}, not for the file and for the command")
@@ -808,6 +815,10 @@ def run_sensitive_references() -> list[str]:
         _codex_session(work, env, repo, [call, patch("other.txt", foreign), {"text": "done"}], "2")
         if not other.mcp_calls:
             fails.append("the second session did not reach the server of the repository (nothing was measured)")
+        if _patch_hooks(home) <= patched:
+            fails.append("the patch of the second session never reached the hook (nothing was measured)")
+        if other.resolve_tries or srv.resolve_tries != tries:
+            fails.append("a server was asked for a value in the second session")
         got = (repo / "other.txt").read_text() if (repo / "other.txt").exists() else ""
         if "other-server" in got or other.resolved or len(srv.resolved) != released:
             fails.append("a reference of the server that the repository named was resolved")

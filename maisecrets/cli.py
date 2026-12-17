@@ -1419,10 +1419,11 @@ def _device_step(cfg: dict, backend, server: str, f: dict, end: float, host: str
                 return 0
             if checked == "unknown":
                 # no answer about the token (5xx, a refused client, no time): the login stays, and no new code starts
-                print(f"**maisecrets: logged in to {host}, but {host} did not confirm the login now.**\n\n"
-                      f"maisecrets keeps the login. To check it again, send `{again}` in a minute.")
+                print(f"**maisecrets: {host} did not confirm the login now.** It may be blocked there, or {host} "
+                      f"gave no answer.\n\nmaisecrets keeps the login. To check it again, send `{again}` in a minute.")
                 return 0
-            # "gone": the gateway refused the login and it is forgotten; a new code follows
+            # "gone": the gateway refused the login and it is forgotten; "other": the login belongs to another MCP
+            # server of the host, and the new one replaces it. A new code follows
         # a new code: only for the person's own typed prompt, and the mark is taken only here
         typed = events.take_typed_device_login(server, sessions_of_this_command(), sref_client.STEP_LOCK_WAIT)
         if typed is None:

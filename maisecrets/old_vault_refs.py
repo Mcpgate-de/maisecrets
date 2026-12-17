@@ -304,7 +304,9 @@ def _codex_lines(who: str, deadline: float) -> tuple[list, list, Path, Path]:
     for _attempt in range(2):
         if not path.is_file():
             raise OSError("the config is not there now")
-        _drop_temp(str(path))
+        repo = in_a_repository(str(codex_servers.config_path()))
+        if not repo:                    # a file in a git work tree is never touched, its temporary file neither
+            _drop_temp(str(path))
         raw = path.read_bytes()
         text = raw.decode("utf-8")
         data = _toml(text)
@@ -313,7 +315,7 @@ def _codex_lines(who: str, deadline: float) -> tuple[list, list, Path, Path]:
         servers = data.get("mcp_servers")
         ours = [n for n, spec in servers.items() if isinstance(spec, dict) and is_ours(spec.get(HELPER_KEY))] \
             if isinstance(servers, dict) else []
-        if not ours or in_a_repository(str(codex_servers.config_path())):
+        if not ours or repo:
             return [], ours, path, backup
         new, removed = text, []
         for name in ours:

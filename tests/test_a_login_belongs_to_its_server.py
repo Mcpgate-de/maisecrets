@@ -105,6 +105,14 @@ class TokenCheckTests(Base):
             self.assertEqual(self.check(), "yes")
         self.assertEqual((self.srv.token_checks, self.srv.resolved), (1, []))
 
+    def test_a_login_of_another_server_is_named_so_and_asks_nothing(self):
+        self.login()
+        checks = self.srv.token_checks
+        got = S.login_check(self.cfg, self.backend, self.other(token_check=self.found["origin"] + "/b/check"),
+                            time.monotonic() + 5)
+        self.assertEqual((got, self.srv.token_checks), ("other", checks))
+        self.assertTrue(S.logged_in(self.backend, self.found["origin"]))
+
     def test_a_person_the_gateway_blocks_is_not_called_signed_in(self):
         self.login()
         for answer in ((403, {"error": "not_enabled"}), (403, {"error": "insufficient_scope"}),

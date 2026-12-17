@@ -572,6 +572,16 @@ class CodexTests(Base):
         self.assertIn("could not take", O.clean(self.backend))
         self.assertEqual(self.toml.read_text(), self.with_line())
 
+    def test_an_old_temporary_file_in_a_repository_stays(self):
+        (self.codex / ".git").mkdir()
+        self.toml.write_text(self.with_line())
+        tmp = Path(str(self.toml) + ".maisecrets.tmp")
+        tmp.write_text("x")
+        os.utime(tmp, (time.time() - 3 * O.LOCK_STALE,) * 2)
+        self.used()
+        O.clean(self.backend)
+        self.assertTrue(tmp.exists())
+
     def test_a_line_inside_a_string_is_no_line(self):
         """The entry in another form, and a text that looks like its table: the line in the text stays."""
         text = 'note = """\n[mcp_servers.demo]\nhttp_headers_helper = ' + json.dumps(self.line()) + '\n"""\n' + \

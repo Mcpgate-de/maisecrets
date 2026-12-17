@@ -77,6 +77,7 @@ class SrefServer:
         self.sinks = list(SINK_PROFILES.values())
         self.resolved: list = []
         self.mcp_calls = 0               # tools/call requests of the MCP endpoint
+        self.resolve_tries = 0           # resolve requests, released or not
         self.access_ttl = 3600
         self.evil = False                # True: the error answers carry a reference id in their strings
         self.token_answer = None         # (status, body): the token endpoint answers this to a refresh
@@ -502,6 +503,7 @@ class SrefServer:
                 return self._send(200, spans)
 
             def _resolve(self, raw: bytes) -> None:
+                server.resolve_tries += 1        # each request, also one that is refused
                 auth = self.headers.get("Authorization", "")
                 token = auth[7:] if auth.startswith("Bearer ") else ""
                 for entry in server.reuse.values():

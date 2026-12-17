@@ -345,6 +345,14 @@ a to-do.
   again, and maisecrets treats that reference as any other (C31). The gateway refuses a SECRET that is too weak to
   find again (`weak_secret`): such a value does not go into the action. Any other read-back depends on the
   gateway's result scrub.
+- **One login for each host of Sensitive References.** A login belongs to the MCP server it was made for. A second
+  MCP URL on the same host uses it only when it names the same endpoints. When the gateway moves its endpoints,
+  the second URL waits until the first URL renews the login. A new login for another server of the host replaces
+  the first one (#218).
+- **A value that names a configuration file in its words is refused for Bash.** A value that a server chose and that
+  holds a file name of maisecrets, of ssh or of the client configuration (`.claude.json`, `.config.json`) is refused
+  when a command fetches it, also when the file name stands in a sentence. Two references side by side in one word
+  can spell such a name together; maisecrets does not join them (#217).
 - **Detection can take a secret for a personal value.** If maisecrets types a secret as a phone number or a
   name, the gateway's `deposit_any_field` lets that value go into any text field of a listed tool. A later read
   of that field through the connector passes Anthropic's proxy, and only the gateway's own result scrub masks it.

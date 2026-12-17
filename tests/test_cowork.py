@@ -1479,6 +1479,32 @@ class CoworkDeviceLoginTests(unittest.TestCase):
         self.assertTrue(sref_client.logged_in(backend, origin), "invalid_client forgets nothing")
         self.assertEqual(self.srv.device_starts, starts, "no new code")
 
+    def test_a_blocked_person_is_not_told_they_are_logged_in(self):
+        from maisecrets import sref_client
+        self.sref("login", self.url)
+        self.srv.approve()
+        self.due()
+        self.sref("login", self.url)
+        with mock.patch.object(sref_client, "_post", return_value=(403, {"error": "blocked"})):
+            code, text = self.sref("login", self.url)
+        self.assertIn("did not confirm the login now", text)
+        self.assertNotIn("logged in", text.lower())
+
+    def test_a_login_of_another_server_of_the_host_gets_a_new_code(self):
+        from maisecrets import mcp_servers, sref_client, vault
+        self.sref("login", self.url)
+        self.srv.approve()
+        self.due()
+        self.sref("login", self.url)
+        backend, origin = vault.make_backend(self.cfg), mcp_servers.origin_of(self.url)
+        starts = self.srv.device_starts
+        with mock.patch.object(sref_client, "login_check", return_value="other"):
+            code, text = self.sref("login", self.url)
+        self.assertEqual(code, 0, text)
+        self.assertIn("**maisecrets: log in to 127.0.0.1**", text)
+        self.assertEqual(self.srv.device_starts, starts + 1)
+        self.assertTrue(sref_client.logged_in(backend, origin), "the old login stays until the new one replaces it")
+
     def test_the_end_of_a_code_forgets_only_that_code(self):
         from maisecrets import mcp_servers, sref_client, vault
         self.sref("login", self.url)
