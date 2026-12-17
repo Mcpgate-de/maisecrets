@@ -2977,6 +2977,28 @@ def _from_a_synced_folder() -> bool:
     return f"{os.sep}plugins{os.sep}synced{os.sep}" in root
 
 
+def _guard_placed() -> bool:
+    """The guard script lies in the client's folder (a synced copy placed it): the guard may expect maisecrets also for
+    a copy that is no synced one, run with another home that has no guard.json (claude --plugin-dir with a temp home:
+    every call was blocked before, #64)."""
+    base = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
+    try:
+        if not os.path.isfile(os.path.join(base, "maisecrets-guard.py")):
+            return False
+        # the guard's own rule (hooks/guard.py _synced_copies): a synced copy of the account this client runs as, by its
+        # folder name and its manifest. Another account's folder, another plugin or a plain file count not (Gate A, B)
+        from .cli import _active_account
+        account = _active_account()
+        if not account:
+            return False
+        folder = os.path.join(base, "plugins", "synced", account)
+        return any(re.fullmatch(r"maisecrets(~g\d+)?", n)
+                   and os.path.isfile(os.path.join(folder, n, ".claude-plugin", "plugin.json"))
+                   for n in os.listdir(folder))
+    except (OSError, ValueError):
+        return False
+
+
 def _heartbeat(event: str, payload: dict, done: bool = False) -> None:
     """Tell the guard (hooks/guard.py, installed outside the plugin folder) that maisecrets runs for
     this call: an empty file named by session, event and the call's id. Only when the guard is
@@ -2992,7 +3014,7 @@ def _heartbeat(event: str, payload: dict, done: bool = False) -> None:
         installed = (HOME / "guard.json").exists()
     except OSError:
         installed = False
-    if not (installed or _from_a_synced_folder()):
+    if not (installed or _from_a_synced_folder() or _guard_placed()):
         return
     ident = payload.get("prompt_id") if event == "user-prompt" else payload.get("tool_use_id")
     session = payload.get("session_id")
