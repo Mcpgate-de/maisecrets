@@ -74,10 +74,48 @@ class SplitTests(Base):
 
     def test_a_header_without_a_row_takes_no_row_of_the_next_field(self):
         for first, second in (("url,username,password\n", "build,job,release208\n"),
-                              ("service\tpassword", "build\trelease208"),
-                              ("| service | password |\n|---|---|", "| build | release208 |")):
+                              ("title,username,password\n", "build,job,release208\n"),
+                              ("title,username,password\n", "2.0.1,2.0.2,2.0.3\n"),
+                              ("service\tpassword", "build\trelease208")):
             with self.subTest(first):
                 self.assertEqual(self.secrets({"a": first, "b": second}, "b"), [])
+
+    def test_a_header_alone_goes_on_with_a_clear_password(self):
+        # 0.9.63 found these
+        for sep in (",", ";", "\t", " | "):
+            for head, row in ((("title", "username", "password"), ("shop", "alice", PW)),
+                              (("url", "username", "password"), ("https://a.example.net", "alice", "longword" * 2))):
+                if sep in " | \t" and "longword" in row[2]:
+                    continue        # bars and tabs take a cell only when it has a letter and a digit
+                with self.subTest(sep=sep, url=head[0]):
+                    self.assertEqual(self.secrets({"a": sep.join(head), "b": sep.join(row)}, "b"), [row[2]])
+
+    def test_a_table_of_its_own_in_the_next_field_is_read_by_its_own_header(self):
+        # Gate B of #220: its header was taken for a row, and the columns of the first table were read
+        def rows(*cells, sep):
+            return "\n".join(sep.join(c) for c in cells)
+        for sep in (",", ";", "\t", " | "):
+            first = rows(("url", "username", "password"), ("https://a.example.net", "u1", "Aa1#bQz!x"), sep=sep)
+            second = rows(("title", "password", "username"), ("db", PW, "root1"), ("web", "Bb2#bQz!y", "admin1"),
+                          sep=sep)
+            with self.subTest(sep=sep):
+                self.assertEqual(self.secrets({"a": first, "b": second}, "b"), [PW, "Bb2#bQz!y"])
+        spaced = "url,username,password\nhttps://b.example.net,u2,correct horse battery 3"
+        first = "url,username,password\nhttps://a.example.net,u1,Aa1#bQz!x"
+        self.assertEqual(self.secrets({"a": first, "b": spaced}, "b"), ["correct horse battery 3"])
+        md = "| service | password |\n|---|---|\n| a | Aa1#bQz!x |"
+        other = f"| password | service |\n|---|---|\n| {PW} | svc1a |"
+        self.assertEqual(self.secrets({"a": md, "b": other}, "b"), [PW])
+
+    def test_a_harmless_list_of_the_same_width_is_no_row(self):
+        for head in ("url,username,password\nhttps://a.example.net,u1,Aa1#bQz!x",
+                     "title,username,password\nshop,u1,Aa1#bQz!x"):
+            for text in ("bug,ui,backend", "https://maps.example.net/@53.5,9.9,12z", "2026-01-01,2026-02-01,2026-03-01",
+                         "1.2.3,1.2.4,1.3.0", "f(a,b,c)", "date,build,status\n2026-01-01,77,passed"):
+                with self.subTest(head[:5], text=text):
+                    self.assertEqual(self.secrets({"a": head, "b": text}, "b"), [])
+        for text in ("backend,urgent", "color:red;margin:0"):
+            self.assertEqual(self.secrets({"a": "username,password\nu1,Aa1#bQz!x", "b": text}, "b"), [])
 
     def test_a_field_between_the_two_parts_ends_the_table(self):
         rows = export()
@@ -94,6 +132,44 @@ class SplitTests(Base):
         cost(100)
         small, large = cost(1000), cost(4000)
         self.assertLess(large, 7 * small, f"{large:.2f} s for 4000 fields, {small:.2f} s for 1000")
+
+
+class LineEndTests(Base):
+    def test_no_line_end_hides_a_table(self):
+        # Gate B of #221: CR CR LF (a CRLF file through a text mode) and LF CR lost each table for a while
+        bars = "".join(table()).replace("| ", "", 1)
+        for name, text in (("markdown", "".join(table())), ("bars", bars), ("tab", "".join(export("\t"))),
+                           ("csv", "".join(export()))):
+            for nl in ("\n", "\r\n", "\r", "\r\r\n", "\n\r"):
+                if nl == "\n\r" and name == "csv":
+                    continue                        # the export rule takes CR after LF for a cell, as before
+                with self.subTest(name, nl=repr(nl)):
+                    t = text.replace("\n", nl)
+                    self.assertIn(PW, [t[m.start:m.end] for m in self.d.findings(t, "tool")])
+
+    def test_a_progress_line_inside_a_table_keeps_the_rows_after_it(self):
+        t = "service | password\nsvc0 | Aa1#bQz!x\n50%\rsvc1 | Bb2#bQz!y\nsvc2 | " + PW + "\n"
+        self.assertIn(PW, [t[m.start:m.end] for m in self.d.findings(t, "tool")])
+
+
+    def test_a_run_of_carriage_returns_costs_time_in_line_with_its_length(self):
+        # an open run in the line-end pattern took 49 s for 200000 of them
+        text = "| a | b |\n|---|---|\n" + "\r" * 100000
+        began = time.process_time()
+        self.d.findings(text, "tool")
+        self.assertLess(time.process_time() - began, 3)
+
+
+class DeadlineTests(Base):
+    def test_a_string_with_two_more_scans_is_read_only_after_both(self):
+        # Gate B of #221: a cut part and the scan alone both held the string, and the first one counted for both
+        class Leaf:
+            pass
+        a, b = Leaf(), Leaf()
+        extra = [("", [(a, 0), (b, 0)], [0]), ("", [(a, 0)], [0])]
+        self.assertEqual(leaves._without([a, b], extra, [a, b]), [b])
+        self.assertEqual(leaves._without([a, b], extra, [a, b, a]), [a, b])
+        self.assertEqual(leaves._without([a, b], [], ()), [a, b])
 
 
 class FieldStartTests(Base):

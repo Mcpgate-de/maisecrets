@@ -1,0 +1,11 @@
+# c2-a-table-of-its-own-in-the-next-field-keeps-its-header: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c2-a-table-of-its-own-in-the-next-field-keeps-its-header"
+control = "C2"
+serves = ["M1.2"]
+statement = "A table that goes on in the next string only adds findings: the search for the next header goes on at the end of the first string, so a table with a header of its own there is read by that header (Gate B of #220)."
+runner = ["tests/test_a_table_over_two_fields.py::SplitTests::test_a_table_of_its_own_in_the_next_field_is_read_by_its_own_header"]
+
+[proof]
+file = "maisecrets/detection/core.py"
+find = "        limit = table_end(text, at)   # the rows end with the field of the header (Gate A of #208)"
+replace = "        limit = len(text)"

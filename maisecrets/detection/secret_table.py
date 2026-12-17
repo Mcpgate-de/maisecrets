@@ -2,6 +2,7 @@
 personal.py is at the size limit of the release tree)."""
 from __future__ import annotations
 
+import bisect
 import re
 
 from .lazy_regex import LazyRx as _LazyRx
@@ -14,7 +15,9 @@ _SECRET_COL_RE = _LazyRx(r"(?:(?!(?:hash|hashed|encrypted|enc|crypt|crypted|salt
 _PIN_COL_RE = _LazyRx(r"(?:[a-z0-9]{1,16}_)?pin(?:_?code|_?nummer|_?number)?")
 _TABLE_HEAD_RE = _LazyRx(r"[^\W\d_][\w.-]{0,30}(?: [\w.-]{1,30}){0,3}")
 _MD_SEP_RE = _LazyRx(r"[ \t]*(?:\|[ \t]*)?:?-{3,}:?(?:[ \t]*\|[ \t]*:?-{3,}:?)*[ \t]*(?:\|[ \t]*)?")
-_LINE_END_RE = _LazyRx(r"\r\n|\n|\r")
+# each line end, CR alone too (old Mac tools), and CRLF written twice through a text mode (CR CR LF) as one
+# (bounded: an open run was quadratic in a text of carriage returns)
+_LINE_END_RE = _LazyRx(r"\r{0,3}\n(?:\r(?!\n))?|\r")
 _MD_SEP_LOOSE_RE = _LazyRx(r"[ \t]*\|?(?:[ \t]*:?-+:?[ \t]*\|)+(?:[ \t]*:?-+:?[ \t]*)?")
 _IDENTIFIER_RE = _LazyRx(r"[A-Z][A-Z0-9_]*")
 
@@ -46,15 +49,22 @@ def _row_cells(line: str, sep: str) -> list:
     return out
 
 
-def _table_lines(text: str) -> tuple:
-    """The lines of a text without their ends (LF, CRLF, or CR alone: old Mac tools, #221) and the start of each, with
-    one more start at the end. A line is also cut where a field starts inside it: a table that starts a field starts its
-    line (#208). One cursor over the sorted starts (a scan of every start per line was quadratic, Gate A of #208)."""
+def _table_lines(text: str, rx=None, cut: bool = True) -> tuple:
+    """The lines of a text and the start of each, with one more start at the end: cut at each line feed, or at the
+    line ends of `rx`. With `cut` a line also ends where a field starts inside it: a table that starts a field starts
+    its line (#208). One cursor over the sorted starts: a scan of every start per line was quadratic (#208)."""
     from .text_index import line_starts_inside
     lines, pos, at, k = [], [], 0, 0
-    inside = line_starts_inside(text)
-    ends = [(m.start(), m.end()) for m in _LINE_END_RE.finditer(text)] + [(len(text), len(text) + 1)]
-    for end, nxt in ends:
+    inside = line_starts_inside(text) if cut else []
+    if rx is None:
+        ends = []
+        e = text.find("\n")
+        while e >= 0:
+            ends.append((e, e + 1))
+            e = text.find("\n", e + 1)
+    else:
+        ends = [m.span() for m in rx.finditer(text)]
+    for end, nxt in ends + [(len(text), len(text) + 1)]:
         a = at
         while k < len(inside) and inside[k] < end:
             if inside[k] > a:
@@ -68,48 +78,49 @@ def _table_lines(text: str) -> tuple:
     return lines, pos + [at]
 
 
-class _Rows:
-    """Walks the rows of one table: they end with the field of the header, and go on in the next field only after a row
-    of their own (#208, #220)."""
-
-    def __init__(self, text: str, lines: list, pos: list, header: int):
-        from .text_index import table_end
-        self._text, self._lines, self._pos, self._at = text, lines, pos, pos[header]
-        self._end = table_end(text, self._at)
-
-    def line(self, li: int, rows: int) -> int:
-        """The line to read at `li` after `rows` rows, or -1 at the end of the table."""
-        from .text_index import next_value, table_end
-        last = len(self._pos) - 1
-        blank = li
-        while blank < last and self._pos[blank] < self._end and not self._lines[blank].strip():
-            blank += 1
-        if blank < last and self._pos[blank] >= self._end:      # line breaks at the end of the field
-            li = blank
-        if li < last and self._pos[li] >= self._end:
-            self._at = next_value(self._text, self._at)
-            if not rows or self._at >= len(self._text):
-                return -1
-            self._end = table_end(self._text, self._at)
-            while li < last and self._pos[li] < self._at:      # the label before the string
-                li += 1
-            # prose with a bar is no row: there a row of bars starts with one, or the cells stand between tabs
-            if li < last and not self._lines[li].lstrip(" ").startswith("|") and "\t" not in self._lines[li]:
-                return -1
-        return li if li < last else -1
+def _both_readings(text: str, read, cut_first: bool) -> list:
+    """The findings of `read` over the lines of a text, and those of the same text with every kind of line end and
+    each field start as a line start. The second reading only adds: what the plain one finds stays (Gate B of #221)."""
+    from .text_index import line_starts_inside
+    out = read(*_table_lines(text, None, cut_first))
+    if "\r" in text or (not cut_first and line_starts_inside(text)):
+        seen = set(out)
+        out += [h for h in read(*_table_lines(text, _LINE_END_RE)) if h not in seen]
+    return out
 
 
 def secret_table_hits(text: str) -> list:
     """The values under a secret column of a table whose cells a bar or a tab separates. The header row is column names
     only; each row has the header's number of cells, and an empty line or another shape ends the table."""
-    from .personal import _CSV_ROWS, _md_column, _password_cell
+    return _both_readings(text, lambda lines, pos: _secret_tables(text, lines, pos), True)
+
+
+def _secret_tables(text: str, lines: list, pos: list) -> list:
+    from .personal import _CSV_ROWS, _md_column
+    from .export_cells import three_kinds
+    from .text_index import at_field_end, next_value, table_end
     out = []
-    lines, pos = _table_lines(text)
+    more = _CSV_ROWS    # rows read past the field of their header, in all: each is read again for a header of its own
+
+    def row_hits(li: int) -> "list | None":
+        """The hits of line `li` as a row of the table, or None when it is none."""
+        line = lines[li]
+        cells = _row_cells(line, sep) if line.strip() and sep in line else []
+        if len(cells) != len(head):
+            return None
+        hits = []
+        for (a, b), kind in zip(cells, kinds):
+            v = line[a:b].strip().strip("*`")
+            if kind and v and _cell_ok(v, kind):
+                s0 = pos[li] + a + line[a:b].index(v)
+                hits.append((s0, s0 + len(v), "secret-under-password-column", "SECRET"))
+        return hits
+
     li = 0
     while li < len(lines) - 1:
         hdr = lines[li]
         sep = "|" if "|" in hdr else "\t" if "\t" in hdr else ""
-        hdr_line = li
+        at = pos[li]
         li += 1
         if not sep or len(hdr) > 2000:
             continue
@@ -120,31 +131,60 @@ def secret_table_hits(text: str) -> list:
         if sep == "|" and _MD_SEP_LOOSE_RE.fullmatch(lines[li]):
             li += 1
         rows = 0
-        walk = _Rows(text, lines, pos, hdr_line)
-        while rows < _CSV_ROWS:
-            nxt = walk.line(li, rows)
-            if nxt < 0:
+        limit = table_end(text, at)   # the rows end with the field of the header (Gate A of #208)
+        while li < len(lines) and rows < _CSV_ROWS and pos[li] < limit:
+            hits = row_hits(li)
+            if hits is None:
                 break
-            li, line = nxt, lines[nxt]
-            cells = _row_cells(line, sep) if line.strip() and sep in line else []
-            if len(cells) != len(head):
-                break
-            for (a, b), kind in zip(cells, kinds):
-                v = line[a:b].strip().strip("*`")
-                if kind and v and (_pin_cell(v) if kind == "pin" else
-                                   _password_cell(v) and not _IDENTIFIER_RE.fullmatch(v)):
-                    s0 = pos[li] + a + line[a:b].index(v)
-                    out.append((s0, s0 + len(v), "secret-under-password-column", "SECRET"))
+            out += hits
             li += 1
             rows += 1
+        # the table may go on in the next string of the record (#220): those rows only add findings, and the search for
+        # the next header goes on where this field ends. A header without a row needs a clear password there
+        k = li
+        while more > 0 and k < len(lines) and (pos[k] >= limit or at_field_end(text, pos[k], limit)):
+            at = next_value(text, at)
+            k = bisect.bisect_left(pos, at, k)
+            if at >= len(text) or k >= len(lines) or not _goes_on(lines, k, hdr, sep):
+                break
+            found = row_hits(k)
+            if not found or not (rows or any(three_kinds(text[s:e]) for s, e, _k, _t in found)):
+                break
+            rows = rows or 1
+            limit = table_end(text, at)
+            while k < len(lines) and more > 0 and pos[k] < limit:
+                hits = row_hits(k)
+                if hits is None:
+                    break
+                out += hits
+                k += 1
+                more -= 1
     return out
+
+
+def _goes_on(lines: list, k: int, hdr: str, sep: str) -> bool:
+    """Line `k`, the first one of the next string, can be a row of the table of `hdr`: no header of its own (a
+    separator row below it), and a bar at its start when the header has one (prose with a bar is no row)."""
+    if sep != "|":
+        return True
+    if k + 1 < len(lines) and _MD_SEP_LOOSE_RE.fullmatch(lines[k + 1]):
+        return False
+    return lines[k].lstrip().startswith("|") or not hdr.lstrip().startswith("|")
+
+
+def _cell_ok(v: str, kind: str) -> bool:
+    from .personal import _password_cell
+    return _pin_cell(v) if kind == "pin" else _password_cell(v) and not _IDENTIFIER_RE.fullmatch(v)
 
 
 def md_table_hits(text: str) -> list:
     """The personal data and the passwords of the Markdown tables of a text, by their column or field names."""
+    return _both_readings(text, lambda lines, pos: _md_tables(text, lines, pos), False)
+
+
+def _md_tables(text: str, lines: list, pos: list) -> list:
     from .personal import _CSV_ROWS, _STRONG_COLS, _WEAK_COLS, _grid_hits, _md_cells, _md_column, _password_column
     out = []
-    lines, pos = _table_lines(text)
     li = 0
     while li < len(lines) - 2:
         hdr = lines[li]
@@ -154,14 +194,9 @@ def md_table_hits(text: str) -> list:
             continue
         names = [_md_column(hdr[a:b]) for a, b in _md_cells(hdr)]
         hdr_line = li
-        walk = _Rows(text, lines, pos, hdr_line)
         li += 2
         rows: list = []
-        while len(rows) < _CSV_ROWS:
-            nxt = walk.line(li, len(rows))
-            if nxt < 0 or "|" not in lines[nxt] or not lines[nxt].strip():
-                break
-            li = nxt
+        while li < len(lines) and len(rows) < _CSV_ROWS and "|" in lines[li] and lines[li].strip():
             rows.append([(pos[li] + a, pos[li] + b) for a, b in _md_cells(lines[li])])
             li += 1
         # a date alone names no person in a table of releases (| Name | Birthday | Version |): a name or an id

@@ -64,7 +64,9 @@ def _csv_cells(text: str, pos: int, delim: str):
         if i < n and text[i] == delim:
             i += 1
             continue
-        if i < n and text[i] == "\r":
+        if text.startswith("\r\r\n", i):      # a CRLF file written through a text mode
+            i += 2
+        elif i < n and text[i] == "\r":
             i += 1
         if i < n and text[i] == "\n":
             i += 1
@@ -78,3 +80,37 @@ _NOT_A_CELL_VALUE = _words("passwords/not-a-password-cell")
 def _not_a_cell_value(v: str) -> bool:
     low = v.strip().lower()
     return low in _NOT_A_CELL_VALUE or (len(set(low)) == 1 and low[0] in "*\u2022x#.")
+
+
+def three_kinds(v: str) -> bool:
+    """Lower case, upper case, digits and signs: three of them at least, as `release208` or `2.0.1` does not have."""
+    return sum((any(c.islower() for c in v), any(c.isupper() for c in v), any(c.isdigit() for c in v),
+                any(not c.isalnum() for c in v))) >= 3
+
+
+_URL_COLUMN_RE = _LazyRx(r"(?i)(?:.*[_ -])?(?:ur[il]s?|website|web ?site)|login_?ur[il]")
+_URL_CELL_RE = _LazyRx(r"(?i)[a-z][a-z0-9+.-]{1,20}://\S+")
+
+
+def goes_on(text: str, header: list, secrets: list, first, row: list) -> bool:
+    """Whether `row`, the first one of the next string of a record, belongs to the table of `header` (#220). `first` is
+    the first row in the header's own string, or None. A harmless list of the same width (tags, dates, versions) must
+    not count: no cell starts with a space, a URL stands exactly where the table has one, and the secret cell reads as
+    a password, or the URL speaks for the row. With no row of its own the header needs more: a URL under its URL
+    column, or a value of three kinds of characters."""
+    if len(row) != len(header) or any(text[a:a + 1] in (" ", "\t") for a, _b in row):
+        return False
+    from .personal import _password_cell
+
+    def urls(cells) -> list:
+        return [bool(_URL_CELL_RE.fullmatch(text[a:b])) for a, b in cells]
+    want = urls(first) if first else [bool(_URL_COLUMN_RE.fullmatch(text[a:b].strip())) for a, b in header]
+    if urls(row) != want:
+        return False
+    for i in secrets:
+        v = text[row[i][0]:row[i][1]]
+        if _password_cell(v) and (first or any(want) or three_kinds(v)):
+            return True
+        if any(want) and len(v) >= 6 and not any(c.isspace() for c in v):
+            return True
+    return False

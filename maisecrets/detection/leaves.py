@@ -18,6 +18,7 @@ runs past its end is cut at the end of the string.
 from __future__ import annotations
 
 import bisect
+import collections
 import contextlib
 import dataclasses
 import functools
@@ -400,9 +401,10 @@ def _without(read, extra: list, done) -> list:
     """The read strings, without a string of a cut segment (`extra`) whose scan is not in `done`."""
     if not extra:
         return list(read)
-    ran = {id(leaf) for leaf in done}
-    cut = {id(leaf) for _t, placed, _s in extra for leaf, _at in placed}
-    return [leaf for leaf in read if id(leaf) not in cut or id(leaf) in ran]
+    # a string may stand in two of them, in its cut part and alone (#221): read only when each one ran
+    ran, cut = collections.Counter(id(leaf) for leaf in done), collections.Counter(
+        id(leaf) for _t, placed, _s in extra for leaf, _at in placed)
+    return [leaf for leaf in read if ran[id(leaf)] >= cut[id(leaf)]]
 
 
 def _under_limit(parts: list, placed: list) -> list:
