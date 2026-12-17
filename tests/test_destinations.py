@@ -983,7 +983,8 @@ class RoundFour(unittest.TestCase):
         home = str(Path.home())
         sibling = home.rstrip(os.sep) + "x"
         found = destinations.destinations_of("Write", {"file_path": os.path.join(sibling, "a.txt")})
-        self.assertNotIn("~", found[0][1], "a folder that only starts with the home path is not home")
+        # a temp folder of Windows can hold a short name with a tilde (RUNNER~1): the point is the home form
+        self.assertNotIn("in ~/", found[0][1], "a folder that only starts with the home path is not home")
         found = destinations.destinations_of("Write", {"file_path": os.path.join(home, "proj", "a.txt")})
         self.assertEqual(found, [("local", "a file in ~/proj/")])
 

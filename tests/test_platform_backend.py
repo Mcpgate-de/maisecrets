@@ -13,7 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import _isolate  # noqa: E402,F401  first: a temp vault home, never the real one
+import _isolate  # noqa: E402  first: a temp vault home, never the real one
 
 from maisecrets import vault  # noqa: E402
 
@@ -21,6 +21,15 @@ from maisecrets import vault  # noqa: E402
 @unittest.skipUnless(os.environ.get("MAISECRETS_NATIVE_BACKEND_TEST") == "1" or os.environ.get("CI"),
                      "touches the real store of this user; set MAISECRETS_NATIVE_BACKEND_TEST=1")
 class PlatformBackendTests(unittest.TestCase):
+    def setUp(self):
+        # this test uses the real store on purpose: the keychain of macOS lives in the home the run started with, not in
+        # the temp home of tests/_isolate.py (#212)
+        from unittest import mock
+        env = mock.patch.dict(os.environ, {"HOME": _isolate.REAL_HOME, "USERPROFILE": _isolate.REAL_HOME}
+                              if os.name == "nt" else {"HOME": _isolate.REAL_HOME})
+        env.start()
+        self.addCleanup(env.stop)
+
     def tearDown(self):
         # the fingerprint key is a store item too; without this every run left one behind
         try:
