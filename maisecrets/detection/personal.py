@@ -2814,8 +2814,8 @@ def _hits(text: str, channel: str, regions: tuple, company: list | None = None) 
         out += _csv_hits(text)
     if _deadline.passed():
         return out
-    if "secret-under-password-column" in want and ("\n" in text or "\r" in text) \
-            and ("|" in text or "\t" in text):
+    if "secret-under-password-column" in want and (
+            "\t" in text or ("|" in text and ("\n" in text or "\r" in text))):
         from .secret_table import secret_table_hits
         from .text_index import spans_of
         out += secret_table_hits(text)

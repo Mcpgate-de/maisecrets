@@ -2561,7 +2561,7 @@ def _outside_placeholders(text: str, a: int, b: int) -> list:
 
 # a header row starts at the start of its line (code is indented) and each cell is a column name: up to four words,
 # no brackets, operators or colons (a signature `def login(user, password):`, a call, a list line ending in a comma)
-_HEADER_LINE_RE = _LazyRx(r"[\"'\w]")
+_HEADER_LINE_RE = _LazyRx(r" {0,40}[\"'\w]")
 _HEADER_CELL_RE = _LazyRx(r"[ \t]*\"?[A-Za-z][\w.#/-]*(?: [\w.#/-]+){0,3}\"?[ \t]*")
 _NAME_RE = _LazyRx(r"\"?[A-Za-z][\w.-]*\"?")
 _EXPORT_HINT_RE = _LazyRx(r"pass|pwd|kennw|totp|otp|secret|apikey|api_key|private_?key|access_?token")
@@ -2580,6 +2580,7 @@ def _export_hits(text: str, low: str, path: str = "") -> list:
     n = len(text)
     from .text_index import at_field_end, line_starts_inside, next_value, table_end
     from .export_cells import goes_on, header_urls, row_urls
+    from .personal import _password_cell
     more = 10000    # rows read past the field of their header, in all: each is read again for a header of its own
     inside = line_starts_inside(text)   # a field that starts inside a line starts a line too (#208)
     while pos < n:
@@ -2593,10 +2594,13 @@ def _export_hits(text: str, low: str, path: str = "") -> list:
         header = None
         if _EXPORT_HINT_RE.search(line) and _HEADER_LINE_RE.match(line):
             best = None
+            indent = len(line) - len(line.lstrip(" "))      # an export quoted in a message or a list (#222)
             for delim in _EXPORT_DELIMITERS:
                 if delim not in line:
                     continue
-                cells, nxt = _csv_cells(text, pos, delim)
+                cells, nxt = _csv_cells(text, pos + indent, delim)
+                if indent and any(text[a:a + 1] == " " for a, _b in cells):
+                    continue   # `    name, password, email`: the arguments of indented code
                 if len(cells) < 2 or not all(_HEADER_CELL_RE.fullmatch(text[a:b]) and (
                         text[a - 1:a] == '"' or " " not in text[a:b].strip()) for a, b in cells):
                     continue   # each cell a column name, of several words only when quoted: code, SQL, prose and
@@ -2605,12 +2609,12 @@ def _export_hits(text: str, low: str, path: str = "") -> list:
                     continue   # two columns: names without a space (user_name,password), never `user, password`
                 kinds = [_export_column(text[a:b]) for a, b in cells]
                 if "SECRET" in kinds and ("ID" in kinds or by_name) and (best is None or len(cells) > len(best[1])):
-                    best = (delim, cells, kinds, nxt)
+                    best = (delim, cells, kinds, nxt, indent > 0)
             header = best
         if header is None:
             pos = end if cut else end + 1
             continue
-        delim, cells, kinds, pos = header
+        delim, cells, kinds, pos, indented = header
         secret_cols = [i for i, k in enumerate(kinds) if k == "SECRET"]
         width = len(cells)
         weak = width == 2 and not by_name
@@ -2654,6 +2658,8 @@ def _export_hits(text: str, low: str, path: str = "") -> list:
                         b -= 1
                     if b <= a or _not_a_cell_value(text[a:b]) or (weak and _WHITESPACE_RE.search(text, a, b)):
                         continue   # a two-column table is a weaker sign: a cell with a space there is prose
+                    if indented and not _password_cell(text[a:b]):
+                        continue   # so is a table behind spaces: it can be code
                     for pa, pb in _outside_placeholders(text, a, b):
                         out.append(Match(EXPORT_RULE, "SECRET", text[pa:pb], pa, pb))
             pos = nxt

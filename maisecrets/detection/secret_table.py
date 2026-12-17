@@ -22,6 +22,27 @@ _MD_SEP_LOOSE_RE = _LazyRx(r"[ \t]*(?:\|[ \t]*)?(?::?-+:?[ \t]*\|[ \t]*)+(?::?-+
 _IDENTIFIER_RE = _LazyRx(r"[A-Z][A-Z0-9_]*")
 
 
+# `secret<TAB>value`: one name and one value on a line, with no header (#222)
+_TAB_PAIR_RE = _LazyRx(r" {0,8}([A-Za-z][\w.-]{0,40}(?: [\w.-]{1,30}){0,3}) {0,8}\t([^\t\r\n]{4,200})")
+# the type of a column in the listing of a database table or a schema: `password<TAB>varchar(255)`
+_COLUMN_TYPE_RE = _LazyRx(r"(?i)[a-z]+(?: [a-z]+)?\d{0,3}(?: ?\(\d{1,5}(?:, ?\d{1,5})?\))(?:\[\])?(?: (?:not )?null)?")
+
+
+def _pair_hits(text: str) -> list:
+    """The value of each tab pair whose name is a password, a secret or a token. A value must read as a password: a
+    count, a word and the type of a column do not."""
+    from .personal import _md_column
+    out = []
+    for line, at in zip(*_table_lines(text, _LINE_END_RE)) if "\t" in text else ():
+        m = _TAB_PAIR_RE.fullmatch(line) if "\t" in line else None
+        v = m[2].strip() if m else ""
+        if v and _secret_column(_md_column(m[1])) == "password" and _cell_ok(v, "password") \
+                and not _COLUMN_TYPE_RE.fullmatch(v):
+            a = at + m.start(2) + m[2].index(v)
+            out.append((a, a + len(v), "secret-under-password-column", "SECRET"))
+    return out
+
+
 def _secret_column(name: str) -> str:
     """"password" for a column of passwords, secrets or tokens, "pin" for one of PINs, "" for any other."""
     from .personal import _fold, _password_column
@@ -92,7 +113,8 @@ def _both_readings(text: str, read, cut_first: bool) -> list:
 def secret_table_hits(text: str) -> list:
     """The values under a secret column of a table whose cells a bar or a tab separates. The header row is column names
     only; each row has the header's number of cells, and an empty line or another shape ends the table."""
-    return _both_readings(text, lambda lines, pos: _secret_tables(text, lines, pos), True)
+    out = _both_readings(text, lambda lines, pos: _secret_tables(text, lines, pos), True)
+    return out + [h for h in _pair_hits(text) if h not in out]
 
 
 def _secret_tables(text: str, lines: list, pos: list) -> list:
