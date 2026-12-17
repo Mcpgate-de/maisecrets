@@ -999,7 +999,9 @@ class BracketFileTestOfIssue141Tests(unittest.TestCase):
                       "[ -f /opt/a ] # there"))
 
     def test_any_other_bracket_keeps_the_ask(self):
-        _asks(self, ("[ -f /etc/shadow ]", "[ -f opt/a ]"), "[ with more than one file test")
+        _asks(self, ("[ -f /etc/shadow ]", "[ -f opt/a ]", "cd /etc && [ -f shadow ]"),
+              "[ with more than one file test")
+        _asks(self, ("uptime # __awk_print_fields__",), "the hook's own stand-in")
         _asks(self, ("[[ -f /opt/a ]]", "[ -f /opt/a", "[ -f /opt/a ] ]", "[ -w /opt/a ]", "[ /opt/a ]",
                      "[ -f /opt/a -a -f /opt/b ]", "[ -f /opt/* ]", "echo [x]", "ls [ab]", "sudo -n [ -f /opt/a ]",
                      "[ -f /opt/a ];# x", "[ -f /opt/a ] > /tmp/x", "[ -f /opt/a ]| sh"))

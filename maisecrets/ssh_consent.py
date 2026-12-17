@@ -412,6 +412,8 @@ def _why_not_read(remote: str, parse: Parser, tty: bool = False, local_dollar: b
                   root: bool = False) -> str:
     """The first reason _read_only gives no: for the person who approves, so the question names what to look at. The
     same checks in the same order; a command word that is no plain name is not shown."""
+    if _AWK_WORD in remote:
+        return f"the word {_AWK_WORD} (the hook's own stand-in for awk print)"
     if "\r" in remote:
         return "a carriage return (a CRLF line end; the remote shell keeps it in the word)"
     if _LINE_JOINED.search(remote):
