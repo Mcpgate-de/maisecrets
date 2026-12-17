@@ -205,7 +205,9 @@ class FailClosedAnswerTests(unittest.TestCase):
                  (hooks._deny("x"), "deny"), ({"hookSpecificOutput": {"updatedInput": {}}}, "rewrite"),
                  ({"hookSpecificOutput": {"updatedToolOutput": "x"}}, "redact"),
                  ({"hookSpecificOutput": {"additionalContext": "x"}}, "context"),
-                 ({"systemMessage": "x"}, "answer")]
+                 ({"systemMessage": "x"}, "answer"),
+                 ({"hookSpecificOutput": {"permissionDecision": "ask", "permissionDecisionReason": "x"}}, "ask"),
+                 ({"hookSpecificOutput": {"permissionDecision": "ask", "updatedInput": {}}}, "ask")]
         for obj, word in cases:
             with self.subTest(word):
                 self.assertEqual(hooks._decision_of("pre-tool", obj), word)

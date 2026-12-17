@@ -2936,6 +2936,8 @@ def _decision_of(event: str, obj: dict) -> str:
     hso = obj.get("hookSpecificOutput") or {}
     if hso.get("permissionDecision") == "deny":
         return "deny"
+    if hso.get("permissionDecision") == "ask":
+        return "ask"        # a question to the person, also with a rewrite: a false alarm can be found later (#224)
     if "updatedInput" in hso:
         return "rewrite"
     if "updatedToolOutput" in hso:
