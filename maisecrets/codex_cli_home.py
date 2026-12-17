@@ -12,7 +12,7 @@ import shlex
 from .lazy_regex import LazyRx
 
 # the read forms, with exactly the words their CLI entry takes (the typed forms of prompt_commands, reads only)
-_READS = LazyRx(r"status(?: all| test)?|list(?: uses(?: [0-9]{1,4})?)?|audit(?: [0-9]{1,4})?")
+_READS = LazyRx(r"status(?: all| test)?|list(?: uses(?: [1-9][0-9]{0,3})?)?|audit(?: [1-9][0-9]{0,3})?")
 # the other views, which change nothing: they run as before (the decision of #55 names the four forms above)
 _VIEWS = LazyRx(r"rules|term|settings|ner(?: all)?|guard(?: status)?")
 # the whole command: bash, the launcher (quoted or bare, no expansion), then plain words
@@ -30,19 +30,21 @@ _REASON = ("maisecrets: Codex removes every variable whose name holds SECRET fro
 
 
 def configured_home() -> str | None:
-    """The home the hooks use when it is not the default one, else None."""
-    from .home import HOME, _DEFAULT_HOME
+    """The home the hooks use when it is not the default one, else None. Absolute: a relative home names a folder
+    from the hook's working folder, and the command may run in another one (Gate A)."""
+    from . import home
     try:
-        if HOME.resolve() == _DEFAULT_HOME.resolve():
+        if home.HOME.resolve() == home._DEFAULT_HOME.resolve():
             return None
     except OSError:
         pass
-    return str(HOME)
+    return os.path.abspath(str(home.HOME))
 
 
 def _same_file(a: str, b: str) -> bool:
+    # an absolute path only: a relative one names a file in the command's folder, not the hook's
     try:
-        return os.path.realpath(a) == os.path.realpath(b) and os.path.isfile(b)
+        return os.path.isabs(a) and os.path.realpath(a) == os.path.realpath(b) and os.path.isfile(b)
     except (OSError, ValueError):
         return False
 
@@ -50,13 +52,13 @@ def _same_file(a: str, b: str) -> bool:
 def decide(command: str, launcher: str) -> "tuple[str, str] | None":
     """("rewrite", the command with the home) for a read form of this plugin's launcher, ("deny", the reason) for any
     call of a maisecrets launcher that is no view, None when the command calls none or the home is the default one."""
-    if not isinstance(command, str) or "run." not in command:
-        return None
+    if not isinstance(command, str) or "run." not in command or not launcher.endswith("run.sh"):
+        return None              # Windows (run.cmd): not covered, the old behaviour
     home = configured_home()
     if home is None:
         return None
     m = _CALL.match(command)
-    if m and launcher.endswith("run.sh"):
+    if m:
         path = m.group("dq") or m.group("sq") or m.group("bare")
         words = " ".join(m.group("words").split())
         if _same_file(path, launcher) and _READS.fullmatch(words):

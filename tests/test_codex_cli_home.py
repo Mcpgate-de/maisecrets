@@ -9,6 +9,7 @@ import os
 import shlex
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -46,15 +47,45 @@ class CodexCliHomeTests(unittest.TestCase):
                     self.assertEqual(out["updatedInput"]["command"],
                                      f"{HOME_VAR}={shlex.quote(os.environ[HOME_VAR])} bash {shlex.quote(RUN)} {words}")
 
-    def test_the_rewritten_command_reads_the_configured_home_without_the_variable(self):
-        # Codex's filter: the command's environment has no variable whose name holds SECRET
-        out = _pre(f'bash "{RUN}" list', CODEX)
-        env = {k: v for k, v in os.environ.items() if "SECRET" not in k}
-        probe = out["updatedInput"]["command"].replace(f"bash {shlex.quote(RUN)} list",
-                                                       f"{shlex.quote(sys.executable)} -c "
-                                                       "'import os; print(os.environ.get(\"" + HOME_VAR + "\"))'")
-        got = subprocess.run(["bash", "-c", probe], env=env, capture_output=True, text=True, timeout=20)
-        self.assertEqual(got.stdout.strip(), os.environ[HOME_VAR])
+    def test_the_rewritten_command_reads_the_configured_store_through_the_real_launcher(self):
+        # two stores: the configured one holds an audit line with a marker, the default one (a temp HOME) none. The
+        # command runs with Codex's filter: no variable whose name holds SECRET in its environment
+        with tempfile.TemporaryDirectory() as tmp:
+            configured, user = Path(tmp) / "configured home", Path(tmp) / "user"
+            for folder in (configured, user / ".maisecrets"):
+                folder.mkdir(parents=True)
+                (folder / "config.json").write_text('{"backend": "jsonfile", "allow_plaintext_store": true}')
+            (configured / "audit.log").write_text("2026-12-17T00:00:00Z\tS55\tSECRET_c55\tBash\techo marker-55\n")
+            env = {k: v for k, v in os.environ.items() if "SECRET" not in k}
+            env["HOME"] = str(user)
+            with mock.patch.object(codex_cli_home, "configured_home", return_value=str(configured)):
+                kind, command = codex_cli_home.decide(f'bash "{RUN}" audit', RUN)
+            self.assertEqual(kind, "rewrite")
+            runs = {}
+            for name, line in (("rewritten", command), ("as typed", f'bash "{RUN}" audit')):
+                runs[name] = subprocess.run(["bash", "-c", line], env=env, capture_output=True, text=True,
+                                            timeout=60)
+                self.assertEqual(runs[name].returncode, 0, runs[name].stderr)
+            self.assertIn("marker-55", runs["rewritten"].stdout)
+            self.assertNotIn("marker-55", runs["as typed"].stdout, "the premise: without the home it reads another")
+
+    def test_a_relative_home_is_given_as_an_absolute_path(self):
+        from maisecrets import home
+        with mock.patch.object(home, "HOME", Path("rel-home-55")):
+            self.assertEqual(codex_cli_home.configured_home(), os.path.abspath("rel-home-55"))
+
+    def test_a_count_takes_the_numbers_the_cli_takes(self):
+        for words, kind in (("audit 1", "rewrite"), ("audit 9999", "rewrite"), ("list uses 1", "rewrite"),
+                            ("audit 0", "deny"), ("audit 10000", "deny"), ("list uses 0", "deny"),
+                            ("audit 07", "deny")):
+            with self.subTest(words=words):
+                self.assertEqual(codex_cli_home.decide(f'bash "{RUN}" {words}', RUN)[0], kind)
+
+    def test_the_windows_launcher_is_not_covered(self):
+        cmd = str(Path(RUN).with_name("run.cmd"))
+        for words in ("status", "settings", "forget SECRET_c1"):
+            with self.subTest(words=words):
+                self.assertIsNone(codex_cli_home.decide(f'& "{cmd}" {words}', cmd))
 
     def test_any_other_maisecrets_command_in_codex_is_refused_with_the_reason(self):
         for command in (f'bash "{RUN}" settings show_values always', f'bash "{RUN}" forget SECRET_c1',
@@ -84,12 +115,15 @@ class CodexCliHomeTests(unittest.TestCase):
                 self.assertIsNone(codex_cli_home.decide(command, RUN))
                 self.assertNotEqual(_pre(command, CODEX).get("permissionDecision"), "deny")
 
+    COMPARED = ("status", "settings", "forget SECRET_c1", "wipe --yes")
+
     def test_claude_code_is_unchanged(self):
-        for command in (f'bash "{RUN}" status', f'bash "{RUN}" settings'):
-            with self.subTest(command=command):
-                out = _pre(command, CLAUDE)
-                self.assertNotIn("removes every variable", str(out))
-                self.assertNotIn(HOME_VAR, str(out.get("updatedInput", "")))
+        # the new step never runs for Claude Code: a call of it fails the test
+        with mock.patch.object(codex_cli_home, "decide", side_effect=AssertionError("called for Claude Code")):
+            for words in self.COMPARED:
+                with self.subTest(words=words):
+                    out = _pre(f'bash "{RUN}" {words}', CLAUDE)
+                    self.assertNotIn(HOME_VAR, str(out.get("updatedInput", "")))
 
     def test_a_home_with_a_space_or_a_quote_stays_one_word(self):
         odd = "/tmp/ms home/it's"
@@ -104,13 +138,15 @@ class CodexCliHomeTests(unittest.TestCase):
             self.assertIsNone(codex_cli_home.configured_home())
 
     def test_the_default_home_changes_nothing_in_codex(self):
-        with mock.patch.object(codex_cli_home, "configured_home", return_value=None):
-            for command in (f'bash "{RUN}" status', f'bash "{RUN}" settings'):
-                with self.subTest(command=command):
-                    self.assertIsNone(codex_cli_home.decide(command, RUN))
-                    out = _pre(command, CODEX)
-                    self.assertNotIn("removes every variable", str(out))
-                    self.assertNotIn(HOME_VAR, str(out.get("updatedInput", "")))
+        # the whole hook output with the default home equals the output with the new step taken out
+        for words in self.COMPARED:
+            with self.subTest(words=words):
+                with mock.patch.object(codex_cli_home, "configured_home", return_value=None):
+                    self.assertIsNone(codex_cli_home.decide(f'bash "{RUN}" {words}', RUN))
+                    got = _pre(f'bash "{RUN}" {words}', CODEX)
+                with mock.patch.object(codex_cli_home, "decide", return_value=None):
+                    base = _pre(f'bash "{RUN}" {words}', CODEX)
+                self.assertEqual(got, base)
 
 
 if __name__ == "__main__":
