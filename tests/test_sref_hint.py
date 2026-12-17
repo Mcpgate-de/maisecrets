@@ -19,7 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _isolate  # noqa: E402,F401  first: a temp vault home, never the real one
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from maisecrets import mcp_servers, ner_health as H, server_net, sref_client as S  # noqa: E402
+from maisecrets import mcp_servers, ner_health as H, server_net, sref_client as S, sref_hooks  # noqa: E402
 from maisecrets.vault import JsonFileBackend  # noqa: E402
 
 ORIGIN = "https://gw.example.test"
@@ -46,7 +46,7 @@ class Base(unittest.TestCase):
             self.addCleanup(p.stop)
 
     def seen(self, offers: object = True, url: str = URL) -> None:
-        """What a metadata answer of this server left in the file. maisecrets before #215 wrote it."""
+        """An offer in the file; note_offer writes it (OffersTests)."""
         mcp_servers.ENDPOINTS.parent.mkdir(parents=True, exist_ok=True)
         data = json.loads(mcp_servers.ENDPOINTS.read_text()) if mcp_servers.ENDPOINTS.exists() else {}
         data[url] = {"endpoint": None, "t": time.time(), "sref": offers}
@@ -73,6 +73,26 @@ class OffersTests(Base):
         self.seen()
         with mock.patch.object(mcp_servers.time, "time", return_value=time.time() + mcp_servers.SREF_SEEN_KEEP + 60):
             self.assertFalse(mcp_servers.offers_sref(URL))
+
+
+    def test_a_call_that_found_no_login_keeps_the_offer_for_the_next_start(self):
+        ref = "sref:secret:" + "a" * 32
+        for call in (lambda: sref_hooks.precheck({}, self.backend, [ref], "s1"),
+                     lambda: self.assertRaises(S.Refused, sref_hooks.fetch, {}, self.backend, [ref], "s1",
+                                               ("file", "x"))):
+            mcp_servers.ENDPOINTS.unlink(missing_ok=True)
+            with mock.patch("maisecrets.sref_notes.noted", return_value={f"⟦{ref}⟧": (ORIGIN, URL)}), \
+                    mock.patch.object(S, "discover", return_value={"origin": ORIGIN}):
+                call()
+            self.assertTrue(mcp_servers.offers_sref(URL))
+            self.assertEqual(self.lines(P("after-" + str(id(call)))), [LINE])
+
+    def test_a_server_that_names_no_resolver_leaves_no_offer(self):
+        ref = "sref:secret:" + "a" * 32
+        with mock.patch("maisecrets.sref_notes.noted", return_value={f"⟦{ref}⟧": (ORIGIN, URL)}), \
+                mock.patch.object(S, "discover", return_value=None):
+            sref_hooks.precheck({}, self.backend, [ref], "s1")
+        self.assertFalse(mcp_servers.offers_sref(URL))
 
 
 class HintTests(Base):

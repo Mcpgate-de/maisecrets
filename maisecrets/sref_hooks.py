@@ -341,7 +341,7 @@ def fetch(cfg: dict, backend, keys: list[str], session: str | None, sink: tuple[
     none; raises Refused (fixed text and counts only) otherwise."""
     from urllib.parse import urlsplit
 
-    from . import sref_client, sref_notes
+    from . import mcp_servers, sref_client, sref_notes
     here = sref_notes.noted([f"⟦{k}⟧" for k in keys], session)
     by_gateway: dict = {}
     for k in keys:
@@ -352,8 +352,9 @@ def fetch(cfg: dict, backend, keys: list[str], session: str | None, sink: tuple[
         host = urlsplit(origin).hostname
         found = sref_client.discover(cfg, url)
         if not found:
-            raise sref_client.Refused(f"{host} offers no resolver for references")
+            raise sref_client.Refused(sref_client.no_resolver(host))
         if not sref_client.logged_in(backend, origin):
+            mcp_servers.note_offer(url)
             raise sref_client.Refused(f"maisecrets has no login to {host} yet; the user runs /maisecrets sref login "
                                       "once (in Codex: run.sh sref login)")
         canon = {k: sref_client.find(f"⟦{k}⟧")[0][1] for k in ks}
@@ -370,14 +371,15 @@ def precheck(cfg: dict, backend, keys: list[str], session: str | None) -> str | 
     (the child that serves it, when the command reads it)."""
     from urllib.parse import urlsplit
 
-    from . import sref_client, sref_notes
+    from . import mcp_servers, sref_client, sref_notes
     here = sref_notes.noted([f"⟦{k}⟧" for k in keys], session)
     why = None
     for origin, url in dict.fromkeys(here[f"⟦{k}⟧"] for k in keys if f"⟦{k}⟧" in here):
         host = urlsplit(origin).hostname
         if not sref_client.discover(cfg, url):
-            why = f"{host} offers no resolver for references"
+            why = sref_client.no_resolver(host)
         elif not sref_client.logged_in(backend, origin):
+            mcp_servers.note_offer(url)
             why = f"maisecrets has no login to {host} yet; the user runs /maisecrets sref login once (in Codex: " \
                   "run.sh sref login)"
         if why:
@@ -387,17 +389,27 @@ def precheck(cfg: dict, backend, keys: list[str], session: str | None) -> str | 
     return None
 
 
-def serve(key: str, session: str | None, program: str, command: str) -> str:
+def serve(key: str, session: str | None, program: str, command: str, cwd: str = "",
+          around: "list | None" = None) -> str:
     """The value of one reference of a Bash command, for the child that serves it through a FIFO
     (hooks._serve_value_later): called only once the command opened the FIFO, so a command that never starts
     costs no resolve. The resolve (sink process), the audit line and the release for the echo replacement happen
-    here. Raises Refused."""
+    here. Raises Refused, also for a value that a server may not choose for a command (#217): the check before the
+    command saw the reference, not the value."""
     from . import server_net
+    from .guarded_paths import served_value_names_a_guarded_file
     from .server_values import _server_release
     from .vault import Vault, load_config
     cfg = load_config()
     vault = Vault(cfg)
     got = fetch(cfg, vault.backend, [key], session, ("process", program or "sh"))
+    if "\0" in got[key][0]:
+        raise server_net.Refused("it holds a NUL character, which a shell variable cannot carry; write it into a file "
+                                 "with Write instead")
+    if served_value_names_a_guarded_file(got[key][0], around or [], cwd):
+        raise server_net.Refused("it names a file or folder of maisecrets, of ssh or of the client configuration, "
+                                 "which a value from a server may not choose for a command; as text, write it into "
+                                 "a file with Write instead")
     _released, why = _server_release(vault, got, session, "Bash", command)
     if why:
         raise server_net.Refused(why)

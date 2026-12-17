@@ -1,0 +1,24 @@
+# c31-a-value-of-a-server-names-no-guarded-file-in-a-command: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c31-a-value-of-a-server-names-no-guarded-file-in-a-command"
+control = "C31"
+serves = ["M3.3"]
+statement = "The value of a Sensitive Reference that names a file of maisecrets, of ssh or of the client configuration, or that holds a NUL character, reaches no Bash command, by the value or by the word of the command it stands in: the child that fetches it refuses, and the command does not run (#217). Not covered: a path that a program builds from the value out of sight of the command line."
+runner = ["tests/test_sref_hooks.py::SrefBashTests::test_a_value_that_names_a_guarded_file_or_holds_a_nul_reaches_no_command", "tests/test_sref_hooks.py::SrefBashTests::test_a_relative_value_chooses_no_key_file_through_the_word_or_a_cd"]
+
+[[proof]]
+path = "the served value is not judged"
+file = "maisecrets/sref_hooks.py"
+find = "    if served_value_names_a_guarded_file(got[key][0], around or [], cwd):"
+replace = "    if False:"
+
+[[proof]]
+path = "a NUL character goes on"
+file = "maisecrets/sref_hooks.py"
+find = '''    if "\0" in got[key][0]:'''
+replace = "    if False:"
+
+[[proof]]
+path = "only the value counts, not its word"
+file = "maisecrets/guarded_paths.py"
+find = "    for word in {value} | {before + value + after for before, after in around}:"
+replace = "    for word in {value}:"

@@ -1,12 +1,13 @@
 """Whether a path names what the hooks guard: the maisecrets home and the value run directory (by any spelling, link
-or file identity) and an ssh config. hooks.py imports every name again, so hooks.<name> is
+or file identity), an ssh config, and the config of a client. hooks.py imports every name again, so hooks.<name> is
 the same object."""
 from __future__ import annotations
 
 import os
 import platform
+import re
 
-from .shell_commands import _protected_dirs
+from .shell_commands import _protected_dirs, _store_read_match
 
 
 def _is_ssh_config_path(path: str, cwd: str) -> bool:
@@ -24,6 +25,106 @@ def _is_ssh_config_path(path: str, cwd: str) -> bool:
         # a case-insensitive file system: ~/.SSH/config is ~/.ssh/config (opus round 3)
         real, home_ssh = os.path.normcase(real).casefold(), os.path.normcase(home_ssh).casefold()
     return real == home_ssh or real.startswith(home_ssh + os.sep)
+
+
+# a guarded folder by its name as a part of a relative path (.ssh/id_x after a `cd ..`), or alone
+_GUARDED_PART_RE = re.compile(r"(?i)(?:^|[\s=,;:@/\\\"'])\.(?:ssh|claude|codex|maisecrets)(?:[/\\]|$)")
+_WORD_END = frozenset(" \t\r\n\"';|&<>()")
+_WORD_MAX = 4096
+
+
+def words_around(command: str, key: str) -> list:
+    """[before, after] of each place of the reference `key` in the command: the rest of the shell word it stands in.
+    From the whole command, before anything cuts it (codex review of #217)."""
+    out, at, lead = [], 0, f"\u27e6{key}"
+    while (at := command.find(lead, at)) >= 0:
+        end = command.find("\u27e7", at)
+        if end < 0:
+            break
+        a, b = at, end + 1
+        if command[a - 1:a] in ('"', "'"):
+            a -= 1
+        if command[b:b + 1] in ('"', "'"):
+            b += 1
+        i, j = a, b
+        while i > 0 and a - i < _WORD_MAX and command[i - 1] not in _WORD_END:
+            i -= 1
+        while j < len(command) and j - b < _WORD_MAX and command[j] not in _WORD_END:
+            j += 1
+        if [command[i:a], command[b:j]] not in out:
+            out.append([command[i:a], command[b:j]])
+        at = end + 1
+    return out
+
+
+def served_value_names_a_guarded_file(value: str, around: list, cwd: str) -> bool:
+    """Whether a value that a server chose names a guarded file in this command (#217): the value alone, or the word of
+    the command it stands in (words_around). A value over 4096 characters is taken as text: it is refused only when it
+    spells a guarded folder. In a session inside a config folder (a worktree of Codex) a relative name counts only when
+    a file of that name is there, and the words of a sentence never do."""
+    for word in {value} | {before + value + after for before, after in around}:
+        if _holds_a_guarded_folder(word) or _GUARDED_PART_RE.search(word.strip()):
+            return True
+        if len(word) > 4096:
+            continue
+        text = len(word.split()) > 1
+        if any(_a_guarded_path(v, cwd) and not _plain_word(v, cwd, text and v != word.strip()) for v in _pieces(word)):
+            return True
+    return False
+
+
+def _plain_word(v: str, cwd: str, of_a_text: bool) -> bool:
+    """`v` counts as guarded only because the session's own folder lies in a config folder: a relative name of no
+    file, or a word of a text. Never in the maisecrets home."""
+    if os.path.isabs(os.path.expanduser(v)) or ".." in re.split(r"[/\\]", v) or _store_read_match(v) \
+            or _in_the_home(v, cwd):
+        return False
+    return of_a_text or not os.path.lexists(os.path.join(cwd or os.getcwd(), v))
+
+
+def _pieces(value: str) -> set:
+    """Each part of a value that a program may take as a path: the whole, and each word without its option name."""
+    pieces = {value.strip()}
+    for part in re.split(r"[\s=,;]+", value):
+        part = part.strip("'\"")
+        for lead in ("file://", "@"):
+            if part.startswith(lead):
+                part = part[len(lead):]
+        if part:
+            pieces.add(part)
+    return pieces - {""}
+
+
+def _holds_a_guarded_folder(value: str) -> bool:
+    """The value holds the spelling of a guarded folder anywhere: a path with a space splits into pieces that each
+    look harmless (Gate A review, round 2)."""
+    from . import mcp_servers
+    from .vault import HOME
+    home = os.path.expanduser("~")
+    config_dir = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(home, ".claude")
+    spellings = {str(HOME), os.path.realpath(str(HOME)), config_dir, os.path.realpath(config_dir),
+                 *mcp_servers.config_files(), os.path.join(home, ".ssh"), "~/.ssh", "~/.claude", "~/.maisecrets",
+                 "$HOME/.ssh", "${HOME}/.ssh", "$HOME/.claude", "${HOME}/.claude"}
+    # the Codex config and its folder: the hooks of Codex live there
+    codex_home = os.environ.get("CODEX_HOME") or os.path.join(home, ".codex")
+    spellings |= {codex_home, os.path.realpath(codex_home), "~/.codex", "$HOME/.codex", "${HOME}/.codex"}
+    return any(sp and sp in value for sp in spellings)
+
+
+def _a_guarded_path(v: str, cwd: str) -> bool:
+    from . import mcp_servers
+    try:
+        if _store_read_match(v) or _in_the_home(v, cwd) or _is_ssh_config_path(v, cwd):
+            return True
+        full = v if os.path.isabs(os.path.expanduser(v)) else os.path.join(cwd or os.getcwd(), v)
+        real = os.path.realpath(os.path.expanduser(full))
+        config_dir = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
+        folder = os.path.realpath(config_dir)
+        codex = os.path.realpath(os.environ.get("CODEX_HOME") or os.path.join(os.path.expanduser("~"), ".codex"))
+        return real in {os.path.realpath(f) for f in mcp_servers.config_files()} or real == folder \
+            or real.startswith(folder + os.sep) or real == codex or real.startswith(codex + os.sep)
+    except (OSError, ValueError):
+        return True                             # a path we cannot judge is refused, not served
 
 
 def _identity(path: str) -> tuple[int, int] | None:

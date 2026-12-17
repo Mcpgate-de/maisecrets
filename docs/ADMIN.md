@@ -273,8 +273,8 @@ Measured with maisecrets 0.9.35 in a Team organization on Claude Code 2.1.332: t
 - `gateway_servers`: the MCP servers that resolve placeholders themselves (a list of server names).
 - `sref_hint_off`: the MCP servers for which the session start does not say how to sign in (a list of server
   names). Without it, a gateway that offers Sensitive References and has no login gets one line per session:
-  `/maisecrets sref login NAME`. maisecrets knows the offer only from a metadata answer that a
-  version before 0.9.65 kept, for 7 days at most; the line sends no request.
+  `/maisecrets sref login NAME`. maisecrets knows the offer from the last 7 days, when a call
+  needed the value of a reference and no login was there; the line sends no request.
 - `ssh_host_groups`: hosts that one typed ssh window covers together (`{"web": ["web1", "web2"]}`).
 
 ### Settings the panel does not offer

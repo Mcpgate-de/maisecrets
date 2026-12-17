@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from .state_files import DIR, _read_again, _read_json, _read_or_raise
+from .state_files import DIR, _bounded, _read_again, _read_json, _read_or_raise
 from .vault import _DEFAULT_HOME, HOME, _lock_for, atomic_write
 
 ENDPOINTS = DIR / "endpoints.json"    # origin + path -> {"t", "sref"}: what a server's metadata named
@@ -63,6 +63,21 @@ def claude_json() -> Path:
     except (OSError, ValueError):
         pass
     return other
+
+
+def config_files() -> list[str]:
+    """Every file the client may read, the chosen one first: a value of a server that names one is refused in Bash
+    (C31). The plain `.claude.json` stays in the list when a custom OAuth URL names another global file (Gate B
+    review)."""
+    chosen = claude_json()
+    base = os.environ.get("CLAUDE_CONFIG_DIR")
+    plain = (Path(base) if base else Path.home()) / ".claude.json"
+    out: list[str] = []
+    for f in (chosen, legacy_file(), global_file(), plain):
+        # a relative name (an empty CLAUDE_CONFIG_DIR) would refuse every value that holds `.config.json`
+        if f.is_absolute() and str(f) not in out:
+            out.append(str(f))
+    return out
 
 
 def profile() -> str:
@@ -436,14 +451,34 @@ def _may_change_config() -> bool:
 SREF_SEEN_KEEP = 7 * 86400
 
 
+def _offer_key(url: str) -> str | None:
+    origin = origin_of(url)
+    path = urlsplit(url).path if origin else ""
+    return origin + ("" if path == "/" else path) if origin else None
+
+
+def note_offer(url: str) -> None:
+    """Keeps that this MCP URL named Sensitive References while no login was there: the next session start names the
+    login (#109). The caller has the metadata answer already: no request of its own."""
+    key = _offer_key(url)
+    if not key:
+        return
+    try:
+        with _bounded(_lock_for(DIR / ".lock"), time.monotonic() + 1.0):
+            data = _read_or_raise(ENDPOINTS)
+            data[key] = {"t": time.time(), "sref": True}
+            atomic_write(ENDPOINTS, json.dumps(data, indent=1))
+    except (OSError, RuntimeError):
+        pass                                    # only the hint of the next start is lost
+
+
 def offers_sref(url: str) -> bool:
     """The last metadata answer of this MCP URL that maisecrets kept (within SREF_SEEN_KEEP) named Sensitive References.
     Reads the file only: no request (#109)."""
-    origin = origin_of(url)
-    if not origin:
+    key = _offer_key(url)
+    if not key:
         return False
-    path = urlsplit(url).path
-    hit = (_read_json(ENDPOINTS) or {}).get(origin + ("" if path == "/" else path))
+    hit = (_read_json(ENDPOINTS) or {}).get(key)
     try:
         return isinstance(hit, dict) and hit.get("sref") is True and 0 <= time.time() - float(hit["t"]) < SREF_SEEN_KEEP
     except (KeyError, TypeError, ValueError):
