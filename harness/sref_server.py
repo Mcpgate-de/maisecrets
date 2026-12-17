@@ -95,6 +95,9 @@ class SrefServer:
         self.pairing = True              # #91: the pairing endpoint in the metadata, and its answer
         self.pair_key = secrets.token_bytes(32)   # K_user of the one user of this fake
         self.pair_answer = None          # (status, body): the pairing endpoint answers this instead
+        self.token_check = True          # ai-gateway #2337: the check of a token in the metadata
+        self.token_checks = 0            # its requests
+        self.check_answer = None         # (status, body): it answers this instead
         self.pairing_named = None        # what the metadata names as pairing_endpoint instead (a broken one)
         self.pairings: list = []         # the nonce of each pairing request (a test checks what the client sent)
         self.deposit = False             # #100: the deposit fields in the metadata, and the deposit endpoint
@@ -174,6 +177,16 @@ class SrefServer:
                     if NER_SCOPE not in server.scopes.get(token, "").split():
                         return self._send(403, {"error": "insufficient_scope"})
                     return self._send(200, server.ner_status)
+                if parts.path == "/sensitive-references/token-check" and server.token_check:
+                    server.token_checks += 1
+                    auth = self.headers.get("Authorization", "")
+                    left = float(server.access.get(auth[7:] if auth.startswith("Bearer ") else "", 0)) - time.time()
+                    if left < 0:
+                        return self._send(401, {"error": "invalid_token"})
+                    if server.check_answer is not None:
+                        return self._send(*server.check_answer)
+                    return self._send(200, {"valid": True, "scope": server.scopes.get(auth[7:], ""),
+                                            "expires_in": int(left)})
                 if parts.path == "/.well-known/oauth-protected-resource/mcp":
                     server.discovery_gets += 1
                     if server.discovery_drops > 0:
@@ -189,6 +202,9 @@ class SrefServer:
                                                  "resolve_scope": "sensitive-references.resolve",
                                                  **({"process_scope": PROCESS_SCOPE} if server.process_scope else {}),
                                                  **({"display_scope": DISPLAY_SCOPE} if server.display_scope else {}),
+                                                 **({"token_check_endpoint":
+                                                     server.url + "/sensitive-references/token-check"}
+                                                    if server.token_check else {}),
                                                  "resolver_profiles": ["oauth-resolver-1"],
                                                  **({"pairing_endpoint":
                                                      server.url + "/sensitive-references/pairing"

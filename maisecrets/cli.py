@@ -1823,7 +1823,8 @@ def cmd_sref(args: list[str]) -> int:
             print(f"maisecrets: the store refused to delete the login of {host}; it is still stored. Send the logout "
                   "again; if it stays, /maisecrets status shows the store.")
             return 1
-        print(f"maisecrets: logged out of {host}.")
+        print(f"maisecrets: logged out of {host}. The login is deleted on this computer; the gateway can still list "
+              "this computer until the login expires there.")
         return 0
     if cowork.active():
         # #134: no browser and no loopback in the VM: the device login, one step per command

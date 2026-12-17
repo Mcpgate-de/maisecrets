@@ -260,6 +260,10 @@ def discover(cfg: dict, mcp_url: str, deadline: float | None = None, patient: bo
             "pairing_invalid": "pairing_endpoint" in block and origin_of(block.get("pairing_endpoint")) != origin,
             "authorize": ends["authorization"], "token": ends["token"], "register": ends["registration"],
             "device": device,
+            # the path of the MCP URL that named all this: a login belongs to one MCP server (_check_server, #218)
+            "path": path,
+            "token_check": block["token_check_endpoint"]
+            if origin_of(block.get("token_check_endpoint")) == origin else None,
             # the issuer the login answer must name (RFC 9207), and whether the gateway announces that it always does
             "issuer": issuer, "iss_always": auth.get("authorization_response_iss_parameter_supported") is True,
             "s256": isinstance(methods, list) and "S256" in methods}
@@ -645,13 +649,37 @@ def _store_login(backend, found: dict, client_id: str, data: dict, wait: float |
     an older login. `wait` and `store_wait`: the longest waits for the two locks (the device login in Cowork has a
     few seconds only). `device_code`: the code of a device login; the record names its digest (_spent_by_login)."""
     rec = {"client_id": client_id, "access": data["access_token"], "refresh": data["refresh_token"],
-           "scope": _granted(data, found["scope"]), "account": _hint(data),
+           "scope": _granted(data, found["scope"]), "account": _hint(data), "server": _server_of(found),
            "expires": time.time() + float(data.get("expires_in") or 3600)}
     if device_code is not None:
         rec["device"] = _code_digest(device_code)
     with _refresh_lock_held(LOCK_WAIT if wait is None else wait):
         _keep(backend, found["origin"], rec, store_wait)
         _clear_ended(found["origin"])
+
+
+def _server_of(found: dict) -> list:
+    """What a login belongs to: the path of the MCP URL it was made for, and a digest of every endpoint that gets one
+    of its tokens."""
+    ner, dep = found.get("ner") or {}, found.get("deposit") or {}
+    ends = [found.get(k) for k in ("resolve", "token", "pairing", "token_check")]
+    ends += [ner.get("endpoint"), ner.get("status"), dep.get("deposit_endpoint")]
+    return [found.get("path"), hashlib.sha256(json.dumps(ends).encode()).hexdigest()[:16]]
+
+
+def _check_server(rec: dict, found: dict) -> bool:
+    """A login serves the MCP server it was made for, and another MCP URL of the origin only when that one names the
+    same endpoints: else a server of another tenant on one host could name its own and get the tokens (#218). Refused
+    otherwise. True for the MCP URL of the login itself, also after its endpoints changed. A login of a version
+    before this belongs to the first server that renews it."""
+    bound, mine = rec.get("server"), _server_of(found)
+    if not (isinstance(bound, list) and len(bound) == 2) or (mine[0] is not None and mine[0] == bound[0]):
+        return True
+    if mine[1] == bound[1]:
+        return False
+    raise Refused(f"the login at {urlsplit(found['origin']).hostname} belongs to another MCP server of that host; "
+                  "maisecrets keeps one login for each host, and /maisecrets sref login with the name of this server "
+                  "replaces it")
 
 
 def _hint(data: dict) -> str:
@@ -880,6 +908,7 @@ def _refresh_locked(cfg: dict, backend, found: dict, stale: str | None, deadline
         rec = _load_or_refuse(backend, found["origin"])
         if not rec.get("refresh"):
             raise Refused(f"maisecrets is not logged in at {host}; the person runs /maisecrets sref login")
+        own = _check_server(rec, found)
         got = _fresh(rec, stale, margin)
         if got:
             return got
@@ -953,6 +982,7 @@ def _refresh_locked(cfg: dict, backend, found: dict, stale: str | None, deadline
             _keep(backend, found["origin"], {**rec, "access": data["access_token"], "refresh": data["refresh_token"],
                                              "scope": _granted(data, str(rec.get("scope") or SCOPE)),
                                              "account": _hint(data) or rec.get("account", ""),
+                                             "server": _server_of(found) if own else rec["server"],
                                              "expires": time.time() + float(data.get("expires_in") or 3600)})
             _set_inflight(found["origin"], None)        # only after the new pair is in the store
         clear_unreachable(found["origin"])
@@ -1254,6 +1284,8 @@ def _access(cfg: dict, backend, found: dict, deadline: float, stale: str | None 
     host = urlsplit(found["origin"]).hostname
     stale_d = _digest(stale)
     rec = _load_or_refuse(backend, found["origin"], deadline)
+    if rec.get("refresh"):
+        _check_server(rec, found)
     got = _fresh(rec, stale_d)
     if got:
         if not _fresh(rec, stale_d, RENEW_AHEAD):
@@ -1321,18 +1353,19 @@ def audit_id_of(answer: object) -> str | None:
 class Resolved(dict):
     """canonical reference -> value, with `audit_id`: the gateway's audit id of this release, or None."""
     audit_id: str | None = None
-def _post(cfg: dict, backend, found: dict, url: str, body: bytes, deadline: float) -> tuple:
-    """(status, JSON object or {}) of a POST with the person's access token; a 401 gets one refresh and one more
+def _post(cfg: dict, backend, found: dict, url: str, body: bytes | None, deadline: float,
+          method: str = "POST") -> tuple:
+    """(status, JSON object or {}) of a request with the person's access token; a 401 gets one refresh and one more
     try. Refused when the gateway cannot be reached."""
+    kind = {"Content-Type": "application/json"} if body is not None else {}
     host = urlsplit(found["origin"]).hostname
     token = None
     status, answer = 0, {}
     for attempt in (0, 1):
         token = _access(cfg, backend, found, deadline, stale=token if attempt == 1 else None)
         try:
-            status, headers, raw = _request(cfg, "POST", url,
-                                            {"Authorization": f"Bearer {token}", "Content-Type": "application/json",
-                                             "Accept": "application/json"}, body, deadline)
+            status, headers, raw = _request(cfg, method, url, {"Authorization": f"Bearer {token}", **kind,
+                                                               "Accept": "application/json"}, body, deadline)
         except _net_errors() as exc:
             raise Refused(f"{host} could not be reached ({type(exc).__name__})") from None
         try:
@@ -1387,6 +1420,8 @@ def pairing_proof(cfg: dict, backend, found: dict, nonce: str, deadline: float |
         raise Refused(f"{host} gives no proof: {PAIRING_REFUSALS[code]}")
     if status == 503:
         raise Refused(f"{host} gives no proof: {PAIRING_REFUSALS['NOT_CONFIGURED']}")
+    if status == 429:
+        raise Refused(f"{host} gave too many proofs in a short time; try again in a minute")
     if status == 403:
         why = _FORBIDDEN.get(code.lower(), "forbidden")
         raise Refused(f"{host} refused the pairing ({why})")
@@ -1399,22 +1434,26 @@ _CHECK_BODY = json.dumps({"references": [], "sink_type": "local_file",
 
 
 def login_check(cfg: dict, backend, found: dict, deadline: float) -> str:
-    """Whether the gateway still accepts the stored login: one resolve request without a reference, with the access
-    token as _post gives it (a renewal only when it expired, or after a 401). "yes" for an answer past the token check
-    (200, 400, 403, 409, 413); "gone" when the gateway refused the refresh token (invalid_grant) or the token after a
-    renewal (401); "unknown" for any other answer (5xx, a refused client, no answer in time). It forgets nothing."""
-    url = found.get("resolve")
+    """Whether the gateway still accepts the stored login, with the access token as _post gives it (a renewal only when
+    it expired, or after a 401): its token check (ai-gateway #2337), or one resolve request without a reference where
+    the gateway names none. "yes" for an answer past the token check (200; of a resolve also 400, 409, 413); "gone"
+    when the gateway refused the refresh token (invalid_grant) or the token after a renewal (401); "unknown" for any
+    other answer, also for a 403: the contract says to keep the login then and not to say "signed in" (#219). It
+    forgets nothing."""
+    url, check = found.get("resolve"), found.get("token_check")
     if not isinstance(url, str) or origin_of(url) != found["origin"]:
         return "unknown"
+    check = check if origin_of(check) == found["origin"] else None
     try:
-        status, _answer = _post(cfg, backend, found, url, _CHECK_BODY, deadline)
+        status, _answer = _post(cfg, backend, found, check, None, deadline, "GET") if check else \
+            _post(cfg, backend, found, url, _CHECK_BODY, deadline)
     except _Revoked:
         return "gone"
     except (Refused, RuntimeError, OSError):
         return "unknown"
     if status == 401:
         return "gone"
-    return "yes" if status in (200, 400, 403, 409, 413) else "unknown"
+    return "yes" if status in ((200,) if check else (200, 400, 409, 413)) else "unknown"
 
 
 def resolve(cfg: dict, backend, found: dict, refs: list, sink_type: str, destination: str,
@@ -1473,6 +1512,8 @@ def resolve(cfg: dict, backend, found: dict, refs: list, sink_type: str, destina
                           "/maisecrets sref login again and allows commands on the consent page")
         why = _FORBIDDEN.get(code, "forbidden") if isinstance(code, str) else "forbidden"
         raise Refused(f"{host} refused the resolve ({why})")
+    if status == 503 and code == "audit_unavailable":
+        raise Refused(f"{host} could not write its audit record, so it released no value; try again")
     raise Refused(f"{host} gave no usable answer (HTTP {status})")
 
 

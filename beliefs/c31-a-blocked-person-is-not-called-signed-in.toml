@@ -1,0 +1,11 @@
+# c31-a-blocked-person-is-not-called-signed-in: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c31-a-blocked-person-is-not-called-signed-in"
+control = "C31"
+serves = ["M3.3"]
+statement = "A 403 of the gateway's token check keeps the login and never reads as signed in (#219)."
+runner = ["tests/test_a_login_belongs_to_its_server.py::TokenCheckTests::test_a_person_the_gateway_blocks_is_not_called_signed_in"]
+
+[proof]
+file = "maisecrets/sref_client.py"
+find = '''((200,) if check else (200, 400, 409, 413))'''
+replace = '''((200, 403) if check else (200, 400, 409, 413))'''

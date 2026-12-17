@@ -373,7 +373,8 @@ class DepositHookTests(_Base):
     def test_the_gateway_s_insufficient_scope_tells_the_person_to_log_in_again(self):
         self.bind()
         self.srv.deposit_answer = (403, {}, {"WWW-Authenticate": 'Bearer error="insufficient_scope"'})
-        self.assert_refused(self.pre(), "does not allow deposits")
+        self.assert_refused(self.pre(), "does not allow deposits; the person types /maisecrets sref login "
+                                        "Team_GW again")
 
     def test_without_deposit_fields_there_is_no_deposit(self):
         self.bind()
