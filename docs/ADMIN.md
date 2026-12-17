@@ -295,7 +295,9 @@ when no secret is in the command. Claude Code's own `permissions.ask:
 a policy can set it; it is off by default),
 maisecrets reads every ssh-family call (`ssh`, `scp`, `sftp`, `rsync` to a
 host, `sshfs`, `ssh-copy-id`, `mosh`, `autossh`), also behind `cd …&&`,
-`timeout`, `nohup`, `env`, `sudo` and `perl -e 'alarm N; exec @ARGV'`:
+`timeout` (since #141 also `gtimeout`), `nohup`, `env`, `sudo` and `perl -e 'alarm N; exec @ARGV'`.
+`ssh -G HOST` (one host word, no `-F` or `-o`) and `ssh -V` alone connect nowhere and ask
+nothing (#141). A comment after the remote words (`ssh lb1 uptime # note`) is not sent. Each call:
 
 - **A read runs.** A remote command that only reads, from a list with named
   options and literal absolute paths, with no expansion and no redirect except
@@ -317,7 +319,9 @@ host, `sshfs`, `ssh-copy-id`, `mosh`, `autossh`), also behind `cd …&&`,
   `set -e`, `set -eu`, `set -o pipefail` and `set -euo pipefail` (not `set -u`
   alone: fish lists its variables with it), and a comment after a blank with
   letters, digits and `. , : / = + @ -` only and no sensitive path: a shell
-  without comments, such as cmd.exe, would read its words), and since #117 the reads of content: `cat`,
+  without comments, such as cmd.exe, would read its words; a `~/` path and a `\"` in the code of
+  `su -c` still ask: the hook cannot know the remote user, whose home can be `/root`, nor whether a
+  csh login shell reads the line), and since #117 the reads of content: `cat`,
   `head`, `tail` (not `-f`), `grep` (not `-r`, `-d` or `-f`), `sha256sum`,
   `find` without an action, `sort`, `uniq`, `cut` and `tr` in a pipe, `cd`
   and `&&` between them (since #141, after the one `cd /ABS` of a line, a

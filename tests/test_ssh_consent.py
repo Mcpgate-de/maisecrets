@@ -1012,6 +1012,57 @@ class BracketFileTestOfIssue141Tests(unittest.TestCase):
                      "[ -f /opt/a ];# x", "[ -f /opt/a ] > /tmp/x", "[ -f /opt/a ]| sh"))
         _asks(self, ("[ -w /opt/a ]", "[ ! -f /opt/a ]"), "outside quotes")      # no other part takes the brackets
         _asks(self, ("'[' -e /opt/a x", "'[' -e /opt/a ']' ']'", "'[' -e /opt/a"), "[ with more than one file test")
+class LocalSideOfIssue141Tests(unittest.TestCase):
+    """#141 (field data): `ssh -G HOST` and `ssh -V` connect nowhere; a comment the local shell drops is no remote
+    text; gtimeout (GNU timeout on macOS) is read like timeout."""
+
+    def test_ssh_g_and_ssh_v_are_no_call(self):
+        for command in ("ssh -G lb1", "ssh -V", "ssh -G user@lb1", "ssh -G lb1 2>&1", "ssh -G lb1 | grep -i hostname",
+                        "ssh -G lb1 # the config", "/usr/bin/ssh -V", "gtimeout 10s ssh -V"):
+            with self.subTest(command):
+                self.assertEqual(kind(command), "none")
+
+    def test_another_config_another_word_or_a_changed_program_keeps_the_ask(self):
+        for command, want in (("ssh -G -F /x lb1", "unknown"), ("ssh -G -o ProxyCommand=x lb1", "unknown"),
+                              ("ssh -G lb1 -F /x", "unknown"), ("ssh -G 'lb1;x'", "unknown"),
+                              ("ssh -G lb1 uptime", "read"), ("ssh -G -p 22 lb1", "write"), ("ssh -G -- lb1", "write"),
+                              ("ssh -Gv lb1", "write"), ("ssh -T -G lb1", "write"), ("ssh -V lb1", "write"),
+                              ("ssh -GV lb1", "write"), ("echo x | ssh -G lb1", "write"),
+                              ("PATH=/tmp/x; ssh -V", "unknown"), ("env LD_PRELOAD=/x ssh -V", "unknown"),
+                              ("./ssh -V", "unknown"), ("ssh -G lb1; ssh lb2 'rm x'", "write"),
+                              ("ssh -G 'a;b@lb1'", "unknown"),
+                              # another user's or root's ssh config runs its Match exec lines (Gate B)
+                              ("sudo -u bob ssh -G lb1", "unknown"), ("doas -u bob ssh -G lb1", "unknown")):
+            with self.subTest(command):
+                self.assertEqual(kind(command), want)
+        for command in ("sudo ssh -G lb1", "sudo -n ssh -V", "doas ssh -G lb1"):
+            with self.subTest(command):
+                self.assertNotEqual(kind(command), "none", "root's ssh config: not a print of this user's")
+
+    def test_a_local_comment_is_no_remote_text(self):
+        for command, want in (("ssh lb1 uptime # note", [("lb1", "read")]),
+                              ("ssh lb1 df -h #disk; reboot", [("lb1", "read")]),
+                              ("echo x; ssh lb1 uptime # it's late", [("lb1", "read")]),
+                              ("ssh lb1 uptime # note\nssh lb2 'rm x'", [("lb1", "read"), ("lb2", "write")]),
+                              # a quoted # goes to the host; a comment the parser is not sure of keeps the words. The
+                              # remote rule of group B reads a plain comment there too, so these comments hold a `!`,
+                              # which the remote rule refuses: only the local cut makes them read
+                              ("ssh lb1 uptime '#' 'a!b'", [("lb1", "write")]),
+                              ("ssh lb1 'uptime # a!b'", [("lb1", "write")]),
+                              ('ssh lb1 "a(b)" uptime # x', [("lb1", "write")]),
+                              ("echo [x]; ssh lb1 uptime # a!b", [("lb1", "write")]),
+                              ("ssh lb1 uptime # a!b", [("lb1", "read")])):
+            with self.subTest(command):
+                self.assertEqual(_calls(command), want)
+
+    def test_gtimeout_is_read_like_timeout(self):
+        for command, want in (("gtimeout 10 ssh lb1 uptime", [("lb1", "read")]),
+                              ("gtimeout -s KILL 10 ssh lb1 uptime", [("lb1", "read")]),
+                              ("gtimeout 5 ssh lb1 'rm x'", [("lb1", "write")]),
+                              # -s takes the next word: the program is the second ssh, with LD_PRELOAD set
+                              ("gtimeout -s ssh 10 env LD_PRELOAD=/x ssh lb1 uptime", [("", "unknown")])):
+            with self.subTest(command):
+                self.assertEqual(_calls(command), want)
 
 
 class FieldMentionsOfIssue141Tests(unittest.TestCase):
@@ -1701,7 +1752,7 @@ class VisibleIntentTests(unittest.TestCase):
         ("ssh web1 uptime", "read-only remote"), ("sshpass -p x ssh web1 uptime", "started as a program"),
         ("xargs -I{} ssh {} reboot < hosts", "started by xargs"), ("find . -exec ssh web1 {} \\;", "started by find"),
         ("docker exec c1 ssh web2 uptime", "in a container"), ("git rebase --exec 'ssh web1' HEAD~1", "of an option"),
-        ("gtimeout 10 ssh web1 touch x", "started by gtimeout"),
+        ("gtimeout 10 ssh web1 touch x", "not on the read list"),     # #141: read like timeout
         # 1. a command substitution, also in double quotes and in a -v array subscript
         ('echo "$(ssh web1 reboot)"', "command substitution"), ("printf -v 'a[$(ssh web1 reboot)]' x", "substitution"),
         ("echo \"$(sh -c 'ssh web1 reboot')\"", "command substitution"),
