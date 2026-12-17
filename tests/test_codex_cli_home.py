@@ -81,6 +81,18 @@ class CodexCliHomeTests(unittest.TestCase):
             with self.subTest(words=words):
                 self.assertEqual(codex_cli_home.decide(f'bash "{RUN}" {words}', RUN)[0], kind)
 
+    def test_a_relative_launcher_path_is_never_allowed(self):
+        # a relative path names a file in the command's folder; from the plugin folder it would name this launcher
+        old = os.getcwd()
+        os.chdir(Path(RUN).parent.parent)
+        try:
+            self.assertTrue(os.path.samefile("hooks/run.sh", RUN), "the premise")
+            for command in ("bash hooks/run.sh status", "bash ./hooks/run.sh list"):
+                with self.subTest(command=command):
+                    self.assertEqual(codex_cli_home.decide(command, RUN)[0], "deny")
+        finally:
+            os.chdir(old)
+
     def test_the_windows_launcher_is_not_covered(self):
         cmd = str(Path(RUN).with_name("run.cmd"))
         for words in ("status", "settings", "forget SECRET_c1"):
