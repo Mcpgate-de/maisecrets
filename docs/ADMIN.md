@@ -309,7 +309,7 @@ host, `sshfs`, `ssh-copy-id`, `mosh`, `autossh`), also behind `cd …&&`,
   stdout), and since #117 the reads of content: `cat`,
   `head`, `tail` (not `-f`), `grep` (not `-r`, `-d` or `-f`), `sha256sum`,
   `find` without an action, `sort`, `uniq`, `cut` and `tr` in a pipe, `cd`
-  and `&&` between them, `docker ps`, `docker logs` (not `-f`), `docker
+  and `&&` between them, `docker ps`, `docker logs` (not `-f`; its options also after the name), `docker
   inspect -f '{{.State.Status}}'` with a template of named fields, `docker
   exec CONTAINER <one of these reads>`, the same through `docker compose`,
   and `git log` (no patch), `git rev-parse` and `git show REV:path` (with `-C

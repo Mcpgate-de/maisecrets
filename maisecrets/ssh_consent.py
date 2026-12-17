@@ -605,6 +605,25 @@ def _opts_then(args: list[str], spec: "tuple[set[str], set[str]]") -> "list[str]
     return args[k:]
 
 
+def _opts_anywhere(args: list[str], spec: "tuple[set[str], set[str]]") -> "list[str] | None":
+    """The same for a verb whose options may follow its free words (docker logs NAME --tail 50: cobra takes flags
+    anywhere until `--`); never for a verb whose free words run a program (exec, run)."""
+    free: list[str] = []
+    k = 0
+    while k < len(args):
+        if args[k] == "--":
+            return free + args[k + 1:]
+        if args[k].startswith("-") and args[k] != "-":
+            got = _opts_then(args[k:], spec)
+            if got is None:
+                return None
+            k = len(args) - len(got)
+            continue
+        free.append(args[k])
+        k += 1
+    return free
+
+
 def _inspect_ok(args: list[str]) -> bool:
     template, names, k = None, [], 0
     while k < len(args):
@@ -648,8 +667,8 @@ def _docker_ok(args: list[str], piped: bool, root: bool = False) -> bool:
         fmt = [rest[i + 1] for i, a in enumerate(rest[:-1]) if a == "--format"] + \
             [a.split("=", 1)[1] for a in rest if a.startswith("--format=")]
         return all(_template_ok(f, _PS_FIELDS) for f in fmt)
-    if verb == "logs":
-        free = _opts_then(rest, _DOCKER_LOGS)
+    if verb == "logs":                       # #141: options after the name too (docker logs web --tail 50)
+        free = _opts_anywhere(rest, _DOCKER_LOGS)
         return free is not None and (len(free) == 1 or compose) and all(_NAME_RE.match(n) for n in free)
     if verb == "inspect" and not compose:
         return _inspect_ok(rest)
