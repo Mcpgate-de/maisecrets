@@ -52,7 +52,7 @@ class CliClientTests(unittest.TestCase):
             cli.main(list(argv))
         return urls
 
-    @unittest.skipIf(sys.version_info < (3, 11), "a Codex config is read from Python 3.11 (tomllib, C27)")
+    @unittest.skipIf(sys.version_info < (3, 11), "tomllib is Python 3.11+")
     def test_the_entry_route_of_the_slash_command_reads_the_same_list(self):
         # Gate B of #211: /maisecrets sref status runs the entry command, which calls the sref command directly
         self.assertEqual(self.asked("codex", ("entry", "sref", "status")), [CODEX_URL])
@@ -61,7 +61,7 @@ class CliClientTests(unittest.TestCase):
         vault_refs.use_client("claude", from_payload=True)
         self.assertEqual(self.asked("codex"), [CLAUDE_URL], "a hook of Claude Code: its payload's client")
 
-    @unittest.skipIf(sys.version_info < (3, 11), "a Codex config is read from Python 3.11 (tomllib, C27)")
+    @unittest.skipIf(sys.version_info < (3, 11), "tomllib is Python 3.11+")
     def test_sref_in_codex_asks_the_codex_server(self):
         self.assertEqual(self.asked("codex"), [CODEX_URL])
 
