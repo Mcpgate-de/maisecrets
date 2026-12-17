@@ -7,12 +7,12 @@ runner = ["tests/test_a_table_over_two_fields.py::ContinuationTests::test_a_row_
 
 [[proof]]
 path = "the search goes on after the rows of the next field, export"
-file = "maisecrets/detection/core.py"
+file = "maisecrets/detection/export_cells.py"
 find = "        pos = pos if resume < 0 else resume"
 replace = "        pass"
 
 [[proof]]
 path = "the search goes on after the rows of the next field, bars and tabs"
 file = "maisecrets/detection/secret_table.py"
-find = "                more -= 1"
-replace = "                li = k"
+find = "                out += hits\n                k += 1"
+replace = "                out += hits\n                k += 1\n                li = k"

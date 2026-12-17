@@ -119,10 +119,10 @@ def secret_table_hits(text: str) -> list:
 
 def _secret_tables(text: str, lines: list, pos: list) -> list:
     from .personal import _CSV_ROWS, _md_column
-    from .export_cells import three_kinds
+    from .export_cells import _LOOK_AHEAD, Budget, three_kinds
     from .text_index import at_field_end, next_value, table_end
     out = []
-    more = _CSV_ROWS    # rows read past the field of their header, in all: each is read again for a header of its own
+    budget = Budget(text)       # for the rows past the field of their header
 
     def row_hits(li: int) -> "list | None":
         """The hits of line `li` as a row of the table, or None when it is none."""
@@ -170,24 +170,33 @@ def _secret_tables(text: str, lines: list, pos: list) -> list:
         # the table may go on in the next string of the record (#220): those rows only add findings, and the search for
         # the next header goes on where this field ends. A header without a row needs a clear password there
         k = li
-        while more > 0 and k < len(lines) and (pos[k] >= limit or at_field_end(text, pos[k], limit)):
+        shape = (sep, tuple(kinds))
+        while k < len(lines) and (pos[k] >= limit or at_field_end(text, pos[k], limit)):
             at = next_value(text, at)
             k = bisect.bisect_left(pos, at, k)
-            if at >= len(text) or k >= len(lines) or not _goes_on(lines, k, hdr, sep) \
-                    or _own_header(k):
+            if at >= len(text) or k >= len(lines) or not _goes_on(lines, k, hdr, sep):
                 break
-            found = row_hits(k)
-            if not found or not (rows or any(three_kinds(text[s:e]) for s, e, _k, _t in found)):
+            limit = table_end(text, at)
+            shown = False       # one of the first rows there reads as a row with a password
+            for j in range(k, min(k + _LOOK_AHEAD, len(lines))):
+                found = row_hits(j) if pos[j] < limit and budget.left > 0 else None
+                budget.spend(len(lines[j]))
+                if found is None or (j == k and _own_header(k) and not any(
+                        three_kinds(text[s:e]) for s, e, _k, _t in found)):
+                    break
+                shown = bool(found) and (rows > 0 or any(three_kinds(text[s:e]) for s, e, _k, _t in found))
+                if shown:
+                    break
+            if not shown:
                 break
             rows = rows or 1
-            limit = table_end(text, at)
-            while k < len(lines) and more > 0 and pos[k] < limit:
+            while k < len(lines) and pos[k] < limit and not budget.read_before(k, shape):
                 hits = row_hits(k)
+                budget.spend(len(lines[k]))
                 if hits is None:
                     break
                 out += hits
                 k += 1
-                more -= 1
     return out
 
 
