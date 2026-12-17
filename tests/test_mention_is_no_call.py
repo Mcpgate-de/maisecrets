@@ -153,6 +153,20 @@ class NotASecretMentions(unittest.TestCase):
         self.assertEqual(_decision(f"gh issue comment 29 --body '{NAS} {KEY}'", tool="PowerShell"), "deny")
 
 
+class AVariableNameInAPattern(unittest.TestCase):
+    """#224: a variable name inside a quoted argument of a program that only reads sets nothing."""
+
+    def test_the_field_case_passes(self):
+        cmd = (r"""awk '{ if ($0 ~ /^[[:space:]]*(#|$)/) t="comment/empty"; else if ($0 ~ /^[[:space:]]*(export"""
+               r"""[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*=/) { v=$0; sub(/^[^=]*=/,"",v); t=(v ~ /\$\(|`|\$\{?"""
+               r"""[A-Za-z_]/) ? "assignment WITH expansion" : "plain assignment" } else t="OTHER"; c[t]++ } END """
+               r"""{ for (k in c) print c[k], k }' ~/.env.test; grep -oE '^[[:space:]]*(export[[:space:]]+)?(PATH"""
+               r"""|BASH_ENV|ENV|IFS|LD_[A-Z_]+|DYLD_[A-Z_]+|GIT_SSH[A-Z_]*|SSH_[A-Z_]+|PROMPT_COMMAND)=' """
+               r"""~/.env.test | sort -u""")
+        self.assertEqual(_decision(cmd), "pass", _reason(cmd))
+        self.assertEqual(_decision(cmd, ssh_autonomous_hosts=["box1"]), "pass")
+
+
 class EachRuleOfTheReader(unittest.TestCase):
     """only_mentions itself, one case per rule: another check of the hook can refuse the same command, so each rule
     gets a case that only it decides."""
