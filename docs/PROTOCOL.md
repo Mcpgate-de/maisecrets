@@ -265,8 +265,10 @@ missing from a 200 answer.
   call does not run. The result does not change, but a result with a token that
   cannot be noted (a locked or unreadable file) is withheld. A
   token in an encoding other than a JSON escape is not seen. A
-  token in the output of a failed call, of an MCP resource or in any other result (a file read, a web page, a project-scope server)
-  is not noted.
+  token in the output of a failed MCP call of a user-scope server is noted, but
+  only once that server is set up: a failed call starts no metadata request and
+  writes no header (#202). A token of an MCP resource or of any other result (a
+  file read, a web page, a project-scope server) is not noted.
 - **Resolving.** Before a Write, Edit, MultiEdit, NotebookEdit or Bash call,
   the vault looks for noted tokens. It sends one request per origin and puts
   the values in only when every request succeeds; otherwise it denies the call

@@ -14,6 +14,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -514,6 +515,27 @@ class ScrubKeepsTheStructureTests(unittest.TestCase):
             path = Path(d, "t.jsonl")
             path.write_text(done + started, encoding="utf-8")
             _scrub_pass(str(path), [TOOL], [], False, upto=len(done.encode()))
+            text = path.read_text(encoding="utf-8")
+            self.assertEqual(("a ****", started), (json.loads(text.splitlines()[0])["message"]["content"],
+                                                   text.splitlines()[1]))
+
+    def test_the_watchers_last_pass_stops_at_the_line_end_it_measured(self):
+        # #189: a mutation that dropped `upto` in the watcher stayed green, the test above calls _scrub_pass itself.
+        # The client starts a record after the line end was measured: the last pass leaves it whole
+        done = json.dumps({"type": "user", "message": {"content": "a Read"}}) + "\n"
+        started = '{"type": "attachment", "attachment": {"type": "deferred_tools_delta", "addedNames": ["Read'
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d, "t.jsonl")
+            path.write_text(done, encoding="utf-8")
+            measure = ts._wait_for_line_end
+
+            def measured_then_written(p, seconds=5.0):
+                end = measure(p, 0.3)
+                with open(p, "a", encoding="utf-8") as f:
+                    f.write(started)                       # the client goes on writing after the check
+                return end
+            with mock.patch.object(ts, "_wait_for_line_end", measured_then_written):
+                ts._last_pass(str(path), [TOOL], [])
             text = path.read_text(encoding="utf-8")
             self.assertEqual(("a ****", started), (json.loads(text.splitlines()[0])["message"]["content"],
                                                    text.splitlines()[1]))

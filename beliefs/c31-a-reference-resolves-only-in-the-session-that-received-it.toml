@@ -7,6 +7,6 @@ runner = ["tests/test_sref_hooks.py::SrefBashTests::test_another_session_gets_a_
 
 [proof]
 file = "maisecrets/sref_notes.py"
-find = '''            if isinstance(note, dict) and isinstance(note.get("t"), (int, float)) and note["t"] > now - NOTE_TTL \
+find = '''            if isinstance(note, dict) and _fresh(note.get("t"), now) \
                     and session in (note.get("sessions") or []):'''
-replace = '''            if isinstance(note, dict) and isinstance(note.get("t"), (int, float)) and note["t"] > now - NOTE_TTL:'''
+replace = '''            if isinstance(note, dict) and _fresh(note.get("t"), now):'''
