@@ -1732,7 +1732,9 @@ class CoworkDeviceLoginTests(unittest.TestCase):
 
     def test_too_many_codes_name_the_wait_and_start_nothing(self):
         self.srv.device_limit = 0
-        code, text = self.sref("login", self.url)
+        # the refusal of the server is the point, not the time: a loaded runner spent the 3.7 s before the
+        # discovery and the answer said "no time left" (#197)
+        code, text = self.sref("login", self.url, left=30.0)
         self.assertEqual(code, 1)
         self.assertIn("gives no new code at the moment", text)
         self.assertIn(f"Send maisecrets: sref login {self.url} again in 120 s or later.", text)
