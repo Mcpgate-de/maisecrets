@@ -310,9 +310,10 @@ host, `sshfs`, `ssh-copy-id`, `mosh`, `autossh`), also behind `cd …&&`,
   a path in a name, `f=/opt/a; test -f $f`, still asks; since #141 also `cat`
   of `/proc/loadavg`, `/proc/meminfo`, `/proc/cpuinfo` and `/proc/uptime`
   (no other `/proc` path), `dmesg -T` and other options that print (not `-c`,
-  `-C`, `-n`, `-D`, `-E`, `-w`; `-H` only with `--nopager`), `docker images`,
-  `docker image ls`, `docker stats --no-stream`, `find … -newermt DATE` and
-  `printf` of text with `%s` only), and since #117 the reads of content: `cat`,
+  `-C`, `-n`, `-D`, `-E`, `-w`; `-H` only with `-P` or `--nopager`), `docker
+  images`, `docker image ls`, `docker stats --no-stream` (the options before
+  the names, as exact strings), `find … -newermt DATE` and `printf` of text
+  with `%s` and `%%` only), and since #117 the reads of content: `cat`,
   `head`, `tail` (not `-f`), `grep` (not `-r`, `-d` or `-f`), `sha256sum`,
   `find` without an action, `sort`, `uniq`, `cut` and `tr` in a pipe, `cd`
   and `&&` between them, `docker ps`, `docker logs` (not `-f`; its options also after the name), `docker
@@ -329,7 +330,7 @@ host, `sshfs`, `ssh-copy-id`, `mosh`, `autossh`), also behind `cd …&&`,
   wait for a password until the call times out, and git under sudo asks.
   maisecrets masks the output of these reads as it masks
   every output (C2), with or without a question. Paths like `/etc/shadow`,
-  `.env`, `id_*`, `*.pem`, `/proc`, `/root`, `/var/lib/docker`, a `shadow` file,
+  `.env`, `id_*`, `*.pem`, `/proc` (but the four files above for `cat`), `/root`, `/var/lib/docker`, a `shadow` file,
   NetworkManager and netplan files,
   `/etc/mysql`, a shell history, `~/.config`, `~/.local/share` or a name with `secret`, `password` or `token`
   are never a read; that check is a heuristic, not a guarantee.

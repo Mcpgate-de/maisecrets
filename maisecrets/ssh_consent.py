@@ -635,7 +635,7 @@ def _find_ok(args: list[str]) -> bool:
                 return False
             k += 2
         elif a == "-newermt" and k + 1 < len(args) and _FIND_DATE.fullmatch(args[k + 1]):
-            k += 2                           # #141: a literal date; -newerXY of another letter reads a file's time
+            k += 2                           # #141: mtime against a literal date only (field form)
         else:
             return False
     return True
@@ -658,6 +658,8 @@ def _opts_then(args: list[str], spec: "tuple[set[str], set[str]]",
         if opt is None:
             return None
         val, k = _valued(args, k, opt)
+        if val is not None and not opt.startswith("--") and val.startswith("="):
+            val = val[1:]                    # docker's flag parser reads -f=x as the value x (Gate A)
         if val is None or opt in ("-w", "--workdir") and not _path_ok(val):
             return None
         if seen is not None:

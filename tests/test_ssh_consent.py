@@ -766,6 +766,30 @@ class HostStateReadsOfIssue141Tests(unittest.TestCase):
                    "docker compose images", "docker compose stats --no-stream", "docker images > /tmp/x",
                    "docker images -f"), "write")
 
+    def test_each_listed_spelling_is_a_read(self):
+        # Gate A: one positive case per option and field, kept apart from the sets in the code
+        self._all(("dmesg --show-delta", "dmesg --userspace", "dmesg --decode", "dmesg --notime", "dmesg --reltime",
+                   "dmesg --raw", "dmesg -u", "dmesg -e", "dmesg -d", "dmesg -r",
+                   "docker image ls --quiet", "docker images --all", "docker images --filter=dangling=true",
+                   "docker images -f=dangling=true", "docker images --format='{{.ID}} {{.Digest}} {{.CreatedAt}}'",
+                   "docker images --format '{{.SharedSize}} {{.UniqueSize}} {{.VirtualSize}} {{.Containers}}'",
+                   "docker stats --no-stream --format='{{.PIDs}}'", "docker stats --all --no-stream",
+                   "docker stats --no-stream --format '{{.Container}} {{.ID}} {{.MemPerc}} {{.NetIO}} {{.BlockIO}}'"),
+                  "read")
+
+    def test_a_consumed_option_value_is_no_flag(self):
+        # Gate A: the value of --format is never taken as the flag --no-stream, and -f=x gives the value x
+        seen = []
+        self.assertEqual(ssh_consent._opts_then(["--format", "--no-stream", "web"], ssh_consent._DOCKER_STATS, seen),
+                         ["web"])
+        self.assertEqual(seen, [("--format", "--no-stream")])
+        seen = []
+        self.assertEqual(ssh_consent._opts_then(["-f=dangling=true", "--no-trunc"], ssh_consent._DOCKER_IMAGES, seen),
+                         [])
+        self.assertEqual(seen, [("-f", "dangling=true"), ("--no-trunc", None)])
+        self.assertEqual(_calls("ssh lb1 " + shlex_quote("docker stats --format '{{.Name}}' --no-stream=x")),
+                         [("lb1", "write")])
+
     def test_find_by_a_modification_date_is_a_read_in_any_order(self):
         self._all(("find /var/log -newermt '2026-12-01'", "find /var/log -type f -newermt '2026-12-01 10:00' -name x",
                    "find /srv -newermt '1 hour ago' -print", "find /opt/app -maxdepth 2 -newermt 2026-12-01 -type f",
