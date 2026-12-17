@@ -39,7 +39,8 @@ class ShellApplyPatchTests(unittest.TestCase):
                                "tool_use_id": "t180", **client})
 
     def test_codex_refuses_a_shell_patch_with_a_placeholder_and_names_the_tool(self):
-        for command in (patch(self.ref), "cd sub && " + patch(self.ref)):
+        for command in (patch(self.ref), "cd sub && " + patch(self.ref), "cd 'my dir' && " + patch(self.ref),
+                        'cd "my dir" && ' + patch(self.ref), "cd my\\ dir && " + patch(self.ref)):
             with self.subTest(command=command[:20]):
                 out = self.pre(command, CODEX)
                 spec = out.get("hookSpecificOutput", {})
@@ -49,10 +50,16 @@ class ShellApplyPatchTests(unittest.TestCase):
     def test_other_forms_keep_their_way(self):
         self.assertNotEqual(self.pre(patch("hello"), CODEX).get("hookSpecificOutput", {}).get("permissionDecision"),
                             "deny", "no placeholder: Codex intercepts the heredoc itself")
-        out = self.pre("printf %s " + self.ref + " > notes.txt", CODEX)
-        self.assertIn("updatedInput", out.get("hookSpecificOutput", {}), "another command is rewritten as before")
-        out = self.pre(patch(self.ref), CLAUDE)
-        self.assertNotIn("apply_patch tool", str(out), "Claude Code has no apply_patch: no such refusal")
+        other = self.pre("printf %s " + self.ref + " > notes.txt", CODEX)
+        claude = self.pre(patch(self.ref), CLAUDE)
+        if os.name == "nt":
+            # Codex on Windows gets no value in Bash at all (C27): its own refusal, never the patch one
+            self.assertNotIn("apply_patch tool", str(other))
+            return
+        self.assertIn("updatedInput", other.get("hookSpecificOutput", {}), "another command is rewritten as before")
+        # Claude Code has no apply_patch: its heredoc gets the value through the rewrite, as any command
+        self.assertIn("updatedInput", claude.get("hookSpecificOutput", {}), claude)
+        self.assertNotIn("apply_patch tool", str(claude))
 
 
 if __name__ == "__main__":

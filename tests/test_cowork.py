@@ -1734,7 +1734,9 @@ class CoworkDeviceLoginTests(unittest.TestCase):
         self.srv.device_limit = 0
         # the refusal of the server is the point, not the time: a loaded runner spent the 3.7 s before the
         # discovery and the answer said "no time left" (#197)
-        code, text = self.sref("login", self.url, left=30.0)
+        from maisecrets import cli as cli_mod
+        with mock.patch.object(cli_mod, "SREF_COWORK_DISCOVERY_S", 25.0):    # the discovery's own 3 s too
+            code, text = self.sref("login", self.url, left=30.0)
         self.assertEqual(code, 1)
         self.assertIn("gives no new code at the moment", text)
         self.assertIn(f"Send maisecrets: sref login {self.url} again in 120 s or later.", text)

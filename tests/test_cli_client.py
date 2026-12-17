@@ -1,43 +1,65 @@
 """`maisecrets sref` run as a program reads the server list of the client that runs it (#211).
 
 The hook dispatcher sets the client of vault_refs per payload; the CLI never did, so `sref status` in a Codex setup
-read Claude Code's server list and named none of the Codex servers.
+read Claude Code's server list and named none of the Codex servers. The real command runs against two synthetic
+client configs; the discovery is replaced and records the server it would ask. No network.
 
 Run: python3 -m unittest tests.test_cli_client -v
 """
 from __future__ import annotations
 
+import io
+import json
 import os
 import sys
+import tempfile
 import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _isolate  # noqa: E402,F401  first: a temp vault home, never the real one
 
-from maisecrets import cli, vault_refs  # noqa: E402
+from maisecrets import cli, sref_client, vault_refs  # noqa: E402
+
+CLAUDE_URL = "https://claude-side.example.org/mcp"
+CODEX_URL = "https://codex-side.example.org/mcp"
 
 
 class CliClientTests(unittest.TestCase):
-    def run_sref(self, client):
-        import tempfile
-        seen = []
-        empty = tempfile.mkdtemp(prefix="cli-client-profile-")      # never the person's own client config
-        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": empty, "CODEX_HOME": empty}), \
-                mock.patch.object(cli, "_client_now", return_value=client), \
-                mock.patch.dict(cli.COMMANDS, {"sref": lambda args: seen.append(vault_refs.is_codex()) or 0}):
+    def setUp(self):
+        before = vault_refs._CLIENT["name"]
+        self.addCleanup(vault_refs.use_client, before)
+        root = tempfile.TemporaryDirectory(prefix="cli-client-")
+        self.addCleanup(root.cleanup)
+        claude, codex = Path(root.name, "claude"), Path(root.name, "codex")
+        claude.mkdir()
+        codex.mkdir()
+        (claude / ".claude.json").write_text(json.dumps({"mcpServers": {"cc": {"type": "http", "url": CLAUDE_URL}}}))
+        (codex / "config.toml").write_text(f'[mcp_servers.cx]\nurl = "{CODEX_URL}"\n')
+        env = mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(claude), "CODEX_HOME": str(codex)})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def asked(self, client) -> list:
+        urls = []
+        with mock.patch.object(cli, "_client_now", return_value=client), \
+                mock.patch.object(sref_client, "discover_typed",
+                                  lambda cfg, url, **k: urls.append(url) or (None, "no answer")), \
+                redirect_stdout(io.StringIO()):
             cli.main(["sref", "status"])
-        return seen
+        return urls
 
-    def test_sref_in_codex_reads_the_codex_list(self):
-        self.assertEqual(self.run_sref("codex"), [True])
+    def test_sref_in_codex_asks_the_codex_server(self):
+        self.assertEqual(self.asked("codex"), [CODEX_URL])
 
-    def test_sref_elsewhere_reads_the_claude_code_list(self):
+    def test_sref_elsewhere_asks_the_claude_code_server(self):
         vault_refs.use_client("codex")          # left by something before: the command sets its own client
-        self.assertEqual(self.run_sref("claude"), [False])
+        self.assertEqual(self.asked("claude"), [CLAUDE_URL])
         vault_refs.use_client("codex")
-        self.assertEqual(self.run_sref(None), [False], "outside a client session: Claude Code's list, as before")
+        self.assertEqual(self.asked(None), [CLAUDE_URL], "outside a client session: Claude Code's list, as before")
 
 
 if __name__ == "__main__":

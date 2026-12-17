@@ -1398,6 +1398,10 @@ def _windows_file_route(payload: dict, cfg: dict, keys: str) -> str:
             "takes the placeholder. Do not ask the user to type the value in.")
 
 
+# an apply_patch heredoc as the whole command, also after `cd DIR &&` (a quoted or escaped folder too; #180)
+_SHELL_PATCH_RE = re.compile(r"\s*(?:cd\s+(?:'[^']*'|\"[^\"]*\"|(?:\\.|\S)+)\s*&&\s*)?apply_patch\s*<<")
+
+
 def _pre_bash(payload: dict, cfg: dict, tool_input: dict) -> dict:
     """Bash: every value is read into a shell variable in the MAIN shell before the command
     runs, and the placeholder becomes that variable in its quoting context. The read fails
@@ -1477,7 +1481,7 @@ def _pre_bash(payload: dict, cfg: dict, tool_input: dict) -> dict:
     needs_yes = bool(consent) and not consent["covered"]
     if needs_yes and client_of(payload) == "codex":
         return _deny(_consent_codex_refusal(payload, consent))
-    if refs and client_of(payload) == "codex" and re.match(r"\s*(?:cd\s+\S+\s*&&\s*)?apply_patch\s*<<", command):
+    if refs and client_of(payload) == "codex" and _SHELL_PATCH_RE.match(command):
         # the rewrite hides the heredoc from Codex, which then runs apply_patch as a shell command: on Linux there is
         # none (exit 127). The apply_patch tool takes the placeholder on every platform (#180)
         return _deny("maisecrets: this command sends a patch with a placeholder through the shell; Codex then runs "
