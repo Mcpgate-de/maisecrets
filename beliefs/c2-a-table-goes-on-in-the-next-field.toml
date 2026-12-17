@@ -2,17 +2,17 @@
 belief = "c2-a-table-goes-on-in-the-next-field"
 control = "C2"
 serves = ["M1.2"]
-statement = "A password export or a secret table that is split over strings of one record that follow each other is masked in each of them, when the first row there has the table's shape (#220)."
+statement = "A password export or a secret table that is split over strings of one record that follow each other is masked in each of them, when the first row there has the table's width, its URL columns and a cell that reads as a password (#220)."
 runner = ["tests/test_a_table_over_two_fields.py::SplitTests::test_an_export_or_a_table_goes_on_in_the_next_field"]
 
 [[proof]]
 path = "the export ends with its field"
 file = "maisecrets/detection/core.py"
-find = "                if not goes_on(text, cells, secret_cols, first, row):"
+find = "                if not goes_on(text, secret_cols, want, first is not None, row):"
 replace = "                if True:"
 
 [[proof]]
 path = "the table of bars or tabs ends with its field"
 file = "maisecrets/detection/secret_table.py"
-find = "or not _goes_on(lines, k, hdr, sep):"
-replace = "or True:"
+find = "or not _goes_on(lines, k, hdr, sep) \\"
+replace = "or True \\"

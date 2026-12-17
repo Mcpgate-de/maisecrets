@@ -3,9 +3,16 @@ belief = "c2-a-table-of-its-own-in-the-next-field-keeps-its-header"
 control = "C2"
 serves = ["M1.2"]
 statement = "A table that goes on in the next string only adds findings: the search for the next header goes on at the end of the first string, so a table with a header of its own there is read by that header (Gate B of #220)."
-runner = ["tests/test_a_table_over_two_fields.py::SplitTests::test_a_table_of_its_own_in_the_next_field_is_read_by_its_own_header"]
+runner = ["tests/test_a_table_over_two_fields.py::ContinuationTests::test_a_row_that_fits_does_not_take_the_place_of_the_next_header"]
 
-[proof]
+[[proof]]
+path = "the search goes on after the rows of the next field, export"
 file = "maisecrets/detection/core.py"
-find = "        limit = table_end(text, at)   # the rows end with the field of the header (Gate A of #208)"
-replace = "        limit = len(text)"
+find = "        pos = pos if resume < 0 else resume"
+replace = "        pass"
+
+[[proof]]
+path = "the search goes on after the rows of the next field, bars and tabs"
+file = "maisecrets/detection/secret_table.py"
+find = "                more -= 1"
+replace = "                li = k"

@@ -72,7 +72,7 @@ class SplitTests(Base):
             with self.subTest(text):
                 self.assertEqual(self.secrets({"notes": md, "description": text}, "description"), [])
 
-    def test_a_header_without_a_row_takes_no_row_of_the_next_field(self):
+    def test_a_header_without_a_row_takes_no_weak_row_of_the_next_field(self):
         for first, second in (("url,username,password\n", "build,job,release208\n"),
                               ("title,username,password\n", "build,job,release208\n"),
                               ("title,username,password\n", "2.0.1,2.0.2,2.0.3\n"),
@@ -132,6 +132,72 @@ class SplitTests(Base):
         cost(100)
         small, large = cost(1000), cost(4000)
         self.assertLess(large, 7 * small, f"{large:.2f} s for 4000 fields, {small:.2f} s for 1000")
+
+
+class ContinuationTests(Base):
+    """codex review of #220: what the first row of the next string may look like."""
+    OWN = "title,username,password\nshop,u1,Aa1#bQz!x"
+    WITH_URL = "url,username,password\nhttps://a.example.net,u1,Aa1#bQz!x"
+
+    def test_a_row_that_fits_does_not_take_the_place_of_the_next_header(self):
+        # the first row of b fits the table of a (two times by its shape), and the header after it stands in b too
+        for sep in (",", "\t", " | "):
+            first = self.OWN.replace(",", sep)
+            second = "\n".join(sep.join(c) for c in (("db", "u2", "Cc3#bQz!z"), ("title", "password", "username"),
+                                                     ("web", PW, "root1x")))
+            with self.subTest(sep=sep):
+                self.assertIn(PW, self.secrets({"a": first, "b": second}, "b"))
+
+    def test_a_header_with_another_secret_column_is_no_row(self):
+        for sep in (",", "\t", " | "):
+            head = ("title", "password", "version" + "2")
+            second = "\n".join(sep.join(c) for c in (head, ("db", PW, "backend7")))
+            with self.subTest(sep=sep):
+                self.assertEqual(self.secrets({"a": self.OWN.replace(",", sep), "b": second}, "b"), [PW])
+
+    def test_an_empty_cell_is_no_leading_space(self):
+        for sep in (",", ";", "\t"):
+            for row in (("https://b.example.net", "", "longlongword"), ("https://b.example.net", "u2", "longlongword")):
+                with self.subTest(sep=sep, row=row):
+                    self.assertEqual(self.secrets({"a": self.WITH_URL.replace(",", sep), "b": sep.join(row)}, "b"),
+                                     ["longlongword"])
+
+    def test_a_date_or_a_version_beside_a_url_is_no_password(self):
+        for cell in ("2026-03-01", "1.20.13", "v2.10.4"):
+            with self.subTest(cell):
+                self.assertEqual(self.secrets({"a": self.WITH_URL, "b": "https://b.example.net,u2," + cell}, "b"), [])
+
+    def test_a_later_row_keeps_the_rule_of_its_own_table(self):
+        got = self.secrets({"a": self.OWN, "b": "db,u2," + PW + "\nweb,u3,my words here"}, "b")
+        self.assertEqual(got, [PW, "my words here"])
+
+    def test_only_the_string_right_after_the_table_goes_on(self):
+        row = "db,u2," + PW
+        self.assertEqual(self.secrets({"a": self.OWN, "b": row}, "b"), [PW])
+        self.assertEqual(self.secrets({"a": self.OWN, "state": "done", "b": row}, "b"), [])
+
+    def test_a_row_end_of_cr_cr_lf_in_an_lf_export_ends_the_table_as_before(self):
+        t = self.OWN + "\r\r\ntitle,password,username\ndb," + PW + ",root1"
+        self.assertEqual([t[m.start:m.end] for m in self.d.findings(t, "tool")], ["Aa1#bQz!x", PW])
+
+    def test_the_cost_grows_in_line_with_the_input(self):
+        shapes = {
+            "spaces after a bar table": lambda n: "service | password\r" + " " * n * 4,
+            "many secret columns": lambda n: {"a": "title" + ",password" * n + "\n", "b": "x" + ",x" * n},
+            "a long URL before many fields": lambda n: {
+                "a": self.WITH_URL.replace("example.net", "example.net/" + "a" * 20 * n),
+                **{f"k{i}": "https://b.example.net,u2,Bb2#bQz!y" for i in range(n // 4)}},
+        }
+
+        def cost(o) -> float:
+            began = time.process_time()
+            self.d.findings(o, "tool") if isinstance(o, str) else leaves.findings_by_leaf(self.d, o)
+            return time.process_time() - began
+        for name, make in shapes.items():
+            with self.subTest(name):
+                cost(make(100))
+                small, large = min(cost(make(2000)) for _ in range(3)), min(cost(make(8000)) for _ in range(3))
+                self.assertLess(large, 9 * small + 0.05)       # 4 in line, 16 in square
 
 
 class LineEndTests(Base):

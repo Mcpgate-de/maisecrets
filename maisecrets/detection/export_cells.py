@@ -34,9 +34,10 @@ def _export_column(cell: str) -> str:
 _CELL_MAX = 8192   # a quote that no quote closes within this many characters opens no cell: the cell ends its line
 
 
-def _csv_cells(text: str, pos: int, delim: str):
+def _csv_cells(text: str, pos: int, delim: str, text_mode: bool = False):
     """The cells of the CSV row that starts at pos, as (start, end) of each cell's content (its quotes excluded), and
-    the start of the next row. A quoted cell may hold the delimiter, a doubled quote and a line break."""
+    the start of the next row. A quoted cell may hold the delimiter, a doubled quote and a line break. `text_mode`:
+    CR CR LF is one line end (a CRLF file written through a text mode)."""
     cells = []
     n = len(text)
     i = pos
@@ -64,7 +65,7 @@ def _csv_cells(text: str, pos: int, delim: str):
         if i < n and text[i] == delim:
             i += 1
             continue
-        if text.startswith("\r\r\n", i):      # a CRLF file written through a text mode
+        if text_mode and text.startswith("\r\r\n", i):
             i += 2
         elif i < n and text[i] == "\r":
             i += 1
@@ -92,25 +93,38 @@ _URL_COLUMN_RE = _LazyRx(r"(?i)(?:.*[_ -])?(?:ur[il]s?|website|web ?site)|login_
 _URL_CELL_RE = _LazyRx(r"(?i)[a-z][a-z0-9+.-]{1,20}://\S+")
 
 
-def goes_on(text: str, header: list, secrets: list, first, row: list) -> bool:
-    """Whether `row`, the first one of the next string of a record, belongs to the table of `header` (#220). `first` is
-    the first row in the header's own string, or None. A harmless list of the same width (tags, dates, versions) must
-    not count: no cell starts with a space, a URL stands exactly where the table has one, and the secret cell reads as
-    a password, or the URL speaks for the row. With no row of its own the header needs more: a URL under its URL
-    column, or a value of three kinds of characters."""
-    if len(row) != len(header) or any(text[a:a + 1] in (" ", "\t") for a, _b in row):
+_DATE_OR_VERSION_RE = _LazyRx(r"v?\d{1,4}(?:[-./]\d{1,4}){1,3}")
+
+
+def header_urls(text: str, header: list) -> list:
+    """For each column of a header, whether its name says that it holds a URL."""
+    return [bool(_URL_COLUMN_RE.fullmatch(text[a:b].strip())) for a, b in header]
+
+
+def row_urls(text: str, row: list) -> list:
+    """For each cell of a row, whether it is a URL."""
+    return [bool(_URL_CELL_RE.fullmatch(text[a:b])) for a, b in row]
+
+
+def goes_on(text: str, secrets: list, want: list, has_row: bool, row: list) -> bool:
+    """Whether `row`, the first one of the next string of a record, can belong to a table (#220) with these secret
+    columns and URLs in the columns of `want` (row_urls of its first row, or header_urls when it has none yet:
+    `has_row`). No cell starts with a space, no other column names a secret (a header of its own), a URL stands exactly
+    where `want` has one, and the secret cell reads as a password, or a URL speaks for the row. With no row of its own
+    the header needs more: a URL, or a value of three kinds of characters. A list of the same width whose cell reads
+    as a password (a tag such as release208) still counts: nothing tells it from a row."""
+    if len(row) != len(want) or any(a < b and text[a] in " \t" for a, b in row):
+        return False
+    if any(i not in secrets and _export_column(text[a:b]) == "SECRET" for i, (a, b) in enumerate(row)):
+        return False
+    if row_urls(text, row) != want:
         return False
     from .personal import _password_cell
-
-    def urls(cells) -> list:
-        return [bool(_URL_CELL_RE.fullmatch(text[a:b])) for a, b in cells]
-    want = urls(first) if first else [bool(_URL_COLUMN_RE.fullmatch(text[a:b].strip())) for a, b in header]
-    if urls(row) != want:
-        return False
+    has_url = any(want)
     for i in secrets:
         v = text[row[i][0]:row[i][1]]
-        if _password_cell(v) and (first or any(want) or three_kinds(v)):
+        if _password_cell(v) and (has_row or has_url or three_kinds(v)):
             return True
-        if any(want) and len(v) >= 6 and not any(c.isspace() for c in v):
+        if has_url and len(v) >= 6 and not any(c.isspace() for c in v) and not _DATE_OR_VERSION_RE.fullmatch(v):
             return True
     return False

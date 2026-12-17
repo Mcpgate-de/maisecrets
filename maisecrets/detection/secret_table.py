@@ -15,10 +15,10 @@ _SECRET_COL_RE = _LazyRx(r"(?:(?!(?:hash|hashed|encrypted|enc|crypt|crypted|salt
 _PIN_COL_RE = _LazyRx(r"(?:[a-z0-9]{1,16}_)?pin(?:_?code|_?nummer|_?number)?")
 _TABLE_HEAD_RE = _LazyRx(r"[^\W\d_][\w.-]{0,30}(?: [\w.-]{1,30}){0,3}")
 _MD_SEP_RE = _LazyRx(r"[ \t]*(?:\|[ \t]*)?:?-{3,}:?(?:[ \t]*\|[ \t]*:?-{3,}:?)*[ \t]*(?:\|[ \t]*)?")
-# each line end, CR alone too (old Mac tools), and CRLF written twice through a text mode (CR CR LF) as one
-# (bounded: an open run was quadratic in a text of carriage returns)
+# LF, CRLF, CR alone (old Mac tools), LF CR, and CR CR LF (a CRLF file written through a text mode); no other line end
+# of Unicode. Bounded: an open run was quadratic in a text of carriage returns
 _LINE_END_RE = _LazyRx(r"\r{0,3}\n(?:\r(?!\n))?|\r")
-_MD_SEP_LOOSE_RE = _LazyRx(r"[ \t]*\|?(?:[ \t]*:?-+:?[ \t]*\|)+(?:[ \t]*:?-+:?[ \t]*)?")
+_MD_SEP_LOOSE_RE = _LazyRx(r"[ \t]*(?:\|[ \t]*)?(?::?-+:?[ \t]*\|[ \t]*)+(?::?-+:?[ \t]*)?")
 _IDENTIFIER_RE = _LazyRx(r"[A-Z][A-Z0-9_]*")
 
 
@@ -116,6 +116,12 @@ def _secret_tables(text: str, lines: list, pos: list) -> list:
                 hits.append((s0, s0 + len(v), "secret-under-password-column", "SECRET"))
         return hits
 
+    def _own_header(k: int) -> bool:
+        """Line `k` names a secret column where this table has none: a header of its own."""
+        cells = _row_cells(lines[k], sep)
+        return any(not kind and _secret_column(_md_column(lines[k][a:b].strip().strip("*`").strip()))
+                   for (a, b), kind in zip(cells, kinds))
+
     li = 0
     while li < len(lines) - 1:
         hdr = lines[li]
@@ -145,7 +151,8 @@ def _secret_tables(text: str, lines: list, pos: list) -> list:
         while more > 0 and k < len(lines) and (pos[k] >= limit or at_field_end(text, pos[k], limit)):
             at = next_value(text, at)
             k = bisect.bisect_left(pos, at, k)
-            if at >= len(text) or k >= len(lines) or not _goes_on(lines, k, hdr, sep):
+            if at >= len(text) or k >= len(lines) or not _goes_on(lines, k, hdr, sep) \
+                    or _own_header(k):
                 break
             found = row_hits(k)
             if not found or not (rows or any(three_kinds(text[s:e]) for s, e, _k, _t in found)):

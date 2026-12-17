@@ -2579,7 +2579,7 @@ def _export_hits(text: str, low: str, path: str = "") -> list:
     pos = 0
     n = len(text)
     from .text_index import at_field_end, line_starts_inside, next_value, table_end
-    from .export_cells import goes_on
+    from .export_cells import goes_on, header_urls, row_urls
     more = 10000    # rows read past the field of their header, in all: each is read again for a header of its own
     inside = line_starts_inside(text)   # a field that starts inside a line starts a line too (#208)
     while pos < n:
@@ -2616,22 +2616,31 @@ def _export_hits(text: str, low: str, path: str = "") -> list:
         weak = width == 2 and not by_name
         at = cells[0][0]
         limit = table_end(text, at)   # the rows end with the field of the header (Gate A of #208)
-        first, resume = None, -1
+        # `resume`: where the search for the next header goes on when the rows are extra findings only
+        first, want, resume = None, None, -1
+        text_mode = text.startswith("\r\n", pos) and text.startswith("\r\r\n", pos - 1)
+        if text_mode:       # the header's line ends in CR CR LF: its rows do too
+            resume, pos = pos, pos + 2
         while True:
+            if resume >= 0 and more <= 0:
+                break
             if pos >= limit or (text.startswith(("\n", "\r\n"), pos) and at_field_end(text, pos, limit)):
                 # the table may go on in the next string of the record (#220). These rows only add findings: the
                 # search for the next header goes on at the end of this field, so a table of its own there is read
                 resume = pos if resume < 0 else resume
                 at = next_value(text, at)
-                if at >= n or more <= 0:
+                if at >= n:
                     break
-                row, _nxt = _csv_cells(text, at, delim)
-                if not goes_on(text, cells, secret_cols, first, row):
+                row, _nxt = _csv_cells(text, at, delim, text_mode)
+                if want is None:
+                    want = row_urls(text, first) if first else header_urls(text, cells)
+                if not goes_on(text, secret_cols, want, first is not None, row):
                     break
-                pos, limit, weak = at, table_end(text, at), True
-            if text.startswith(("\n", "\r\n"), pos):
+                pos, limit = at, table_end(text, at)
+                want = want if first else None
+            if text.startswith(("\n", "\r\n", "\r\r\n") if text_mode else ("\n", "\r\n"), pos):
                 break   # an empty line ends the table
-            row, nxt = _csv_cells(text, pos, delim)
+            row, nxt = _csv_cells(text, pos, delim, text_mode)
             if len(row) != width:
                 break   # no longer a row of this table: an export's rows all have the header's width
             first = first or row
