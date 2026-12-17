@@ -67,11 +67,12 @@ def cut(layer, s: str, found: list) -> tuple:
     return head, [m for m in found if m.end <= r], ("\n" if head and not head.endswith("\n") else "") + line
 
 
-def rest_only(payload: dict, new_response, codex: bool | None = None) -> dict:
-    """The answer of post_tool for a result in which nothing was masked: {} unless the walk withheld a rest; then the
-    walked result in place of the output (Codex: a block whose reason is the output)."""
+def rest_only(payload: dict, new_response, codex: bool | None = None, held: bool = False) -> dict:
+    """The answer of post_tool for a result in which nothing was masked: {} unless the walk withheld a rest or a text
+    (`held`: its gzip was more than the result's pool, #119); then the walked result in place of the output (Codex: a
+    block whose reason is the output)."""
     from . import remote_layer as _rl
-    if not _rl.NER_DOWN.get("cut"):
+    if not _rl.NER_DOWN.get("cut") and not held:
         return {}
     if codex is None:
         from .hooks import client_of
@@ -81,7 +82,11 @@ def rest_only(payload: dict, new_response, codex: bool | None = None) -> dict:
         text = new_response if isinstance(new_response, str) else json.dumps(new_response, ensure_ascii=False)
         return {"decision": "block",
                 "reason": f"[maisecrets: the tool ran and finished; this is not an error.]\n\n{text}"}
-    return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedToolOutput": new_response}}
+    out = {"hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedToolOutput": new_response}}
+    if held:   # the person sees it too, not only the model (Gate B of #119)
+        out["systemMessage"] = ("maisecrets withheld a text of this tool result: its compressed data was more than "
+                                "one result may unpack, so it could not be checked.")
+    return out
 
 
 def withheld(payload: dict, text: str, codex: bool) -> dict:

@@ -1,0 +1,17 @@
+# c2-a-text-past-the-results-gzip-pool-is-withheld: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c2-a-text-past-the-results-gzip-pool-is-withheld"
+control = "C2"
+serves = ["M1.2"]
+statement = "The result hook scans all strings of one tool result inside one gzip pool; a string whose gzip the spent pool cut short is withheld, so a compressed token after gzip that spends the pool never reaches the model (#119)."
+runner = ["tests/test_tool_channel_normaliser.py::ResultGzipPoolTests::test_a_key_after_a_spent_pool_is_withheld_not_shown", "tests/test_tool_channel_normaliser.py::ResultGzipPoolTests::test_many_gzip_bombs_cost_one_pool_and_the_strings_past_it_are_withheld"]
+
+[proof]
+file = "maisecrets/hooks.py"
+find = '''        if s in starved:
+            gz_held["n"] += 1
+            held_texts.append(raw)
+            return GZIP_HELD'''
+replace = '''        if False:
+            gz_held["n"] += 1
+            held_texts.append(raw)
+            return GZIP_HELD'''

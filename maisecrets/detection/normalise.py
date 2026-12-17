@@ -255,30 +255,39 @@ def _text(raw: bytes):
 
 
 @contextlib.contextmanager
-def one_gzip_pool():
-    """The texts normalised inside share one pool for the gzip output above GZIP_OWN per encoded character. Nested:
-    the outer pool holds."""
+def one_gzip_pool(size: int = MAX_DECODED):
+    """The texts normalised inside share one pool of `size` bytes for the gzip output above GZIP_OWN per encoded
+    character. Nested: the outer pool holds. pool_cuts() counts the gzip runs whose inflate the pool ended."""
     if _POOL.get() is not None:
         yield
         return
-    token = _POOL.set([MAX_DECODED])
+    token = _POOL.set([size, 0])
     try:
         yield
     finally:
         _POOL.reset(token)
 
 
+def pool_cuts() -> int:
+    """How many gzip runs the current pool cut short (0 outside a pool): a text read only in part. The result hook
+    withholds such a text (#119), a record scan reads it to that point."""
+    pool = _POOL.get()
+    return 0 if pool is None else pool[1]
+
+
 _PIECE = 4   # input bytes per inflate step; deflate makes at most 1032 bytes of one input byte
 
 
 def _inflate(raw: bytes, cap: int):
-    """(the gzip output up to cap or None when the stream is broken, the bytes inflated). A broken stream is inflated
+    """(the gzip output up to cap or None when the stream is broken, the bytes inflated, whether the stream ended
+    within the cap). A broken stream is inflated
     again in small pieces, so a stream that breaks late (a wrong trailer) counts the work before the break; the output
     of the piece that breaks is lost, and counts at its most (deflate gives at most 1032 bytes per input byte; one
     more for the bits zlib holds). So a broken stream is inflated twice and counted once."""
     try:
-        got = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(raw, cap)
-        return got, len(got)
+        whole = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        got = whole.decompress(raw, cap)
+        return got, len(got), whole.eof
     except zlib.error:
         pass
     d = zlib.decompressobj(16 + zlib.MAX_WBITS)
@@ -290,8 +299,8 @@ def _inflate(raw: bytes, cap: int):
             i += _PIECE
             tail = d.unconsumed_tail
     except zlib.error:
-        return None, len(out) + min(cap - len(out), (_PIECE + 1) * 1032)
-    return bytes(out), len(out)
+        return None, len(out) + min(cap - len(out), (_PIECE + 1) * 1032), False
+    return bytes(out), len(out), d.eof
 
 
 def _gunzip(raw: bytes, budget: Budget, own: int):
@@ -301,9 +310,11 @@ def _gunzip(raw: bytes, budget: Budget, own: int):
     cap = budget.decoded if pool is None else min(budget.decoded, own + pool[0])
     if cap <= 0:
         return None
-    out, n = _inflate(raw, cap)
+    out, n, done = _inflate(raw, cap)
     if pool is not None:   # the work, also of a broken stream (its trailer fails after the inflate)
         pool[0] -= max(0, n - own)
+        if out is not None and not done and len(out) >= cap and cap < budget.decoded:
+            pool[1] += 1   # the pool, not the text's own limit, ended this inflate
     if out is None or not budget.take(len(out)):
         return None
     return out

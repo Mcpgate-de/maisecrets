@@ -1038,5 +1038,32 @@ class SecondNetWindowTests(unittest.TestCase):
         self.assertLessEqual(second_net.WINDOW_S + 4, result_ms / 1000)
 
 
+class GzipPoolAndServiceTests(unittest.TestCase):
+    """#119 Gate A (codex) B1: a text whose gzip the result's pool cut short goes to the name service as filler, whole:
+    the rules could not read it, so its compressed value must not leave as text."""
+
+    def setUp(self):
+        self.svc = Service("hf", answer=lambda text: [])
+        self.addCleanup(self.svc.close)
+        _reset(remote_detector={"url": self.svc.url, "format": "hf", "model": "fake@1"})
+        self.addCleanup(_reset)
+
+    def test_a_text_past_the_pool_goes_to_the_service_as_filler(self):
+        import base64
+        import gzip
+        token = "gh" + "p_" + "".join("abcdefghijklmnopqrstuvwxyz0123456789"[(i * 5) % 36] for i in range(36))
+        log = "".join(f"2026-11-29 10:{i % 60:02d}:00 INFO request served in 12 ms\n" for i in range(220))
+        key = base64.b64encode(gzip.compress((log + f"GITHUB_TOKEN={token}\n").encode())).decode()
+        # distinct blobs: the layer asks each string once and scans the short ones first
+        blobs = [base64.b64encode(gzip.compress(b"0" * 76000 + bytes([i]))).decode() for i in range(18)]
+        self.assertTrue(all(len(b) < len(key) for b in blobs), "premise: the blobs are scanned before the key")
+        out = hooks.post_tool({"hook_event_name": "PostToolUse", "tool_name": "mcp__x__list", "session_id": "S1",
+                               **CLAUDE, "tool_input": {}, "tool_response": {"items": blobs + [key]}})
+        self.assertTrue(self.svc.received, "premise: the service was asked")
+        sent = json.dumps(self.svc.received)
+        self.assertNotIn(key[:40], sent)
+        self.assertEqual(_out(out)["items"][-1], hooks.GZIP_HELD)
+
+
 if __name__ == "__main__":
     unittest.main()

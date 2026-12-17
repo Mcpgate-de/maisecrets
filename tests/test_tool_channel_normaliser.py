@@ -337,6 +337,153 @@ class RecordGzipPoolTests(unittest.TestCase):
         self.assertIn(plain, masked, "the base64 key after a spent pool")
 
 
+class ResultGzipPoolTests(unittest.TestCase):
+    """#119: the result hook scans each string of a tool result inside one gzip pool of hooks.GZIP_POOL bytes. While
+    it lasts each string decodes as alone; a string whose gzip the spent pool cuts short is withheld, never read in
+    part (the fail-open case of #116 Gate B round 2)."""
+
+    BOMB = base64.b64encode(gzip.compress(b"a" * 70000)).decode()
+
+    @staticmethod
+    def _payload(items: list) -> dict:
+        return {"session_id": "s-gzip-pool", "hook_event_name": "PostToolUse", "tool_name": "mcp__x__list",
+                "tool_use_id": "t-gzip-pool", "tool_input": {}, "tool_response": {"items": items}}
+
+    @staticmethod
+    def _items(out: dict) -> list:
+        return out["hookSpecificOutput"]["updatedToolOutput"]["items"]
+
+    def test_many_gzip_bombs_cost_one_pool_and_the_strings_past_it_are_withheld(self):
+        from maisecrets import hooks
+        items = ["KEY=" + self.BOMB for _ in range(100)]
+        inflated = []
+        real = normalise._inflate
+
+        def spy(*a):
+            got = real(*a)
+            inflated.append(got[1])
+            return got
+        with mock.patch.object(normalise, "_inflate", spy):
+            out = hooks.post_tool(self._payload(items))
+        self.assertLessEqual(sum(inflated), hooks.GZIP_POOL + normalise.GZIP_OWN * len(self.BOMB) * 100,
+                             "the whole result inflates one pool and each run's own part")
+        held = [s for s in self._items(out) if s == hooks.GZIP_HELD]
+        self.assertGreater(len(held), 50, "the strings past the pool are withheld")
+        self.assertLess(len(held), 100, "the strings inside the pool are read as before")
+
+    def test_a_key_after_a_spent_pool_is_withheld_not_shown(self):
+        from maisecrets import hooks
+        token = "gh" + "p_" + "".join("abcdefghijklmnopqrstuvwxyz0123456789"[(i * 11) % 36] for i in range(36))
+        log = "".join(f"2026-11-29 10:{i % 60:02d}:00 INFO request served in 12 ms\n" for i in range(220))
+        key = base64.b64encode(gzip.compress((log + f"GITHUB_TOKEN={token}\n").encode())).decode()
+        blob = base64.b64encode(gzip.compress(b"0" * 76000)).decode()
+        self.assertGreater(len(log) // len(key), normalise.GZIP_OWN, "premise: the log compresses more than 4:1")
+        out = hooks.post_tool(self._payload([blob] * 18 + [key]))   # 18 x 64 KB: more than 1 MB, less than 2 MB
+        self.assertEqual(self._items(out)[-1], hooks.GZIP_HELD)
+        self.assertNotIn(key[:40], json.dumps(out))
+
+    def test_a_key_after_gzip_inside_the_pool_is_masked(self):
+        """Eight blobs of 64 KB (512 KB) stay inside the pool of 1 MB: the key after them is decoded and masked, not
+        withheld (a pool of 64 KB, the record scan's, would withhold it)."""
+        from maisecrets import hooks
+        token = "gh" + "p_" + "".join("abcdefghijklmnopqrstuvwxyz0123456789"[(i * 13) % 36] for i in range(36))
+        log = "".join(f"2026-11-29 10:{i % 60:02d}:00 INFO request served in 12 ms\n" for i in range(220))
+        key = base64.b64encode(gzip.compress((log + f"GITHUB_TOKEN={token}\n").encode())).decode()
+        blob = base64.b64encode(gzip.compress(b"0" * 76000)).decode()
+        out = hooks.post_tool(self._payload([blob] * 8 + [key]))
+        last = self._items(out)[-1]
+        self.assertNotEqual(last, hooks.GZIP_HELD)
+        self.assertNotEqual(last, key, "the key string is masked")
+        self.assertNotIn(key[:40], json.dumps(out))
+
+    def test_the_pool_closes_on_an_error_inside_it(self):
+        """Gate A M1: the pool of a result ends with the hook call, also when a step inside it raises."""
+        from maisecrets import hooks, remote_layer
+        with mock.patch.object(remote_layer, "note_result", side_effect=RuntimeError("inside")):
+            with self.assertRaises(RuntimeError):
+                hooks.post_tool(self._payload(["x"]))
+        self.assertIsNone(normalise._POOL.get())
+
+    def test_a_gzip_run_that_ends_at_the_cap_is_no_cut(self):
+        """Gate A M2: a stream whose whole output fits its cap exactly is read whole and counts no cut; one byte more
+        is a cut."""
+        def run_of(n: int) -> str:
+            return base64.b64encode(gzip.compress(b"a" * n, mtime=0)).decode()
+        n = next(n for n in range(64, 4096) if normalise.GZIP_OWN * len(run_of(n)) == n)
+        for size, cuts in ((n, 0), (n + 1, 1)):
+            with self.subTest(size=size), normalise.one_gzip_pool(0):
+                run = run_of(size)
+                normalise.normalise("K=" + run, ("decode",))
+                if size == n + 1:
+                    self.assertEqual(normalise.GZIP_OWN * len(run), n, "premise: the same cap")
+                self.assertEqual(normalise.pool_cuts(), cuts)
+
+    def test_codex_rollout_loses_the_gzip_of_a_withheld_text(self):
+        """Gate A H1: Codex wrote the raw result into its rollout; the gzip run of a withheld text is scrubbed there."""
+        from maisecrets import hooks
+        token = "gh" + "p_" + "".join("abcdefghijklmnopqrstuvwxyz0123456789"[(i * 17) % 36] for i in range(36))
+        log = "".join(f"2026-11-29 10:{i % 60:02d}:00 INFO request served in 12 ms\n" for i in range(220))
+        key = base64.b64encode(gzip.compress((log + f"GITHUB_TOKEN={token}\n").encode())).decode()
+        blob = base64.b64encode(gzip.compress(b"0" * 76000)).decode()
+        payload = {**self._payload([blob] * 18 + [key]), "turn_id": "t1", "model": "m", "cwd": "/tmp",
+                   "transcript_path": "/tmp/none.jsonl"}
+        payload.pop("hook_event_name")
+        with mock.patch.object(hooks, "_scrub_transcript") as now, \
+                mock.patch.object(hooks, "_scrub_transcript_later") as later:
+            out = hooks.post_tool(payload)
+        self.assertEqual(out.get("decision"), "block", "premise: a Codex answer")
+        self.assertIn(key, now.call_args.args[1])
+        self.assertIn(key, later.call_args.args[1])
+
+    def test_codex_rollout_loses_a_plain_value_beside_the_withheld_gzip(self):
+        """Gate B H1: the rules read a withheld text only in part, so its lines go from the rollout, not only its gzip
+        run: a plain token beside the run went from it before the pool too."""
+        from maisecrets import hooks
+        token = "gh" + "p_" + "".join("abcdefghijklmnopqrstuvwxyz0123456789"[(i * 19) % 36] for i in range(36))
+        log = "".join(f"2026-11-29 10:{i % 60:02d}:00 INFO request served in 12 ms\n" for i in range(220))
+        key = base64.b64encode(gzip.compress(log.encode())).decode()
+        text = f"GITHUB_TOKEN={token}\n{key}\nok"
+        blob = base64.b64encode(gzip.compress(b"0" * 76000)).decode()
+        payload = {**self._payload([blob] * 18 + [text]), "turn_id": "t1", "model": "m", "cwd": "/tmp",
+                   "transcript_path": "/tmp/none.jsonl"}
+        payload.pop("hook_event_name")
+        with mock.patch.object(hooks, "_scrub_transcript") as now, mock.patch.object(hooks, "_scrub_transcript_later"):
+            hooks.post_tool(payload)
+        scrubbed = now.call_args.args[1]
+        self.assertIn(f"GITHUB_TOKEN={token}", scrubbed)
+        self.assertIn(key, scrubbed)
+        self.assertNotIn("ok", scrubbed, "a short line stays")
+
+    def test_the_person_sees_that_a_text_was_withheld(self):
+        from maisecrets import hooks
+        blob = base64.b64encode(gzip.compress(b"0" * 76000)).decode()
+        log = "".join(f"2026-11-29 10:{i % 60:02d}:00 INFO request served in 12 ms\n" for i in range(220))
+        key = base64.b64encode(gzip.compress(log.encode())).decode()
+        out = hooks.post_tool(self._payload([blob] * 18 + [key]))
+        self.assertEqual(self._items(out)[-1], hooks.GZIP_HELD, "premise")
+        self.assertIn("withheld", out.get("systemMessage", ""))
+
+    def test_the_second_net_scrubs_the_lines_of_a_withheld_text(self):
+        """Gate B M2: the mod's second net masks the client's own record of the result; a withheld text goes too."""
+        from maisecrets import hooks, second_net
+        line = "GITHUB_TOKEN=" + "gh" + "p_" + "abcdefghijklmnopqrstuvwxyz0123456789"
+        with mock.patch.object(hooks, "_scrub_transcript_later") as later:
+            second_net._scrub_later([line + "\nok", "x"], [hooks.GZIP_HELD, "x"], "S1", None)
+        self.assertIn(line, later.call_args.args[1])
+
+    def test_a_truncated_stream_is_no_cut(self):
+        """Gate B L1: a stream that ends early (the first line of wrapped base64) is no cut, also with a spent pool."""
+        run = base64.b64encode(gzip.compress(os.urandom(3000), mtime=0)).decode()[:76]
+        with normalise.one_gzip_pool(0):
+            normalise.normalise("K=" + run, ("decode",))
+            self.assertEqual(normalise.pool_cuts(), 0)
+
+    def test_a_result_inside_the_pool_is_unchanged(self):
+        from maisecrets import hooks
+        small = base64.b64encode(gzip.compress(b"plain log line without a value\n" * 40)).decode()
+        self.assertEqual(hooks.post_tool(self._payload([small, "x"])), {})
+
+
 class NormaliseTests(unittest.TestCase):
     def test_a_run_starts_after_one_equals_that_follows_a_name(self):
         """#113: KEY=<run> and KEY:=<run> start a run. The padding at a run's end, a run after "==", a run after an

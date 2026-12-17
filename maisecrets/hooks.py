@@ -2311,16 +2311,25 @@ def _pre_send_message(payload: dict, cfg: dict, tool_input: dict) -> dict:
 
 
 # -------------------------------------------------------------- PostToolUse --
-def _remote_layer(cfg: dict, response, binary, strip: bool, scan_tool, session: str | None = None):
+def _remote_layer(cfg: dict, response, binary, strip: bool, scan_tool, session: str | None = None,
+                  starved: "set | None" = None):
     """The remote detector's findings for the strings of this tool result (remote_layer.for_tool_result), or None
-    when none is set. A failure here leaves the rules alone: it never stops the redaction."""
+    when none is set. A failure here leaves the rules alone: it never stops the redaction. A text in `starved` (its
+    gzip the result's pool cut short, #119) goes to the service as filler, whole: the rules could not read it."""
     conf = cfg.get("remote_detector")
     if not (isinstance(conf, dict) and conf.get("url")):
         return None
+
+    def protect_of():
+        known = _protect(cfg, session)
+        if starved is None:
+            return known
+        # asked per string after its scan (remote_layer._prepare), so the set is filled by then
+        return lambda t: [(0, len(t))] if t in starved else (known(t) if known is not None else None)
     try:
         from . import remote_layer
         return remote_layer.for_tool_result(cfg, response, binary, (lambda x: strip_hidden(x)[0]) if strip else None,
-                                            scan_tool, lambda: _protect(cfg, session), session)
+                                            scan_tool, protect_of, session)
     except Exception as exc:  # noqa: BLE001 - the rules' redaction runs as without the layer
         _debug(f"remote layer: {type(exc).__name__}")
         return None
@@ -2336,6 +2345,24 @@ def _images_as_notes(resp, paths: set, at: tuple = ()):
     if isinstance(resp, list):
         return [_images_as_notes(v, paths, at + (i,)) for i, v in enumerate(resp)]
     return resp
+
+
+# #119: the gzip output that one tool result may inflate in all its strings above each run's own part (GZIP_OWN
+# bytes per encoded character). Field data (584,426 local tool results): 2 held gzip, the largest inflated to 26 bytes
+GZIP_POOL = 1_048_576
+GZIP_HELD = ("[maisecrets withheld this text: the compressed data of this tool result used up what one result may "
+             "unpack, so the masking could not read all of this text.]")
+
+
+HELD_LINE_MIN = 20   # a shorter line of a withheld text stays in a transcript: it is likely to stand elsewhere too
+
+
+def held_forms(texts: list) -> list:
+    """What a transcript scrub masks of a text withheld for its gzip (#119): each line of HELD_LINE_MIN characters or
+    more, as the tool gave it. The rules read the text only in part, so a plain value in it and a gzip run split by a
+    disguise (an entity, a zero-width space) are not known one by one (Gate B)."""
+    lines = (ln.strip() for t in texts for ln in t.splitlines())
+    return list(dict.fromkeys(ln for ln in lines if len(ln) >= HELD_LINE_MIN))
 
 
 def post_tool(payload: dict) -> dict:
@@ -2376,17 +2403,25 @@ def post_tool(payload: dict) -> dict:
     hidden = {"n": 0}
     hidden_runs: list[str] = []
 
+    # one gzip pool for the whole result (#119): a text whose gzip the pool cut short is withheld, never read in part
+    from .detection import normalise as _norm
+    starved: set = set()
+    gz_held = {"n": 0}
+    held_texts: list[str] = []   # the texts as the tool gave them, for the Codex rollout scrub
+
     def scan_tool(s: str) -> list:
-        return detect.scan(s, channel="tool", path=scan_path)
+        before = _norm.pool_cuts()
+        found = detect.scan(s, channel="tool", path=scan_path)
+        if _norm.pool_cuts() != before:
+            starved.add(s)
+        return found
 
     binary, kept = _binary_paths(payload), _kept_paths(payload)
-    layer = _remote_layer(cfg, response, binary, strip, scan_tool, payload.get("session_id"))
-    _rl.note_result(layer)
-
-    net = _sn.key_forms()
+    layer = net = None   # set inside the result's gzip pool below, before the walk calls redact
 
     def redact(s: str, rest: bool = False) -> str:
         nonlocal vault, resolved, short_server
+        raw = s
         if net:
             s = _sn.hide_counted(s, net, hit, values)
         if strip:
@@ -2395,6 +2430,10 @@ def post_tool(payload: dict) -> dict:
             hidden["n"] += gone
             hidden_runs.extend(runs)
         found = layer.matches(s, scan_tool) if layer is not None else scan_tool(s)
+        if s in starved:
+            gz_held["n"] += 1
+            held_texts.append(raw)
+            return GZIP_HELD
         s, found, tail = _tw.cut(layer, s, found) if rest else (s, found, "")
         matches = _whole_refs(s, [m for m in found if swap or not detect.is_fixture(m, s, path)])
         if not matches and not _has_live(cfg):
@@ -2477,16 +2516,25 @@ def post_tool(payload: dict) -> dict:
             return out
         return node
 
-    new_response = walk(response)
+    with _norm.one_gzip_pool(GZIP_POOL):
+        layer = _remote_layer(cfg, response, binary, strip, scan_tool, payload.get("session_id"), starved)
+        _rl.note_result(layer)
+        net = _sn.key_forms()
+        new_response = walk(response)
     if images:
         file_reads.put_back_images(new_response, images)
+    held_lines = held_forms(held_texts) if client_of(payload) == "codex" and cfg.get("scrub_transcript", True) else []
+    if held_lines:
+        # Codex wrote the raw output into its rollout before this hook: a withheld text goes from it too
+        _scrub_transcript_later(payload.get("transcript_path", ""), held_lines, [])
+        _scrub_transcript(payload.get("transcript_path", ""), held_lines, [])
     if swap and not hit["n"] and not hidden["n"]:
         if client_of(payload) == "codex":
             return {"decision": "block", "reason": f"[maisecrets: {swap[2]}]\n\n{file_reads.as_text(new_response)}"}
         return {"systemMessage": swap[2],
                 "hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedToolOutput": new_response}}
     if not hit["n"] and not hidden["n"]:
-        return _tw.rest_only(payload, new_response)
+        return _tw.rest_only(payload, new_response, held=bool(gz_held["n"]))
     from . import events
     tool = payload.get("tool_name") or "tool"
     note = ""
