@@ -101,10 +101,12 @@ def _now_iso(t: float | None = None) -> str:
 _CLIENT = {"name": "claude"}
 
 
-def use_client(client: str) -> None:
+def use_client(client: str, from_payload: bool = False) -> None:
     """The client of this hook run: "codex" takes the client config of Codex (codex_vault.py), any other value the one
-    of Claude Code. One hook process serves one payload, so this is set once at its start."""
+    of Claude Code. One hook process serves one payload, so this is set once at its start. `from_payload`: the hook
+    dispatcher set it from the payload, which a command run inside that hook keeps (#211)."""
     _CLIENT["name"] = "codex" if client == "codex" else "claude"
+    _CLIENT["from_payload"] = from_payload
 
 
 def is_codex() -> bool:

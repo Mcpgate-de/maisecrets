@@ -320,6 +320,21 @@ class Offline(Base):
         self.assertEqual(sorted(os.listdir(HOME / "vault-refs")), [])
         self.assertIsNone(vault_refs._key(Vault().backend, "https://one.example", create=False))
 
+    def test_a_failed_call_never_sets_up_a_server(self):
+        # Gate B of #202: a failed call started the metadata request and wrote the header into the client config,
+        # and its answer could not carry the one-time notice; it now notes only for a server already set up
+        config = self.client_config({"a": {"url": "https://one.example/mcp"}})
+        before = config.read_bytes()
+        asked = []
+        with mock.patch.object(vault_refs, "enable", lambda *a, **k: asked.append(a) or "notice"), \
+                mock.patch.object(vault_refs, "endpoint", lambda *a, **k: True):     # the server names the field
+            out = hooks.post_tool_failure({"tool_name": "mcp__a__customers", "session_id": "s1", **CLAUDE,
+                                           "mcp_server": {"name": "a", "source": "user"}, "tool_input": {},
+                                           "error": f"no such row near {tok('EMAIL_7')}"})
+        self.assertEqual(asked, [], "no setup from a failed call")
+        self.assertEqual(config.read_bytes(), before)
+        self.assertNotIn("notice", str(out))
+
     def test_a_clock_that_steps_back_a_little_keeps_a_released_value(self):
         # #202: with no margin a step back of one second after a release ended the record, and the value was no longer
         # replaced in later output

@@ -43,14 +43,22 @@ class CliClientTests(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
 
-    def asked(self, client) -> list:
+    def asked(self, client, argv=("sref", "status")) -> list:
         urls = []
         with mock.patch.object(cli, "_client_now", return_value=client), \
                 mock.patch.object(sref_client, "discover_typed",
                                   lambda cfg, url, **k: urls.append(url) or (None, "no answer")), \
                 redirect_stdout(io.StringIO()):
-            cli.main(["sref", "status"])
+            cli.main(list(argv))
         return urls
+
+    def test_the_entry_route_of_the_slash_command_reads_the_same_list(self):
+        # Gate B of #211: /maisecrets sref status runs the entry command, which calls the sref command directly
+        self.assertEqual(self.asked("codex", ("entry", "sref", "status")), [CODEX_URL])
+
+    def test_a_client_that_a_hook_set_from_its_payload_stays(self):
+        vault_refs.use_client("claude", from_payload=True)
+        self.assertEqual(self.asked("codex"), [CLAUDE_URL], "a hook of Claude Code: its payload's client")
 
     def test_sref_in_codex_asks_the_codex_server(self):
         self.assertEqual(self.asked("codex"), [CODEX_URL])

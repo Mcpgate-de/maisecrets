@@ -1399,7 +1399,7 @@ def _windows_file_route(payload: dict, cfg: dict, keys: str) -> str:
 
 
 # an apply_patch heredoc as the whole command, also after `cd DIR &&` (a quoted or escaped folder too; #180)
-_SHELL_PATCH_RE = re.compile(r"\s*(?:cd\s+(?:'[^']*'|\"[^\"]*\"|(?:\\.|\S)+)\s*&&\s*)?apply_patch\s*<<")
+_SHELL_PATCH_RE = re.compile(r"\s*(?:cd\s+(?:--\s+)?(?:'[^']*'|\"[^\"]*\"|(?:\\.|\S)+)\s*&&\s*)?apply_?patch\s*<<")
 
 
 def _pre_bash(payload: dict, cfg: dict, tool_input: dict) -> dict:
@@ -2687,8 +2687,10 @@ def _post_tool_guarded(payload: dict) -> dict:
     return result
 
 
-def _note_shown(payload: dict) -> str | None:
-    """The server tokens of this MCP result go into the notes; returns a notice for the person, or None."""
+def _note_shown(payload: dict, enable: bool = True) -> str | None:
+    """The server tokens of this MCP result go into the notes; returns a notice for the person, or None. Without
+    `enable` (a failed call) the tokens are noted only for a server already set up: no metadata request and no change
+    to the client config, whose notice a failed call could not give (Gate B of #202)."""
     from . import vault_refs
     if not vault_refs._tokens([payload.get("tool_response"), payload.get("tool_input")], {}):
         return None
@@ -2699,7 +2701,7 @@ def _note_shown(payload: dict) -> str | None:
         from . import codex_vault
         payload = {**payload, "mcp_server": codex_vault.mcp_server_of(payload) or {}}
     # before the redaction, from the result as the server sent it; the result itself does not change
-    return vault_refs.note_result(payload, cfg, Vault(cfg).backend)[1]
+    return vault_refs.note_result(payload, cfg, Vault(cfg).backend if enable else None)[1]
 
 
 def _selftest():
@@ -2752,7 +2754,7 @@ def post_tool_failure(payload: dict) -> dict:
     if str(payload.get("tool_name") or "").startswith("mcp__"):
         # the model saw the server's tokens of a failed call too: noted, so a later sighting is no first one (#202)
         try:
-            _note_shown({**payload, "tool_response": error})
+            _note_shown({**payload, "tool_response": error}, enable=False)
         except Exception as exc:  # noqa: BLE001 - a note that fails leaves the token unnoted, as before
             _debug(f"failed call notes: {type(exc).__name__}")
     if line := deposit_line(payload):
@@ -3116,7 +3118,7 @@ def main(argv: list[str]) -> int:
     try:
         from . import vault_refs
         # vault references read the client config of this payload's client (Claude Code or Codex)
-        vault_refs.use_client(client_of(payload))
+        vault_refs.use_client(client_of(payload), from_payload=True)
     except Exception as exc:  # noqa: BLE001 - without it a server token stays text
         _debug(f"vault-refs client: {type(exc).__name__}")
     started = time.time()

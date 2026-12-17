@@ -1630,11 +1630,20 @@ def device_poller_main(ack=None) -> int:
     return 0
 
 
+def _sref_client() -> None:
+    """The server list of the client that runs this command: a hook sets it per payload, a program never did, so `sref
+    status` in a Codex setup read Claude Code's list (#211). A client a hook set from its payload stays."""
+    from . import vault_refs
+    if not vault_refs._CLIENT.get("from_payload"):
+        vault_refs.use_client("codex" if _client_now() == "codex" else "claude")
+
+
 def cmd_sref(args: list[str]) -> int:
     """Sensitive References (/maisecrets sref): `status` (the default) names each user-scope server whose gateway
     offers a resolver and whether maisecrets is logged in there; `login [NAME]` logs in in the browser (the person
     gives the consent there; nothing starts without this command); `logout [NAME]` forgets the login. No token, id or
     value is printed."""
+    _sref_client()
     import shlex
     from urllib.parse import urlsplit
 
@@ -2016,11 +2025,6 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if argv[0] == "hook":
         return hook_main(["hook"] + argv[1:])
-    if argv[0] == "sref":
-        # the server list of the client that runs this command: a hook sets it per payload, a program never did, so
-        # `sref status` in a Codex setup read Claude Code's list (#211)
-        from . import vault_refs
-        vault_refs.use_client("codex" if _client_now() == "codex" else "claude")
     # the route of an action that loosens a protection (events.record_weakening): a slash command passes its
     # arguments on stdin, a command line is the CLI. Any program can do either, so it is a name, not a proof
     _ROUTE["v"] = "slash command" if "--args-stdin" in argv[1:] else "cli"

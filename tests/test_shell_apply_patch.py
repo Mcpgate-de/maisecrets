@@ -40,7 +40,8 @@ class ShellApplyPatchTests(unittest.TestCase):
 
     def test_codex_refuses_a_shell_patch_with_a_placeholder_and_names_the_tool(self):
         for command in (patch(self.ref), "cd sub && " + patch(self.ref), "cd 'my dir' && " + patch(self.ref),
-                        'cd "my dir" && ' + patch(self.ref), "cd my\\ dir && " + patch(self.ref)):
+                        'cd "my dir" && ' + patch(self.ref), "cd my\\ dir && " + patch(self.ref),
+                        "cd -- sub && " + patch(self.ref), patch(self.ref).replace("apply_patch", "applypatch", 1)):
             with self.subTest(command=command[:20]):
                 out = self.pre(command, CODEX)
                 spec = out.get("hookSpecificOutput", {})
