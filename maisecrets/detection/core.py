@@ -58,6 +58,7 @@ from .export_cells import _EXPORT_DELIMITERS, _csv_cells, _export_column, _not_a
 from .presidio_regex import PRESIDIO_NOT_AFTER_PLUS, PRESIDIO_LEFT_SUBFIELD, PRESIDIO_CARD_FIRST  # noqa: F401
 from .presidio_regex import _label_consumed, _presidio_regex
 from . import deadline as _deadline
+from . import osc_titles as _titles
 from . import label_starts as _label_starts
 from . import timing as _timing
 from .deadline import ScanIncomplete  # noqa: F401  the library's name: maisecrets.detection.ScanIncomplete
@@ -2524,6 +2525,8 @@ def scan(text: str, enabled: set[str] | None = None, channel: str = "prompt", pa
         hits = _fields.added(text, hits, spans, lambda t: scan(t, enabled, channel, "", rule_list)) if spans else hits
         if channel == "tool" and rule_list is None and "|" in text:
             hits = _fields.md_key_value_hits(text, hits, lambda t: scan(t, enabled, channel, "", rule_list))
+        if channel == "tool" and rule_list is None and ("\x1b]" in text or "\x9d" in text):   # titles alone (#213)
+            hits = _titles.add(text, hits, lambda t: scan(t, enabled, channel, "", rule_list))
     except ScanIncomplete as cut:   # fields.added gives the hits of this text, also of the rows before (#203)
         raise ScanIncomplete(list(cut.findings if cut.findings is not None else hits)) from None
     return hits

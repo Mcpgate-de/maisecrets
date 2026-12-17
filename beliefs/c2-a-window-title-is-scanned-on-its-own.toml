@@ -1,0 +1,11 @@
+# c2-a-window-title-is-scanned-on-its-own: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c2-a-window-title-is-scanned-on-its-own"
+control = "C2"
+serves = ["M1.3"]
+statement = "In a tool result the text of a terminal window title (OSC 0, 1 or 2, up to 512 characters) is scanned as a text of its own, and a value it finds keeps its own place in the title: an address in HTML entities inside a title was found nowhere, because the cleaned copy removes the escape with its text (#213)."
+runner = ["tests/test_osc_titles.py::TitleTests::test_an_encoded_address_in_a_title_is_found_at_its_place"]
+
+[proof]
+file = "maisecrets/detection/osc_titles.py"
+find = "                seen[title] = scan_one(title)\n"
+replace = "                seen[title] = []\n"

@@ -569,9 +569,36 @@ class DigitLabelTests(unittest.TestCase):
                      # Gate B: JSON with CRLF, a key line with trailing spaces past 200 characters, a long line
                      # that ends in a JSON key that opens an object
                      f'{{\r\n "access": {{\r\n  "tokens": {c}', "access:" + " " * 250 + f"\n  tokens_used: {c}",
-                     "x" * 300 + f' "access": {{\n"tokens": {c}'):
+                     "x" * 300 + f' "access": {{\n"tokens": {c}',
+                     # a YAML list item, a TOML array table and a quoted or dotted table name (#170, the rest of it)
+                     f"- access:\n    tokens: {c}", f"[[access]]\ntokens = {c}", f'["access"]\ntokens = {c}',
+                     f'[server."access"]\ntokens_used = {c}', f"  - api_key:\n      tokens: {c}"):
             with self.subTest(text=text):
                 self.assertEqual(self.labels(text), [("SECRET", "credential")])
+        for text in (f"- usage:\n    tokens: {c}", f"[[usage]]\ntokens = {c}", f'["stats"]\ntokens = {c}',
+                     # Gate A: a YAML list item's sibling is no child; a dot inside a quoted table name is no path dot
+                     f"- access:\n  tokens: {c}", f'["usage.access"]\ntokens = {c}'):
+            with self.subTest(text=text):
+                self.assertEqual(self.labels(text), [], "a count scope or a sibling stays a count")
+        self.assertEqual(self.labels(f'["api_key.v2"]\ntokens = {c}'), [("SECRET", "credential")])
+        # Gate B: whitespace inside the brackets and around dots, single quotes, a quoted list key, CRLF
+        for text in (f'[ "api_key.v2" ]\ntokens = {c}', f'[server . "api_key.v2"]\ntokens = {c}',
+                     f'[ server."access" ]\ntokens = {c}', f"['access']\ntokens = {c}",
+                     f'- "access":\n   tokens: {c}', f"- access:\n   tokens: {c}", f"[[access]]\r\ntokens = {c}"):
+            with self.subTest(text=text):
+                self.assertEqual(self.labels(text), [("SECRET", "credential")])
+        # a quoted dot keeps the count scope; a bare name with a space, an INI section or unpaired brackets is no table
+        for text in (f'[ "usage.access" ]\ntokens = {c}', f'[server. "usage.access"]\ntokens = {c}',
+                     f"['usage.access']\ntokens = {c}", f"[API Usage]\ntokens = {c}", f"[auth service]\ntokens = {c}",
+                     f"[[access]\ntokens = {c}", f"[access]]\ntokens = {c}"):
+            with self.subTest(text=text):
+                self.assertEqual(self.labels(text), [])
+        from maisecrets.detection.value_checks import _parent_key
+        for text, key in ((f"- usage:\n    tokens: {c}", "usage"), (f"[[usage]]\ntokens = {c}", "usage"),
+                          (f'["stats"]\ntokens = {c}', "stats"), (f'[server."api_key.v2"]\ntokens = {c}', "api_key.v2"),
+                          (f"- access:\n  tokens: {c}", None)):
+            with self.subTest(parent=text):
+                self.assertEqual(_parent_key(text, text.index("\n") + 1), key)
         # a count scope, a plain object, a nested count table and a key line longer than a key line stay counts;
         # #175: `token`, the singular, names no credential above a usage block
         for text in (f"usage:\n  tokens: {c}", f"[usage]\ntokens = {c}", f'{{\n "usage": {{\n  "tokens": {c}\n }}\n}}',

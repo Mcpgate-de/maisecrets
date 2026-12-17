@@ -236,7 +236,7 @@ def _recently_trashed(claude: str) -> bool:
 
 def expected(cwd: str = "") -> bool:
     """Whether maisecrets is meant to run here, by the same rule under which it writes its heartbeat
-    (guard.json present, or a synced copy)."""
+    (guard.json present, a synced copy, or this script placed beside a synced copy: maisecrets.hooks._guard_placed)."""
     cfg = _load(os.path.join(_home(), "guard.json"))
     mode = cfg.get("expect")
     if mode == "off":

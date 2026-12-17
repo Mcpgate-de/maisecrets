@@ -9,6 +9,15 @@ each client protects per data flow, with the proof, is in [PROTECTION-MATRIX.md]
 What the plugin does not protect. Each item is a limit of the mechanism, not
 a to-do.
 
+- **Terminal escapes in a tool result (#213).** The text of a window title (OSC 0,
+  1 or 2) is scanned on its own, up to 512 characters and the first 64 distinct
+  titles of a text; a value found there is masked at its place in the title. The text of other terminal commands (a link target of OSC 8, OSC 7, 9, 777, 1337,
+  633) and a longer title are removed from the cleaned copy without a scan of
+  their own, so a value only that copy could read stays unfound there. A prompt
+  gets no title scan. A value found in the text of any terminal command ends
+  with that text: a secret that a title cuts in two (its head in the title, its
+  tail after the terminator) is masked in the title only, and its tail shows.
+
 - **Code that the agent runs as the person can call maisecrets (#98).** A shell
   command that imports a module of maisecrets is refused, in its own text and in the
   file that Python runs (a script, a module of the folder by `-m`, code on its input).
