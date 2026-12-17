@@ -1449,6 +1449,14 @@ def _pre_bash(payload: dict, cfg: dict, tool_input: dict) -> dict:
     if _calls_a_hook_entry(command, broad=bool(cfg.get("ssh_consent"))):
         return _deny("maisecrets: this command calls a maisecrets hook directly; only the client calls the hooks. "
                      "The command did not run.")
+    if client_of(payload) == "codex":
+        # #55: Codex drops the home variable from a command's environment (codex_cli_home.py)
+        from . import codex_cli_home
+        home_call = codex_cli_home.decide(command, _run_sh())
+        if home_call and home_call[0] == "deny":
+            return _deny(home_call[1])
+        if home_call:
+            return _updated(payload, {**tool_input, "command": home_call[1]})
     ctxs = _shell_contexts(command)
     refs = [(k, a, b) for k, a, b in find_refs(command) if ctxs[a] != "comment"]
     from . import vault_refs

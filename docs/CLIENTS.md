@@ -256,8 +256,12 @@ Measured on 2026-11-15 with Claude Code 2.1.325 and codex-cli 0.169.0 (harness s
   `CODEX_THREAD_ID`; each equals the `session_id` of the hook payloads. Codex passes on the Claude Code variable of
   the shell that started it, so a command checks both.
 - **Codex drops a variable whose name holds `SECRET`** from a command's environment (`shell_environment_policy`,
-  default excludes): a maisecrets command in Codex reads the default home, not a `MAISECRETS_HOME` the hooks get.
-  The Codex harness sets it with `shell_environment_policy.set` for the self-test.
+  default excludes): a maisecrets command in Codex would read the default home, not a `MAISECRETS_HOME` the hooks
+  get. With a home that is not the default, the Bash hook in Codex puts it into `bash "<plugin>/hooks/run.sh"`
+  `status`, `status all`, `status test`, `list`, `list uses [N]` and `audit [N]` and allows them (Codex asks no
+  question for them); it refuses a maisecrets command that changes something, and the other views (`settings`,
+  `rules`, `term`, `ner`, `guard status`) run as before, with the default home (#55, `maisecrets/codex_cli_home.py`).
+  The Codex harness sets the home with `shell_environment_policy.set` for the self-test.
 - **The marketplace copies.** Claude Code clones a marketplace to the `installLocation` that
   `plugins/known_marketplaces.json` names (`plugins/marketplaces/<name>`), with `lastUpdated`. Codex clones a Git
   marketplace to `$CODEX_HOME/.tmp/marketplaces/<name>` and reads `.agents/plugins/marketplace.json` or, without it,

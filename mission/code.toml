@@ -47,6 +47,7 @@
 "maisecrets/codex_helper.py" = { controls = ["C27"] }
 "maisecrets/codex_trust.py" = { controls = ["C13"] }
 "maisecrets/codex_vault.py" = { controls = ["C27"] }
+"maisecrets/codex_cli_home.py" = { controls = ["C8"] }
 "maisecrets/consent_report.py" = { none = "a report the person runs over the ssh consent check (C21) of earlier sessions; it changes no setting, consent or decision" }
 "maisecrets/consent_store.py" = { controls = ["C21"] }
 "maisecrets/connector_proxy.py" = { controls = ["C14"] }
