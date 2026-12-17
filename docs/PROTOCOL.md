@@ -267,12 +267,13 @@ missing from a 200 answer.
   token in an encoding other than a JSON escape is not seen. A
   token in the output of a failed MCP call of a user-scope server is noted, but
   only once that server is set up: a failed call starts no metadata request and
-  writes no header (#202). Before the setup, a token of such a failed call, or
-  of a result whose metadata request got no answer (a network error, a 5xx,
-  408 or 429), keeps its first sighting and session in a separate record for
-  24 hours. That record never resolves, and the token stays text. When the
-  server is set up, the note takes that first sighting, so a later showing is
-  no first one (#202). A token of an MCP resource or of any other result (a
+  writes no header (#202). Before a server is set up, each of its tokens
+  (also from a failed call) keeps its first sighting, sessions and display in
+  a separate record for 24 hours, written before the metadata request. That
+  record never resolves and never denies; the token stays text. When the
+  server is set up and shows the key again, the note takes the earlier time
+  and the display check, so a later showing is no first one (#202). A token of
+  an MCP resource or of any other result (a
   file read, a web page, a project-scope server) is not noted.
 - **Resolving.** Before a Write, Edit, MultiEdit, NotebookEdit or Bash call,
   the vault looks for noted tokens. It sends one request per origin and puts
