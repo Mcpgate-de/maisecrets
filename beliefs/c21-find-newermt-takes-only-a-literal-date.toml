@@ -1,0 +1,11 @@
+# c21-find-newermt-takes-only-a-literal-date: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-find-newermt-takes-only-a-literal-date"
+control = "C21"
+serves = ["M3.4"]
+statement = "With ssh_consent on, `find` with -newermt and a literal date (letters, digits, blanks and : . , + -) is a read among the other allowed find predicates; an action (-delete, -exec, -ok, -fprint, -fls), TZ=\"…\", @epoch, another -newerXY letter or a sensitive start path keep the ask (#141)."
+runner = ["tests/test_ssh_consent.py::HostStateReadsOfIssue141Tests::test_find_with_an_action_or_another_time_source_keeps_the_ask"]
+
+[proof]
+file = "maisecrets/ssh_consent.py"
+find = "_FIND_DATE = re.compile(r\"[0-9A-Za-z][0-9A-Za-z :.,+-]{0,63}\")     # no TZ=\"\u2026\", no @epoch"
+replace = "_FIND_DATE = re.compile(r\".{1,64}\")     # no TZ=\"\u2026\", no @epoch"

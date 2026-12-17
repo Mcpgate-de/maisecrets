@@ -1,0 +1,11 @@
+# c21-docker-images-and-stats-read-only-without-a-stream: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-docker-images-and-stats-read-only-without-a-stream"
+control = "C21"
+serves = ["M3.4"]
+statement = "With ssh_consent on, `docker images` and `docker image ls` with display options and at most one reference, and `docker stats` only with --no-stream before the names, are reads; --format only with named fields; stats without --no-stream (it never ends), a wide template, another verb or docker compose keep the ask (#141)."
+runner = ["tests/test_ssh_consent.py::HostStateReadsOfIssue141Tests::test_stats_that_stream_a_wide_template_or_another_verb_keeps_the_ask"]
+
+[proof]
+file = "maisecrets/ssh_consent.py"
+find = "        if free is None or stats and (\"--no-stream\", None) not in seen:"
+replace = "        if free is None:"

@@ -1,0 +1,11 @@
+# c21-cat-reads-only-four-named-proc-files: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-cat-reads-only-four-named-proc-files"
+control = "C21"
+serves = ["M3.4"]
+statement = "With ssh_consent on, `cat` on a host reads exactly /proc/loadavg, /proc/meminfo, /proc/cpuinfo and /proc/uptime as exact strings; every other /proc path or spelling (/proc/self/..., /proc/1/environ, /proc/loadavg/.., //proc/loadavg) and another reader of these files keep the ask (#141)."
+runner = ["tests/test_ssh_consent.py::HostStateReadsOfIssue141Tests::test_another_proc_path_or_spelling_keeps_the_ask"]
+
+[proof]
+file = "maisecrets/ssh_consent.py"
+find = "    return all(_file_ok(p, root and content) or cmd == \"cat\" and p in _PROC_READS for p in files) if files else piped"
+replace = "    return all(_file_ok(p, root and content) or cmd == \"cat\" and p.startswith(\"/proc/\") for p in files) if files else piped"

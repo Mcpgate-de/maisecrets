@@ -702,6 +702,108 @@ class DockerLogsOptionsAfterTheNameOfIssue141Tests(unittest.TestCase):
                 self.assertEqual(_calls("ssh lb1 " + shlex_quote(remote)), [("lb1", "write")])
 
 
+class HostStateReadsOfIssue141Tests(unittest.TestCase):
+    """#141 group A (field data): four /proc files, the kernel log, the image list and one sample of container stats,
+    find by a modification date, and printf of fixed text are reads. Each near form that clears or follows the log,
+    streams, runs an action, evaluates a number or names another /proc path keeps the ask. git status keeps it too:
+    also with --no-optional-locks it runs core.fsmonitor and a clean filter of the repository's configuration."""
+
+    def _all(self, remotes, want):
+        for remote in remotes:
+            with self.subTest(remote):
+                self.assertEqual(_calls("ssh lb1 " + shlex_quote(remote)), [("lb1", want)])
+
+    def test_the_four_proc_files_are_reads_with_cat(self):
+        self._all(("cat /proc/loadavg", "cat /proc/meminfo", "cat /proc/cpuinfo", "cat /proc/uptime",
+                   "cat /proc/loadavg /proc/uptime; free -h", "sudo -n cat /proc/meminfo",
+                   "cat /proc/cpuinfo | grep -c processor", "docker exec web cat /proc/loadavg"), "read")
+
+    def test_another_proc_path_or_spelling_keeps_the_ask(self):
+        self._all(("cat /proc/self/environ", "cat /proc/1/environ", "cat /proc/self/status", "cat /proc/loadavg/..",
+                   "cat //proc/loadavg", "cat /proc/./loadavg", "cat /proc/meminfo/", "cat /PROC/loadavg",
+                   "cat /proc/kcore", "cat /proc/loadavg /proc/1/environ", "cat proc/loadavg",
+                   # the field form is cat: another reader of the same file waits for field data
+                   "head /proc/meminfo", "ls /proc/loadavg", "test -f /proc/loadavg"), "write")
+
+    def test_the_kernel_log_with_options_that_print_is_a_read(self):
+        self._all(("dmesg", "dmesg -T", "dmesg -T | tail -50", "dmesg -T | grep -i oom", "dmesg -H --nopager",
+                   "dmesg -HP", "dmesg --human -P", "dmesg -Tx", "dmesg -l err,warn", "dmesg --level=err -T",
+                   "dmesg -lerr", "sudo -n dmesg -T | tail -n 20", "dmesg --ctime --kernel", "dmesg -t -k"), "read")
+
+    def test_a_dmesg_that_clears_sets_the_console_follows_or_pages_keeps_the_ask_with_its_reason(self):
+        for remote in ("dmesg -c", "dmesg -C", "dmesg --clear", "dmesg --read-clear", "dmesg -n 1", "dmesg -n1",
+                       "dmesg -D", "dmesg -E", "dmesg --console-off", "dmesg --console-on", "dmesg --console-level=1",
+                       "dmesg -w", "dmesg --follow", "dmesg -W", "dmesg --follow-new", "dmesg -Tw", "dmesg -Tc",
+                       "dmesg -H", "dmesg --human", "dmesg -HT", "dmesg -F /var/log/dmesg", "dmesg -S", "dmesg -l",
+                       "dmesg -l -c", "dmesg --level", "dmesg --level=", "dmesg -l ERR", "dmesg -s 1000",
+                       "dmesg --nopage -H", "dmesg x", "dmesg -T > /tmp/k"):
+            with self.subTest(remote):
+                v = ssh_consent.classify("ssh lb1 " + shlex_quote(remote), parse)
+                self.assertEqual([(c.host, c.kind) for c in v.calls], [("lb1", "write")])
+                if ">" not in remote:
+                    self.assertIn("dmesg with an option that clears", v.calls[0].why)
+
+    def test_the_image_list_and_one_sample_of_stats_are_reads(self):
+        self._all(("docker images", "docker images -a", "docker image ls", "docker images nginx",
+                   "docker images --format '{{.Repository}}:{{.Tag}} {{.Size}}'",
+                   "docker images --format 'table {{.Repository}}\\t{{.Tag}}\\t{{.CreatedSince}}'",
+                   "docker images -q --no-trunc", "docker images --digests registry.example.internal/app:1.2",
+                   "docker images -f dangling=true", "docker image ls --filter reference=app",
+                   "docker stats --no-stream", "docker stats --no-stream web db",
+                   "docker stats --no-stream --format '{{.Name}} {{.CPUPerc}} {{.MemUsage}}'",
+                   "docker stats -a --no-stream --no-trunc", "sudo -n docker stats --no-stream"), "read")
+
+    def test_stats_that_stream_a_wide_template_or_another_verb_keeps_the_ask(self):
+        self._all(("docker stats", "docker stats web", "docker stats --no-stream=false", "docker stats -a",
+                   "docker stats --format --no-stream", "docker stats web --no-stream",
+                   "docker stats --no-stream -- web", "docker stats --no-stream --format '{{json .}}'",
+                   "docker stats --no-stream --format '{{.Repository}}'", "docker stats --no-stream --format json",
+                   "docker images --format '{{json .}}'", "docker images --format json",
+                   "docker images --format '{{.Name}}'", "docker images --format '{{printf \"%v\" .}}'",
+                   "docker images a b", "docker images ../x", "docker images --tree", "docker image rm nginx",
+                   "docker image prune -f", "docker image ls -x", "docker image inspect nginx",
+                   "docker compose images", "docker compose stats --no-stream", "docker images > /tmp/x",
+                   "docker images -f"), "write")
+
+    def test_find_by_a_modification_date_is_a_read_in_any_order(self):
+        self._all(("find /var/log -newermt '2026-12-01'", "find /var/log -type f -newermt '2026-12-01 10:00' -name x",
+                   "find /srv -newermt '1 hour ago' -print", "find /opt/app -maxdepth 2 -newermt 2026-12-01 -type f",
+                   "find /var/log -newermt 2026-12-01 ! -newermt 2026-12-02", "find /var/log -newermt yesterday -ls"),
+                  "read")
+
+    def test_find_with_an_action_or_another_time_source_keeps_the_ask(self):
+        self._all(("find /var/log -newermt 2026-12-01 -delete", "find /var/log -newermt 2026-12-01 -fprint /tmp/x",
+                   "find /var/log -newermt 2026-12-01 -ok rm", "find /var/log -newermt 2026-12-01 -exec rm",
+                   "find /var/log -newermt 2026-12-01 -fls /tmp/x", "find /var/log -newermt",
+                   "find /var/log -newermt 'TZ=\"UTC\" 2026-12-01'", "find /var/log -newermt @1700000000",
+                   "find /var/log -newermt '-1 day'", "find /var/log -newerct 2026-12-01",
+                   "find /var/log -newermm /etc/shadow", "find /proc -newermt 2026-12-01"), "write")
+
+    def test_printf_of_text_is_a_read(self):
+        self._all(("printf 'hello\\n'", "printf '%s\\n' a b", "printf '=== %s ===\\n' disk; df -h",
+                   "printf 'done 100%%\\n'", "printf x", "printf '%s %s\\n' -v --"), "read")
+
+    def test_printf_with_an_option_or_a_numeric_conversion_keeps_the_ask_with_its_reason(self):
+        for remote in ("printf -v x '%s' a", "printf -- '%s' a", "printf '%d\\n' x=5", "printf '%5s' a",
+                       "printf '%*s' 5 a", "printf '%b' a", "printf '%(%F)T'", "printf", "printf '%n'",
+                       "printf '%q' a", "printf '%i' PATH=0", "printf '%-s' a"):
+            with self.subTest(remote):
+                v = ssh_consent.classify("ssh lb1 " + shlex_quote(remote), parse)
+                self.assertEqual([(c.host, c.kind) for c in v.calls], [("lb1", "write")])
+                self.assertIn("printf with an option or a conversion other than %s", v.calls[0].why)
+
+    def test_printf_with_a_redirect_a_pipe_into_a_program_or_an_expansion_keeps_the_ask(self):
+        self._all(("printf '%s' a > /tmp/x", "printf '%s' a >> ~/.bashrc", "printf 'rm -rf /srv' | sh",
+                   "printf '%s' a | tee /etc/motd", "printf $HOME", "printf '%s' `id`", "printf \"$(id)\""), "write")
+
+    def test_git_status_keeps_the_ask_also_without_optional_locks(self):
+        # measured with git 2.54: `git --no-optional-locks status` runs core.fsmonitor and a filter.*.clean program
+        self._all(("git -C /srv/app --no-optional-locks status", "git --no-optional-locks -C /srv/app status --short",
+                   "git -C /srv/app --no-optional-locks status -s", "git -C /srv/app --no-optional-locks status -b",
+                   "git -C /srv/app --no-optional-locks status --porcelain", "git -C /srv/app status",
+                   "git status"), "write")
+
+
 class FileTestOfIssue126Tests(unittest.TestCase):
     """#126 (field data, remote command 2 of 2026-11-30): `test -f PATH` with a literal path reads. The field command
     itself set the path in a name first (`f=…; test -f $f`); a name keeps the ask, so that command still asks."""

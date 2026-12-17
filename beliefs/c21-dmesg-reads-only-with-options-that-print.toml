@@ -1,0 +1,11 @@
+# c21-dmesg-reads-only-with-options-that-print: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-dmesg-reads-only-with-options-that-print"
+control = "C21"
+serves = ["M3.4"]
+statement = "With ssh_consent on, `dmesg` on a host is a read only with options that print (-T -x -k -u -t -e -d -r, -l LEVELS, their long names, -H only with -P or --nopager); an option that clears the log, sets the console, follows, reads a file, or -H with a pager keeps the ask with its reason (#141)."
+runner = ["tests/test_ssh_consent.py::HostStateReadsOfIssue141Tests::test_a_dmesg_that_clears_sets_the_console_follows_or_pages_keeps_the_ask_with_its_reason"]
+
+[proof]
+file = "maisecrets/ssh_consent.py"
+find = "_DMESG_FLAGS = re.compile(r\"^-[TPxkutedrH]+$\")"
+replace = "_DMESG_FLAGS = re.compile(r\"^-[A-Za-z]+$\")"

@@ -307,7 +307,12 @@ host, `sshfs`, `ssh-copy-id`, `mosh`, `autossh`), also behind `cd …&&`,
   `sleep` with one number up to 300 s (`2`, `.5`, `2s`, `5m`), `true` alone,
   `which` and `command -v` with program names, and `echo` of any text to
   stdout; since #126 `test` with one file test such as `-f` on a literal path;
-  a path in a name, `f=/opt/a; test -f $f`, still asks), and since #117 the reads of content: `cat`,
+  a path in a name, `f=/opt/a; test -f $f`, still asks; since #141 also `cat`
+  of `/proc/loadavg`, `/proc/meminfo`, `/proc/cpuinfo` and `/proc/uptime`
+  (no other `/proc` path), `dmesg -T` and other options that print (not `-c`,
+  `-C`, `-n`, `-D`, `-E`, `-w`; `-H` only with `--nopager`), `docker images`,
+  `docker image ls`, `docker stats --no-stream`, `find … -newermt DATE` and
+  `printf` of text with `%s` only), and since #117 the reads of content: `cat`,
   `head`, `tail` (not `-f`), `grep` (not `-r`, `-d` or `-f`), `sha256sum`,
   `find` without an action, `sort`, `uniq`, `cut` and `tr` in a pipe, `cd`
   and `&&` between them, `docker ps`, `docker logs` (not `-f`; its options also after the name), `docker
@@ -315,7 +320,8 @@ host, `sshfs`, `ssh-copy-id`, `mosh`, `autossh`), also behind `cd …&&`,
   exec CONTAINER <one of these reads>`, the same through `docker compose`,
   and `git log` (no patch), `git rev-parse` and `git show REV:path` (with `-C
   PATH`, and the whole path must pass the check below; not `git diff` or `git
-  status`: they run programs the host's git configuration names). `sudo -n`
+  status`, also not with `--no-optional-locks`: they run programs the host's
+  git configuration names). `sudo -n`
   or `sudo` may stand before a read, with the same path rule (the
   maintainer's decision of 2026-11-29: reading is always fine, since
   maisecrets masks the output); plain `sudo` asks when the ssh command line
