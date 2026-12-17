@@ -741,7 +741,7 @@ class HostStateReadsOfIssue141Tests(unittest.TestCase):
                 v = ssh_consent.classify("ssh lb1 " + shlex_quote(remote), parse)
                 self.assertEqual([(c.host, c.kind) for c in v.calls], [("lb1", "write")])
                 if ">" not in remote:
-                    self.assertIn("dmesg with an option that clears", v.calls[0].why)
+                    self.assertIn("an option that clears", v.calls[0].why)
 
     def test_the_image_list_and_one_sample_of_stats_are_reads(self):
         self._all(("docker images", "docker images -a", "docker image ls", "docker images nginx",

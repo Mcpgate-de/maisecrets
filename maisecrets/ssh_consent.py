@@ -402,7 +402,8 @@ _MODE_WHY = {"date": "date with an option or operand outside the display forms (
              "true": "true with an operand or an option", "which": "which with an option, a path or no name",
              "command": "command without -v NAME (it runs the program)",
              "test": "test with more than one file test, or a path that is not literal or is sensitive",
-             "dmesg": "dmesg with an option that clears, sets the console, follows or reads a file, or -H without -P",
+             "dmesg": "dmesg with an operand, or an option that clears, sets the console, follows or reads a file, or "
+                      "-H without -P",
              "printf": "printf with an option or a conversion other than %s (a number is evaluated, -v sets a name)"}
 
 
