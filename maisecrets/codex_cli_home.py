@@ -24,8 +24,12 @@ _CALL = LazyRx(r"\A\s*bash[ \t]+(?:\"(?P<dq>[^\"\n$`\\]+)\"|'(?P<sq>[^'\n]+)'|(?
 # a call of any maisecrets launcher with a word after it, at a place where a command starts; a quoted path may hold
 # spaces (Application Support, a checkout folder with a space)
 _ANY_CALL = LazyRx(r"(?:\A|[;&|(\n`]|\$\()\s*(?:(?:bash|sh)\s+)?"
-                   r"(?:\"[^\"\n]*hooks/run\.(?:sh|cmd)\"|'[^'\n]*hooks/run\.(?:sh|cmd)'|[^\s\"';&|<>]*hooks/run\.(?:sh|cmd))"
+                   r"(?:\"(?P<dq>[^\"\n]*hooks/run\.(?:sh|cmd))\"|'(?P<sq>[^'\n]*hooks/run\.(?:sh|cmd))'"
+                   r"|(?P<bare>[^\s\"';&|<>]*hooks/run\.(?:sh|cmd)))"
                    r"[ \t]+[^\s;&|]")
+
+# the other settings of the store that the CLI reads from its environment: a key file outside the home, the locale
+_CARRIED = ("MAISECRETS_KEY_FILE", "MAISECRETS_LOCALE")
 
 _REASON = ("maisecrets: Codex's default shell environment policy removes every variable whose name holds SECRET from a "
            "command's environment, so this maisecrets command would use the default store, not the one this "
@@ -45,6 +49,35 @@ def configured_home() -> str | None:
     except OSError:
         pass
     return str(home.HOME.absolute())
+
+
+def _is_launcher(path: str, launcher: str) -> bool:
+    """Whether `path` names a maisecrets launcher: this plugin's, or the hooks/run.sh of another maisecrets copy (its
+    folder holds dispatch.py beside a maisecrets package). Another project's hooks/run.sh is none (Gate B of #55)."""
+    try:
+        real = os.path.realpath(path)
+        if real == os.path.realpath(launcher):
+            return True
+        folder = os.path.dirname(real)
+        return (os.path.isfile(os.path.join(folder, "dispatch.py"))
+                and os.path.isfile(os.path.join(os.path.dirname(folder), "maisecrets", "__init__.py")))
+    except (OSError, ValueError):
+        return False
+
+
+def _calls_a_launcher(command: str, launcher: str) -> bool:
+    """A call of a maisecrets launcher with a word after it, where a command starts: not inside quotes or a comment,
+    where it is text for another command (a commit message, a grep pattern)."""
+    from .shell_commands import _shell_contexts
+    ctx = None
+    for m in _ANY_CALL.finditer(command):
+        ctx = ctx or _shell_contexts(command)
+        at = m.start("dq") - 1 if m.group("dq") else m.start("sq") - 1 if m.group("sq") else m.start("bare")
+        if ctx[at] not in ("", "backtick"):
+            continue
+        if _is_launcher(m.group("dq") or m.group("sq") or m.group("bare"), launcher):
+            return True
+    return False
 
 
 def _same_file(a: str, b: str) -> bool:
@@ -70,9 +103,11 @@ def decide(command: str, launcher: str) -> "tuple[str, str] | None":
         path = m.group("dq") or m.group("sq") or m.group("bare")
         words = " ".join(m.group("words").split())
         if _same_file(path, launcher) and _READS.fullmatch(words):
-            return "rewrite", f"MAISECRETS_HOME={shlex.quote(home)} bash {shlex.quote(launcher)} {words}"
+            # Codex drops these too (their names hold SECRET); the CLI reads them as the hooks do (Gate B of #55)
+            carried = "".join(f"{name}={shlex.quote(os.environ[name])} " for name in _CARRIED if os.environ.get(name))
+            return "rewrite", f"MAISECRETS_HOME={shlex.quote(home)} {carried}bash {shlex.quote(launcher)} {words}"
         if _VIEWS.fullmatch(words):
             return None
-    if _ANY_CALL.search(command):
+    if _calls_a_launcher(command, launcher):
         return refused
     return None
