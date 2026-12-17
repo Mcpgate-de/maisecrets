@@ -25,7 +25,9 @@ _IDENTIFIER_RE = _LazyRx(r"[A-Z][A-Z0-9_]*")
 # `secret<TAB>value`: one name and one value on a line, with no header (#222)
 _TAB_PAIR_RE = _LazyRx(r" {0,8}([A-Za-z][\w.-]{0,40}(?: [\w.-]{1,30}){0,3}) {0,8}\t([^\t\r\n]{4,200})")
 # the type of a column in the listing of a database table or a schema: `password<TAB>varchar(255)`
-_COLUMN_TYPE_RE = _LazyRx(r"(?i)[a-z]+(?: [a-z]+)?\d{0,3}(?: ?\(\d{1,5}(?:, ?\d{1,5})?\))(?:\[\])?(?: (?:not )?null)?")
+_COLUMN_TYPE_RE = _LazyRx(r"(?i)[a-z]+(?: [a-z]+)?\d{0,3}(?: ?\(\d{1,5}(?:, ?\d{1,5})?\))(?:\[\])?(?: (?:not )?null)?"
+                          r"|(?:u?int|float|varchar|nvarchar|string|bytes|utf|utf8mb|latin|char|decimal|numeric|bigint"
+                          r"|serial|timestamp|text|blob|real|double|uuid|bit)\d{0,3}(?:\[\])?")
 
 
 def _pair_hits(text: str) -> list:
@@ -114,7 +116,8 @@ def secret_table_hits(text: str) -> list:
     """The values under a secret column of a table whose cells a bar or a tab separates. The header row is column names
     only; each row has the header's number of cells, and an empty line or another shape ends the table."""
     out = _both_readings(text, lambda lines, pos: _secret_tables(text, lines, pos), True)
-    return out + [h for h in _pair_hits(text) if h not in out]
+    seen = set(out)
+    return out + [h for h in _pair_hits(text) if h not in seen]
 
 
 def _secret_tables(text: str, lines: list, pos: list) -> list:

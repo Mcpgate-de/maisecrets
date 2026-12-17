@@ -159,6 +159,8 @@ def export_hits(text: str, low: str, path: str, extra: list) -> list:
         text_mode = text.startswith("\r\n", pos) and text.startswith("\r\r\n", pos - 1)
         if text_mode:       # the header's line ends in CR CR LF: its rows do too
             resume, pos = pos, pos + 2
+        elif indented:      # a table behind spaces can be code or a quote: its rows only add, and a header of its own
+            resume = pos    # in the next lines is read (Gate A of #222)
         while True:
             if pos >= limit or (text.startswith(("\n", "\r\n"), pos) and at_field_end(text, pos, limit)):
                 # the table may go on in the next string of the record (#220). These rows only add findings: the
@@ -320,8 +322,8 @@ def add_rows(text: str, extra: list, found: list) -> None:
             lo -= 1
         hi = bisect.bisect_left(starts, m.end)
         over = found[lo:hi]
-        if any(f.start <= m.start and m.end <= f.end for f in over):
-            continue
+        if any(f.start <= m.start and m.end <= f.end for f in over) or any(f.type != "SECRET" for f in over):
+            continue    # inside a finding, or over a value of another type, which keeps its own type (Gate A of #222)
         a, b = min([m.start] + [f.start for f in over]), max([m.end] + [f.end for f in over])
         found[lo:hi] = [replace(m, value=text[a:b], start=a, end=b)]
         starts[lo:hi] = [a]

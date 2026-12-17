@@ -43,6 +43,15 @@ class IndentedHeaderTests(Base):
             with self.subTest(text[:20]):
                 self.assertEqual(self.found(text), [])
 
+    def test_an_indented_header_takes_no_part_of_a_password_another_rule_found(self):
+        a, b = "hunter" + "2abc", "letmein" + "99"
+        text = "  user_name,password\npassword: " + a + "," + b
+        self.assertEqual(self.found(text), [a + "," + b])
+
+    def test_a_real_header_after_an_indented_one_is_read(self):
+        pw = "correct" + "horse"
+        self.assertEqual(self.found("  user_name,password\nuser_name,password\nalice," + pw), [pw])
+
 
 class TabPairTests(Base):
     def test_a_value_after_a_secret_name_and_a_tab_is_found(self):
@@ -54,7 +63,8 @@ class TabPairTests(Base):
 
     def test_a_listing_is_no_secret(self):
         for value in ("varchar(255)", "character varying(60)", "char(60) not null", "numeric(10,2)", "text", "1234567",
-                      "Opaque", "true", "string", "2026-12-01", "<redacted>", "********"):
+                      "Opaque", "true", "string", "2026-12-01", "<redacted>", "********", "varchar2", "uint32",
+                      "int128", "String64", "utf8mb4", "int[]"):
             with self.subTest(value):
                 self.assertEqual(self.found(f"username\tcolumn\npassword\t{value}\ntoken\t{value}\n"), [])
 

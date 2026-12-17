@@ -55,6 +55,13 @@ class UnionTests(Base):
         add_rows(t, [Match("row", "SECRET", t[2:5], 2, 5)], found)
         self.assertEqual([(f.kind, f.start, f.end) for f in found], [("label", 0, 8)])
 
+    def test_a_row_over_values_of_another_type_leaves_them_their_type(self):
+        obj = {"a": "title,username,password\nshop,u1," + FIRST,
+               "b": "contacts,u,al.one@mailbox.org b.two@mailbox.org\nshop,u," + Q}
+        got = [(m.type, obj["b"][m.start:m.end]) for leaf, m in leaves.findings_by_leaf(self.d, obj)
+               if leaf and leaf.path == ("b",)]
+        self.assertEqual([t for t, _v in got], ["EMAIL", "EMAIL", "SECRET"])
+
     def test_an_allowed_value_in_a_row_stays(self):
         from unittest import mock
         from maisecrets.detection import core
@@ -125,6 +132,17 @@ class LineEndTests(Base):
             t = "notes" + end + "password\t" + Q + end + "done"
             with self.subTest(end=end):
                 self.assertEqual([t[m.start:m.end] for m in self.d.findings(t, "tool")], [Q])
+
+
+    def test_a_bar_table_with_each_line_end(self):
+        for end in ("\n", "\r\n", "\n\r", "\r\r\n"):
+            t = end.join(["| site | password |", "|---|---|", "| a | " + Q + " |", "| b | " + P + " |"]) + end
+            with self.subTest(end=end):
+                self.assertEqual(sorted(t[m.start:m.end] for m in self.d.findings(t, "tool")), sorted([Q, P]))
+
+    def test_a_bar_table_with_a_separator_under_its_first_row_is_a_table_of_its_own(self):
+        a = "| site | password |\n|---|---|\n| a | " + FIRST + " |"
+        self.assertEqual(self.secrets({"a": a, "b": "| name | note |\n|---|---|\n| x | " + Q + " |"}, "b"), [])
 
 
 class CostTests(Base):

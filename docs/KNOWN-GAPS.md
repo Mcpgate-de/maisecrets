@@ -9,6 +9,10 @@ each client protects per data flow, with the proof, is in [PROTECTION-MATRIX.md]
 What the plugin does not protect. Each item is a limit of the mechanism, not
 a to-do.
 
+- **A password table split over the fields of a record (#220, #221).** A CSV, bar or tab table goes on in the next
+  string of a JSON record when one of its first 20 rows reads as a row of it. Each item of a list is a record of its
+  own: a table does not go on from one list item into the next. A row in the next field never takes the place of a
+  value of another type, such as an e-mail address: a password part beside such a value can stay in the clear.
 - **Terminal escapes in a tool result (#213).** The text of a window title (OSC 0,
   1 or 2) is scanned on its own, up to 512 characters and the first 64 distinct
   titles of a text; a value found there is masked at its place in the title. The text of other terminal commands (a link target of OSC 8, OSC 7, 9, 777, 1337,
