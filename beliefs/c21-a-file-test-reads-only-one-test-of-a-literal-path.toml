@@ -2,10 +2,10 @@
 belief = "c21-a-file-test-reads-only-one-test-of-a-literal-path"
 control = "C21"
 serves = ["M3.4"]
-statement = "With ssh_consent on, `test` on a host is a read only with one file test (-e -f -d -r -s -x -L -h) of a literal absolute path that _SENSITIVE does not name; a sensitive or relative path, two tests, another operator, `[ … ]` and a path in a name (`f=/opt/a; test -f $f`) keep the ask (#126)."
+statement = "With ssh_consent on, `test` on a host is a read only with one file test (-e -f -d -r -s -x -L -h) of a literal absolute path that _SENSITIVE does not name; a sensitive or relative path, two tests, another operator and a path in a name (`f=/opt/a; test -f $f`) keep the ask (#126)."
 runner = ["tests/test_ssh_consent.py::FileTestOfIssue126Tests::test_a_name_and_any_other_test_keep_the_ask"]
 
 [proof]
 file = "maisecrets/ssh_consent.py"
-find = "        return len(args) == 2 and args[0] in _FILE_TESTS and _path_ok(args[1])"
+find = "        return len(args) == 2 and args[0] in _FILE_TESTS and _path_ok(_at(args[1], cwd))"
 replace = "        return len(args) == 2 and args[0] in _FILE_TESTS"

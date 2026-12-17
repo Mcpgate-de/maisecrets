@@ -1,0 +1,11 @@
+# c21-a-bracket-file-test-reads-like-test: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-a-bracket-file-test-reads-like-test"
+control = "C21"
+serves = ["M3.4"]
+statement = "With ssh_consent on, `[ OP PATH ]` on a host is a read under the rule of `test`: one file test (-e -f -d -r -s -x -L -h) of a literal path that _SENSITIVE does not name, with `]` as the last word; the brackets pass the mark check only in a part of exactly this form, and `[[ … ]]`, a pattern, two tests or a sensitive path keep the ask (#141)."
+runner = ["tests/test_ssh_consent.py::BracketFileTestOfIssue141Tests::test_any_other_bracket_keeps_the_ask"]
+
+[proof]
+file = "maisecrets/ssh_consent.py"
+find = "        return len(args) == 3 and args[2] == \"]\" and _args_ok(\"test\", args[:2], opts, \"filetest\", cwd)"
+replace = "        return len(args) == 3 and args[2] == \"]\""

@@ -882,7 +882,7 @@ class FileTestOfIssue126Tests(unittest.TestCase):
                        "f=opt/a; cat $f", "f=\"/opt/a\"; cat $f", "f=/opt/a*; cat $f",
                        "f=/opt/a; export f; cat $f",
                        "test -f /etc/shadow", "test -f /opt/a -a -f /opt/b", "test /opt/a", "test -w", "test -w /opt/a",
-                       "test -f opt/a", "[ -f /opt/a ]",
+                       "test -f opt/a", "[ -f /etc/shadow ]", "[[ -f /opt/a ]]",
                        # Gate B (Opus): names the shell or the environment uses, an assignment with no use
                        "PATH=/tmp/x; ls $PATH", "f=/opt/a; PATH=/tmp/x; ls $f", "f=/opt; path=/tmp/x; ls $f",
                        "_=/o; ls /etc; cat $_/environment", "PWD=/opt; cd /etc; cat $PWD/environment",
@@ -908,6 +908,100 @@ class FileTestOfIssue126Tests(unittest.TestCase):
             with self.subTest(remote[:30]):
                 loop = FieldReadsOfIssue126Tests.LOOP.format(remote=remote)
                 self.assertEqual(_calls(loop), [(h, "write") for h in FieldReadsOfIssue126Tests.HOSTS])
+
+
+def _reads(test: unittest.TestCase, remotes) -> None:
+    for remote in remotes:
+        with test.subTest(remote):
+            test.assertEqual(_calls("ssh lb1 " + shlex_quote(remote)), [("lb1", "read")])
+
+
+def _asks(test: unittest.TestCase, remotes, why: str = "") -> None:
+    for remote in remotes:
+        with test.subTest(remote):
+            v = ssh_consent.classify("ssh lb1 " + shlex_quote(remote), parse)
+            test.assertEqual([(c.host, c.kind) for c in v.calls], [("lb1", "write")])
+            test.assertIn(why, v.calls[0].why)
+
+
+class ShellNoOpsOfIssue141Tests(unittest.TestCase):
+    """#141 group B (field data): `:` alone and the error options of a script (`set -euo pipefail`) are reads. csh
+    refuses `set -e` (no variable name starts with -), fish refuses each of these forms with an error; fish lists its
+    variables, $history too, with `set -u` alone, so that form keeps the ask (measured in fish 3.6 and 4.8)."""
+
+    def test_the_no_op_and_the_error_options_are_reads(self):
+        _reads(self, (":", "uptime; :", ": && uptime", "set -e", "set -eu", "set -o pipefail", "set -euo pipefail",
+                      "set -euo pipefail; uptime; df -h", "set -e\nuptime"))
+
+    def test_an_operand_another_option_or_set_u_alone_keeps_the_ask(self):
+        _asks(self, (": x", ": --", ": -e"), "an operand")
+        _asks(self, ("set -u", "set", "set -x", "set -- a", "set +o pipefail", "set -o vi", "set f=/x", "set -e PATH",
+                     "set -ue", "set -o", "set -euo pipefail extra", "set -e -u", "set -o errexit"), "set with another")
+        _asks(self, (": $(id)", ": > /tmp/x", ": `id`", "set -e; rm -f /tmp/x"))
+
+
+class RemoteCommentOfIssue141Tests(unittest.TestCase):
+    """#141 group B (field data): a comment after a blank, or a line that is only a comment, is no part of the
+    command; each shell reads it alike when it follows a blank and holds no quote, backslash or `!` (csh ends a word
+    at `#` and runs history before it, measured with csh and tcsh -c; zsh -c reads it without interactive_comments)."""
+
+    def test_a_comment_after_a_blank_and_a_comment_line_are_no_part(self):
+        _reads(self, ("uptime # note", "uptime\t# note", "# disk\ndf -h", "df -h\n# a note: disk, mem = 1/2",
+                      "uptime # 50% load, see /var/log", "# one\n# two\nuptime"))
+
+    def test_a_comment_the_shells_may_read_in_other_ways_keeps_the_ask(self):
+        _asks(self, ("uptime;# note", "uptime # it's", "uptime # a!b", 'uptime # "x"', "uptime # a(b)"),
+              "a comment that does not follow a blank")
+        _asks(self, ("# only", "# one\n# two"), "no command")
+        _asks(self, ("uptime # $(id)", "uptime # `id`", "uptime # a\\\nrm -rf /srv", "uptime # x\nrm -f /tmp/x"))
+
+
+class CdThenRelativePathOfIssue141Tests(unittest.TestCase):
+    """#141 group B (field data): after the one `cd /ABS` of a line, a relative path in a part joined by `&&` (and
+    the pipes after it) is read as ABS/path and judged like an absolute path. A failed cd stops the `&&` chain in
+    every shell (measured in bash, sh, dash, ksh, zsh, csh, tcsh, busybox ash, fish); after `;`, `||`, `&` or a
+    newline the next part runs in the old directory, so its path keeps the ask."""
+
+    def test_a_relative_path_after_cd_and_is_read_below_the_target(self):
+        _reads(self, ("cd /var/log && tail -n 20 syslog", "cd /var/log && grep -c error syslog | head -n 3",
+                      "cd /var/log && tail -n 5 syslog && wc -l syslog", "cd /opt/app && test -f conf/a.xml && echo y",
+                      "cd /opt/app && [ -f conf/a.xml ] && echo yes", "cd / && cat etc/hostname",
+                      "cd /var/log/ && cat syslog", "uptime; cd /var/log && ls nginx", "cd /var/log && du -sh nginx",
+                      "cd /srv && sed -n 1,5p app.conf", "uptime && cd /var/log && cat syslog"))
+
+    def test_another_cd_separator_or_path_keeps_the_ask(self):
+        _asks(self, ("cd /var/log; tail syslog", "cd /var/log || tail syslog", "cd /var/log &&\ntail syslog",
+                     "cd /var/log | tail syslog", "tail syslog; cd /var/log", "cd /var/log && cd /etc && cat hostname",
+                     "cd /var/log && tail a; tail b", "cd /var/log && tail a || tail b",
+                     "uptime || cd /var/log && cat syslog", "uptime | cd /var/log && cat syslog",
+                     "cd /var/log && tail ../../etc/shadow", "cd /var/log && tail .bash_history",
+                     "cd /etc && cat shadow", "cd /var/log && cat ./syslog", "cd /var/log && cat -",
+                     "cd /var/log && sudo -n tail syslog", "cd /var/log && find . -name x",
+                     "cd /var/log && docker exec web cat a", "cd /var/log && git -C repo log"))
+        _asks(self, ("cd - && tail syslog", "cd var && cat a", "cd /root && cat notes", "cd -P /var/log && cat a",
+                     "cd /var/log /tmp && cat a", "cd && cat a"), "cd with this option or path")
+        _asks(self, ("cd /var/log && sudo tail syslog",))
+        _asks(self, ("cd /var/log && tail syslog && cat /etc/shadow",), "cat with this option or path")
+        _asks(self, ("cd ~ && cat notes", "cd $HOME && cat notes", "cd /var/log & tail syslog",
+                     "(cd /var/log && cat a)", "cd /var/log && tail a & tail b"))
+
+
+class BracketFileTestOfIssue141Tests(unittest.TestCase):
+    """#141 group B (field data): `[ -f PATH ]` is the file test of `test`, with `]` as its last word. The brackets
+    pass the mark check only in a part of exactly this form; `[[ … ]]` and a pattern keep the ask."""
+
+    def test_the_bracket_file_test_reads(self):
+        _reads(self, ["[ %s /opt/app/a.xml ]" % op for op in sorted(ssh_consent._FILE_TESTS)])
+        _reads(self, ("[ -d /var/log ] || echo gone", "[ -s /opt/a ] && wc -l /opt/a", "'[' -e /opt/a ']'",
+                      "[ -f /opt/a ] # there"))
+
+    def test_any_other_bracket_keeps_the_ask(self):
+        _asks(self, ("[ -f /etc/shadow ]", "[ -f opt/a ]"), "[ with more than one file test")
+        _asks(self, ("[[ -f /opt/a ]]", "[ -f /opt/a", "[ -f /opt/a ] ]", "[ -w /opt/a ]", "[ /opt/a ]",
+                     "[ -f /opt/a -a -f /opt/b ]", "[ -f /opt/* ]", "echo [x]", "ls [ab]", "sudo -n [ -f /opt/a ]",
+                     "[ -f /opt/a ];# x", "[ -f /opt/a ] > /tmp/x", "[ -f /opt/a ]| sh"))
+        _asks(self, ("[ -w /opt/a ]", "[ ! -f /opt/a ]"), "outside quotes")      # no other part takes the brackets
+        _asks(self, ("'[' -e /opt/a x", "'[' -e /opt/a ']' ']'", "'[' -e /opt/a"), "[ with more than one file test")
 
 
 class FieldMentionsOfIssue141Tests(unittest.TestCase):

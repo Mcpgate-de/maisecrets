@@ -1,0 +1,11 @@
+# c21-a-no-op-or-the-error-options-of-a-script-only-end-the-line: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-a-no-op-or-the-error-options-of-a-script-only-end-the-line"
+control = "C21"
+serves = ["M3.4"]
+statement = "With ssh_consent on, `:` alone and `set -e`, `set -eu`, `set -o pipefail` and `set -euo pipefail` as a part of their own are reads on a host; `:` with an operand, any other set form (`set -u` alone: fish lists its variables, $history too; `set -e NAME`: fish erases it; csh `set f=/x`) keeps the ask (#141)."
+runner = ["tests/test_ssh_consent.py::ShellNoOpsOfIssue141Tests::test_an_operand_another_option_or_set_u_alone_keeps_the_ask"]
+
+[proof]
+file = "maisecrets/ssh_consent.py"
+find = "        return args in _SET_FORMS"
+replace = "        return True"
