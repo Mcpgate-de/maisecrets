@@ -1887,7 +1887,8 @@ def _expired(item: object, now: float) -> bool:
     try:
         given = float(item.get("t"))
         used = float(item.get("u", given))
-        return not (0 <= now - used < RELEASE_WINDOW and 0 <= now - given < RELEASE_CAP)
+        # a clock that steps back a little (a sync) keeps the record: with no margin the value was no longer replaced
+        return not (-60 <= now - used < RELEASE_WINDOW and -60 <= now - given < RELEASE_CAP)
     except (TypeError, ValueError, AttributeError):
         return True
 

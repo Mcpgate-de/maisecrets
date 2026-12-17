@@ -2739,6 +2739,12 @@ def post_tool_failure(payload: dict) -> dict:
     error = payload.get("error")
     if not isinstance(error, str) or not error or client_of(payload) == "codex":
         return {}
+    if str(payload.get("tool_name") or "").startswith("mcp__"):
+        # the model saw the server's tokens of a failed call too: noted, so a later sighting is no first one (#202)
+        try:
+            _note_shown({**payload, "tool_response": error})
+        except Exception as exc:  # noqa: BLE001 - a note that fails leaves the token unnoted, as before
+            _debug(f"failed call notes: {type(exc).__name__}")
     if line := deposit_line(payload):
         return line
     cfg = load_config()

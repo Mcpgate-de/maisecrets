@@ -56,6 +56,17 @@ class SrefNoteTests(unittest.TestCase):
         self.assertEqual(sref_notes.noted_elsewhere([ref()], "S2"), [ref()])
         self.assertEqual(sref_notes.noted_elsewhere([ref(rid="z" * 24)], "S2"), [], "never noted: plain text")
 
+    def test_a_note_ahead_of_the_clock_does_not_count(self):
+        # #202: a note time ahead of the clock counted again once the clock reached it
+        import time
+        real = time.time
+        with mock.patch.object(sref_notes.time, "time", lambda: real() + 3600):
+            self.assertEqual(sref_notes.note_result(result("mail: " + ref())), 1, "premise: noted, an hour ahead")
+        self.assertEqual(sref_notes.noted([ref()], "S1"), {}, "a note an hour ahead is no note now")
+        with mock.patch.object(sref_notes.time, "time", lambda: real() + 30):
+            sref_notes.note_result(result("mail: " + ref(rid="w" * 24)))
+        self.assertEqual(len(sref_notes.noted([ref(rid="w" * 24)], "S1")), 1, "half a minute ahead still counts")
+
     def test_a_reference_the_model_sent_is_never_noted_then_or_later(self):
         self.assertEqual(sref_notes.note_result(result("found " + ref(), sent=ref())), 0)
         self.assertEqual(sref_notes.note_result(result("notes: " + ref())), 0, "a gateway that shows it again")

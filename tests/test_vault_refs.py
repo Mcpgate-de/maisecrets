@@ -320,10 +320,29 @@ class Offline(Base):
         self.assertEqual(sorted(os.listdir(HOME / "vault-refs")), [])
         self.assertIsNone(vault_refs._key(Vault().backend, "https://one.example", create=False))
 
+    def test_a_clock_that_steps_back_a_little_keeps_a_released_value(self):
+        # #202: with no margin a step back of one second after a release ended the record, and the value was no longer
+        # replaced in later output
+        now = time.time()
+        self.assertFalse(vault_refs._expired({"t": now, "u": now}, now - 30))
+        self.assertTrue(vault_refs._expired({"t": now, "u": now}, now - 120), "two minutes back: a clock to distrust")
+
     def test_a_token_never_noted_stays_text(self):
         self.client_config({"a": {"url": "https://one.example/mcp"}})
         self.enable()
         self.assertEqual(self.write(f"name,{tok('EMAIL_9')}\n"), {})
+
+    def test_the_output_of_a_failed_mcp_call_notes_its_tokens(self):
+        # #202: the model saw the tokens of a failed call; unnoted, a later sighting counted as the first one
+        self.client_config({"a": {"url": "https://one.example/mcp"}})
+        self.enable()
+        hooks.post_tool_failure({"tool_name": "mcp__a__customers", "mcp_server": {"name": "a", "source": "user"},
+                                 "session_id": "s1", **CLAUDE, "tool_input": {},
+                                 "error": f"no such row near {tok('EMAIL_5')}"})
+        self.assertEqual(vault_refs.noted(["EMAIL_5"], "s1"), {"EMAIL_5": ["https://one.example"]})
+        hooks.post_tool_failure({"tool_name": "Bash", "session_id": "s1", **CLAUDE, "tool_input": {},
+                                 "error": f"exit 1 {tok('EMAIL_6')}"})
+        self.assertEqual(vault_refs.noted(["EMAIL_6"], "s1"), {}, "only an MCP server's output is noted")
 
 
 @unittest.skipUnless(HAS_OPENSSL, "the fake server needs the openssl command for its certificate")
