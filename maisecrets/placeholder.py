@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import re
 
+from .lazy_regex import LazyRx as _LazyRx
+
 OPEN, CLOSE, MASK = "\u27e6", "\u27e7", "\u2022"
 KEY_RE = r"(?P<type>[A-Z][A-Z0-9_]{0,39}?)_(?P<key>c\d{1,9})"   # digits capped like the gateway; IPV6_c1 too
 REF_RE = re.compile(
@@ -61,6 +63,9 @@ def freemail_domains() -> frozenset[str]:
     return _FREEMAIL
 
 
+_CSI_RE = _LazyRx(r"\x1b\[[0-?]*[ -/]*[@-~]")
+
+
 def display_for(type_: str, value: str, level: str = "standard") -> str | None:
     """The display part, rendered by the gateway's own rules (pii_display.py, vendored).
 
@@ -71,6 +76,9 @@ def display_for(type_: str, value: str, level: str = "standard") -> str | None:
     entity = ENTITY_OF_TYPE.get(type_)
     if entity is None:
         return None
+    value = _CSI_RE.sub("", value)      # a colour code inside a value (grep --color): the display without it
+    if any(c in "\x07\x1b" or 128 <= ord(c) < 160 for c in value):
+        return None                     # a terminal command stays in the value (#213): no display, never a live one
     if type_ == "IP" and ":" in value:
         entity = "ip_address_v6"
     shown = pii_display.display(value, entity, level, freemail_domains())

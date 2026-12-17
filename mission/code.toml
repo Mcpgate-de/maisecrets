@@ -82,6 +82,7 @@
 "maisecrets/detection/lazy_regex.py" = { none = "compiles a regex at its first use; the patterns and their effect belong to the modules that use it" }
 "maisecrets/detection/leaves.py" = { controls = ["C1"] }
 "maisecrets/detection/normalise.py" = { controls = ["C1", "C2"] }
+"maisecrets/detection/osc_titles.py" = { controls = ["C2"] }
 "maisecrets/detection/own_rules.py" = { controls = ["C1"] }
 "maisecrets/detection/personal.py" = { controls = ["C1"] }
 "maisecrets/detection/phone_forms.py" = { controls = ["C1"] }
