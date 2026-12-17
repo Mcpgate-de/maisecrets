@@ -702,6 +702,81 @@ class DockerLogsOptionsAfterTheNameOfIssue141Tests(unittest.TestCase):
                 self.assertEqual(_calls("ssh lb1 " + shlex_quote(remote)), [("lb1", "write")])
 
 
+class FileTestOfIssue126Tests(unittest.TestCase):
+    """#126 (field data, remote command 2 of 2026-11-30): `test -f PATH` with a literal path reads. The field command
+    itself set the path in a name first (`f=…; test -f $f`); a name keeps the ask, so that command still asks."""
+
+    FIELD_2 = ('command -v ss >/dev/null && ss -lnt | grep -cE "8161|61616" || netstat -lnt 2>/dev/null | grep -cE '
+               '"8161|61616"; test -f /opt/app/conf/jolokia-access.xml && echo present; grep -c "api/jolokia" '
+               '/opt/app/conf/jetty.xml 2>/dev/null')
+
+    def test_the_field_command_with_the_path_written_out_reads_on_each_host_of_the_loop(self):
+        loop = FieldReadsOfIssue126Tests.LOOP.format(remote=self.FIELD_2)
+        self.assertEqual(_calls(loop), [(h, "read") for h in FieldReadsOfIssue126Tests.HOSTS])
+
+    def test_the_field_command_with_its_name_still_asks(self):
+        remote = self.FIELD_2.replace("test -f /opt/app/conf/jolokia-access.xml",
+                                      "f=/opt/app/conf/jolokia-access.xml; test -f $f")
+        loop = FieldReadsOfIssue126Tests.LOOP.format(remote=remote)
+        self.assertEqual(_calls(loop), [(h, "write") for h in FieldReadsOfIssue126Tests.HOSTS])
+
+    def test_each_file_test_of_the_list_reads(self):
+        for op in sorted(ssh_consent._FILE_TESTS):
+            with self.subTest(op):
+                self.assertEqual(_calls("ssh lb1 " + shlex_quote(f"test {op} /opt/app/a.xml")), [("lb1", "read")])
+
+    def test_a_file_test_reads_in_a_line(self):
+        for remote in ("test -d /var/log", "test -e /opt/app/a.xml || echo gone",
+                       "test -s /opt/app/a.xml && wc -l /opt/app/a.xml"):
+            with self.subTest(remote):
+                self.assertEqual(_calls("ssh lb1 " + shlex_quote(remote)), [("lb1", "read")])
+
+    def test_a_name_and_any_other_test_keep_the_ask(self):
+        # a name stays a `$`: three Gate B rounds found a shell in which its value differs from the assignment
+        for remote in ("test -f $f && echo present",                         # never set
+                       "f=/opt/a; f=/etc/b; cat $f",                         # set twice
+                       "f=/opt/a; f+=/b; cat $f",
+                       "cat $f; f=/opt/a",                                   # used before it is set
+                       "ls /opt || f=/opt/a; cat $f",                        # set only when ls fails
+                       "f=/opt/a | cat $f",                                  # set in a pipeline part
+                       "f=/opt/a & cat $f",                                  # set in a background job
+                       "f=/opt/a; for f in /etc/shadow; do cat $f; done",    # bound again by a loop
+                       "f=/opt/a; read f; cat $f",
+                       "f=/root/.ssh/id_rsa; cat $f",                        # a sensitive path stays one
+                       "f=/opt/a; cat '$f'",                                 # no expansion in single quotes
+                       "f=/opt/a; $f",                                       # the path run as a program
+                       "f=/opt/a; cat $fx",                                  # another name
+                       "f=opt/a; cat $f", "f=\"/opt/a\"; cat $f", "f=/opt/a*; cat $f",
+                       "f=/opt/a; export f; cat $f",
+                       "test -f /etc/shadow", "test -f /opt/a -a -f /opt/b", "test /opt/a", "test -w", "test -w /opt/a",
+                       "test -f opt/a", "[ -f /opt/a ]",
+                       # Gate B (Opus): names the shell or the environment uses, an assignment with no use
+                       "PATH=/tmp/x; ls $PATH", "f=/opt/a; PATH=/tmp/x; ls $f", "f=/opt; path=/tmp/x; ls $f",
+                       "_=/o; ls /etc; cat $_/environment", "PWD=/opt; cd /etc; cat $PWD/environment",
+                       "OLDPWD=/opt; cd /etc; cat $OLDPWD/environment", "cd /etc; IFS=/; f=/z/environment; cat $f",
+                       "HOME=/opt; cat $HOME/notes", "TZ=/etc/mysql/debian.cnf; date; echo $TZ",
+                       "LC_ALL=/tmp/x; f=/opt/a; cat $f", "f=/opt/a; g=/tmp/x; cat $f",
+                       "path=/tmp/x; ls $path",
+                       # Gate B round 2: an assignment inside quoted code, and the names csh gives its own value
+                       "sudo -n su - root -c 'uptime\nf=/opt/a\nuptime'; sudo -n cat $f/proc/1/environ",
+                       "echo 'a\nf=/opt/a\nb'; cat $f/etc/mysql/debian.cnf",
+                       "cwd=/opt/a; cd /etc; cat $cwd/mysql/debian.cnf", "home=/opt/a; cat $home/notes",
+                       "owd=/opt/a; cd /etc; cd /opt; cat $owd/mysql/debian.cnf", "conf=/opt/a; cat $conf",
+                       # round 3: dash and ksh run `&>` as `&` and `>`, so f is set in a background job
+                       "f=/opt/a &>/dev/null; cat $f/proc/1/environ", "f=/opt/a; cat $f/proc/1/environ",
+                       "f=/opt/a; test -f $f && echo present"):
+            with self.subTest(remote):
+                self.assertEqual(_calls("ssh lb1 " + shlex_quote(remote)), [("lb1", "write")])
+
+    def test_the_other_two_field_commands_keep_the_ask(self):
+        for remote in ('readlink -f /opt/app; for p in $(pgrep -f "app.jar"); do tr "\\0" " " < /proc/$p/cmdline; '
+                       'done; ss -lnt',
+                       'echo "== $(hostname)"; sudo -n /bin/su - root -c "ss -lnt | grep 8161; nft list ruleset"'):
+            with self.subTest(remote[:30]):
+                loop = FieldReadsOfIssue126Tests.LOOP.format(remote=remote)
+                self.assertEqual(_calls(loop), [(h, "write") for h in FieldReadsOfIssue126Tests.HOSTS])
+
+
 class FieldMentionsOfIssue141Tests(unittest.TestCase):
     """#141: two asks of 2026-12-02 where the line starts no ssh. The word sat in a sed and a grep pattern of a line
     whose loop runs $s over shell names, and in a path in PYTHONPATH before a command."""
