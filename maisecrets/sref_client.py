@@ -147,7 +147,7 @@ _SCOPE_RE = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 def login_scope(resolve_scope: str, process_scope: object, windows: bool | None = None,
                 display_scope: object = None) -> str:
     """The scopes a login asks for: the resolve scope, and the gateway's process scope on top where maisecrets masks
-    command output (macOS and Linux: Bash on Windows gets no server value, C27). Without it the gateway refuses the
+    command output (macOS and Linux: Bash on Windows gets no server value, C31). Without it the gateway refuses the
     process sink (mcpgate 2.0.3815: 403 insufficient_scope), and a file still gets its value."""
     windows = platform.system() == "Windows" if windows is None else windows   # the same test as the Bash refusal
     scopes = [resolve_scope]

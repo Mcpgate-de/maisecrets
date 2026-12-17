@@ -7,5 +7,5 @@ runner = ["tests/test_old_vault_refs.py::ClaudeCodeTests::test_one_start_takes_e
 
 [proof]
 file = "maisecrets/old_vault_refs.py"
-find = '''            done = _drop_backup(mine["backup"])'''
-replace = '''            done = True'''
+find = '''            _drop_copy(who, deadline)               # first, and whatever a later step does: it holds credentials'''
+replace = '''            pass'''

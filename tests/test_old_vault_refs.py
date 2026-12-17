@@ -32,6 +32,9 @@ import _hygiene  # noqa: E402
 from _hygiene import CLAUDE  # noqa: E402
 
 GW, OTHER = "https://gw.example", "https://other.example"
+# every file of the old protocol in 0.9.64, by its own list and not by the one of the code
+OLD_FILES = (HOME / "bin" / "codex-vault-helper.py", *(O.DIR / n for n in (
+    "notes.json", "sent.json", "pending.json", "states.json", "codex-helper-runs.json", "codex-helper.json")))
 STAYS = ("released.json", "codex-sessions.json", "endpoints.json")      # files in the folder that others use
 
 
@@ -81,7 +84,7 @@ class Base(unittest.TestCase):
         O.KEYS.write_text(json.dumps(data))
         for o in origins:
             self.backend.put(self.store_name(who, o), k.hex(), label="x", comment="x")
-        for f in O.FILES:
+        for f in OLD_FILES:
             f.parent.mkdir(parents=True, exist_ok=True)
             f.write_text("{}")
         for name in STAYS:
@@ -103,7 +106,7 @@ class Base(unittest.TestCase):
         return [k for k in self.backend.keys() if k.startswith("_maisecrets_vref_")]
 
     def left(self) -> list:
-        return [f.name for f in (*O.FILES, O.KEYS) if f.exists()]
+        return [f.name for f in (*OLD_FILES, O.KEYS, O.COPIES) if f.exists()]
 
     def assertClean(self) -> None:
         self.assertEqual((self.left(), self.store_keys()), ([], []))
@@ -130,7 +133,7 @@ class ClaudeCodeTests(Base):
         if os.name != "nt":
             self.assertEqual(stat.S_IMODE(os.stat(copy).st_mode), 0o600)
             self.assertEqual(stat.S_IMODE(os.stat(self.config).st_mode), 0o640)
-        self.assertEqual((self.left(), self.store_keys()), (["keys.json"], []), "only the path of the copy is left")
+        self.assertEqual((self.left(), self.store_keys()), ([O.COPIES.name], []), "only the path of the copy is left")
         self.assertIsNone(O.clean(self.backend), "the line comes once")
         self.assertFalse(copy.exists(), "the copy holds each server's credentials: it stays for one start")
         self.assertClean()
@@ -193,11 +196,56 @@ class ClaudeCodeTests(Base):
         self.used()
         with mock.patch.object(type(self.backend), "delete", side_effect=RuntimeError("no answer")):
             self.assertIn("out of 1 MCP server(s)", O.clean(self.backend))
-        self.assertEqual((self.left(), len(self.store_keys())), (["keys.json"], 1))
-        self.assertIsNone(O.clean(self.backend), "the config was done: no second line")
-        self.assertEqual(self.store_keys(), [])
+            self.assertEqual((self.left(), len(self.store_keys())), (["keys.json", O.COPIES.name], 1))
+            self.assertIsNone(O.clean(self.backend), "the config was done: no second line")
+            self.assertFalse((self.profile / ".claude.json.maisecrets-backup").exists(), "the copy waits for no store")
+            self.assertEqual(self.left(), ["keys.json"])
+        self.assertIsNone(O.clean(self.backend))
+        self.assertClean()
+
+    def test_the_copy_is_on_the_record_before_it_exists(self):
+        self.write({"gw": {"url": GW + "/mcp", "headers": {"Client-Vault": header(self.k)}}})
+        self.used()
+        copy = self.profile / ".claude.json.maisecrets-backup"
+        for name in ("_note_copy", "_replace"):         # the start dies there
+            with self.subTest(name), mock.patch.object(O, name, side_effect=KeyboardInterrupt):
+                with self.assertRaises(KeyboardInterrupt):
+                    O.clean(self.backend)
+                self.assertEqual(copy.exists(), O.COPIES.exists())
+        self.assertTrue(copy.exists())
+        self.assertEqual(json.loads(O.COPIES.read_text()), {mcp_servers.profile(): str(copy)})
+
+    def test_a_start_that_died_leaves_no_temporary_config(self):
+        self.write({"gw": {"url": GW + "/mcp", "headers": {"Client-Vault": header(self.k)}}})
+        self.used()
+        with mock.patch.object(O.os, "unlink"), mock.patch.object(O.os, "fsync", side_effect=KeyboardInterrupt), \
+                self.assertRaises(KeyboardInterrupt):
+            O._replace(str(self.config), "half")
+        self.assertEqual(len(list(self.profile.iterdir())), 2, "the rest of the dead start")
+        self.assertIsNotNone(O.clean(self.backend))
         O.clean(self.backend)
-        self.assertFalse((self.profile / ".claude.json.maisecrets-backup").exists())
+        self.assertEqual(sorted(p.name for p in self.profile.iterdir()), [".claude.json"])
+
+    def test_a_config_that_is_not_there_is_tried_again(self):
+        self.used()
+        self.assertIsNone(O.clean(self.backend))
+        self.assertEqual(self.left(), ["keys.json"])
+        self.write({"gw": {"url": GW + "/mcp", "headers": {"Client-Vault": header(self.k)}}})
+        self.assertIsNotNone(O.clean(self.backend))
+
+    def test_a_slow_store_ends_at_the_deadline(self):
+        self.write({})
+        self.used(origins=tuple(f"https://gw{i}.example" for i in range(20)))
+        real = type(self.backend).delete
+
+        def slow(backend, name):
+            time.sleep(0.1)
+            return real(backend, name)
+        with mock.patch.object(O, "BUDGET", 0.3), mock.patch.object(type(self.backend), "delete", slow):
+            O.clean(self.backend)
+        self.assertGreater(len(self.store_keys()), 10)
+        self.assertEqual(self.left(), ["keys.json"])
+        O.clean(self.backend)
         self.assertClean()
 
     def test_a_file_that_cannot_go_keeps_the_record(self):
@@ -234,7 +282,9 @@ class ClaudeCodeTests(Base):
         self.assertEqual(list(json.loads(O.KEYS.read_text())), ["/another/profile/.claude.json"])
         self.assertEqual(self.store_keys(), [], "no key is of use any more, whoever made it")
         before = os.stat(O.KEYS).st_mtime_ns
-        with mock.patch.object(self.backend, "delete", side_effect=AssertionError("asked the store")):
+        with mock.patch.object(self.backend, "delete", side_effect=AssertionError("asked the store")), \
+                mock.patch.object(O, "_delete_files", side_effect=AssertionError("looked for files")), \
+                mock.patch.object(O, "_bounded", side_effect=AssertionError("took a lock")):
             self.assertIsNone(O.clean(self.backend))
         self.assertEqual(os.stat(O.KEYS).st_mtime_ns, before, "nothing to do for this profile")
 
@@ -266,7 +316,7 @@ class ClaudeCodeTests(Base):
         precious.write_text("x")
         self.write({})
         self.used()
-        O.KEYS.write_text(json.dumps({mcp_servers.profile(): {"backup": str(precious)}}))
+        O.COPIES.write_text(json.dumps({mcp_servers.profile(): str(precious)}))
         O.clean(self.backend)
         self.assertTrue(precious.exists())
 

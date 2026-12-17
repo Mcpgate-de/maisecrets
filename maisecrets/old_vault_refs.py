@@ -21,7 +21,8 @@ from .vault import HOME, _lock_for, atomic_write
 
 HEADER = "client-vault"               # in lower case: a header name has no case
 _HEADER_RE = re.compile(r"v=1, kid=:(?P<kid>[A-Za-z0-9+/]{43}=):")
-KEYS = DIR / "keys.json"              # profile -> origin -> {"kid", …}, or {"backup": path} once only the copy is left
+KEYS = DIR / "keys.json"              # profile -> origin -> {"kid", …}
+COPIES = DIR / "old-config-copies.json"     # profile -> the path of the config copy that its next start deletes
 HELPER_KEY = "http_headers_helper"
 HELPER_FILE = HOME / "bin" / "codex-vault-helper.py"
 HELPER_STATE = DIR / "codex-helper.json"
@@ -29,7 +30,7 @@ HELPER_STATE = DIR / "codex-helper.json"
 FILES = (HELPER_FILE, DIR / "notes.json", DIR / "sent.json", DIR / "pending.json", DIR / "states.json",
          DIR / "codex-helper-runs.json", HELPER_STATE)
 LOCK_STALE = 10.0                     # the client's own rule for the lock of its config file
-BUDGET = 5.0                          # seconds for every wait of one start together
+BUDGET = 5.0                          # seconds for the waits on the config and our files, and again for the store
 
 
 def clean(backend) -> str | None:
@@ -39,26 +40,29 @@ def clean(backend) -> str | None:
         here = set(os.listdir(DIR))
     except OSError:
         return None
-    if not here & {KEYS.name, *(f.name for f in FILES[1:])} or not mcp_servers._may_change_config():
+    others = {f.name for f in FILES[1:]}
+    if not here & {KEYS.name, COPIES.name, *others} or not mcp_servers._may_change_config():
         return None
     deadline = time.monotonic() + BUDGET
-    known = _read_or_raise(KEYS, deadline)
     who = mcp_servers.profile()
+    if COPIES.name in here:
+        with contextlib.suppress(OSError, RuntimeError):
+            _drop_copy(who, deadline)               # first, and whatever a later step does: it holds credentials
+    known = _read_or_raise(KEYS, deadline)
     mine = known.get(who)
-    done, note, backup = True, None, None
+    if not here & others and (who not in known if known else KEYS.name not in here):
+        return None                                 # only the record of another profile is left, for its own start
+    done, note = True, None
     if isinstance(mine, dict):
-        if "backup" in mine:
-            done = _drop_backup(mine["backup"])         # the copy stayed for one start
-        else:
-            try:
-                note, backup = _clean_config(_kids(mine), deadline)
-            except (OSError, ValueError, RuntimeError):
-                done = False
-            done = _forget_keys(backend, known, deadline) and done
+        try:
+            note = _clean_config(who, _kids(mine), deadline)
+        except (OSError, ValueError, RuntimeError):
+            done = False
+        done = _forget_keys(backend, known, time.monotonic() + BUDGET) and done     # a busy config takes none of it
     done = _delete_files() and done
     if done:
         with contextlib.suppress(OSError, RuntimeError):
-            _settle(who, mine, backup, deadline)
+            _settle(who, mine, deadline)
     return note
 
 
@@ -67,15 +71,12 @@ def _kids(mine: dict) -> set:
     return {r[f] for r in recs for f in ("kid", "rotating") if isinstance(r.get(f), str)}
 
 
-def _settle(who: str, mine: object, backup: str | None, deadline: float) -> None:
-    """KEYS without this profile, or with the path of the config copy for the next start. An entry that an older
-    maisecrets changed meanwhile stays, for the next start."""
+def _settle(who: str, mine: object, deadline: float) -> None:
+    """KEYS without this profile. An entry that an older maisecrets changed meanwhile stays, for the next start."""
     with _bounded(_lock_for(DIR / ".lock"), deadline):
         data = _read_or_raise(KEYS, deadline)
         if who in data and data[who] == mine:
             del data[who]
-            if backup:
-                data[who] = {"backup": backup}
             if data:
                 atomic_write(KEYS, json.dumps(data, indent=1))
         if not data:
@@ -87,7 +88,9 @@ def _forget_keys(backend, known: dict, deadline: float) -> bool:
     try:
         with _bounded(_lock_for(HOME / ".lock"), deadline):
             for who, recs in known.items():
-                for origin in recs if isinstance(recs, dict) and "backup" not in recs else ():
+                for origin in recs if isinstance(recs, dict) else ():
+                    if time.monotonic() > deadline:
+                        return False                # one slow answer at most runs past it; the next start goes on
                     backend.delete("_maisecrets_vref_" + hashlib.sha256(f"{who}\0{origin}".encode()).hexdigest()[:24])
     except (OSError, RuntimeError):
         return False
@@ -105,24 +108,33 @@ def _delete_files() -> bool:
     return True
 
 
-def _drop_backup(path: object) -> bool:
-    """The copy holds each server's credentials, so it stays for one start only. KEYS names it; only a name that
+def _note_copy(who: str, backup: Path, deadline: float) -> None:
+    """The record of a config copy, written before the copy is: a start that dies later leaves no copy unknown."""
+    with _bounded(_lock_for(DIR / ".lock"), deadline):
+        atomic_write(COPIES, json.dumps({**_read_or_raise(COPIES, deadline), who: str(backup)}, indent=1))
+
+
+def _drop_copy(who: str, deadline: float) -> None:
+    """The copy holds each server's credentials, so it stays until the next start of its profile only. Only a name that
     maisecrets gives is deleted."""
-    if isinstance(path, str) and (path.endswith(".maisecrets-backup") or Path(path) == _codex_backup()):
-        try:
+    with _bounded(_lock_for(DIR / ".lock"), deadline):
+        data = _read_or_raise(COPIES, deadline)
+        path = data.pop(who, None)
+        if isinstance(path, str) and (path.endswith(".maisecrets-backup") or Path(path) == _codex_backup()):
             Path(path).unlink(missing_ok=True)
-        except OSError:
-            return False
-    return True
+        if data:
+            atomic_write(COPIES, json.dumps(data, indent=1))
+        else:
+            COPIES.unlink(missing_ok=True)
 
 
 # ------------------------------------------------------- the client's config --
-def _clean_config(kids: set, deadline: float) -> tuple[str | None, str | None]:
-    """(the line for the person, the path of the copy, also one of an earlier start). Raises when the config cannot
-    be read, parsed or locked now."""
+def _clean_config(who: str, kids: set, deadline: float) -> str | None:
+    """The line for the person. Raises when the config is not there, or cannot be read, parsed or locked now."""
     codex = mcp_servers.is_codex()
-    removed, left, path, backup = _codex_lines(deadline) if codex else _claude_headers(kids, deadline)
-    kept = str(backup) if backup.is_file() else None
+    removed, left, path, backup = _codex_lines(who, deadline) if codex else _claude_headers(who, kids, deadline)
+    if not removed and backup.is_file():
+        _note_copy(who, backup, deadline)           # one that an older maisecrets made
     what = "Client-Vault helper line" if codex else "Client-Vault header"
     parts = []
     if removed:
@@ -132,7 +144,7 @@ def _clean_config(kids: set, deadline: float) -> tuple[str | None, str | None]:
     if left:
         parts.append(f"maisecrets could not take its old {what} out of {len(left)} MCP server(s) in {path}. It does "
                      f"nothing any more; you can delete the {HELPER_KEY} line that names {HELPER_FILE.name}.")
-    return " ".join(parts) or None, kept
+    return " ".join(parts) or None
 
 
 def _json_config(path: Path) -> dict:
@@ -140,22 +152,25 @@ def _json_config(path: Path) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def _claude_headers(kids: set, deadline: float) -> tuple[list, list, Path, Path]:
+def _claude_headers(who: str, kids: set, deadline: float) -> tuple[list, list, Path, Path]:
     """Takes each header with one of these kids out of the user-scope servers: under the client's own lock, with a copy
     first, and nothing else changes. The lock and the copy lie beside the path as the client names it."""
     path = mcp_servers.claude_json()
     backup = path.with_name(path.name + ".maisecrets-backup")
-    if not path.is_file() or not _take_out(_json_config(path), kids):
+    real = path.resolve()           # a link stays a link: every step works on this one target
+    if not real.is_file():
+        raise OSError("the config is not there now")
+    if not _take_out(_json_config(real), kids):
         return [], [], path, backup
     with _FolderLock(path.with_name(path.name + ".lock"), deadline):
-        if mcp_servers.claude_json() != path:
+        if mcp_servers.claude_json() != path or path.resolve() != real:
             raise OSError("the client uses another config file now")
-        data = _json_config(path)
+        data = _json_config(real)
         removed = _take_out(data, kids)
         if removed:
-            mcp_servers._backup(path, backup)
-            # a link stays a link: the rename goes over its target
-            _replace(str(path.resolve()), json.dumps(data, indent=2, ensure_ascii=False))
+            _note_copy(who, backup, deadline)
+            mcp_servers._backup(real, backup)
+            _replace(str(real),json.dumps(data, indent=2, ensure_ascii=False))
     return removed, [], path, backup
 
 
@@ -209,8 +224,9 @@ class _FolderLock:
 
 def _replace(real: str, text: str, unchanged=lambda: True) -> bool:
     """A temporary file in the same folder, renamed over `real` with its mode; not when `unchanged` says no right
-    before the rename."""
-    tmp = f"{real}.maisecrets.{os.getpid()}.tmp"
+    before the rename. The name is fixed (each caller holds the config lock): a start that died before its rename left
+    the config as it was, so the next one comes here again and takes the rest of it away."""
+    tmp = f"{real}.maisecrets.tmp"
     mode = os.stat(real).st_mode & 0o777
     with contextlib.suppress(OSError):
         os.unlink(tmp)                          # left by a process that died; never written through
@@ -234,14 +250,14 @@ def _codex_backup() -> Path:
     return DIR / f"codex-config-{hashlib.sha256(codex_servers.profile().encode()).hexdigest()[:12]}.toml.backup"
 
 
-def _codex_lines(deadline: float) -> tuple[list, list, Path, Path]:
+def _codex_lines(who: str, deadline: float) -> tuple[list, list, Path, Path]:
     """Takes our helper line out of each entry of the user's config.toml. Codex takes no lock on that file, so the text
-    is compared again right before the rename. A file in a git work tree is never written, and a line that cannot go
-    alone stays: their names come back as the second list."""
+    is compared again right before the rename; only a write in the instant between the two is lost. A file in a git
+    work tree is never written, and a line that cannot go alone stays: their names come back as the second list."""
     path, backup = Path(codex_servers.profile()), _codex_backup()
     for _attempt in range(2):
         if not path.is_file():
-            return [], [], path, backup
+            raise OSError("the config is not there now")
         raw = path.read_bytes()
         text = raw.decode("utf-8")
         data = _toml(text)
@@ -263,6 +279,7 @@ def _codex_lines(deadline: float) -> tuple[list, list, Path, Path]:
             return [], left, path, backup
         with _FolderLock(path.with_name(path.name + ".maisecrets.lock"), deadline):
             if path.read_bytes() == raw:
+                _note_copy(who, backup, deadline)
                 mcp_servers._backup(path, backup)
                 if _replace(str(path), new, lambda: path.read_bytes() == raw):
                     return removed, left, path, backup
