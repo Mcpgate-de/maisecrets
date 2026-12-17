@@ -8,6 +8,7 @@ import platform
 import re
 
 from .shell_commands import _protected_dirs, _store_read_match
+from .lazy_regex import LazyRx as _LazyRx     # compiled at first use: the hooks import this module
 
 
 def _is_ssh_config_path(path: str, cwd: str) -> bool:
@@ -29,8 +30,8 @@ def _is_ssh_config_path(path: str, cwd: str) -> bool:
 
 # a guarded folder by its name as a part of a relative path (.ssh/id_x after a `cd ..`), or alone, and a config file
 # of Claude Code by its name (.claude.json after a `cd ~`, mcp_servers.config_files)
-_GUARDED_PART_RE = re.compile(r"(?i)(?:^|[\s=,;:@/\\\"'])\.(?:(?:ssh|claude|codex|maisecrets)(?:[/\\]|$)"
-                              r"|(?:claude(?:-custom-oauth)?|config)\.json(?:\.[\w.-]+)?(?:$|[\s,;:\"']))")
+_GUARDED_PART_RE = _LazyRx(r"(?i)(?:^|[\s=,;:@/\\\"'])\.(?:(?:ssh|claude|codex|maisecrets)(?:[/\\]|$)"
+                             r"|(?:claude(?:-custom-oauth)?|config)\.json(?:\.[\w.-]+)?(?:$|[\s,;:\"']))")
 _WORD_END = frozenset(" \t\r\n\"';|&<>()")
 _WORD_MAX = 4096
 

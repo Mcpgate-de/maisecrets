@@ -7,5 +7,5 @@ runner = ["tests/test_old_vault_refs.py::CodexTests::test_a_config_in_a_reposito
 
 [proof]
 file = "maisecrets/old_vault_refs.py"
-find = '''        if not ours or in_a_repository(str(codex_servers.config_path())):'''
+find = '''        if not ours or repo:'''
 replace = '''        if not ours:'''

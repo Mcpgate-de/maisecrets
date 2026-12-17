@@ -76,9 +76,10 @@ MAY_START = {
                                          "(_cowork_command, #139) or of a reading command typed in Cowork "
                                          "(_cowork_read, #139)"),
     "maisecrets/star.py": (2, "the person's gh, one PUT that stars maisecrets, after their click (#163)"),
-    "maisecrets/sref_client.py": (10, "a Python child that serves a gateway value through a FIFO, the child that "
+    "maisecrets/sref_client.py": (11, "a Python child that serves a gateway value through a FIFO, the child that "
                                       "renews a login (_access, through _post for a resolve, a pairing proof and the "
-                                      "login check of a typed Cowork step), the background poller of a device code "
+                                      "login check of a typed Cowork step: a GET of the gateway's token_check or the "
+                                      "POST before it, #218), the background poller of a device code "
                                       "in Cowork (start_device_poller), and the background discovery of a slow "
                                       "login step in Cowork (start_background_discovery)"),
     "maisecrets/transcript_scrub.py": (1, "a Python child: the later scrub of the transcript"),
