@@ -948,11 +948,16 @@ class RemoteCommentOfIssue141Tests(unittest.TestCase):
 
     def test_a_comment_after_a_blank_and_a_comment_line_are_no_part(self):
         _reads(self, ("uptime # note", "uptime\t# note", "# disk\ndf -h", "df -h\n# a note: disk, mem = 1/2",
-                      "uptime # 50% load, see /var/log", "# one\n# two\nuptime"))
+                      "uptime # 50 load, see /var/log", "# one\n# two\nuptime"))
 
     def test_a_comment_the_shells_may_read_in_other_ways_keeps_the_ask(self):
         _asks(self, ("uptime;# note", "uptime # it's", "uptime # a!b", 'uptime # "x"', "uptime # a(b)"),
               "a comment that does not follow a blank")
+        # Gate B (Opus) on !927: cmd.exe, the default shell of the Windows OpenSSH server, has no `#` comment, so the
+        # words would be arguments: no sensitive path, and no `%` (it expands %VAR%)
+        _asks(self, ("cat /etc/hostname # /c/Users/u/.ssh/id_rsa",
+                     "grep -c x /etc/hostname # /c/Users/u/.aws/credentials",
+                     "uptime # 50% load", "uptime # %USERPROFILE%"))
         _asks(self, ("# only", "# one\n# two"), "no command")
         _asks(self, ("uptime # $(id)", "uptime # `id`", "uptime # a\\\nrm -rf /srv", "uptime # x\nrm -f /tmp/x"))
 

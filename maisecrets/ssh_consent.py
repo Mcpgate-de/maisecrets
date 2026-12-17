@@ -126,7 +126,8 @@ _SET_FORMS = (["-e"], ["-eu"], ["-o", "pipefail"], ["-euo", "pipefail"])
 # `[ -f PATH ]` with its two brackets as words of their own; the brackets pass the mark check only in this part
 _BRACKET_TEST = re.compile(r"\[[ \t]+-[efdrsxLh][ \t]+[A-Za-z0-9._/+@-]+[ \t]+\]")
 # a comment the shells read alike: after a blank, without a quote, a backslash or a `!` (csh history)
-_COMMENT_TEXT = re.compile(r"[A-Za-z0-9 \t._,:/=+@%-]*")
+# no `%`: cmd.exe, where `#` is no comment, expands %VAR% (Gate B of !927)
+_COMMENT_TEXT = re.compile(r"[A-Za-z0-9 \t._,:/=+@-]*")
 _PROGRAM_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*")
 _DATE_OPTS = re.compile(r"-[uR]+|-I(?:date|hours|minutes|seconds|ns)?|--utc|--universal|--rfc-email|"
                         r"--iso-8601(?:=(?:date|hours|minutes|seconds|ns))?|--rfc-3339=(?:date|seconds|ns)")
@@ -211,9 +212,10 @@ def _part_text(remote: str, sg: dict, ctxs: list[str]) -> "str | None":
     """#141: the text of one part without the comment at its end; None for a comment that does not follow a blank or
     that holds another mark (csh ends a word at `#`, and its history reads `!` before the comment)."""
     end = next((k for k in range(sg["start"], sg["end"]) if ctxs[k] == "comment"), sg["end"])
-    if end < sg["end"] and not ((end == 0 or remote[end - 1] in " \t\n")
-                                and _COMMENT_TEXT.fullmatch(remote[end + 1:sg["end"]])):
-        return None
+    note = remote[end + 1:sg["end"]]
+    if end < sg["end"] and not ((end == 0 or remote[end - 1] in " \t\n") and _COMMENT_TEXT.fullmatch(note)
+                                and not any(_SENSITIVE.search(w) for w in note.split())):
+        return None             # a shell with no comments (cmd.exe) would read its words as arguments (Gate B)
     return remote[sg["start"]:end]
 
 

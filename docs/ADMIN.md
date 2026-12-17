@@ -316,7 +316,8 @@ host, `sshfs`, `ssh-copy-id`, `mosh`, `autossh`), also behind `cd …&&`,
   with `%s` and `%%` only, `[ -f PATH ]` under the rule of `test`, `:` alone,
   `set -e`, `set -eu`, `set -o pipefail` and `set -euo pipefail` (not `set -u`
   alone: fish lists its variables with it), and a comment after a blank with
-  letters, digits and `. , : / = + @ % -` only), and since #117 the reads of content: `cat`,
+  letters, digits and `. , : / = + @ -` only and no sensitive path: a shell
+  without comments, such as cmd.exe, would read its words), and since #117 the reads of content: `cat`,
   `head`, `tail` (not `-f`), `grep` (not `-r`, `-d` or `-f`), `sha256sum`,
   `find` without an action, `sort`, `uniq`, `cut` and `tr` in a pipe, `cd`
   and `&&` between them (since #141, after the one `cd /ABS` of a line, a
