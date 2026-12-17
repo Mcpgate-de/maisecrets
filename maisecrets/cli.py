@@ -656,12 +656,13 @@ def cmd_status(args: list[str]) -> int:
         print(line)
     if codex_vault.config_path().is_file():
         # the command does not know which client started it: the Codex profile gets its own lines when it exists
+        before = dict(vault_refs._CLIENT)
         vault_refs.use_client("codex")
         try:
             for line in vault_refs.grouped_lines(v.cfg, v.backend):
                 print(line)
         finally:
-            vault_refs.use_client("claude")
+            vault_refs._CLIENT.update(before)      # the client this run had, a hook's payload client too (#211)
     print(ner_setup.describe(conf))
     if probe:
         print("  " + probe[1])

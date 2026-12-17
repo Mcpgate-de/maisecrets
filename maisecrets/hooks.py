@@ -1399,7 +1399,7 @@ def _windows_file_route(payload: dict, cfg: dict, keys: str) -> str:
 
 
 # an apply_patch heredoc as the whole command, also after `cd DIR &&` (a quoted or escaped folder too; #180)
-_SHELL_PATCH_RE = _LazyRx(r"\s*(?:cd\s+(?:--\s+)?(?:'[^']*'|\"[^\"]*\"|(?:\\.|\S)+)\s*&&\s*)?apply_?patch\s*<<")
+_SHELL_PATCH_RE = _LazyRx(r"\s*(?:cd\s+(?:--\s+)?(?:'[^']*'|\"[^\"]*\"|(?:\\.|[^\\\s])+)\s*&&\s*)?apply_?patch\s*<<")
 
 
 def _pre_bash(payload: dict, cfg: dict, tool_input: dict) -> dict:

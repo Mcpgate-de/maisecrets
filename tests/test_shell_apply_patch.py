@@ -48,6 +48,13 @@ class ShellApplyPatchTests(unittest.TestCase):
                 self.assertEqual(spec.get("permissionDecision"), "deny", out)
                 self.assertIn("apply_patch tool", spec.get("permissionDecisionReason", ""))
 
+    def test_a_long_escaped_folder_is_read_at_once(self):
+        # Gate B: (?:\\.|\S)+ backtracked exponentially on `cd ` and many escaped characters with no patch after
+        import time
+        t = time.monotonic()
+        self.pre("cd " + "\\a" * 40 + " x " + self.ref, CODEX)
+        self.assertLess(time.monotonic() - t, 2.0)
+
     def test_other_forms_keep_their_way(self):
         self.assertNotEqual(self.pre(patch("hello"), CODEX).get("hookSpecificOutput", {}).get("permissionDecision"),
                             "deny", "no placeholder: Codex intercepts the heredoc itself")
