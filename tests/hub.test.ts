@@ -21,7 +21,9 @@ function rows(rehydration: string, mark = '', regionsMark = '') {
   return [
     { title: 'Protection', items: [
       { key: 'ssh_consent', label: 'Ask before ssh changes a host', value: 'off', choices: ['on', 'off'], mark: '',
-        locked: false, hint: '' }] },
+        locked: false, hint: '' },
+      { key: 'ssh_autonomous_hosts', label: 'Hosts ssh may change freely', mark: '', locked: false, list: true,
+        count: 3, value: 'build-host, root@deploy.example.org:2323, build-host-alias', choices: [] }] },
     { title: 'Stored values', items: [
       { key: 'rehydration', label: 'Put values into tool calls', value: rehydration,
         choices: ['automatic', 'confirm', 'block'], mark, locked: false, hint: '' }] },
@@ -163,6 +165,18 @@ test('the pane lists the settings, and a press changes the value through the ent
   expect((await desk.find({ key: 'set:rehydration:confirm' }))?.text).toBe('confirm')
   expect(await desk.find({ type: 'Text', text: /^set by you$/ })).toBeDefined()
   await desk.unmount()
+})
+
+test('the hosts ssh may change freely wrap and show whole; another list is cut at its end (#209)', async ($, on) => {
+  engine(on, [], { placed: true })
+  await $.prompt.submit({ text: '/maisecrets:settings', wait: false, origin: { kind: 'composer' },
+    command: { name: 'maisecrets:settings', args: '' } })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const hosts = await ui.find({ type: 'Text', text: /^build-host, root@deploy/ })
+  const dirs = await ui.find({ type: 'Text', text: /^none$/ })
+  await ui.unmount()
+  expect(hosts?.props?.wrap).toBe('wrap')
+  expect(dirs?.props?.wrap).toBe('truncate-end')
 })
 
 test('in the desktop app the countries set to auto by the person are a filled button without a dot', async ($, on) => {
