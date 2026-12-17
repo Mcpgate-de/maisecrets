@@ -110,6 +110,9 @@ _READ: dict[str, tuple[set[str], str]] = {
     "which": ({"-a"}, "names"),
     "command": (set(), "lookup"),
     "echo": (set(), "text"),
+    # #141 (field data): the kernel log with options that print, and printf of fixed text
+    "dmesg": (set(), "dmesg"),
+    "printf": (set(), "printf"),
     # #126 (field data): whether a file is there, `test -f PATH`
     "test": (set(), "filetest"),
 }
@@ -118,10 +121,20 @@ _PROGRAM_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*")
 _DATE_OPTS = re.compile(r"-[uR]+|-I(?:date|hours|minutes|seconds|ns)?|--utc|--universal|--rfc-email|"
                         r"--iso-8601(?:=(?:date|hours|minutes|seconds|ns))?|--rfc-3339=(?:date|seconds|ns)")
 _DATE_FORMAT = re.compile(r"\+[%A-Za-z0-9 :_./,()=+-]*")
+# dmesg: options that only print. Not -c/-C (clear), -n/-D/-E (console), -w/-W (follow), -F (a file), -S; -H starts a
+# pager on a terminal, so only with -P or --nopager
+_DMESG_FLAGS = re.compile(r"^-[TPxkutedrH]+$")
+_DMESG_LONG = {"--ctime", "--nopager", "--decode", "--kernel", "--userspace", "--notime", "--reltime", "--show-delta",
+               "--raw", "--human"}
+_DMESG_LEVEL = re.compile(r"^[a-z]+(?:,[a-z]+)*$")
+# printf: only %s and %%; a numeric conversion makes ksh and zsh evaluate its argument (`x=5` assigns)
+_PRINTF_FORMAT = re.compile(r"(?:[^%]|%[s%])*")
 _SLEEP_MAX = 300                             # a wait that ends: netstat -c, which never ends, stays off too
 _SYSTEMCTL_VERBS = {"is-active", "is-enabled", "is-failed", "list-units", "list-timers"}
 _UNIT_RE = re.compile(r"^[A-Za-z0-9@._:-]+$")
 _PATH_RE = re.compile(r"^/[A-Za-z0-9._/+@-]*$")
+# #141 (field data): the four /proc files cat may print; exact strings, every other /proc path stays sensitive
+_PROC_READS = {"/proc/loadavg", "/proc/meminfo", "/proc/cpuinfo", "/proc/uptime"}
 # a read of these prints a credential or a device; the output does reach the model
 _SENSITIVE = re.compile(r"^/(?:proc|dev|sys|root|run/secrets)(?:/|$)|/etc/(?:g?shadow|sudoers|ssl/private)|"
                         r"(?:^|/)\.(?:ssh|aws|kube|docker|gnupg|netrc|pgpass|git-credentials|npmrc|pypirc)(?:/|$)|"
@@ -388,7 +401,10 @@ _MODE_WHY = {"date": "date with an option or operand outside the display forms (
              "sleep": f"sleep longer than {_SLEEP_MAX} s or not one number",
              "true": "true with an operand or an option", "which": "which with an option, a path or no name",
              "command": "command without -v NAME (it runs the program)",
-             "test": "test with more than one file test, or a path that is not literal or is sensitive"}
+             "test": "test with more than one file test, or a path that is not literal or is sensitive",
+             "dmesg": "dmesg with an operand, or an option that clears, sets the console, follows or reads a file, or "
+                      "-H without -P",
+             "printf": "printf with an option or a conversion other than %s (a number is evaluated, -v sets a name)"}
 
 
 def _args_ok(cmd: str, args: list[str], opts: set[str], mode: str) -> bool:
@@ -396,6 +412,10 @@ def _args_ok(cmd: str, args: list[str], opts: set[str], mode: str) -> bool:
         return args[:1] == ["-v"] and len(args) > 1 and all(_PROGRAM_NAME_RE.fullmatch(a) for a in args[1:])
     if mode == "text":                       # any text to stdout; a redirect, a pipe, $ or a backtick is judged before
         return True
+    if mode == "printf":                     # the same, with a format of text, %s and %% only
+        return bool(args) and not args[0].startswith("-") and bool(_PRINTF_FORMAT.fullmatch(args[0]))
+    if mode == "dmesg":
+        return _dmesg_ok(args)
     if mode == "date":                       # options, then at most a +FORMAT: a time operand sets the clock
         k = 0
         while k < len(args) and _DATE_OPTS.fullmatch(args[k]):
@@ -422,6 +442,24 @@ def _args_ok(cmd: str, args: list[str], opts: set[str], mode: str) -> bool:
     if mode == "names":
         return bool(rest) and all(_PROGRAM_NAME_RE.fullmatch(r) for r in rest)
     return False
+
+
+def _dmesg_ok(args: list[str]) -> bool:
+    human = nopager = False
+    k = 0
+    while k < len(args):
+        a = args[k]
+        if _DMESG_FLAGS.fullmatch(a):
+            human, nopager = human or "H" in a, nopager or "P" in a
+        elif a in _DMESG_LONG:
+            human, nopager = human or a == "--human", nopager or a == "--nopager"
+        elif a == "-l" and k + 1 < len(args) and _DMESG_LEVEL.fullmatch(args[k + 1]):
+            k += 1
+        elif not (a.startswith("--level=") and _DMESG_LEVEL.fullmatch(a[8:]) or
+                  a.startswith("-l") and _DMESG_LEVEL.fullmatch(a[2:])):
+            return False
+        k += 1
+    return nopager or not human
 
 
 # #117: the reads of content an ops agent runs. The old reason to keep them off (the output can carry a credential)
@@ -460,11 +498,20 @@ _FIND_ARG = {"-name", "-iname", "-path", "-ipath", "-wholename", "-type", "-maxd
              "-printf", "-newer"}
 _FIND_FLAG = {"-print", "-print0", "-prune", "-o", "-a", "-or", "-and", "-not", "!", "-empty", "-xdev", "-mount",
               "-ls", "-depth", "-true", "-false", "-readable", "-writable", "-executable"}
+_FIND_DATE = re.compile(r"[0-9A-Za-z][0-9A-Za-z :.,+-]{0,63}")     # no TZ="…", no @epoch
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")      # a container or a compose service
 _DOCKER_PS = ({"-a", "--all", "-q", "--quiet", "-s", "--size", "-l", "--latest", "--services"},
               {"-n", "--last", "-f", "--filter", "--format"})
 _DOCKER_LOGS = ({"-t", "--timestamps", "--no-color", "--no-log-prefix"},
                 {"--tail", "-n", "--since", "--until"})
+# #141 (field data): docker images and docker image ls with display options and at most one reference; docker stats only
+# with --no-stream (without it, it never ends)
+_DOCKER_IMAGES = ({"-a", "--all", "-q", "--quiet", "--digests", "--no-trunc"}, {"-f", "--filter", "--format"})
+_DOCKER_STATS = ({"-a", "--all", "--no-trunc", "--no-stream"}, {"--format"})
+_IMAGE_REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,255}$")
+_IMAGE_FIELDS = {"ID", "Repository", "Tag", "Digest", "CreatedSince", "CreatedAt", "Size", "SharedSize", "UniqueSize",
+                 "VirtualSize", "Containers"}
+_STATS_FIELDS = {"Container", "Name", "ID", "CPUPerc", "MemUsage", "MemPerc", "NetIO", "BlockIO", "PIDs"}
 _DOCKER_EXEC = ({"-i", "-t", "-it", "-ti", "-T", "--interactive", "--tty", "--no-TTY"}, {"-w", "--workdir"})
 # docker inspect prints the environment of a container (Config.Env) unless a template names only these fields
 _INSPECT_ROOTS = {"State", "Name", "Id", "Image", "Created", "RestartCount", "Platform", "NetworkSettings", "Mounts"}
@@ -531,7 +578,7 @@ def _file_reader_ok(cmd: str, args: list[str], piped: bool, root: bool = False) 
     if cmd == "stat" and not files:
         return False
     content = cmd in ("cat", "head", "tail")
-    return all(_file_ok(p, root and content) for p in files) if files else piped
+    return all(_file_ok(p, root and content) or cmd == "cat" and p in _PROC_READS for p in files) if files else piped
 
 
 def _grep_ok(args: list[str], piped: bool, root: bool = False) -> bool:
@@ -588,26 +635,36 @@ def _find_ok(args: list[str]) -> bool:
             if a == "-newer" and not _path_ok(args[k + 1]):
                 return False
             k += 2
+        elif a == "-newermt" and k + 1 < len(args) and _FIND_DATE.fullmatch(args[k + 1]):
+            k += 2                           # #141: mtime against a literal date only (field form)
         else:
             return False
     return True
 
 
-def _opts_then(args: list[str], spec: "tuple[set[str], set[str]]") -> "list[str] | None":
-    """Named flags and valued options of a docker verb, up to the first free word; the free words, or None."""
+def _opts_then(args: list[str], spec: "tuple[set[str], set[str]]",
+               seen: "list[tuple[str, str | None]] | None" = None) -> "list[str] | None":
+    """Named flags and valued options of a docker verb, up to the first free word; the free words, or None. Each
+    option goes into `seen` as (option, value), a flag with the value None."""
     flags, valued = spec
     k = 0
     while k < len(args) and args[k].startswith("-"):
         a = args[k]
         if a in flags:
             k += 1
+            if seen is not None:
+                seen.append((a, None))
             continue
         opt = next((o for o in valued if a == o or a.startswith(o + "=")), None)
         if opt is None:
             return None
         val, k = _valued(args, k, opt)
+        if opt == "-f" and a.startswith("-f="):
+            val = val[1:]                    # docker's flag parser reads -f=x as the value x (Gate A)
         if val is None or opt in ("-w", "--workdir") and not _path_ok(val):
             return None
+        if seen is not None:
+            seen.append((opt, val))
     return args[k:]
 
 
@@ -702,6 +759,14 @@ def _docker_ok(args: list[str], piped: bool, root: bool = False) -> bool:
         return free is not None and (len(free) == 1 or compose) and all(_NAME_RE.match(n) for n in free)
     if verb == "inspect" and not compose:
         return _inspect_ok(rest)
+    if not compose and (verb == "images" or verb == "image" and rest[:1] == ["ls"] or verb == "stats"):
+        stats, seen = verb == "stats", []
+        free = _opts_then(rest[1:] if verb == "image" else rest, _DOCKER_STATS if stats else _DOCKER_IMAGES, seen)
+        if free is None or stats and ("--no-stream", None) not in seen:
+            return False
+        names = all(_NAME_RE.match(n) for n in free) if stats else len(free) <= 1 and all(map(_IMAGE_REF.match, free))
+        return names and all(_template_ok(v, _STATS_FIELDS if stats else _IMAGE_FIELDS)
+                             for o, v in seen if o == "--format")
     if verb == "exec":
         free = _opts_then(rest, _DOCKER_EXEC)
         if not free or len(free) < 2 or not _NAME_RE.match(free[0]) or free[1] in ("docker", "sudo"):
