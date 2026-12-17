@@ -381,16 +381,16 @@ def _why_not_read(remote: str, parse: Parser, tty: bool = False, local_dollar: b
 
 
 # #141: the reason of a new read form that is not a read, named by its cause
-_MODE_WHY = {"date": "date with a time operand or an option that can set the clock",
+_MODE_WHY = {"date": "date with an option or operand outside the display forms (one can set the clock or read a file)",
              "sleep": f"sleep longer than {_SLEEP_MAX} s or not one number",
-             "true": "true with an operand", "which": "which with an option or a path",
+             "true": "true with an operand or an option", "which": "which with an option, a path or no name",
              "command": "command without -v NAME (it runs the program)"}
 
 
 def _args_ok(cmd: str, args: list[str], opts: set[str], mode: str) -> bool:
     if mode == "lookup":                     # command -v NAME only: `command NAME` runs NAME
         return args[:1] == ["-v"] and len(args) > 1 and all(_PROGRAM_NAME_RE.fullmatch(a) for a in args[1:])
-    if mode == "text":                       # leading -n -e -E, then text to stdout; a redirect or $ is judged before
+    if mode == "text":                       # any text to stdout; a redirect, a pipe, $ or a backtick is judged before
         return True
     if mode == "date":                       # options, then at most a +FORMAT: a time operand sets the clock
         k = 0
@@ -398,7 +398,7 @@ def _args_ok(cmd: str, args: list[str], opts: set[str], mode: str) -> bool:
             k += 1
         return len(args) - k <= 1 and all(_DATE_FORMAT.fullmatch(a) for a in args[k:])
     if mode == "seconds":
-        m = re.fullmatch(r"(\d*\.?\d+)([sm]?)", args[0]) if len(args) == 1 else None
+        m = re.fullmatch(r"([0-9]*\.?[0-9]+)([sm]?)", args[0]) if len(args) == 1 else None
         return bool(m) and float(m.group(1)) * (60 if m.group(2) == "m" else 1) <= _SLEEP_MAX
     rest: list[str] = []
     for a in args:

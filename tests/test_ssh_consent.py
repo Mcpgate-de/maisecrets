@@ -628,15 +628,19 @@ class MetadataReadsAndNoOpsOfIssue141Tests(unittest.TestCase):
 
     def test_a_clock_change_a_program_start_or_a_file_write_keeps_the_ask_with_its_reason(self):
         cases = {
-            "date with a time operand or an option that can set the clock": (
+            "date with an option or operand outside the display forms": (
                 "date -s 2026-01-01", "date 010100002026", "date --set=now", "date +%F extra", "date +%F +%T",
                 "date -u 010100002026", "date +%F -u", "date -d tomorrow", "date @123",
-                "date -s '+1 hour'", "date -us '+1 hour'"),
+                "date -s '+1 hour'", "date -us '+1 hour'", "date -r /etc/passwd", "date -f /etc/passwd",
+                "date --file=/etc/shadow", "date --reference=/x", "date -v+1d", "date -j", "date --debug",
+                "date '+%F|%T'"),
             "command without -v NAME (it runs the program)": (
-                "command nginx", "command -v", "command ls -v", "command -v ls -la", "command -v ./x", "command -p ls"),
-            "which with an option or a path": ("which", "which ../x", "which -s x", "which -i x"),
+                "command nginx", "command -v", "command ls -v", "command -v ls -la", "command -v ./x", "command -v x/y",
+                "command -p ls"),
+            "which with an option, a path or no name": ("which", "which ../x", "which x/y", "which -s x", "which -i x"),
             f"sleep longer than {ssh_consent._SLEEP_MAX} s or not one number": (
-                "sleep infinity", "sleep", "sleep 1 2", "sleep -1", "sleep 1d", "sleep 2h", "sleep 301", "sleep 6m"),
+                "sleep infinity", "sleep", "sleep 1 2", "sleep -1", "sleep 1d", "sleep 2h", "sleep 301", "sleep 6m",
+                "sleep \u0663", "sleep 1e2"),
             "true with an operand": ("true x",),
         }
         for why, remotes in cases.items():
