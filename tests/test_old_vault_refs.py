@@ -334,6 +334,8 @@ class CodexTests(Base):
                 self.toml.write_bytes(with_line)
                 os.chmod(self.toml, 0o640)
                 self.used()
+                O.HELPER_FILE.parent.mkdir(exist_ok=True)
+                O.HELPER_FILE.write_text("# the old helper\n")
                 note = O.clean(self.backend)
                 self.assertIn("helper line out of 1 MCP server(s)", note)
                 self.assertEqual(self.toml.read_bytes(), SAMPLE.replace("\n", eol).encode())
@@ -348,7 +350,9 @@ class CodexTests(Base):
     def test_a_helper_line_of_someone_else_stays(self):
         wrapper = "my-filter $(" + self.line() + ")"
         piped = self.line().replace(" 2>/dev/null", " | my-filter 2>/dev/null")
-        for value in (wrapper, piped, "my-auth headers"):
+        expanded = self.line("NAME").replace(" NAME ", ' "$(my-filter)" ')     # the same seven words, but a shell runs one
+        self.assertIn("my-filter", expanded)
+        for value in (wrapper, piped, expanded, "my-auth headers"):
             with self.subTest(value):
                 before = self.with_line(value=value)
                 self.toml.write_text(before)

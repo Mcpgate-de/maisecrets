@@ -1,7 +1,7 @@
 """#109: a gateway that offers Sensitive References and no login: the session start says once how to sign in.
 
-The line comes from files only: the metadata answer that vault_refs.endpoint read already (it now also keeps whether
-that answer names Sensitive References) and the login in the store. No request goes out for it.
+The line comes from files only: the kept metadata answer (endpoints.json, read by mcp_servers.offers_sref) and the
+login in the store. No request goes out for it.
 
 Run: python3 -m unittest tests.test_sref_hint -v
 """

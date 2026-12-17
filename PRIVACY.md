@@ -70,9 +70,10 @@ It reads no other file of yours, except through a tool call that you or the agen
   its session, at most 24 hours, so its echo in later output is masked.
 - Before it changes a file of the client's configuration, the plugin keeps a copy beside it,
   mode 0600: `<config>.maisecrets-backup` before it takes out a header that an earlier version
-  wrote for vault references (removed in 0.9.65), and `settings.json.bak-maisecrets-<time>` for each `/maisecrets guard install`. A copy holds
-  what the file holds, also its tokens. A link at a copy's name is removed, not followed.
-  The copy of the config file goes at the next start of the client. For a Codex profile file, the copy lies in `~/.maisecrets/vault-refs/` instead.
+  wrote for vault references (removed in 0.9.65), and `settings.json.bak-maisecrets-<time>` for each
+  `/maisecrets guard install`. A copy holds what the file holds, also its tokens. A link at a copy's
+  name is removed, not followed. The copy of the config file goes at the next start of the client.
+  For a Codex profile file, the copy lies in `~/.maisecrets/vault-refs/` instead.
 
 ## For how long
 
