@@ -355,7 +355,7 @@ def fetch(cfg: dict, backend, keys: list[str], session: str | None, sink: tuple[
         host = urlsplit(origin).hostname
         found = sref_client.discover(cfg, url)
         if not found:
-            raise sref_client.Refused(f"{host} offers no resolver for references")
+            raise sref_client.Refused(sref_client.no_resolver(host))
         if not sref_client.logged_in(backend, origin):
             raise sref_client.Refused(f"maisecrets has no login to {host} yet; the user runs /maisecrets sref login "
                                       "once (in Codex: run.sh sref login)")
@@ -379,7 +379,7 @@ def precheck(cfg: dict, backend, keys: list[str], session: str | None) -> str | 
     for origin, url in dict.fromkeys(here[f"⟦{k}⟧"] for k in keys if f"⟦{k}⟧" in here):
         host = urlsplit(origin).hostname
         if not sref_client.discover(cfg, url):
-            why = f"{host} offers no resolver for references"
+            why = sref_client.no_resolver(host)
         elif not sref_client.logged_in(backend, origin):
             why = f"maisecrets has no login to {host} yet; the user runs /maisecrets sref login once (in Codex: " \
                   "run.sh sref login)"
@@ -397,7 +397,7 @@ def serve(key: str, session: str | None, program: str, command: str, cwd: str = 
     here. Raises Refused, also for a value that a server may not choose for a command (#217): the check before the
     command saw the reference, not the value."""
     from . import vault_refs
-    from .guarded_paths import _names_a_guarded_file
+    from .guarded_paths import served_value_names_a_guarded_file
     from .server_values import _server_release
     from .vault import Vault, load_config
     cfg = load_config()
@@ -406,9 +406,10 @@ def serve(key: str, session: str | None, program: str, command: str, cwd: str = 
     if "\0" in got[key][0]:
         raise vault_refs.Refused("it holds a NUL character, which a shell variable cannot carry; write it into a file "
                                  "with Write instead")
-    if _names_a_guarded_file(got[key][0], cwd):
-        raise vault_refs.Refused("it names a file of maisecrets, of ssh or of the client configuration, which a value "
-                                 "from a server may not choose")
+    if served_value_names_a_guarded_file(got[key][0], key, command, cwd):
+        raise vault_refs.Refused("it names a file or folder of maisecrets, of ssh or of the client configuration, "
+                                 "which a value from a server may not choose for a command; as text, write it into "
+                                 "a file with Write instead")
     _released, why = _server_release(vault, got, session, "Bash", command)
     if why:
         raise vault_refs.Refused(why)

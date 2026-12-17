@@ -35,6 +35,42 @@ def _names_a_guarded_file(value: str, cwd: str) -> bool:
         return False                            # refused on its own below, with its own reason
     if len(value) > 4096 or _holds_a_guarded_folder(value):
         return True                             # too long to judge, or a guarded folder anywhere (a path with a space)
+    return any(_a_guarded_path(v, cwd) for v in _pieces(value))
+
+
+# a guarded folder by its name as a part of a relative path (.ssh/id_x after a `cd ..`), or alone
+_GUARDED_PART_RE = re.compile(r"(?i)(?:^|[\s=,;:@/\\\"'])\.(?:ssh|claude|codex|maisecrets)(?:[/\\]|$)")
+_WORD_END = r"\s\"';|&<>()"
+
+
+def served_value_names_a_guarded_file(value: str, key: str, command: str, cwd: str) -> bool:
+    """Whether a value that a server chose names a guarded file in this command (#217): the value alone, or the word of
+    the command it stands in (a path before the reference, or a name after it). A text is no path: one over 4096
+    characters, which no system opens, is refused only when it spells a guarded folder, and in a session inside a
+    config folder (a worktree of Codex) a plain word counts only when a file of that name is there."""
+    words = {value}
+    for m in re.finditer(rf"([^{_WORD_END}]*)[\"']?\u27e6{re.escape(key)}[^\u27e7]*\u27e7[\"']?([^{_WORD_END}]*)",
+                         command):
+        words.add(m.group(1) + value + m.group(2))
+    for word in words:
+        if _holds_a_guarded_folder(word) or _GUARDED_PART_RE.search(word.strip()):
+            return True
+        if len(word) <= 4096 and any(_a_guarded_path(v, cwd) and not _plain_word(v, cwd) for v in _pieces(word)):
+            return True
+    return False
+
+
+def _plain_word(v: str, cwd: str) -> bool:
+    """`v` counts as guarded only because the session's own folder lies in a config folder: a relative name of no
+    file. Never in the maisecrets home."""
+    if os.path.isabs(os.path.expanduser(v)) or ".." in re.split(r"[/\\]", v) or _store_read_match(v) \
+            or _in_the_home(v, cwd):
+        return False
+    return not os.path.lexists(os.path.join(cwd or os.getcwd(), v))
+
+
+def _pieces(value: str) -> set:
+    """Each part of a value that a program may take as a path: the whole, and each word without its option name."""
     pieces = {value.strip()}
     for part in re.split(r"[\s=,;]+", value):
         part = part.strip("'\"")
@@ -43,7 +79,7 @@ def _names_a_guarded_file(value: str, cwd: str) -> bool:
                 part = part[len(lead):]
         if part:
             pieces.add(part)
-    return any(_a_guarded_path(v, cwd) for v in pieces if v)
+    return pieces - {""}
 
 
 def _holds_a_guarded_folder(value: str) -> bool:

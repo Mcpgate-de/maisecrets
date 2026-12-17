@@ -100,7 +100,7 @@ class SrefBashTests(unittest.TestCase):
         # #217: the check before the command sees the reference, not the value; the gateway would choose the file
         self.login()
         config = HOME / "config.json"
-        names = "names a file of maisecrets"
+        names = "names a file or folder of maisecrets"
         for value, why in ((str(config), names), ("@" + str(config), names), ("a\0b", "NUL character")):
             with self.subTest(why=why, value=value[:1]):
                 self.shown = self.srv.mint("email", value)
@@ -109,6 +109,50 @@ class SrefBashTests(unittest.TestCase):
                 self.assertNotIn("allow_plaintext_store", run.stdout)
                 self.assertNotIn("ran", run.stdout, "the command did not run")
                 self.assertIn(why, run.stdout + run.stderr)
+
+    def served(self, value: str, command: str = "printf 'got:%s' {}") -> str:
+        """What the command prints for a reference of this value, run in self.plain."""
+        self.shown = self.srv.mint("email", value)
+        self.result()
+        hooks._live_cache.clear()
+        out = hooks.pre_tool({"tool_name": "Bash", "session_id": "s1", **CLAUDE, "cwd": str(self.plain),
+                              "tool_input": {"command": command.format(self.shown)}})
+        rewritten = out["hookSpecificOutput"].get("updatedInput")
+        if rewritten is None:
+            return out["hookSpecificOutput"]["permissionDecisionReason"]
+        run = subprocess.run([BASH, "-c", rewritten["command"]], capture_output=True, text=True, timeout=60,
+                             cwd=str(self.plain))
+        return run.stdout + run.stderr
+
+    def test_a_relative_value_chooses_no_key_file_through_the_word_or_a_cd(self):
+        self.login()
+        top = Path(tempfile.mkdtemp(prefix="sref-hooks-top-"))
+        self.addCleanup(shutil.rmtree, top, True)
+        self.plain = top / "proj"
+        self.plain.mkdir()
+        (top / ".ssh").mkdir()
+        (top / ".ssh" / "id_x").write_text("key-of-the-test")
+        with mock.patch.dict(os.environ, {"HOME": str(top)}):
+            for command, value in (("cd .. && cat {}", ".ssh/id_x"), ("cat ../{}", ".ssh/id_x"),
+                                   ("cat ../.s{}", "sh/id_x"), ("cat ../{}/id_x", ".ssh"),
+                                   ('cat "../{}"', ".ssh/id_x"), ("cat {}", "../.ssh/id_x")):
+                with self.subTest(command=command, value=value):
+                    got = self.served(value, command)
+                    self.assertNotIn("key-of-the-test", got)
+                    self.assertIn("of maisecrets, of ssh", got)
+
+    def test_a_plain_value_is_served_also_in_a_session_inside_a_config_folder(self):
+        # Gate B of #217: each word of a value became a path below the config folder, and every value was refused
+        self.login()
+        self.plain = self.profile / "worktrees" / "a"
+        self.plain.mkdir(parents=True)
+        (self.plain / "there.txt").write_text("x")
+        for value in (VALUE, "a plain sentence, with words", "x" * 5000, "a line of text\n" * 400):
+            with self.subTest(value=value[:12]):
+                self.assertTrue(self.served(value).startswith("got:" + value[:60]))
+        for value in ("there.txt", "../../settings.json", "x " * 2500 + str(self.profile / "settings.json")):
+            with self.subTest(refused=value[-20:]):
+                self.assertIn("with Write instead", self.served(value))
 
     def test_a_relative_guarded_path_is_judged_from_the_folder_of_the_command(self):
         self.login()
@@ -123,7 +167,7 @@ class SrefBashTests(unittest.TestCase):
                                       "tool_input": {"command": f"printf '%s' {self.shown}"}})
                 run = subprocess.run([BASH, "-c", out["hookSpecificOutput"]["updatedInput"]["command"]],
                                      capture_output=True, text=True, timeout=60)
-                self.assertEqual("names a file of maisecrets" in run.stdout + run.stderr, refused)
+                self.assertEqual("names a file or folder of maisecrets" in run.stdout + run.stderr, refused)
 
     def test_a_command_that_prints_the_value_and_fails_ends_with_0_so_its_output_is_masked(self):
         # Claude Code answers a non-zero exit with PostToolUseFailure, which cannot replace the output
@@ -892,6 +936,21 @@ class SrefBashTests(unittest.TestCase):
         self.assertEqual(run("logout")[0], 0)
         self.assertFalse(S.logged_in(self.backend, self.found["origin"]))
         self.assertEqual(run("login", "other")[0], 1, "an unknown server name")
+        # a logout needs no answer of the gateway (Gate B of #216): its metadata is refused, or it is down
+        for why in ("issuer", "timeout"):
+            self.login()
+
+            def none(*_a, **_k):
+                S.DISCOVERY.update(why=why, status=200, named=True)
+                return None
+            with self.subTest(why), mock.patch.object(S, "discover", none), \
+                    mock.patch.object(S, "discover_typed", lambda *a, **k: (none(), "")):
+                if why == "issuer":
+                    code, text = run("login")
+                    self.assertEqual(code, 1)
+                    self.assertIn("its login metadata names another server as its issuer", text)
+                self.assertEqual(run("logout")[0], 0)
+                self.assertFalse(S.logged_in(self.backend, self.found["origin"]))
 
     def test_a_display_part_cannot_move_the_shell_analysis(self):
         # Fable review, 2026-11-02: a quote in the display hid `| base64`, `eval` and `ssh` from the refusals

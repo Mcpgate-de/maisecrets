@@ -171,7 +171,9 @@ class SrefClientTests(unittest.TestCase):
                 ("a refusal of another issuer", lambda p: [("error", "access_denied")]
                  + [x for x in swap(p) if x[0] != "code"])):
             with self.subTest(name):
+                began = time.monotonic()
                 why, sent = self._answer(change)
+                self.assertLess(time.monotonic() - began, 8, "the answer ends the login, not its wait of 10 s")
                 self.assertIn("did not come from this gateway", why)
                 self.assertEqual(sent, [], "no code and no verifier left the computer")
                 self.assertFalse(S.logged_in(self.backend, self.found["origin"]))
@@ -201,6 +203,8 @@ class SrefClientTests(unittest.TestCase):
                 return {**data, **change} if where.endswith("oauth-authorization-server") else data
             with self.subTest(change), mock.patch.object(S, "_get_json", get):
                 self.assertIsNone(S.discover(self.cfg, url + "/mcp"))
+                self.assertTrue(S.discovery_failed(), "said as a failure, not as a server without references")
+                self.assertIn("names another server as its issuer", S.no_resolver("gw"))
         self.assertEqual((self.found["issuer"], self.found["iss_always"]), (url, True), "premise")
 
     def test_a_kept_discovery_without_an_issuer_is_not_used(self):

@@ -71,7 +71,8 @@ def find(text: str) -> list:
 
 # why the last discover() of this process found no resolver: "timeout", "network" (no connection), "http" (an
 # answer other than 200 JSON), "json" (a body that is no JSON object), "absent" (a document that was read and names
-# none), or "" when it found one; "status": the HTTP status of the last answer read (None before one came), "named": the
+# none), "issuer" (login metadata of another issuer, or without S256), or "" when it found one;
+# "status": the HTTP status of the last answer read (None before one came), "named": the
 # gateway's document named a resolver, so a later failure is a failed discovery and no server without references
 DISCOVERY: dict = {"why": "", "status": None, "named": False}
 
@@ -194,7 +195,7 @@ def discover(cfg: dict, mcp_url: str, deadline: float | None = None, patient: bo
     # RFC 8414 section 3.3 and the resolver profile 9.1 (#216): metadata of another issuer, or without S256, is not used
     issuer, methods = auth.get("issuer"), auth.get("code_challenge_methods_supported")
     if not _issuer_of(issuer, origin) or not isinstance(methods, list) or "S256" not in methods:
-        DISCOVERY["why"] = "absent"
+        DISCOVERY["why"] = "issuer"
         return None
     # #134: the device login (RFC 8628) for a client without a browser or a loopback, such as the Cowork VM: only an
     # endpoint on this origin, and only when the metadata lists its grant type
@@ -404,6 +405,16 @@ def pairing_seen(origin: str) -> bool:
     return isinstance(data, dict) and origin in data
 
 
+WRONG_ISSUER = "names another server as its issuer or no S256, so it is not used; tell the team that runs it"
+
+
+def no_resolver(host: "str | None") -> str:
+    """Why the last discover() gives no resolver at `host`, for a message."""
+    if DISCOVERY.get("why") == "issuer":
+        return f"{host} answered, but its login metadata {WRONG_ISSUER}"
+    return f"{host} offers no resolver for references"
+
+
 def discovery_failed() -> bool:
     """The last discover() found no resolver because of a failure, not because the server offers none: no answer, a
     server error, a redirect, a broken document, or any failure after the gateway named a resolver. A 4xx answer or a
@@ -411,7 +422,7 @@ def discovery_failed() -> bool:
     why = DISCOVERY.get("why")
     if not why or (why == "absent" and not DISCOVERY.get("named")):
         return False
-    if DISCOVERY.get("named") or why in ("timeout", "network", "json"):
+    if DISCOVERY.get("named") or why in ("timeout", "network", "json", "issuer"):
         return True
     status = DISCOVERY.get("status")
     # a redirect is no answer of a server without references: the discovery does not follow it, so it failed

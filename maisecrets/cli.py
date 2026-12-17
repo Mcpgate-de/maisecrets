@@ -1728,10 +1728,14 @@ def cmd_sref(args: list[str]) -> int:
                 live.add(server)           # this login's own discovery, not the cache of an earlier one
             if note:
                 print(f"maisecrets: {server}: {note}.")
+        elif action == "logout" and sref_client.logged_in(backend, sref_client.origin_of(url) or ""):
+            found[server] = {"origin": sref_client.origin_of(url)}    # a logout needs no answer of the gateway
         elif note or sref_client.discovery_failed():
             failed.append(f"{server} ({note or sref_client.DISCOVERY.get('why')})")
             if sref_client.DISCOVERY.get("cert"):
                 cert_failed[failed[-1]] = "issuer" if sref_client.DISCOVERY.get("cert_issuer") else "invalid"
+            elif sref_client.DISCOVERY.get("why") == "issuer":
+                cert_failed[failed[-1]] = "metadata"
             # a step with no time for a request (NO_TIME) sent none: it keeps its own answer
             if quick and action == "login" and len(servers) == 1 \
                     and sref_client.DISCOVERY.get("why") == "timeout":
@@ -1753,6 +1757,10 @@ def cmd_sref(args: list[str]) -> int:
             # Gate B: a certificate that is not valid is no outage and no missing CA; its operator must replace it
             print(f"maisecrets: the discovery of Sensitive References failed for {server}. The server answered, but "
                   "its certificate is not valid; tell the team that runs it. Also check the clock of this computer.")
+            continue
+        if cert_failed.get(server) == "metadata":
+            print(f"maisecrets: the discovery of Sensitive References failed for {server}. The server answered, but "
+                  f"its login metadata {sref_client.WRONG_ISSUER}.")
             continue
         print(f"maisecrets: the discovery of Sensitive References failed for {server}. Check that the server answers, "
               "then send this command again.")
