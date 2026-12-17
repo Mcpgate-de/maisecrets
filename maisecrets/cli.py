@@ -1046,6 +1046,8 @@ def _active_account() -> str:
         acc = json.loads(path.read_text(encoding="utf-8")).get("oauthAccount") or {}
     except (OSError, ValueError, AttributeError):
         return ""
+    if not isinstance(acc, dict):
+        return ""                               # a config with another shape names no account (Gate B of #64)
     org, user = acc.get("organizationUuid"), acc.get("accountUuid")
     return f"{org}_{user}" if org and user else ""
 
