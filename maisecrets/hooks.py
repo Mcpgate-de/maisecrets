@@ -2995,7 +2995,7 @@ def _guard_placed() -> bool:
         return any(re.fullmatch(r"maisecrets(~g\d+)?", n)
                    and os.path.isfile(os.path.join(folder, n, ".claude-plugin", "plugin.json"))
                    for n in os.listdir(folder))
-    except (OSError, ValueError):
+    except Exception:  # noqa: BLE001 - _heartbeat never raises: a heartbeat that is not written makes the guard refuse
         return False
 
 

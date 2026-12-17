@@ -491,6 +491,26 @@ class HeartbeatTests(_Env):
             hooks._heartbeat("pre-tool", payload, done=True)
             self.assertFalse(done.exists(), "none of these is a synced copy of this account")
 
+    def test_a_placed_guard_counts_a_later_generation_and_never_raises(self):
+        # Gate B round 2 of #64: after the first synced update the folder is maisecrets~g2; and an oauthAccount that is
+        # no object made the hook exit without an answer
+        payload = PAYLOADS["PreToolUse"]
+        done = Path(HOME, "alive", guard.heartbeat_name("S1", "pre-tool", payload["tool_use_id"]))
+        synced = self.claude / "plugins" / "synced" / "org-1_acc-1"
+        with mock.patch.object(hooks, "_from_a_synced_folder", return_value=False):
+            self.account()
+            (synced / "maisecrets").rename(synced / "maisecrets~g2")
+            (self.claude / "maisecrets-guard.py").write_text("# the guard a synced copy placed\n")
+            self.assertTrue(guard.expected(), "premise: the guard counts the later generation")
+            hooks._heartbeat("pre-tool", payload, done=True)
+            self.assertTrue(done.exists())
+            done.unlink()
+            for odd in ("x", ["x"], 7):
+                with self.subTest(odd=odd):
+                    (self.claude / ".claude.json").write_text(json.dumps({"oauthAccount": odd}))
+                    hooks._heartbeat("pre-tool", payload, done=True)       # no exception
+                    self.assertFalse(done.exists())
+
     def test_a_placed_guard_without_a_synced_copy_gets_no_heartbeat(self):
         # Gate A of #64: after an account switch the script stays, and the guard expects nothing for the new account
         payload = PAYLOADS["PreToolUse"]
