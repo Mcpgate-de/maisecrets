@@ -13,9 +13,11 @@ find = '''    if raw[:2] != b"\x1f\x8b" or budget.candidates <= 0:
     cap = budget.decoded if pool is None else min(budget.decoded, own + pool[0])
     if cap <= 0:
         return None
-    out, n = _inflate(raw, cap)
+    out, n, done = _inflate(raw, cap)
     if pool is not None:   # the work, also of a broken stream (its trailer fails after the inflate)
         pool[0] -= max(0, n - own)
+        if out is not None and not done and len(out) >= cap and cap < budget.decoded:
+            pool[1] += 1   # the pool, not the text's own limit, ended this inflate
     if out is None or not budget.take(len(out)):
         return None
     return out'''
@@ -25,9 +27,11 @@ replace = '''    if raw[:2] != b"\x1f\x8b":
     cap = budget.decoded if pool is None else min(budget.decoded, own + pool[0])
     if cap <= 0:
         return None
-    out, n = _inflate(raw, cap)
+    out, n, done = _inflate(raw, cap)
     if out is None or not budget.take(len(out)):
         return None
     if pool is not None:
         pool[0] -= max(0, n - own)
+        if not done and len(out) >= cap and cap < budget.decoded:
+            pool[1] += 1
     return out'''

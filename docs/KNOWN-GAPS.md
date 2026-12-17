@@ -199,11 +199,11 @@ a to-do.
   only where the file holds its bytes uncompressed at an offset that is a
   multiple of 3 (no OCR, no decompression, by design). The same holds for a
   Bash output that Claude Code sends as an image.
-- **Many small gzip runs in one tool result cost the hook seconds (#119).** The
-  hook decodes each string of a tool result with its own budget, so 100 strings
-  of base64 gzip runs can cost about 16 s of CPU. The watchdog then withholds the
-  whole result: slow, but nothing passes. A budget shared by the strings would
-  let one ordinary gzip string hide a compressed key in a later string.
+- **A tool result with much gzip output loses its later gzip strings (#119).**
+  The strings of one result share one gzip pool of 1 MB above each run's own
+  4 bytes per encoded character. A string whose gzip the spent pool cuts short
+  is withheld with a note, never passed in part. In 584,426 tool results measured locally, the largest gzip
+  output of one result was 26 bytes.
 - **After the gzip budget of a record scan is spent, highly compressed text is
   read only in part (#116).** The library's record scan (`findings_by_leaf`)
   shares 64 KB of gzip output across the records of one call. After that, each
