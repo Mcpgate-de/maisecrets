@@ -1083,7 +1083,8 @@ def _note_tokens(cfg: dict, backend, name: str, session: str, found: dict, asked
         # the first sighting is kept before any request: a metadata request with no answer, a failed call (no request
         # at all) or a parallel result that sets the server up must not leave a later time as the first one (#202,
         # decision 2026-12-17). Kept apart from the notes, it never resolves and never denies: the token stays text
-        for k in [k for k in found if k not in _note_pending(origin, url, session, found, seen, now, deadline)]:
+        kept = _note_pending(origin, url, session, found, seen, now, deadline)     # once (Gate A round 4)
+        for k in [k for k in found if k not in kept]:
             found.pop(k)                    # sent meanwhile: no sighting and no trigger (Gate A round 3)
         if not found or backend is None:
             return count, notice            # a failed call sets up no server
@@ -1229,8 +1230,12 @@ def _note_pending(origin: str, url: str, session: str, found: dict, seen: str, n
         if excess > 0:
             others = ((v["seen"], u, k) for u, ks in mine.items() for k, v in ks.items()
                       if not (u == url and k in keys))
-            for _t, u, k in heapq.nsmallest(excess, others):
+            gone = heapq.nsmallest(excess, others)
+            for _t, u, k in gone:
                 del mine[u][k]
+            # a result with more keys than the bound keeps its first MAX_NOTES_PER_ORIGIN (Gate A round 4)
+            for k in list(early)[:excess - len(gone)]:
+                del early[k]
             for u in [u for u, ks in mine.items() if not ks]:
                 del mine[u]
         if not early:
@@ -1325,11 +1330,18 @@ def drop_ahead(deadline: float | None = None) -> bool:
     """_drop_ahead for every origin of this profile and the kept first sightings, under the lock; a write only when a
     sighting goes."""
     now = time.time()
-    notes = _drop_ahead_notes(now, deadline)          # first, and whatever the kept sightings do (Gate A round 3)
+    failed: BaseException | None = None
+    notes = pending = False
+    try:                                              # each sweep whatever the other does (Gate A rounds 3 and 4)
+        notes = _drop_ahead_notes(now, deadline)
+    except (LockTimeout, OSError) as exc:
+        failed = exc
     try:
         pending = _drop_ahead_pending(now, deadline)
     except (LockTimeout, OSError, ValueError):
-        pending = False
+        pass
+    if failed is not None:
+        raise failed
     return notes or pending
 
 

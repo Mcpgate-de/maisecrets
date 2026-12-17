@@ -543,7 +543,7 @@ class Online(OnlineBase):
         def slow_then_none(*a, **k):
             calls.append(1)
             if len(calls) == 1:
-                time.sleep(1.1)
+                time.sleep(2.1)                 # B's time is a later second than A's
                 with mock.patch.object(vault_refs, "endpoint", real):
                     self.call("demo", tok("EMAIL_1"), session="s2")         # B: answered, set up, noted
                 return None                                                 # A: no answer
@@ -606,7 +606,7 @@ class Online(OnlineBase):
         def b_first(*a, **k):
             calls.append(1)
             if len(calls) == 1:
-                time.sleep(1.1)
+                time.sleep(2.1)                 # B's time is a later second than A's
                 self.call("demo", tok("EMAIL_1"), session="s2")             # B: set up, noted
             return real(*a, **k)
         began = time.time()
@@ -630,7 +630,7 @@ class Online(OnlineBase):
         def b_first(*a, **k):
             calls.append(1)
             if len(calls) == 1:
-                time.sleep(1.1)
+                time.sleep(2.1)                 # B's time is a later second than A's
                 self.call("demo", tok("EMAIL_1"), session="s2")             # B: set up, noted
             return real(*a, **k)
         began = time.time()
@@ -652,6 +652,20 @@ class Online(OnlineBase):
         kept = self.pending()
         self.assertEqual(sorted(kept), ["EMAIL_1", "PHONE_3"], "the other key went")
         self.assertEqual(kept["EMAIL_1"]["seen"], first)
+
+    def test_trigger_one_record_per_result_and_a_result_above_the_bound_keeps_the_bound(self):
+        # Gate A round 4: the record ran once per key, and one result with more keys than the bound passed it
+        self.srv.meta_status = 503
+        real, calls = vault_refs._note_pending, []
+
+        def counted(*a, **k):
+            calls.append(1)
+            return real(*a, **k)
+        with mock.patch.object(vault_refs, "MAX_NOTES_PER_ORIGIN", 2), \
+                mock.patch.object(vault_refs, "_note_pending", counted):
+            self.call("demo", f"{tok('EMAIL_1')} {tok('NAME_2')} {tok('PHONE_3')}")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(self.pending()), 2)
 
     def test_trigger_a_key_sent_before_its_record_is_no_trigger(self):
         # Gate A round 3 (M3): the only key was sent between the first filter and the record; no request, no header
@@ -686,6 +700,25 @@ class Online(OnlineBase):
         with mock.patch.object(vault_refs, "atomic_write", no_pending):
             self.assertTrue(vault_refs.drop_ahead())
         self.assertEqual(self.own_note("EMAIL_1")["seen"][self.srv.url + "/mcp"], "")
+
+    def test_trigger_notes_that_cannot_be_swept_never_stop_the_sweep_of_the_record(self):
+        # Gate A round 4 (M2): the inverse order
+        ahead = vault_refs._now_iso(time.time() + 3600)
+        vault_refs.DIR.mkdir(parents=True, exist_ok=True)
+        vault_refs.NOTES.write_text(json.dumps({vault_refs.profile(): {self.srv.url: {"EMAIL_1": {
+            "type": "EMAIL", "seen": {self.srv.url + "/mcp": ahead}, "sessions": {self.srv.url + "/mcp": ["s1"]}}}}}))
+        vault_refs.PENDING.write_text(json.dumps({vault_refs.profile(): {self.srv.url: {
+            self.srv.url + "/other": {"PHONE_3": {"seen": ahead, "sessions": ["s1"]}}}}}))
+        real = vault_refs.atomic_write
+
+        def no_notes(path, text):
+            if Path(path) == vault_refs.NOTES:
+                raise OSError("read-only")
+            return real(path, text)
+        with mock.patch.object(vault_refs, "atomic_write", no_notes):
+            with self.assertRaises(OSError):
+                vault_refs.drop_ahead()
+        self.assertEqual(self.pending(self.srv.url + "/other"), {})
 
     def test_trigger_a_kept_display_alone_makes_the_conflict(self):
         # the setup came through another key; the kept display of EMAIL_1 and the later one differ
