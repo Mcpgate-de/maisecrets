@@ -1777,6 +1777,9 @@ def cmd_sref(args: list[str]) -> int:
                 state = f"a login waits for your consent (then: /maisecrets sref login {shlex.quote(server)})"
             elif not sref_client.logged_in(backend, f["origin"]):
                 state = f"not logged in (/maisecrets sref login {shlex.quote(server)})"
+            elif not sref_client.serves(backend, f):
+                state = (f"the login of this host belongs to another MCP server there; /maisecrets sref login "
+                         f"{shlex.quote(server)} replaces it")
             else:
                 now, then = sref_client.allows(backend, f), sref_client.could_allow(f)
                 state = "logged in; values go into " + ", ".join(now)

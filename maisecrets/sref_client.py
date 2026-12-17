@@ -667,6 +667,22 @@ def _server_of(found: dict) -> list:
     return [found.get("path"), hashlib.sha256(json.dumps(ends).encode()).hexdigest()[:16]]
 
 
+def serves(backend, found: dict) -> bool:
+    """Whether the stored login of the origin may serve this MCP server (_check_server), for /maisecrets sref status."""
+    try:
+        return _check_server(_load(backend, found["origin"]), found) is not None
+    except Refused:
+        return False
+
+
+def _same_server(bound, found: dict) -> bool:
+    """Whether a device record of the origin was made for this MCP server: its path, or the same endpoints. A record
+    without the field (an older version) belongs to no server: its code is not asked for, its client not reused."""
+    mine = _server_of(found)
+    return isinstance(bound, list) and len(bound) == 2 and (
+        (mine[0] is not None and bound[0] == mine[0]) or bound[1] == mine[1])
+
+
 def _check_server(rec: dict, found: dict) -> bool:
     """A login serves the MCP server it was made for, and another MCP URL of the origin only when that one names the
     same endpoints: else a server of another tenant on one host could name its own and get the tokens (#218). Refused
@@ -1854,6 +1870,8 @@ def device_start(cfg: dict, backend, found: dict, deadline: float) -> dict:
         raise DeviceUnavailable("the gateway offers no device login")
     origin = found["origin"]
     old = device_pending(backend, origin)
+    if not _same_server(old.get("server"), found):
+        old = {}        # the registration and the code of another MCP server of the host are not used (#218)
     reg = old.get("reg_scope")
     client_id = old.get("client_id") if isinstance(reg, str) and set(found["scope"].split()) <= set(reg.split()) \
         else None
@@ -1861,7 +1879,7 @@ def device_start(cfg: dict, backend, found: dict, deadline: float) -> dict:
         if deadline - time.monotonic() < AFTER_ANSWER + 1.0:
             raise _no_time()
         client_id = register(cfg, found, None, deadline - AFTER_ANSWER, patient=True)
-        old = {"client_id": client_id, "reg_scope": found["scope"]}
+        old = {"client_id": client_id, "reg_scope": found["scope"], "server": _server_of(found)}
         _device_keep(backend, origin, old, STEP_LOCK_WAIT)
     if deadline - time.monotonic() < AFTER_ANSWER + 0.5:
         raise _no_time()
@@ -1890,6 +1908,7 @@ def device_start(cfg: dict, backend, found: dict, deadline: float) -> dict:
     interval = min(_whole(data.get("interval"), DEVICE_INTERVAL), DEVICE_INTERVAL_CAP, max(1, expires // 2))
     now = time.time()
     _device_keep(backend, origin, {**{k: v for k, v in old.items() if k not in _CODE_FIELDS},
+                                   "server": _server_of(found),
                                    "scope": found["scope"], "device_code": code, "user_code": user, "verify": verify,
                                    "expires": now + expires, "interval": interval, "next": now + interval},
                  STEP_LOCK_WAIT)
@@ -1906,6 +1925,8 @@ def device_poll(cfg: dict, backend, found: dict, deadline: float) -> tuple:
     from .vault import LockTimeout
     origin = found["origin"]
     rec = device_pending(backend, origin)
+    if not _same_server(rec.get("server"), found):
+        return DEVICE_NONE, 0       # the code of another MCP server of the host goes to no endpoint of this one (#218)
     code, client_id, scope = rec.get("device_code"), rec.get("client_id"), rec.get("scope")
     # the scope the code was asked for: this discovery's, or the same less the name scope (a gateway that refused it)
     if not isinstance(code, str) or not isinstance(client_id, str) or not isinstance(scope, str) \
@@ -2025,7 +2046,8 @@ def _code_waits(backend, found: dict, now: float) -> bool | None:
     except (RuntimeError, OSError):
         return None
     scope = rec.get("scope")
-    return waiting(rec, now) and isinstance(scope, str) and bool(scope.split()) \
+    return waiting(rec, now) and _same_server(rec.get("server"), found) and isinstance(scope, str) \
+        and bool(scope.split()) \
         and set(scope.split()) <= set(found["scope"].split())
 
 

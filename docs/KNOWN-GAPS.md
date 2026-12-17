@@ -348,7 +348,9 @@ a to-do.
 - **One login for each host of Sensitive References.** A login belongs to the MCP server it was made for. A second
   MCP URL on the same host uses it only when it names the same endpoints. When the gateway moves its endpoints,
   the second URL waits until the first URL renews the login. A new login for another server of the host replaces
-  the first one (#218).
+  the first one (#218). A login made with a version before 0.9.65 does not name its server: the first server of the
+  host that uses it after the update gets it, and keeps it. To bind it to your own server at once, log in again
+  there. A device code that waits belongs to the server that started it.
 - **A value that names a configuration file in its words is refused for Bash.** A value that a server chose and that
   holds a file name of maisecrets, of ssh or of the client configuration (`.claude.json`, `.config.json`) is refused
   when a command fetches it, also when the file name stands in a sentence. Two references side by side in one word

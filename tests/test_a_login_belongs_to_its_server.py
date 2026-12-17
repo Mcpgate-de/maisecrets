@@ -151,5 +151,66 @@ class WordsTests(Base):
             S.pairing_proof(self.cfg, self.backend, self.found, "n" * 43)
 
 
+@unittest.skipUnless(T.HAS_OPENSSL and os.name != "nt", "openssl on POSIX")
+class DeviceBindingTests(unittest.TestCase):
+    """A waiting device code and its client belong to the MCP server that started them (Gate B of #218)."""
+    setUp = T.DeviceLoginTests.setUp
+    deadline = T.DeviceLoginTests.deadline
+    due = T.DeviceLoginTests.due
+
+    def other(self) -> dict:
+        return {**self.found, "path": "/tenant-b/mcp", "token": self.origin + "/b/token"}
+
+    def test_the_code_of_another_server_is_not_asked_for(self):
+        S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        self.due()
+        self.assertEqual(S.device_poll(self.cfg, self.backend, self.other(), self.deadline()), (S.DEVICE_NONE, 0))
+        self.assertFalse(S._code_waits(self.backend, self.other(), time.time()))
+        self.assertEqual(self.srv.device_polls, 0)
+        self.assertTrue(S._code_waits(self.backend, self.found, time.time()))
+
+    def test_a_code_of_an_older_version_is_not_asked_for(self):
+        S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        rec = S.device_pending(self.backend, self.origin)
+        S._device_keep(self.backend, self.origin, {k: v for k, v in rec.items() if k != "server"})
+        self.due()
+        self.assertEqual(S.device_poll(self.cfg, self.backend, self.found, self.deadline()), (S.DEVICE_NONE, 0))
+        self.assertEqual(self.srv.device_polls, 0)
+
+    def test_another_server_registers_a_client_of_its_own(self):
+        S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        first = S.device_pending(self.backend, self.origin)["client_id"]
+        S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        self.assertEqual(S.device_pending(self.backend, self.origin)["client_id"], first, "the own server reuses it")
+        S.device_start(self.cfg, self.backend, {**self.found, "path": "/tenant-b/mcp",
+                                                "resolve": self.origin + "/b/resolve"}, self.deadline())
+        self.assertNotEqual(S.device_pending(self.backend, self.origin)["client_id"], first)
+
+
+class ServedTests(Base):
+    def test_status_does_not_call_a_login_of_another_server_its_own(self):
+        self.login()
+        self.assertTrue(S.serves(self.backend, self.found))
+        self.assertFalse(S.serves(self.backend, self.other(resolve=self.found["origin"] + "/b/resolve")))
+
+    def test_the_command_child_names_each_refusal_of_the_client(self):
+        import inspect
+
+        from maisecrets import hooks
+        # each Refused of the client says why (the login of another server too), never the text of another error
+        child = inspect.getsource(hooks._serve_value_later)
+        self.assertIn("SREF_REFUSED + why", child)
+        self.assertIn("isinstance(e, Refused)", child)
+
+    def test_a_discovery_cached_before_the_server_binding_is_asked_again(self):
+        from maisecrets import ner_gateway
+        old = {k: v for k, v in self.found.items() if k != "path"}
+        with mock.patch.object(ner_gateway, "_cached", return_value=old), \
+                mock.patch.object(S, "discover", return_value=self.found) as asked:
+            self.assertEqual(ner_gateway.found_for(self.cfg, self.found["origin"], "u", time.monotonic() + 5)["path"],
+                             self.found["path"])
+        asked.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()
