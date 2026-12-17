@@ -6,6 +6,6 @@ statement = "Every place Codex reads plugin MCP servers takes part in the tool-n
 runner = ["tests/test_codex_vault.py::ToolNames::test_every_place_codex_reads_plugin_servers_counts"]
 
 [proof]
-file = "maisecrets/codex_vault.py"
+file = "maisecrets/codex_servers.py"
 find = '''            for manifest in (v / ".codex-plugin" / "plugin.json", v / ".claude-plugin" / "plugin.json",'''
 replace = '''            for manifest in (v / ".codex-plugin" / "plugin.json",'''

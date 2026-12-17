@@ -26,7 +26,7 @@ def _server_fetch(cfg: dict, vault: Vault, keys: list[str], session: str | None,
     value). Nothing is recorded yet."""
     if not keys:
         return {}, None
-    from . import vault_refs
+    from . import server_net, vault_refs
     names = ", ".join(f"⟦{k}⟧" for k in keys)
     srefs = [k for k in keys if k.startswith("sref:")]
     try:
@@ -35,7 +35,7 @@ def _server_fetch(cfg: dict, vault: Vault, keys: list[str], session: str | None,
         if srefs:
             got.update(_sref_fetch(cfg, vault.backend, srefs, session, sink))
         return got, None
-    except vault_refs.Refused as exc:
+    except server_net.Refused as exc:
         return {}, (f"maisecrets: cannot get the value of {names} from the server that sent it: {exc}. Do not ask "
                     "the user for the value; tell them this reason.")
 
@@ -49,14 +49,14 @@ def _server_release(vault: Vault, got: dict, session: str | None, tool: str, con
         return {}, None
     from urllib.parse import urlsplit
 
-    from . import vault_refs
+    from . import released_values
     names = {k: f"{_audit_name(k)}@{urlsplit(o).hostname}" for k, (_v, o) in got.items()}
     # the gateway's audit id of a Sensitive Reference's release (sref_hooks.Got), so the person can match its audit
     status = vault.record_server(list(names.values()), session, tool, context,
                                  {names[k]: getattr(g, "audit_id", None) for k, g in got.items()})
     if status != "ok":
         return {}, (f"maisecrets: no value from the server is released ({status}). Tell the user.")
-    vault_refs.remember_released(vault.backend, session, got)
+    released_values.remember_released(vault.backend, session, got)
     return {k: v for k, (v, _origin) in got.items()}, None
 
 

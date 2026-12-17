@@ -481,13 +481,13 @@ class SessionCacheTests(unittest.TestCase):
 
     def test_the_session_end_drops_the_cache_even_when_its_other_step_fails(self):
         from unittest import mock
-        from maisecrets import remote_layer, session_end, vault_refs
+        from maisecrets import released_values, remote_layer, session_end
         cache = remote_layer.session_cache({"remote_detector": {"url": "http://127.0.0.1:9/"}}, "session-end")
         cache.ready()
         cache.close()
         path = remote_layer.cache_path("session-end")
         self.assertTrue(path.exists())
-        with mock.patch.object(vault_refs, "end_session", side_effect=RuntimeError("store")):
+        with mock.patch.object(released_values, "end_session", side_effect=RuntimeError("store")):
             self.assertFalse(session_end.run({"session_id": "session-end"}))
         self.assertFalse(path.exists())
 
@@ -561,13 +561,13 @@ class SessionCacheTests(unittest.TestCase):
     def test_a_cache_file_that_cannot_go_makes_the_session_end_report_a_failure(self):
         # Gate A of #192: the session end reported success while the file stayed
         from unittest import mock
-        from maisecrets import remote_layer, session_end, vault_refs
+        from maisecrets import released_values, remote_layer, session_end
         cache = remote_layer.session_cache({"remote_detector": {"url": "http://127.0.0.1:9/"}}, "session-stays")
         cache.ready()
         cache.close()
         self.addCleanup(remote_layer.drop_cache, "session-stays")
         with mock.patch.object(Path, "unlink", side_effect=PermissionError("held")), \
-                mock.patch.object(vault_refs, "end_session"):
+                mock.patch.object(released_values, "end_session"):
             self.assertFalse(session_end.run({"session_id": "session-stays"}))
         self.assertTrue(remote_layer.cache_path("session-stays").exists())
 

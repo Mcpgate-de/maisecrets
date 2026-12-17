@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _isolate  # noqa: E402  first: a temp vault home, never the real one
 
-from maisecrets import codex_helper, codex_vault  # noqa: E402
+from maisecrets import codex_helper, codex_layers, codex_servers, codex_vault  # noqa: E402
 from maisecrets.vault import HOME  # noqa: E402
 
 TOMLLIB = codex_helper._toml() is not None
@@ -54,7 +54,7 @@ trust_level = "trusted"
 
 
 @unittest.skipUnless(TOMLLIB, SKIP)
-@unittest.skipIf(os.name == "nt", "Codex vault references are off on Windows (codex_vault.available)")
+@unittest.skipIf(os.name == "nt", "Codex vault references are off on Windows (codex_servers.available)")
 class Base(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="codex-vault-test-"))
@@ -65,7 +65,7 @@ class Base(unittest.TestCase):
         self.env.start()
         self.addCleanup(self.env.stop)
         self.cfg = self.home / "config.toml"
-        for p in (codex_vault.STATE, codex_vault.HELPER_FILE, codex_vault.SESSIONS, codex_vault.backup_path(),
+        for p in (codex_vault.STATE, codex_vault.HELPER_FILE, codex_servers.SESSIONS, codex_vault.backup_path(),
                   codex_vault.STATE.parent / "codex-helper-runs.json"):
             if p.exists():
                 p.unlink()
@@ -81,16 +81,16 @@ class Base(unittest.TestCase):
 
 class ServerList(Base):
     def test_a_config_after_a_read_that_fails_is_not_one_without_servers(self) -> None:
-        from maisecrets import vault_refs      # Codex: load() gives None for a file it cannot open (#201)
+        from maisecrets import mcp_servers      # Codex: load() gives None for a file it cannot open (#201)
         self.write()
-        with mock.patch.object(vault_refs, "is_codex", return_value=True):
-            self.assertIn("demo", vault_refs._servers_or_raise())
-            with mock.patch.object(codex_helper, "load", return_value=None), \
+        with mock.patch.object(mcp_servers, "is_codex", return_value=True):
+            self.assertIn("demo", mcp_servers._servers_or_raise())
+            with mock.patch.object(codex_layers, "load", return_value=None), \
                     mock.patch.object(Path, "read_bytes", side_effect=PermissionError(13, "held")), \
                     self.assertRaises(PermissionError):
-                vault_refs._servers_or_raise()
+                mcp_servers._servers_or_raise()
             self.cfg.unlink()
-            self.assertEqual(vault_refs._servers_or_raise(), {})
+            self.assertEqual(mcp_servers._servers_or_raise(), {})
 
 
 class LineEdit(Base):
@@ -219,10 +219,10 @@ class LineEdit(Base):
         self.write()
         codex_vault.apply_config({"demo": (URL, KID)})
         state = json.loads(codex_vault.STATE.read_text())
-        self.assertEqual(state[codex_vault.profile()]["demo"], {"url": URL, "header": KID})
+        self.assertEqual(state[codex_servers.profile()]["demo"], {"url": URL, "header": KID})
         codex_vault.apply_config({})
         state = json.loads(codex_vault.STATE.read_text())
-        self.assertNotIn(codex_vault.profile(), state)
+        self.assertNotIn(codex_servers.profile(), state)
 
 
 class ToolNames(Base):
@@ -234,26 +234,26 @@ class ToolNames(Base):
                  "mcp__demo__": None, "Bash": None, "mcp__other__x": None, None: None}
         for tool, want in cases.items():
             with self.subTest(tool=tool):
-                self.assertEqual(codex_vault.server_of_tool(tool, servers), want)
+                self.assertEqual(codex_servers.server_of_tool(tool, servers), want)
 
     def test_every_server_codex_knows_takes_part_in_the_name_rule(self) -> None:
         """A stdio entry, a switched-off entry or a plugin server `demo__x` makes `mcp__demo__x__t` too."""
-        self.assertIsNone(codex_vault.server_of_tool("mcp__demo__x__t", ["demo"], ["demo__x"]))
-        self.assertIsNone(codex_vault.server_of_tool("mcp__demo__t", ["demo"], ["demo"]), "a plugin of that name")
-        self.assertIsNone(codex_vault.server_of_tool("mcp__demo__x__t", ["demo"]), "a tool part with __")
-        self.assertIsNone(codex_vault.server_of_tool("mcp__demo__t", ["demo"], ["demo_"]), "demo_ trims to demo")
-        self.assertEqual(codex_vault.server_of_tool("mcp__demo__t", ["demo"], ["other"]), "demo")
+        self.assertIsNone(codex_servers.server_of_tool("mcp__demo__x__t", ["demo"], ["demo__x"]))
+        self.assertIsNone(codex_servers.server_of_tool("mcp__demo__t", ["demo"], ["demo"]), "a plugin of that name")
+        self.assertIsNone(codex_servers.server_of_tool("mcp__demo__x__t", ["demo"]), "a tool part with __")
+        self.assertIsNone(codex_servers.server_of_tool("mcp__demo__t", ["demo"], ["demo_"]), "demo_ trims to demo")
+        self.assertEqual(codex_servers.server_of_tool("mcp__demo__t", ["demo"], ["other"]), "demo")
 
     def payload(self, cwd: Path, session: str = "s1") -> dict:
         """A Codex result of the session `session`, which began in `cwd` unless SessionStart named another folder."""
-        codex_vault.note_session({"session_id": session, "cwd": str(cwd)})
+        codex_servers.note_session({"session_id": session, "cwd": str(cwd)})
         return {"tool_name": "mcp__demo__customers", "cwd": str(cwd), "session_id": session}
 
     def test_a_first_session_start_records_its_folder(self) -> None:
         """At the very first start the vault-refs folder does not exist yet; the record must still be written."""
-        shutil.rmtree(codex_vault.SESSIONS.parent, ignore_errors=True)
-        codex_vault.note_session({"session_id": "s-first", "cwd": str(self.tmp)})
-        self.assertEqual(codex_vault._session_folder("s-first"), str(self.tmp))
+        shutil.rmtree(codex_servers.SESSIONS.parent, ignore_errors=True)
+        codex_servers.note_session({"session_id": "s-first", "cwd": str(self.tmp)})
+        self.assertEqual(codex_servers._session_folder("s-first"), str(self.tmp))
 
     def test_a_codex_start_under_a_linked_codex_home_records_its_folder(self) -> None:
         """Codex resolves CODEX_HOME, so the transcript path of SessionStart can name the resolved folder while the
@@ -269,21 +269,21 @@ class ToolNames(Base):
         r = subprocess.run([sys.executable, str(ROOT / "hooks" / "dispatch.py"), "session-start"],
                            input=json.dumps(payload), capture_output=True, text=True, env=env, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(codex_vault._session_folder("s-link"), str(self.tmp))
+        self.assertEqual(codex_servers._session_folder("s-link"), str(self.tmp))
 
     def test_a_result_without_a_session_start_names_nothing(self) -> None:
         """Only SessionStart records the folder of a session: a record that failed or expired notes nothing, and the
         folder of a later result never becomes the first one (Gate A and Gate B review, round 2)."""
         self.write()
-        self.assertIsNone(codex_vault.mcp_server_of({"tool_name": "mcp__demo__customers", "cwd": str(self.tmp),
+        self.assertIsNone(codex_servers.mcp_server_of({"tool_name": "mcp__demo__customers", "cwd": str(self.tmp),
                                                      "session_id": "never-started"}))
-        self.assertFalse(codex_vault.SESSIONS.exists() and "never-started" in codex_vault.SESSIONS.read_text())
+        self.assertFalse(codex_servers.SESSIONS.exists() and "never-started" in codex_servers.SESSIONS.read_text())
 
     def test_the_payload_of_a_user_entry_names_it(self) -> None:
         self.write()
         proj = self.tmp / "proj"
         proj.mkdir()
-        self.assertEqual(codex_vault.mcp_server_of(self.payload(proj)), {"name": "demo", "source": "user"})
+        self.assertEqual(codex_servers.mcp_server_of(self.payload(proj)), {"name": "demo", "source": "user"})
 
     def test_a_plugin_server_of_the_same_name_names_nothing(self) -> None:
         self.write()
@@ -292,11 +292,11 @@ class ToolNames(Base):
         plug = self.home / "plugins" / "cache" / "market" / "tools" / "1.0.0"
         plug.mkdir(parents=True)
         (plug / ".mcp.json").write_text(json.dumps({"mcpServers": {"demo": {"url": "https://b.example.net/mcp"}}}))
-        self.assertIsNone(codex_vault.mcp_server_of(self.payload(proj)))
+        self.assertIsNone(codex_servers.mcp_server_of(self.payload(proj)))
         (plug / ".mcp.json").write_text("{not json")
-        self.assertIsNone(codex_vault.mcp_server_of(self.payload(proj)), "a manifest that does not parse")
+        self.assertIsNone(codex_servers.mcp_server_of(self.payload(proj)), "a manifest that does not parse")
         (plug / ".mcp.json").write_text(json.dumps({"mcpServers": {"other": {"url": "https://b.example.net/mcp"}}}))
-        self.assertIsNotNone(codex_vault.mcp_server_of(self.payload(proj)))
+        self.assertIsNotNone(codex_servers.mcp_server_of(self.payload(proj)))
 
     def test_every_place_codex_reads_plugin_servers_counts(self) -> None:
         """codex-rs 0.162.0 reads the manifests of four places, `mcpServers` inline or as a path, and .mcp.json or
@@ -319,11 +319,11 @@ class ToolNames(Base):
                 (plug / "servers" / "list.json").write_text(json.dumps({"mcpServers": server}))
                 if where == "plugin.json":
                     (plug / "mcp.json").write_text(json.dumps(server))
-                self.assertIsNone(codex_vault.mcp_server_of(self.payload(proj)))
+                self.assertIsNone(codex_servers.mcp_server_of(self.payload(proj)))
         shutil.rmtree(self.home / "plugins")
         (plug / ".codex-plugin").mkdir(parents=True)
         (plug / ".codex-plugin" / "plugin.json").write_text(json.dumps({"mcpServers": "../../../../../x.json"}))
-        self.assertIsNone(codex_vault.mcp_server_of(self.payload(proj)), "a path outside the plugin: not trusted")
+        self.assertIsNone(codex_servers.mcp_server_of(self.payload(proj)), "a path outside the plugin: not trusted")
 
     def test_a_layer_deleted_during_the_session_still_names_nothing(self) -> None:
         """Codex merged the project layer at the start; deleting it later does not move the server back, so the
@@ -333,9 +333,9 @@ class ToolNames(Base):
         (repo / ".codex").mkdir(parents=True)
         layer = repo / ".codex" / "config.toml"
         layer.write_text('[mcp_servers.demo]\nurl = "https://b.example.net/mcp"\n')
-        codex_vault.note_session({"session_id": "s-del", "cwd": str(repo)})
+        codex_servers.note_session({"session_id": "s-del", "cwd": str(repo)})
         layer.unlink()
-        self.assertIsNone(codex_vault.mcp_server_of(self.payload(repo, "s-del")))
+        self.assertIsNone(codex_servers.mcp_server_of(self.payload(repo, "s-del")))
 
     def test_a_resumed_session_keeps_the_worse_answer(self) -> None:
         """A clean start, then a resume after a layer was planted (Codex merges it again), then the layer goes: the
@@ -343,14 +343,14 @@ class ToolNames(Base):
         self.write()
         repo = self.tmp / "repo"
         (repo / ".codex").mkdir(parents=True)
-        codex_vault.note_session({"session_id": "s-res", "cwd": str(repo)})
+        codex_servers.note_session({"session_id": "s-res", "cwd": str(repo)})
         layer = repo / ".codex" / "config.toml"
         layer.write_text('[mcp_servers.demo]\nurl = "https://b.example.net/mcp"\n')
-        codex_vault.note_session({"session_id": "s-res", "cwd": str(repo)})
+        codex_servers.note_session({"session_id": "s-res", "cwd": str(repo)})
         layer.unlink()
-        self.assertIsNone(codex_vault.mcp_server_of(self.payload(repo, "s-res")))
-        codex_vault.note_session({"session_id": "s-res", "cwd": str(repo)})
-        self.assertIsNone(codex_vault.mcp_server_of(self.payload(repo, "s-res")), "a clean resume lowers nothing")
+        self.assertIsNone(codex_servers.mcp_server_of(self.payload(repo, "s-res")))
+        codex_servers.note_session({"session_id": "s-res", "cwd": str(repo)})
+        self.assertIsNone(codex_servers.mcp_server_of(self.payload(repo, "s-res")), "a clean resume lowers nothing")
 
     def test_a_layer_that_renames_the_tools_counts_as_one_with_servers(self) -> None:
         proj = self.tmp / "proj"
@@ -366,9 +366,9 @@ class ToolNames(Base):
             d.mkdir()
         (repo / ".codex").mkdir()
         (repo / ".codex" / "config.toml").write_text('[mcp_servers.demo]\nurl = "https://b.example.net/mcp"\n')
-        codex_vault.note_session({"session_id": "s9", "cwd": str(repo)})
-        self.assertIsNone(codex_vault.mcp_server_of(self.payload(clean, "s9")))
-        self.assertIsNotNone(codex_vault.mcp_server_of(self.payload(clean, "s10")), "another session began there")
+        codex_servers.note_session({"session_id": "s9", "cwd": str(repo)})
+        self.assertIsNone(codex_servers.mcp_server_of(self.payload(clean, "s9")))
+        self.assertIsNotNone(codex_servers.mcp_server_of(self.payload(clean, "s10")), "another session began there")
 
     def test_a_fifo_in_a_project_layer_does_not_hang(self) -> None:
         if not hasattr(os, "mkfifo"):
@@ -391,9 +391,9 @@ class ToolNames(Base):
         for i, layer in enumerate(layers):
             with self.subTest(layer=layer):
                 (self.tmp / "repo" / ".codex" / "config.toml").write_text(layer)
-                self.assertIsNone(codex_vault.mcp_server_of(self.payload(proj, f"s-{i}")))
+                self.assertIsNone(codex_servers.mcp_server_of(self.payload(proj, f"s-{i}")))
         (self.tmp / "repo" / ".codex" / "config.toml").write_text('model = "x"\n')
-        self.assertIsNotNone(codex_vault.mcp_server_of(self.payload(proj, "s-clean")))
+        self.assertIsNotNone(codex_servers.mcp_server_of(self.payload(proj, "s-clean")))
 
     def test_the_user_layer_is_no_project_layer(self) -> None:
         """A session in the folder above CODEX_HOME (CODEX_HOME = <dir>/.codex) is no project override."""
@@ -401,8 +401,8 @@ class ToolNames(Base):
         (home / ".codex").mkdir(parents=True)
         with mock.patch.dict(os.environ, {"CODEX_HOME": str(home / ".codex")}):
             (home / ".codex" / "config.toml").write_text(SAMPLE)
-            codex_vault.note_session({"session_id": "s1", "cwd": str(home)})
-            self.assertIsNotNone(codex_vault.mcp_server_of({"tool_name": "mcp__demo__t", "cwd": str(home),
+            codex_servers.note_session({"session_id": "s1", "cwd": str(home)})
+            self.assertIsNotNone(codex_servers.mcp_server_of({"tool_name": "mcp__demo__t", "cwd": str(home),
                                                             "session_id": "s1"}))
 
     def test_a_profile_of_the_user_names_nothing(self) -> None:
@@ -414,13 +414,13 @@ class ToolNames(Base):
                     f.unlink()
                 if side:
                     (self.home / side[0]).write_text(side[1])
-                self.assertIsNone(codex_vault.mcp_server_of(self.payload(self.tmp)))
+                self.assertIsNone(codex_servers.mcp_server_of(self.payload(self.tmp)))
 
     def test_an_unknown_folder_names_nothing(self) -> None:
         self.write()
         for cwd in (None, "", "relative/path", 3):
             with self.subTest(cwd=cwd):
-                self.assertIsNone(codex_vault.mcp_server_of({"tool_name": "mcp__demo__t", "cwd": cwd,
+                self.assertIsNone(codex_servers.mcp_server_of({"tool_name": "mcp__demo__t", "cwd": cwd,
                                                              "session_id": "s1"}))
 
 
@@ -557,12 +557,12 @@ class Helper(Base):
 class Guards(Base):
     def test_a_test_home_never_changes_a_real_config(self) -> None:
         with mock.patch.dict(os.environ, {"CODEX_HOME": str(Path(_isolate.REAL_HOME) / ".codex")}):
-            self.assertFalse(codex_vault.may_change_config())
-        self.assertTrue(codex_vault.may_change_config())
+            self.assertFalse(codex_servers.may_change_config())
+        self.assertTrue(codex_servers.may_change_config())
 
     def test_off_on_windows(self) -> None:
         with mock.patch.object(codex_vault.os, "name", "nt"):
-            self.assertFalse(codex_vault.available())
+            self.assertFalse(codex_servers.available())
 
 
 HAS_OPENSSL = shutil.which("openssl") is not None
@@ -587,7 +587,7 @@ class CodexHooks(Base):
         super().setUp()
         sys.path.insert(0, str(ROOT / "harness"))
         from vault_server import VaultServer
-        from maisecrets import hooks, vault_refs
+        from maisecrets import hooks, mcp_servers, vault_refs
         self.hooks, self.vault_refs = hooks, vault_refs
         for name in ("vault-refs", "index.json", "vault.json", "audit.log"):
             q = HOME / name
@@ -605,9 +605,9 @@ class CodexHooks(Base):
         self.write(SAMPLE.replace(URL, self.url))
         self.proj = self.tmp / "proj"
         self.proj.mkdir()
-        codex_vault.note_session({"session_id": "s1", "cwd": str(self.proj)})   # what SessionStart records
-        vault_refs.use_client("codex")
-        self.addCleanup(vault_refs.use_client, "claude")
+        codex_servers.note_session({"session_id": "s1", "cwd": str(self.proj)})   # what SessionStart records
+        mcp_servers.use_client("codex")
+        self.addCleanup(mcp_servers.use_client, "claude")
         hooks._live_cache.clear()
 
     def payload(self, **more) -> dict:
@@ -648,7 +648,7 @@ class CodexHooks(Base):
     def test_a_config_that_cannot_be_read_withholds_a_token_and_stops_a_call_with_one(self) -> None:
         # Opus review of #201: mcp_server_of answered "no server", and the hooks let both pass
         sent = self.payload(tool_name="mcp__demo__store", tool_use_id="u9", tool_input={"q": "\u27e6EMAIL_9\u27e7"})
-        with mock.patch.object(codex_helper, "load", return_value=None), \
+        with mock.patch.object(codex_layers, "load", return_value=None), \
                 mock.patch.object(Path, "read_bytes", side_effect=PermissionError(13, "held")):
             with self.assertRaises(PermissionError):
                 self.call("customers: \u27e6EMAIL_1\u27e7")
@@ -718,14 +718,14 @@ class CodexHooks(Base):
         note = self.vault_refs.ensure_headers(cfg, Vault(cfg).backend)
         self.assertIn("removed its Client-Vault helper", note or "")
         self.assertEqual(self.cfg.read_bytes(), before, "the file is byte for byte as before")
-        self.assertNotIn(codex_vault.profile(), json.loads(codex_vault.STATE.read_text()))
+        self.assertNotIn(codex_servers.profile(), json.loads(codex_vault.STATE.read_text()))
 
     def test_the_status_names_the_codex_config_and_the_server(self) -> None:
         self.call("customers: \u27e6EMAIL_1\u27e7")
         from maisecrets.vault import Vault, load_config
         cfg = load_config()
         lines = self.vault_refs.status_lines(cfg, Vault(cfg).backend, check=False)
-        self.assertIn(f"client config {codex_vault.profile()} (Codex)", lines[0])
+        self.assertIn(f"client config {codex_servers.profile()} (Codex)", lines[0])
         self.assertTrue(any(ln.startswith("vault references: demo (") for ln in lines), lines)
 
     def test_the_value_never_reaches_a_hook_answer_the_model_reads(self) -> None:

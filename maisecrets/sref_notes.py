@@ -9,12 +9,14 @@ a sighting (the same rule as vault_refs SENT). Only an MCP server of the user's 
 from __future__ import annotations
 
 import json
+import re
 import time
 
 from . import sref_client
+from .mcp_servers import _servers_or_raise, origin_of, profile, server_key, user_servers
+from .placeholder import CLOSE, OPEN
+from .state_files import _bounded, _part, _read_json, _read_or_raise
 from .vault import HOME, _lock_for, atomic_write
-from .vault_refs import MAX_NOTES_PER_ORIGIN, MAX_SESSIONS_PER_NOTE, NOTE_BUDGET, NOTE_TTL, SENT_BUDGET, _bounded, \
-    _part, _plain_brackets, _read_json, _read_or_raise, _servers_or_raise, origin_of, profile, server_key, user_servers
 
 DIR = HOME / "sref"
 NOTES = DIR / "notes.json"            # profile -> origin -> "kind:id" -> {"t", "sessions": [ids], "url": MCP URL}
@@ -22,7 +24,20 @@ SENT = DIR / "sent.json"              # profile -> origin -> "kind:id" -> time: 
 HINTS = DIR / "hints.json"            # profile -> origin -> [session ids]: the sessions told that a login is missing;
 # and "offer:<origin>" -> [session ids] whose input box got the login command (first_offer), and
 # "sender:<origin>" -> {session id: server name} that sent the references (first_hint)
+MAX_NOTES_PER_ORIGIN = 5000
+NOTE_TTL = 24 * 3600                  # a token seen longer ago than this stays text
+MAX_SESSIONS_PER_NOTE = 20
+# the whole work of the post-tool hook here: every lock wait, the metadata request and the header write. Each lock
+# waited up to its own 6 s before, one after the other: more than 16 s in the worst case, and then the watchdog
+# withheld the output of the tool (L1, 2026-10-16). The rest of the hook (the redaction) keeps the other 8 s
+NOTE_BUDGET = 8.0
+SENT_BUDGET = 2.0       # the tokens of a call, before it runs (note_sent): the pre-tool watchdog ends at 7 s
 
+
+def _plain_brackets(s: str) -> str:
+    """s with the JSON escapes of the two brackets read: a server that parses JSON text gets the token. Other
+    encodings (base64, a split token) are not read."""
+    return re.sub(r"\\u27e([67])", lambda m: OPEN if m[1] == "6" else CLOSE, s, flags=re.I) if "\\u27" in s else s
 
 
 def _fresh(t, now: float) -> bool:
@@ -145,7 +160,7 @@ def _mark_sent(origin: str, asked: set, now: float, deadline: float | None) -> d
 def note_result(payload: dict, deadline: float | None = None) -> int:
     """PostToolUse of an MCP tool: note each reference of the result for this session. Returns the number noted."""
     tool = str(payload.get("tool_name") or "")
-    # a server of the person's own configuration, or a claude.ai connector (vault_refs.server_key)
+    # a server of the person's own configuration, or a claude.ai connector (mcp_servers.server_key)
     key = server_key(payload)
     if not tool.startswith("mcp__") or not key:
         return 0

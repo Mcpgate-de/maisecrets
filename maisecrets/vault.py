@@ -1981,11 +1981,11 @@ def _outside_copies() -> list:
     and `settings.json.bak-maisecrets-<time>`. Only where maisecrets may change that config (a test run touches its
     own temp config only); a link is removed as a link. Codex keeps its copy in vault-refs/."""
     import re as _re
-    from . import vault_refs
-    if vault_refs.is_codex() or not vault_refs._may_change_config():
+    from . import mcp_servers
+    if mcp_servers.is_codex() or not mcp_servers._may_change_config():
         return []
     out = []
-    config = vault_refs.claude_json()
+    config = mcp_servers.claude_json()
     copy = config.with_name(config.name + ".maisecrets-backup")
     if copy.exists() or copy.is_symlink():
         out.append(copy)

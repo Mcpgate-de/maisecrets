@@ -38,6 +38,12 @@
 "hooks/sandbox_probe.py" = { controls = ["C18"] }
 "maisecrets/__init__.py" = { none = "the package's version, read from the plugin manifest" }
 "maisecrets/agent_reports.py" = { controls = ["C19"] }
+"maisecrets/codex_layers.py" = { none = "whether a project layer or a profile can decide a Codex server; this commit moves it here from codex_helper.py, whose copy still carries C27, and nothing else calls it yet" }
+"maisecrets/codex_servers.py" = { controls = ["C27"] }
+"maisecrets/mcp_servers.py" = { controls = ["C27", "C31"] }
+"maisecrets/released_values.py" = { controls = ["C27"] }
+"maisecrets/server_net.py" = { controls = ["C27", "C31"] }
+"maisecrets/state_files.py" = { none = "reads and locks of the JSON state files, for the modules that keep a rule in one" }
 "maisecrets/withheld_results.py" = { controls = ["C19"] }
 "maisecrets/mcp_task_results.py" = { controls = ["C19"] }
 "maisecrets/check_value.py" = { controls = ["C29"] }
@@ -169,7 +175,7 @@
 "maisecrets/value_origin.py" = { none = "builds the text of the permission prompt for a call that gets stored values and names the fields that hold them; the decision stays in hooks.py and rehydration.py" }
 "maisecrets/values.py" = { controls = ["C26"] }
 "maisecrets/vault.py" = { controls = ["C1", "C2", "C4", "C7", "C9", "C10", "C11", "C12", "C13", "C14", "C22", "C30", "C31", "I5"] }
-"maisecrets/vault_refs.py" = { controls = ["C27", "C31"] }
+"maisecrets/vault_refs.py" = { controls = ["C27"] }
 "maisecrets/verdict.py" = { controls = ["C29"] }
 "skills/secret-hygiene/scripts/_detector.py" = { none = "finds the detector for the skill scripts and runs it; what each script prints is the script's own rule (C17)" }
 "skills/secret-hygiene/scripts/_fast.py" = { none = "the fast tier of the session audit: it picks the lines the detector reads and prints nothing; what it can miss is named in its docstring, and --full reads every line" }

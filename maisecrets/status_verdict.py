@@ -608,7 +608,7 @@ def report(root: Path, claude_dir: Path | None = None, codex_home: Path | None =
     if claude_dir is None:
         claude_dir = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
     if codex_home is None:
-        from .codex_vault import codex_home as _codex_home
+        from .codex_servers import codex_home as _codex_home
         codex_home = _codex_home()
     log = HOME / "hooks.log"
     sessions = selftest.sessions_of_this_command()

@@ -974,8 +974,8 @@ class SrefClientTests(unittest.TestCase):
         self.assertNotEqual(now, old["refresh"], "the spent token was not written back")
 
     def test_a_released_value_written_during_a_renewal_never_puts_the_spent_token_back(self):
-        from maisecrets import vault_refs
-        self._race_a_raw_writer(lambda b: vault_refs.remember_released(
+        from maisecrets import released_values
+        self._race_a_raw_writer(lambda b: released_values.remember_released(
             b, "s-race", {"vref:synthetic-" + "a" * 20: ("synthetic-released-value-9", "https://vault.example.test")}))
 
     def test_the_name_services_secret_written_during_a_renewal_never_puts_the_spent_token_back(self):
@@ -1035,7 +1035,7 @@ class SrefClientTests(unittest.TestCase):
         # a renewal marks a login as ended under the refresh lock; a login that cleared the mark after it released
         # that lock could erase a newer "ended"
         from maisecrets.vault import _lock_for
-        from maisecrets.vault_refs import DIR
+        from maisecrets.state_files import DIR
         seen: list = []
         real = S._clear_ended
 
@@ -1250,9 +1250,9 @@ class SrefClientTests(unittest.TestCase):
         return S.discover_typed(self.cfg, self.srv.url + "/mcp", **kw)
 
     def test_a_slow_gateway_fails_the_hook_budget_and_passes_the_budget_of_a_typed_command(self):
-        from maisecrets import vault_refs
+        from maisecrets import server_net
         # a read that stalls longer than the socket timeout of a hook: only the deadline bounds a typed command
-        with mock.patch.object(vault_refs, "SOCKET_TIMEOUT", 0.3):
+        with mock.patch.object(server_net, "SOCKET_TIMEOUT", 0.3):
             self.srv.discovery_delays = [0.8]
             self.assertIsNone(S.discover(self.cfg, self.srv.url + "/mcp", time.monotonic() + 3.0))
             self.assertEqual(S.DISCOVERY["why"], "timeout")
@@ -1264,13 +1264,13 @@ class SrefClientTests(unittest.TestCase):
 
     def test_a_slow_handshake_waits_for_the_budget_of_a_typed_command_not_the_connect_timeout(self):
         import socket
-        from maisecrets import vault_refs
+        from maisecrets import server_net
         silent = socket.socket()
         silent.bind(("127.0.0.1", 0))
         silent.listen(4)                             # accepts the connection and never starts the TLS handshake
         self.addCleanup(silent.close)
         url = f"https://127.0.0.1:{silent.getsockname()[1]}/mcp"
-        with mock.patch.object(vault_refs, "CONNECT_TIMEOUT", 0.2):
+        with mock.patch.object(server_net, "CONNECT_TIMEOUT", 0.2):
             t0 = time.monotonic()
             self.assertIsNone(S.discover(self.cfg, url, t0 + 1.5))
             self.assertLess(time.monotonic() - t0, 1.0, "a hook keeps its connect timeout")
@@ -1355,17 +1355,17 @@ class SrefClientTests(unittest.TestCase):
                 self.assertTrue(note.startswith("the gateway did not answer within"), note)
 
     def test_a_typed_login_waits_for_a_slow_registration_and_a_slow_code_exchange(self):
-        from maisecrets import vault_refs
+        from maisecrets import server_net
         # each answer stalls longer than the read timeout of a hook: only the deadline bounds a typed login
-        with mock.patch.object(vault_refs, "SOCKET_TIMEOUT", 0.3):
+        with mock.patch.object(server_net, "SOCKET_TIMEOUT", 0.3):
             self.srv.register_delays, self.srv.code_delays = [0.8], [0.8]
             S.login(self.cfg, self.backend, self.found, self.browser, wait=10, budget=3.0, patient=True)
         self.assertTrue(S.logged_in(self.backend, self.found["origin"]))
         self.assertEqual(self.srv.code_exchanges, 1)
 
     def test_a_login_with_the_hook_limits_fails_on_a_slow_registration(self):
-        from maisecrets import vault_refs
-        with mock.patch.object(vault_refs, "SOCKET_TIMEOUT", 0.3):
+        from maisecrets import server_net
+        with mock.patch.object(server_net, "SOCKET_TIMEOUT", 0.3):
             self.srv.register_delays = [0.8]
             with self.assertRaises(S.Refused):
                 S.login(self.cfg, self.backend, self.found, self.browser, wait=10, budget=3.0)
@@ -1441,11 +1441,11 @@ class SrefClientTests(unittest.TestCase):
     def sref_command(self, args: list, servers: dict, **consts) -> tuple:
         import io
         from contextlib import ExitStack, redirect_stdout
-        from maisecrets import cli, ner_gateway, vault_refs
+        from maisecrets import cli, mcp_servers, ner_gateway
         self.addCleanup(ner_gateway.CACHE.unlink, missing_ok=True)
         out = io.StringIO()
         with ExitStack() as stack:
-            stack.enter_context(mock.patch.object(vault_refs, "user_servers", return_value=servers))
+            stack.enter_context(mock.patch.object(mcp_servers, "user_servers", return_value=servers))
             stack.enter_context(mock.patch.object(cli, "load_config", return_value={
                 **self.cfg, "backend": "jsonfile", "allow_plaintext_store": True}))
             for k, v in consts.items():
@@ -1717,14 +1717,14 @@ class StatusWithoutReferencesTests(unittest.TestCase):
     def status(self, answer) -> tuple:
         import io
         from contextlib import redirect_stdout
-        from maisecrets import cli, vault_refs
+        from maisecrets import cli, mcp_servers
 
         def request(cfg, method, url, headers, body, deadline, **kw):
             if isinstance(answer, BaseException):
                 raise answer
             return answer
         out = io.StringIO()
-        with mock.patch.object(vault_refs, "user_servers", return_value=self.SERVERS), \
+        with mock.patch.object(mcp_servers, "user_servers", return_value=self.SERVERS), \
                 mock.patch.object(S, "_request", side_effect=request), \
                 mock.patch.object(cli, "load_config", return_value={"backend": "jsonfile",
                                                                     "allow_plaintext_store": True}), \
@@ -1779,7 +1779,7 @@ class StatusWithoutReferencesTests(unittest.TestCase):
     def test_a_failed_server_next_to_a_working_one_is_named_and_exits_1(self):
         import io
         from contextlib import redirect_stdout
-        from maisecrets import cli, vault_refs
+        from maisecrets import cli, mcp_servers
         servers = {"good-gw": "https://gw.example.com/mcp", "slow-mcp": "https://slow.example.com/mcp"}
 
         def discover(cfg, url, *a):
@@ -1789,7 +1789,7 @@ class StatusWithoutReferencesTests(unittest.TestCase):
             S.DISCOVERY.update(why="timeout", status=None, named=False)
             return None
         out = io.StringIO()
-        with mock.patch.object(vault_refs, "user_servers", return_value=servers), \
+        with mock.patch.object(mcp_servers, "user_servers", return_value=servers), \
                 mock.patch.object(S, "discover", side_effect=discover), \
                 mock.patch.object(cli, "load_config", return_value={"backend": "jsonfile",
                                                                     "allow_plaintext_store": True}), \
@@ -1804,7 +1804,7 @@ class StatusWithoutReferencesTests(unittest.TestCase):
     def test_a_silent_gateway_with_a_good_discovery_of_this_week_is_used_and_said(self):
         import io
         from contextlib import redirect_stdout
-        from maisecrets import cli, ner_gateway, vault_refs
+        from maisecrets import cli, mcp_servers, ner_gateway
         url, origin = "https://gw.example.com/mcp", "https://gw.example.com"
         good = {"origin": origin, "resolve": origin + "/sensitive-references/resolve", "ner": None,
                 "scope": S.SCOPE, "process_scope": None, "display_scope": None, "sinks": ["local-file-1"],
@@ -1819,7 +1819,7 @@ class StatusWithoutReferencesTests(unittest.TestCase):
             S.DISCOVERY.update(why="timeout", status=None, named=False)
             return None
         out = io.StringIO()
-        with mock.patch.object(vault_refs, "user_servers", return_value={"gw": url}), \
+        with mock.patch.object(mcp_servers, "user_servers", return_value={"gw": url}), \
                 mock.patch.object(S, "discover", side_effect=discover), \
                 mock.patch.object(cli, "load_config", return_value={"backend": "jsonfile",
                                                                     "allow_plaintext_store": True}), \

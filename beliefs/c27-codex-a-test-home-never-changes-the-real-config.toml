@@ -6,6 +6,6 @@ statement = "Under the test suite the Codex config must lie in the temp folder o
 runner = ["tests/test_codex_vault.py::Guards::test_a_test_home_never_changes_a_real_config"]
 
 [proof]
-file = "maisecrets/codex_vault.py"
+file = "maisecrets/codex_servers.py"
 find = '''        return profile().startswith(os.path.realpath(tempfile.gettempdir()) + os.sep)'''
 replace = '''        return True'''

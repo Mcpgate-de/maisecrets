@@ -25,7 +25,7 @@ import _isolate  # noqa: E402,F401  first: a temp vault home, never the real one
 import test_vault_refs as base  # noqa: E402
 from test_vault_refs import CLAUDE, HOME, VALUES, tok  # noqa: E402
 
-from maisecrets import hooks, vault_refs  # noqa: E402
+from maisecrets import hooks, mcp_servers, server_net, vault_refs  # noqa: E402
 from maisecrets.vault import CodedError, Vault, load_config  # noqa: E402
 
 RECONNECT = "header written — type /mcp reconnect demo (or start Claude Code again)"
@@ -60,7 +60,7 @@ class States(base.OnlineBase):
     def no_value_anywhere(self, *texts: str) -> None:
         """No server value, and no form of K: the store holds K as hex, the resolve sends it as base64url."""
         secrets_ = list(VALUES)
-        k = vault_refs._key(Vault().backend, vault_refs.origin_of(self.srv.url), create=False)
+        k = vault_refs._key(Vault().backend, mcp_servers.origin_of(self.srv.url), create=False)
         if k is not None:
             secrets_ += [k.hex(), vault_refs.bearer_of(k)]
         logs = [(HOME / n).read_text(errors="ignore") for n in ("audit.log", "hooks.log", "events.log")
@@ -145,7 +145,7 @@ class States(base.OnlineBase):
                       "made a new key", note)
         self.assertIn("Type /mcp reconnect demo (or start Claude Code again)", note)
         self.assertNotEqual(self.kid(), old_kid)
-        self.assertEqual(vault_refs._known_keys()[vault_refs.origin_of(self.srv.url)]["entries"],
+        self.assertEqual(vault_refs._known_keys()[mcp_servers.origin_of(self.srv.url)]["entries"],
                          [["demo", self.srv.url + "/mcp"]], "the entry stays enabled")
         self.assertIn(RECONNECT, self.denied(self.write(tok("EMAIL_1"))), "the new key is not bound yet")
         self.assertIsNone(self.session_start(), "the notice told it")
@@ -156,7 +156,7 @@ class States(base.OnlineBase):
     def test_the_probe_sends_no_ref_and_no_value(self):
         self.ready()
         sent = []
-        real = vault_refs._request
+        real = server_net._request
 
         def spy(cfg, method, url, headers, body, deadline):
             sent.append((method, url, dict(headers), body))
@@ -181,7 +181,7 @@ class States(base.OnlineBase):
         self.assertFalse((HOME / "vault-refs" / "states.json").exists())
 
     def test_a_probe_without_a_key_asks_nothing(self):
-        rec, why = vault_refs.check_state(load_config(), Vault().backend, vault_refs.origin_of(self.srv.url),
+        rec, why = vault_refs.check_state(load_config(), Vault().backend, mcp_servers.origin_of(self.srv.url),
                                           self.srv.url + "/mcp")
         self.assertEqual((rec, why), ({}, "this computer has no key for it"))
         self.assertEqual(self.srv.log, [])
@@ -216,7 +216,7 @@ class States(base.OnlineBase):
             self.assertLess(time.monotonic() - t0, 2.5)
         self.srv.sleep = 0
         self.assertIn("not checked now: it could not be reached", vault_refs._state_line(
-            "demo", "o", *vault_refs.check_state(load_config(), Vault().backend, vault_refs.origin_of(self.srv.url),
+            "demo", "o", *vault_refs.check_state(load_config(), Vault().backend, mcp_servers.origin_of(self.srv.url),
                                                  self.srv.url + "/mcp", time.monotonic() + 0.05)))
 
     def test_a_failed_state_write_still_denies_with_the_state(self):
@@ -254,8 +254,8 @@ class States(base.OnlineBase):
 
     def test_crafted_local_files_make_no_key_and_no_request(self):
         """keys.json and states.json alone, with no key in the store, never make a key (Gate B review)."""
-        origin = vault_refs.origin_of(self.srv.url)
-        profile = vault_refs.profile()
+        origin = mcp_servers.origin_of(self.srv.url)
+        profile = mcp_servers.profile()
         (HOME / "vault-refs").mkdir(parents=True, exist_ok=True)
         vault_refs.KEYS.write_text(json.dumps({profile: {origin: {"kid": "X", "created": "",
                                                                   "entries": [["demo", self.srv.url + "/mcp"]]}}}))
@@ -269,14 +269,14 @@ class States(base.OnlineBase):
 
     def test_a_damaged_state_file_blocks_nothing(self):
         self.ready()
-        vault_refs.STATES.write_text(json.dumps({vault_refs.profile(): ["damaged"]}))
+        vault_refs.STATES.write_text(json.dumps({mcp_servers.profile(): ["damaged"]}))
         self.assertEqual(self.write(tok("EMAIL_1"))["hookSpecificOutput"]["updatedInput"]["content"], VALUES[0])
         self.assertIn(": active (checked ", self.status())
 
     def test_a_parallel_answer_never_takes_bound_back(self):
         """A 401 whose hook read the record before a parallel 200 was written still sees the binding (Gate A)."""
         self.ready()
-        origin = vault_refs.origin_of(self.srv.url)
+        origin = mcp_servers.origin_of(self.srv.url)
         vault_refs._set_state(origin, "active")
         real = vault_refs._mine
         snapshot = []
@@ -300,7 +300,7 @@ class States(base.OnlineBase):
         self.srv.quarantine()
         self.denied(self.write(tok("EMAIL_1")))
         backend = Vault(load_config()).backend
-        real = vault_refs.user_servers
+        real = mcp_servers.user_servers
         other = []
 
         def the_other_start_rotates_now(*a, **kw):
@@ -319,7 +319,7 @@ class States(base.OnlineBase):
         self.assertIn("updatedInput", self.write(tok("EMAIL_1"))["hookSpecificOutput"])
         self.srv.quarantine()
         self.denied(self.write(tok("EMAIL_1")))
-        origin = vault_refs.origin_of(self.srv.url)
+        origin = mcp_servers.origin_of(self.srv.url)
         before = vault_refs._key(Vault().backend, origin, create=False)
         self.client_config({"other": {"type": "http", "url": "https://other.example/mcp"}})
         self.assertEqual(vault_refs.rotate_lost(Vault().backend), [], "the entry is gone: no new key")
@@ -348,7 +348,7 @@ class States(base.OnlineBase):
         """A crash between the store write and the keys.json write leaves a key in the store whose kid keys.json does
         not name. The `lost` record is for the kid of keys.json, not for that key: no new key goes on top of it."""
         self.lose_the_key()
-        origin = vault_refs.origin_of(self.srv.url)
+        origin = mcp_servers.origin_of(self.srv.url)
         backend = Vault().backend
         other = bytes(range(32))
         vault_refs._put_key(backend, origin, other)
@@ -363,11 +363,11 @@ class States(base.OnlineBase):
         self.assertIn("updatedInput", self.write(tok("EMAIL_1"))["hookSpecificOutput"])
         self.srv.quarantine()
         self.assertIn(LOST, self.denied(self.write(tok("EMAIL_1"))))
-        return vault_refs._key(Vault().backend, vault_refs.origin_of(self.srv.url), create=False)
+        return vault_refs._key(Vault().backend, mcp_servers.origin_of(self.srv.url), create=False)
 
     def test_a_failed_keys_write_puts_the_old_key_back_and_the_next_start_tries_again(self):
         old = self.lose_the_key()
-        origin = vault_refs.origin_of(self.srv.url)
+        origin = mcp_servers.origin_of(self.srv.url)
         real = vault_refs.atomic_write
 
         def keys_fail(path, text):
@@ -400,7 +400,7 @@ class States(base.OnlineBase):
         """Gate A round 3 of #75: the add took, its read-back did not answer. keys.json kept the old kid, the store held
         the new key, and no later start replaced or named it: every reference of the server stayed unreadable."""
         old = self.lose_the_key()
-        origin = vault_refs.origin_of(self.srv.url)
+        origin = mcp_servers.origin_of(self.srv.url)
         backend = Vault().backend
         with self.put_key_without_proof(takes=True):
             with self.assertRaises(CodedError):
@@ -419,7 +419,7 @@ class States(base.OnlineBase):
         """Gate A round 4 of #75: the new key was stored without proof, and a late answer for the old key set the
         state to active. rotate_lost then skipped the origin before it settled, and `rotating` stayed for good."""
         old = self.lose_the_key()
-        origin = vault_refs.origin_of(self.srv.url)
+        origin = mcp_servers.origin_of(self.srv.url)
         backend = Vault().backend
         with self.put_key_without_proof(takes=True):
             with self.assertRaises(CodedError):
@@ -434,7 +434,7 @@ class States(base.OnlineBase):
 
     def test_a_new_key_that_was_not_stored_is_made_again_at_the_next_start(self):
         old = self.lose_the_key()
-        origin = vault_refs.origin_of(self.srv.url)
+        origin = mcp_servers.origin_of(self.srv.url)
         backend = Vault().backend
         with self.put_key_without_proof(takes=False):
             with self.assertRaises(CodedError):
@@ -452,7 +452,7 @@ class States(base.OnlineBase):
         old = self.lose_the_key()
         self.start()                                     # a new key
         self.login()                                     # bound at once
-        origin = vault_refs.origin_of(self.srv.url)
+        origin = mcp_servers.origin_of(self.srv.url)
         self.assertEqual(self.write(tok("EMAIL_1"))["hookSpecificOutput"]["updatedInput"]["content"], VALUES[0])
         self.assertEqual(vault_refs.state_of(origin)["state"], "active")
         rec = vault_refs._set_state(origin, "unknown_key", kid=vault_refs.kid_of(old))     # the old request returns
@@ -464,7 +464,7 @@ class States(base.OnlineBase):
         """The first check: an answer for a key that is no longer the key of the origin writes nothing at all."""
         old = self.lose_the_key()
         self.start()
-        origin = vault_refs.origin_of(self.srv.url)
+        origin = mcp_servers.origin_of(self.srv.url)
         with mock.patch.object(vault_refs, "_own_lock", side_effect=AssertionError("no write for an old key")):
             vault_refs._set_state(origin, "unknown_key", kid=vault_refs.kid_of(old))
 
@@ -473,7 +473,7 @@ class States(base.OnlineBase):
         old = self.lose_the_key()
         self.start()
         self.login()
-        origin = vault_refs.origin_of(self.srv.url)
+        origin = mcp_servers.origin_of(self.srv.url)
         self.assertIn("updatedInput", self.write(tok("EMAIL_1"))["hookSpecificOutput"])
         real = vault_refs._kid_now
         calls = []
@@ -490,7 +490,7 @@ class States(base.OnlineBase):
     # the old key, then other sessions and a session start act, and only then the answer arrives. Each call site of
     # _set_state must give the kid of the key it sent; the kid of now is the new key.
     def answer_late(self, ask, meanwhile):
-        real = vault_refs._request
+        real = server_net._request
         late = []
 
         def on_the_way(cfg, method, url, headers, body, deadline):
@@ -506,7 +506,7 @@ class States(base.OnlineBase):
         return out
 
     def probe(self) -> dict:
-        return vault_refs.check_state(load_config(), Vault().backend, vault_refs.origin_of(self.srv.url),
+        return vault_refs.check_state(load_config(), Vault().backend, mcp_servers.origin_of(self.srv.url),
                                       self.srv.url + "/mcp")[0]
 
     def a_new_key_not_bound_yet(self) -> None:
@@ -532,7 +532,7 @@ class States(base.OnlineBase):
         self.assertEqual(out["hookSpecificOutput"]["updatedInput"]["content"], VALUES[0],
                          "the old key was bound when the server answered")
         self.assertNotEqual(self.kid(), old)
-        self.assertNotEqual(vault_refs.state_of(vault_refs.origin_of(self.srv.url)).get("state"), "active",
+        self.assertNotEqual(vault_refs.state_of(mcp_servers.origin_of(self.srv.url)).get("state"), "active",
                             "the server never answered the new key")
         self.assertIn(f": {RECONNECT} (checked ", self.status(), "a new key that is not bound is not lost")
 
@@ -540,20 +540,20 @@ class States(base.OnlineBase):
         old = self.an_active_old_key()
         self.answer_late(self.probe, self.a_new_key_not_bound_yet)
         self.assertNotEqual(self.kid(), old)
-        self.assertNotEqual(vault_refs.state_of(vault_refs.origin_of(self.srv.url)).get("state"), "active",
+        self.assertNotEqual(vault_refs.state_of(mcp_servers.origin_of(self.srv.url)).get("state"), "active",
                             "the server never answered the new key")
         self.assertIn(f": {RECONNECT} (checked ", self.status(), "a new key that is not bound is not lost")
 
     def test_a_late_401_of_a_resolve_does_not_make_the_new_key_lost(self):
         self.lose_the_key()
         self.denied(self.answer_late(lambda: self.write(tok("EMAIL_1")), self.a_new_key_bound_and_active))
-        self.assertEqual(vault_refs.state_of(vault_refs.origin_of(self.srv.url))["state"], "active")
+        self.assertEqual(vault_refs.state_of(mcp_servers.origin_of(self.srv.url))["state"], "active")
         self.assertEqual(vault_refs.rotate_lost(Vault().backend), [], "no second new key")
 
     def test_a_late_401_of_a_probe_does_not_make_the_new_key_lost(self):
         self.lose_the_key()
         self.answer_late(self.probe, self.a_new_key_bound_and_active)
-        self.assertEqual(vault_refs.state_of(vault_refs.origin_of(self.srv.url))["state"], "active")
+        self.assertEqual(vault_refs.state_of(mcp_servers.origin_of(self.srv.url))["state"], "active")
         self.assertEqual(vault_refs.rotate_lost(Vault().backend), [], "no second new key")
 
     def test_a_name_that_is_not_plain_is_not_shown_to_the_model(self):

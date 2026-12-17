@@ -52,7 +52,7 @@ MAY_CONNECT = {
     "maisecrets/ner_metrics.py": ({"urllib.request"}, "the load of the name service the person set up"),
     "maisecrets/sref_client.py": ({"socket", "ssl", "http.server"},
                                   "the gateway of Sensitive References (C31), its login with a loopback redirect"),
-    "maisecrets/vault_refs.py": ({"ssl", "http.client"}, "the server that offers vault references (C27)"),
+    "maisecrets/server_net.py": ({"ssl", "http.client"}, "a server of the person's own configuration (C31)"),
     "maisecrets/cli.py": ({"webbrowser"}, "opens the login page of a typed /maisecrets:sref login"),
     "maisecrets/star.py": ({"webbrowser"}, "opens the repository page after the person's click on the star line, "
                                           "when gh could not star it (#163)"),

@@ -28,7 +28,7 @@ import _isolate  # noqa: E402,F401  first: a temp vault home, never the real one
 Path(os.environ["MAISECRETS_HOME"]).mkdir(parents=True, exist_ok=True)
 Path(os.environ["MAISECRETS_HOME"], "config.json").write_text('{"backend": "jsonfile", "allow_plaintext_store": true}')
 
-from maisecrets import hooks, vault, vault_refs  # noqa: E402
+from maisecrets import hooks, mcp_servers, state_files, vault, vault_refs  # noqa: E402
 from maisecrets.vault import HOME, LockTimeout, Vault, load_config  # noqa: E402
 from _hygiene import CLAUDE  # noqa: E402
 
@@ -44,8 +44,8 @@ _HOLD = ("import os, sys, time; fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT
 
 class Base(unittest.TestCase):
     def setUp(self) -> None:
-        vault_refs.DIR.mkdir(parents=True, exist_ok=True)
-        for f in (vault_refs.NOTES, vault_refs.SENT, vault_refs.ENDPOINTS):
+        state_files.DIR.mkdir(parents=True, exist_ok=True)
+        for f in (vault_refs.NOTES, vault_refs.SENT, mcp_servers.ENDPOINTS):
             if f.exists():
                 f.unlink()
         self.profile = Path(tempfile.mkdtemp(prefix="vault-refs-deadline-"))
@@ -72,7 +72,7 @@ class Base(unittest.TestCase):
 
 class PostToolTests(Base):
     def test_a_busy_lock_ends_at_the_budget_and_withholds_the_token(self):
-        self.hold(vault_refs.DIR / ".lock")
+        self.hold(state_files.DIR / ".lock")
         with mock.patch.object(vault_refs, "NOTE_BUDGET", 0.5):
             started = time.monotonic()
             with self.assertRaises(LockTimeout):
@@ -88,7 +88,7 @@ class PostToolTests(Base):
 
     def test_a_deadline_from_the_caller_bounds_the_wait(self):
         # the hook gives no deadline and note_result takes NOTE_BUDGET; a caller's deadline counts the same way
-        self.hold(vault_refs.DIR / ".lock")
+        self.hold(state_files.DIR / ".lock")
         started = time.monotonic()
         with self.assertRaises(LockTimeout):
             vault_refs.note_result(self.result_payload(), load_config(), None, deadline=time.monotonic() + 0.3)
@@ -100,7 +100,7 @@ class PostToolTests(Base):
         # too, inside the budget of the post-tool hook
         self.hold(HOME / ".lock")
         backend = Vault(load_config()).backend
-        with mock.patch.object(vault_refs, "is_codex", return_value=True), \
+        with mock.patch.object(mcp_servers, "is_codex", return_value=True), \
                 mock.patch.object(vault_refs, "_enabled", return_value={ORIGIN: [("srv", URL)]}):
             started = time.monotonic()
             with self.assertRaises(LockTimeout):
@@ -109,7 +109,7 @@ class PostToolTests(Base):
 
 class ResolveTests(Base):
     def test_forget_and_the_key_wait_until_the_deadline_only(self):
-        self.hold(vault_refs.DIR / ".lock")
+        self.hold(state_files.DIR / ".lock")
         started = time.monotonic()
         with self.assertRaises(LockTimeout):
             vault_refs.forget(["EMAIL_1"], ORIGIN, URL, time.monotonic() + 0.3)
@@ -123,17 +123,17 @@ class ResolveTests(Base):
 
     def test_a_busy_lock_costs_the_answer_of_the_metadata_only_its_cache(self):
         meta = json.dumps({"client_vault_endpoint": ORIGIN + "/vault/resolve"}).encode()
-        self.hold(vault_refs.DIR / ".lock")
+        self.hold(state_files.DIR / ".lock")
         with mock.patch.object(vault_refs, "_request", return_value=(200, {"content-type": "application/json"}, meta)):
             started = time.monotonic()
             got = vault_refs.endpoint({}, URL, time.monotonic() + 0.3)
             self.assertLess(time.monotonic() - started, 0.3 + 2.0, "the wait ends near the deadline of 0.3 s")
         self.assertEqual(got, ORIGIN + "/vault/resolve")
-        self.assertFalse(vault_refs.ENDPOINTS.exists(), "not cached: the next call asks again")
+        self.assertFalse(mcp_servers.ENDPOINTS.exists(), "not cached: the next call asks again")
 
     def test_the_resolve_passes_its_deadline_to_every_wait(self):
         # a note for the key, so the resolve reaches the store for the key of the origin
-        vault_refs.NOTES.write_text(json.dumps({vault_refs.profile(): {ORIGIN: {"EMAIL_1": {
+        vault_refs.NOTES.write_text(json.dumps({mcp_servers.profile(): {ORIGIN: {"EMAIL_1": {
             "type": "EMAIL", "seen": {URL: vault_refs._now_iso()}, "display": {URL: ""}, "conflict": [],
             "sessions": {URL: ["s1"]}}}}}))
         self.hold(HOME / ".lock")
@@ -146,10 +146,10 @@ class ResolveTests(Base):
 
 class BoundedLockTests(Base):
     def test_the_lock_keeps_its_own_wait_for_every_other_step(self):
-        lock = vault._lock_for(vault_refs.DIR / ".lock")
-        with vault_refs._bounded(lock, time.monotonic() + 0.5):
+        lock = vault._lock_for(state_files.DIR / ".lock")
+        with state_files._bounded(lock, time.monotonic() + 0.5):
             self.assertEqual(lock.depth, 1)
-            with vault_refs._bounded(lock, time.monotonic() - 1):     # held already: a re-entry, no wait
+            with state_files._bounded(lock, time.monotonic() - 1):     # held already: a re-entry, no wait
                 self.assertEqual(lock.depth, 2)
         self.assertEqual(lock.depth, 0)
         self.assertNotIn("LOCK_DEADLINE", vars(lock))

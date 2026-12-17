@@ -19,7 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _isolate  # noqa: E402,F401  first: a temp vault home, never the real one
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from maisecrets import ner_health as H, sref_client as S, vault_refs as V  # noqa: E402
+from maisecrets import mcp_servers, ner_health as H, server_net, sref_client as S, vault_refs as V  # noqa: E402
 from maisecrets.vault import JsonFileBackend  # noqa: E402
 
 ORIGIN = "https://gw.example.test"
@@ -42,11 +42,11 @@ def _answer(meta: dict):
 class Base(unittest.TestCase):
     def setUp(self) -> None:
         self.backend = JsonFileBackend()
-        for f in (H.STATE, H._WARNED, V.ENDPOINTS):
+        for f in (H.STATE, H._WARNED, mcp_servers.ENDPOINTS):
             f.unlink(missing_ok=True)
             self.addCleanup(f.unlink, missing_ok=True)
         self.addCleanup(S.forget, self.backend, ORIGIN)
-        for target, value in (("maisecrets.vault_refs.user_servers", SERVERS), ("maisecrets.cowork.active", False)):
+        for target, value in (("maisecrets.mcp_servers.user_servers", SERVERS), ("maisecrets.cowork.active", False)):
             p = mock.patch(target, return_value=value)
             p.start()
             self.addCleanup(p.stop)
@@ -62,24 +62,24 @@ class Base(unittest.TestCase):
 
 class OffersTests(Base):
     def test_the_metadata_answer_keeps_whether_it_names_sensitive_references(self):
-        self.assertFalse(V.offers_sref(URL), "never asked: nothing known")
+        self.assertFalse(mcp_servers.offers_sref(URL), "never asked: nothing known")
         self.seen()
-        self.assertTrue(V.offers_sref(URL))
-        self.assertFalse(V.offers_sref(SERVERS["other"]))
+        self.assertTrue(mcp_servers.offers_sref(URL))
+        self.assertFalse(mcp_servers.offers_sref(SERVERS["other"]))
 
     def test_no_block_or_a_resolver_on_another_origin_is_no_offer(self):
         for meta in ({"resource": URL},
                      {"sensitive_references": {"resolve_endpoint": "https://elsewhere.example.test/r"}},
                      {"sensitive_references": "yes"}):
             with self.subTest(meta=meta):
-                V.ENDPOINTS.unlink(missing_ok=True)
+                mcp_servers.ENDPOINTS.unlink(missing_ok=True)
                 self.seen(meta)
-                self.assertFalse(V.offers_sref(URL))
+                self.assertFalse(mcp_servers.offers_sref(URL))
 
     def test_an_old_answer_is_no_offer(self):
         self.seen()
-        with mock.patch.object(V.time, "time", return_value=time.time() + V.SREF_SEEN_KEEP + 60):
-            self.assertFalse(V.offers_sref(URL))
+        with mock.patch.object(V.time, "time", return_value=time.time() + mcp_servers.SREF_SEEN_KEEP + 60):
+            self.assertFalse(mcp_servers.offers_sref(URL))
 
 
 class HintTests(Base):
@@ -125,22 +125,23 @@ class HintTests(Base):
     def test_one_line_per_gateway_and_none_for_a_name_that_is_no_word(self):
         self.seen()
         servers = {"team-gateway": URL, "team-gateway-2": ORIGIN + "/other", "my gateway": URL}
-        with mock.patch("maisecrets.vault_refs.user_servers", return_value=servers):
+        with mock.patch("maisecrets.mcp_servers.user_servers", return_value=servers):
             self.seen(url=ORIGIN + "/other")
             reads = []
             with mock.patch.object(S, "logged_in", side_effect=lambda b, o: reads.append(o) or False):
                 self.assertEqual(self.lines(P("s1")), [LINE], "one origin, one login, one line")
             self.assertEqual(reads, [ORIGIN], "one store read per gateway: each is a keychain call")
-        with mock.patch("maisecrets.vault_refs.user_servers", return_value={"my gateway": URL}):
+        with mock.patch("maisecrets.mcp_servers.user_servers", return_value={"my gateway": URL}):
             self.assertEqual(self.lines(P("s2")), [], "a name with a space cannot go into the command")
 
     def test_codex_reads_the_codex_server_list(self):
         # the session start sets the client later; the hint sets it itself (review of #109)
-        from maisecrets import vault_refs
-        vault_refs.use_client("claude")
-        self.addCleanup(vault_refs.use_client, "claude")
+        from maisecrets import mcp_servers
+        mcp_servers.use_client("claude")
+        self.addCleanup(mcp_servers.use_client, "claude")
         seen = []
-        with mock.patch("maisecrets.vault_refs.user_servers", side_effect=lambda: seen.append(V.is_codex()) or {}), \
+        with mock.patch("maisecrets.mcp_servers.user_servers",
+                        side_effect=lambda: seen.append(mcp_servers.is_codex()) or {}), \
                 mock.patch("maisecrets.settings.person_sees_hook_lines", return_value=True):
             self.lines(P("s1"), codex=True)
         self.assertEqual(seen, [True])
@@ -156,7 +157,7 @@ class HintTests(Base):
 
         def no_request(*a, **kw):
             raise AssertionError("a request went out for the hint")
-        with mock.patch.object(V, "_request", no_request), mock.patch.object(S, "_get_json", no_request), \
+        with mock.patch.object(server_net, "_request", no_request), mock.patch.object(S, "_get_json", no_request), \
                 mock.patch("urllib.request.urlopen", no_request), mock.patch("http.client.HTTPSConnection", no_request):
             self.assertEqual(self.lines(P("s1")), [LINE])
 

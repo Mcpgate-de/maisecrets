@@ -24,7 +24,7 @@ sys.path.insert(0, str(ROOT / "harness"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _isolate  # noqa: E402,F401  first: a temp vault home, never the real one
 
-from maisecrets import deposit as D, hooks, sref_client as S, sref_hooks, vault_refs  # noqa: E402
+from maisecrets import deposit as D, hooks, mcp_servers, sref_client as S, sref_hooks  # noqa: E402
 from maisecrets.vault import HOME, JsonFileBackend, Vault  # noqa: E402
 import _hygiene  # noqa: E402
 from _hygiene import CLAUDE  # noqa: E402
@@ -200,11 +200,11 @@ class _Base(unittest.TestCase):
 
     def bind(self, login: bool = True, key: str = "Team_GW") -> None:
         """The connector proposes its gateway, the person logs in, and its pairing proof binds it (#91)."""
-        _key, url, why = vault_refs.propose_connector("claude_ai_" + key, json.dumps({"resource": self.url}))
+        _key, url, why = mcp_servers.propose_connector("claude_ai_" + key, json.dumps({"resource": self.url}))
         self.assertIsNone(why)
         if login:
             self.login()
-        self.assertTrue(vault_refs.mark_login(key, self.url))
+        self.assertTrue(mcp_servers.mark_login(key, self.url))
         with mock.patch("secrets.token_urlsafe", lambda n: NONCE):   # the mod asks Python for the nonce (#98)
             self.assertEqual(sref_hooks.pair_due(key), NONCE)
         got = sref_hooks.pair_connector(key, NONCE, json.dumps({"resource": self.url,
@@ -326,9 +326,9 @@ class DepositHookTests(_Base):
 
     # ------------------------------------------------------------------------------------- the conditions --
     def test_a_binding_without_a_pairing_proof_gets_no_deposit(self):
-        vault_refs.propose_connector("claude_ai_Team_GW", json.dumps({"resource": self.url}))
+        mcp_servers.propose_connector("claude_ai_Team_GW", json.dumps({"resource": self.url}))
         self.login()
-        self.assertTrue(vault_refs.bind_connector("Team_GW", self.url))      # the typed-login fallback, no seal
+        self.assertTrue(mcp_servers.bind_connector("Team_GW", self.url))      # the typed-login fallback, no seal
         self.assert_refused(self.pre(), "carries no seal of a pairing proof (it was made without a proof, or by an "
                                         "older maisecrets); pair it again: /maisecrets sref logout Team_GW, let the "
                                         "connector show a reference, then /maisecrets sref login Team_GW")
@@ -338,14 +338,14 @@ class DepositHookTests(_Base):
         self.bind()
         path = HOME / "sref" / "connectors.json"
         data = json.loads(path.read_text())
-        entry = data[vault_refs.profile()]["bound"]["Team_GW"]
+        entry = data[mcp_servers.profile()]["bound"]["Team_GW"]
         for change in ({"url": self.srv.url + "/other"}, {"mac": "0" * 64}, {"mac": None}):
             with self.subTest(change=change):
-                data[vault_refs.profile()]["bound"]["Team_GW"] = {**entry, **change}
+                data[mcp_servers.profile()]["bound"]["Team_GW"] = {**entry, **change}
                 path.write_text(json.dumps(data))
                 self.assert_refused(self.pre(), "does not carry a valid seal")
         self.assertEqual(self.srv.deposit_requests, [])
-        data[vault_refs.profile()]["bound"]["Team_GW"] = entry
+        data[mcp_servers.profile()]["bound"]["Team_GW"] = entry
         path.write_text(json.dumps(data))
         self.assertRegex(self.pre()["updatedInput"]["token"], D.HANDLE_RE.pattern)
 
@@ -480,18 +480,18 @@ class DepositHookTests(_Base):
         for display, key in (("claude.ai Acme (prod)", "Acme_prod"), ("claude.ai Team  GW", "Team_GW"),
                              ("claude.ai GW.", "GW"), ("claude.ai Ops / GW", "Ops_GW")):
             with self.subTest(display=display):
-                self.assertEqual(vault_refs.connector_key(display), key)
-                self.assertEqual(vault_refs.connector_key("claude_ai_" + key), key)
+                self.assertEqual(mcp_servers.connector_key(display), key)
+                self.assertEqual(mcp_servers.connector_key("claude_ai_" + key), key)
                 self.bind(key=key, login=not S.logged_in(self.backend, "https://127.0.0.1:"
                                                          + self.srv.url.rsplit(":", 1)[1]))
                 server = {"name": display, "source": "claudeai"}
-                self.assertEqual(vault_refs.server_key({"mcp_server": server}), key, "the C31 noting finds it")
+                self.assertEqual(mcp_servers.server_key({"mcp_server": server}), key, "the C31 noting finds it")
                 hso = self.pre(tool=f"mcp__claude_ai_{key}__gitlab_write_actions", server=server, call=key)
                 self.assertRegex(hso["updatedInput"]["token"], D.HANDLE_RE.pattern)
-                self.assertTrue(vault_refs.forget_connector(key))
-        self.assertEqual(vault_refs.connector_key("Acme (prod)"), None, "no claude.ai name, no key")
-        self.assertEqual(vault_refs.connector_key("Claude.ai X"), None, "the prefix is exact: a capital C gives no key")
-        self.assertEqual(vault_refs.mangled("my  server"), "my__server", "other names keep their runs")
+                self.assertTrue(mcp_servers.forget_connector(key))
+        self.assertEqual(mcp_servers.connector_key("Acme (prod)"), None, "no claude.ai name, no key")
+        self.assertEqual(mcp_servers.connector_key("Claude.ai X"), None, "the prefix is exact: no key for a capital C")
+        self.assertEqual(mcp_servers.mangled("my  server"), "my__server", "other names keep their runs")
 
     def test_another_connector_name_on_a_bound_tool_gets_the_refusal(self):
         self.bind()

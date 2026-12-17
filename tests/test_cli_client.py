@@ -22,7 +22,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _isolate  # noqa: E402,F401  first: a temp vault home, never the real one
 
-from maisecrets import cli, sref_client, vault_refs  # noqa: E402
+from maisecrets import cli, mcp_servers, sref_client  # noqa: E402
 
 CLAUDE_URL = "https://claude-side.example.org/mcp"
 CODEX_URL = "https://codex-side.example.org/mcp"
@@ -30,8 +30,8 @@ CODEX_URL = "https://codex-side.example.org/mcp"
 
 class CliClientTests(unittest.TestCase):
     def setUp(self):
-        before = vault_refs._CLIENT["name"]
-        self.addCleanup(vault_refs.use_client, before)
+        before = mcp_servers._CLIENT["name"]
+        self.addCleanup(mcp_servers.use_client, before)
         root = tempfile.TemporaryDirectory(prefix="cli-client-")
         self.addCleanup(root.cleanup)
         claude, codex = Path(root.name, "claude"), Path(root.name, "codex")
@@ -58,7 +58,7 @@ class CliClientTests(unittest.TestCase):
         self.assertEqual(self.asked("codex", ("entry", "sref", "status")), [CODEX_URL])
 
     def test_a_client_that_a_hook_set_from_its_payload_stays(self):
-        vault_refs.use_client("claude", from_payload=True)
+        mcp_servers.use_client("claude", from_payload=True)
         self.assertEqual(self.asked("codex"), [CLAUDE_URL], "a hook of Claude Code: its payload's client")
 
     @unittest.skipIf(sys.version_info < (3, 11), "tomllib is Python 3.11+")
@@ -66,9 +66,9 @@ class CliClientTests(unittest.TestCase):
         self.assertEqual(self.asked("codex"), [CODEX_URL])
 
     def test_sref_elsewhere_asks_the_claude_code_server(self):
-        vault_refs.use_client("codex")          # left by something before: the command sets its own client
+        mcp_servers.use_client("codex")          # left by something before: the command sets its own client
         self.assertEqual(self.asked("claude"), [CLAUDE_URL])
-        vault_refs.use_client("codex")
+        mcp_servers.use_client("codex")
         self.assertEqual(self.asked(None), [CLAUDE_URL], "outside a client session: Claude Code's list, as before")
 
 

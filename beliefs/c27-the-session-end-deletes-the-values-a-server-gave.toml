@@ -7,5 +7,5 @@ runner = ["tests/test_hooks_paths.py::PayloadMatrixTests::test_session_end_delet
 
 [proof]
 file = "maisecrets/session_end.py"
-find = "        vault_refs.end_session(Vault(load_config()).backend, session)"
+find = "        released_values.end_session(Vault(load_config()).backend, session)"
 replace = "        pass"

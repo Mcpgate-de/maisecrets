@@ -25,7 +25,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _isolate  # noqa: E402,F401  first: a temp vault home, never the real one
 import test_vault_refs as tvr  # noqa: E402  the Base class only: its tests stay in their own module
 
-from maisecrets import hooks, vault_refs  # noqa: E402
+from maisecrets import hooks, mcp_servers, vault_refs  # noqa: E402
 from maisecrets.vault import Vault, load_config  # noqa: E402
 from _hygiene import CLAUDE  # noqa: E402
 
@@ -53,7 +53,7 @@ class Choice(tvr.Base):
         return path
 
     def assertChosen(self, name: str) -> None:
-        self.assertEqual(vault_refs.claude_json(), self.profile / name)
+        self.assertEqual(mcp_servers.claude_json(), self.profile / name)
         self.assertEqual(Path(_guard_module()._client_config()), self.profile / name, "the guard has the same rule")
 
     def test_without_config_json_the_global_file_is_used(self):
@@ -64,7 +64,7 @@ class Choice(tvr.Base):
         self.client_config({"a": {"url": STALE_URL}})
         self.legacy({"a": {"url": FRESH_URL}})
         self.assertChosen(".config.json")
-        self.assertEqual(vault_refs.user_servers(), {"a": FRESH_URL})
+        self.assertEqual(mcp_servers.user_servers(), {"a": FRESH_URL})
 
     def test_an_empty_writable_config_json_wins_only_when_the_global_file_is_missing(self):
         path = self.legacy(raw="")
@@ -108,17 +108,17 @@ class Choice(tvr.Base):
         env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CONFIG_DIR"}
         env.update(HOME=str(home), USERPROFILE=str(home))
         with mock.patch.dict(os.environ, env, clear=True):
-            self.assertEqual(vault_refs.claude_json(), home / ".claude.json")
+            self.assertEqual(mcp_servers.claude_json(), home / ".claude.json")
             (home / ".claude").mkdir()
             (home / ".claude" / ".config.json").write_text("{}")
-            self.assertEqual(vault_refs.claude_json(), home / ".claude" / ".config.json")
+            self.assertEqual(mcp_servers.claude_json(), home / ".claude" / ".config.json")
             self.assertEqual(Path(_guard_module()._client_config()), home / ".claude" / ".config.json")
 
     def test_the_profile_id_does_not_change_with_the_chosen_file(self):
         self.client_config({"a": {"url": FRESH_URL}})
-        before = vault_refs.profile()
+        before = mcp_servers.profile()
         self.legacy({"a": {"url": FRESH_URL}})
-        self.assertEqual(vault_refs.profile(), before, "the key of an origin stays the same")
+        self.assertEqual(mcp_servers.profile(), before, "the key of an origin stays the same")
 
     def test_an_empty_claude_config_dir_changes_nothing(self):
         # outside the suite's own guard, with the default home: only the empty value refuses (a check, no write)
@@ -126,12 +126,12 @@ class Choice(tvr.Base):
         env["CLAUDE_CONFIG_DIR"] = ""
         with mock.patch.dict(os.environ, env, clear=True), \
                 mock.patch.object(vault_refs, "HOME", vault_refs._DEFAULT_HOME):
-            self.assertFalse(vault_refs._may_change_config())
-            self.assertEqual(vault_refs.legacy_file(), Path(".config.json"), "relative, as `??` in the client")
+            self.assertFalse(mcp_servers._may_change_config())
+            self.assertEqual(mcp_servers.legacy_file(), Path(".config.json"), "relative, as `??` in the client")
             self.assertEqual(Path(_guard_module()._client_config()).name, ".config.json"
                              if (Path.cwd() / ".config.json").is_file() else ".claude.json")
-            self.assertEqual(vault_refs.user_servers(), {}, "no server is read from a file the hook cannot know")
-            self.assertNotIn(".config.json", vault_refs.config_files(), "no relative name is guarded")
+            self.assertEqual(mcp_servers.user_servers(), {}, "no server is read from a file the hook cannot know")
+            self.assertNotIn(".config.json", mcp_servers.config_files(), "no relative name is guarded")
             self.assertFalse(hooks._holds_a_guarded_folder("cat jest.config.json"))
 
     def test_the_config_home_is_normalized_to_nfc_as_the_client_does(self):
@@ -139,8 +139,8 @@ class Choice(tvr.Base):
         nfd = unicodedata.normalize("NFD", str(self.profile / "Pr\u00f6file"))
         with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": nfd}):
             want = unicodedata.normalize("NFC", nfd)
-            self.assertEqual(str(vault_refs.legacy_file()), os.path.join(want, ".config.json"))
-            self.assertEqual(str(vault_refs.global_file()), os.path.join(nfd, ".claude.json"), "b() keeps the spelling")
+            self.assertEqual(str(mcp_servers.legacy_file()), os.path.join(want, ".config.json"))
+            self.assertEqual(str(mcp_servers.global_file()), os.path.join(nfd, ".claude.json"), "keeps the spelling")
             g, seen, real_stat = _guard_module(), [], os.stat
             with mock.patch.object(g.os, "stat", side_effect=lambda p: seen.append(p) or real_stat(p)):
                 g._client_config()
@@ -162,7 +162,7 @@ class Choice(tvr.Base):
 
     def test_the_plain_claude_json_stays_guarded_with_a_custom_oauth_url(self):
         with mock.patch.dict(os.environ, {"CLAUDE_CODE_CUSTOM_OAUTH_URL": "https://login.example"}):
-            self.assertIn(str(self.profile / ".claude.json"), vault_refs.config_files())
+            self.assertIn(str(self.profile / ".claude.json"), mcp_servers.config_files())
             self.assertTrue(hooks._a_guarded_path(str(self.profile / ".claude.json"), str(self.work)))
 
     def test_the_account_of_the_install_check_comes_from_the_chosen_file(self):
@@ -176,7 +176,7 @@ class Choice(tvr.Base):
     def test_both_files_are_guarded_from_a_bash_value(self):
         self.client_config({"a": {"url": STALE_URL}})
         self.legacy({"a": {"url": FRESH_URL}})
-        files = vault_refs.config_files()
+        files = mcp_servers.config_files()
         self.assertEqual(files[0], str(self.profile / ".config.json"))
         self.assertIn(str(self.profile / ".claude.json"), files)
         for name in (".config.json", ".claude.json"):
@@ -314,7 +314,7 @@ class Resolve(tvr.Base):
         req = urllib.request.Request(self.srv.url + "/token", data=b"grant_type=authorization_code", headers=header)
         urllib.request.urlopen(req, context=ssl.create_default_context(cafile=self.srv.cert)).read()
         hooks._post_tool_guarded(payload)
-        origin = vault_refs.origin_of(self.srv.url)
+        origin = mcp_servers.origin_of(self.srv.url)
         self.assertEqual(vault_refs.noted(["EMAIL_1"], "s1"), {"EMAIL_1": [origin]})
         out = self.write(f"mail,{tvr.tok('EMAIL_1')}\n")
         self.assertEqual(out["hookSpecificOutput"]["updatedInput"]["content"], f"mail,{tvr.VALUES[0]}\n")

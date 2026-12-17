@@ -6,6 +6,6 @@ statement = "A later SessionStart of a Codex session can only raise the answer t
 runner = ["tests/test_codex_vault.py::ToolNames::test_a_resumed_session_keeps_the_worse_answer"]
 
 [proof]
-file = "maisecrets/codex_vault.py"
+file = "maisecrets/codex_servers.py"
 find = '''            raised = rec.get("moved") is not False or bool(moved) or rec["cwd"] != cwd'''
 replace = '''            raised = rec.get("moved") is not False'''

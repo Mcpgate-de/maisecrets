@@ -28,7 +28,7 @@ sys.path.insert(0, str(ROOT / "harness"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _isolate  # noqa: E402  first: a temp vault home, never the real one
 
-from maisecrets import hooks, vault_refs  # noqa: E402
+from maisecrets import hooks, mcp_servers, released_values, server_net, sref_notes, state_files, vault_refs  # noqa: E402
 from maisecrets.vault import HOME, Vault, load_config  # noqa: E402
 import _hygiene  # noqa: E402
 from _hygiene import CLAUDE  # noqa: E402
@@ -101,7 +101,7 @@ class Base(unittest.TestCase):
     def enable(self, *names: str) -> str | None:
         """What a server that names a vault endpoint gets after its first token (without the metadata request)."""
         cfg = load_config()
-        servers = vault_refs.user_servers()
+        servers = mcp_servers.user_servers()
         notes = [vault_refs.enable(cfg, Vault(cfg).backend, n, servers[n]) for n in (names or servers) if n in servers]
         return "\n".join(n for n in notes if n) or None
 
@@ -202,15 +202,15 @@ class Offline(Base):
         config = outside / ".claude.json"
         config.write_text(json.dumps({"mcpServers": {"a": {"url": "https://one.example/mcp"}}}))
         before = config.read_bytes()
-        with mock.patch.object(vault_refs, "claude_json", return_value=config):
-            self.assertIn("a", vault_refs.user_servers(), "premise: the server is found there")
+        with mock.patch.object(mcp_servers, "claude_json", return_value=config):
+            self.assertIn("a", mcp_servers.user_servers(), "premise: the server is found there")
             self.assertIsNone(self.start())
             self.assertIsNone(self.enable())
         self.assertEqual(config.read_bytes(), before, "the config outside the run is unchanged")
         # an inherited CLAUDE_CONFIG_DIR outside the temp folder of the run is refused under the test suite
-        with mock.patch.object(vault_refs, "claude_json", return_value=Path(_isolate.REAL_HOME) / ".claude.json"):
-            self.assertFalse(vault_refs._may_change_config())
-        self.assertTrue(vault_refs._may_change_config())
+        with mock.patch.object(mcp_servers, "claude_json", return_value=Path(_isolate.REAL_HOME) / ".claude.json"):
+            self.assertFalse(mcp_servers._may_change_config())
+        self.assertTrue(mcp_servers._may_change_config())
 
     def test_p3_only_a_result_of_a_user_scope_mcp_server_is_noted(self):
         self.client_config({"a": {"url": "https://one.example/mcp"}})
@@ -274,8 +274,8 @@ class Offline(Base):
         self.assertIsNone(self.start(), "a fresh lock of the client: no wait, nothing to write")
 
     def test_port_0_is_no_origin(self):
-        self.assertIsNone(vault_refs.origin_of("https://one.example:0/mcp"))
-        self.assertEqual(vault_refs.origin_of("https://one.example:8443/mcp"), "https://one.example:8443")
+        self.assertIsNone(mcp_servers.origin_of("https://one.example:0/mcp"))
+        self.assertEqual(mcp_servers.origin_of("https://one.example:8443/mcp"), "https://one.example:8443")
 
     def test_our_header_leaves_an_entry_that_turned_plain_http_and_a_foreign_one_stays(self):
         path = self.client_config({"a": {"url": "https://one.example/mcp"},
@@ -345,8 +345,8 @@ class Offline(Base):
         # #202: with no margin a step back of one second after a release ended the record, and the value was no longer
         # replaced in later output
         now = time.time()
-        self.assertFalse(vault_refs._expired({"t": now, "u": now}, now - 30))
-        self.assertTrue(vault_refs._expired({"t": now, "u": now}, now - 120), "two minutes back: a clock to distrust")
+        self.assertFalse(released_values._expired({"t": now, "u": now}, now - 30))
+        self.assertTrue(released_values._expired({"t": now, "u": now}, now - 120), "two minutes back")
 
     def test_a_token_never_noted_stays_text(self):
         self.client_config({"a": {"url": "https://one.example/mcp"}})
@@ -451,7 +451,7 @@ class Online(OnlineBase):
 
     def pending(self, url: str | None = None) -> dict:
         data = json.loads(vault_refs.PENDING.read_text()) if vault_refs.PENDING.exists() else {}
-        return ((data.get(vault_refs.profile()) or {}).get(self.srv.url) or {}).get(url or self.srv.url + "/mcp") or {}
+        return ((data.get(mcp_servers.profile()) or {}).get(self.srv.url) or {}).get(url or self.srv.url + "/mcp") or {}
 
     def test_trigger_a_sighting_while_the_metadata_gets_no_answer_is_the_first_one_after_the_setup(self):
         # #202, decision of 2026-12-17: unnoted, the next showing after the server answered counted as the first. The
@@ -552,7 +552,7 @@ class Online(OnlineBase):
         with mock.patch.object(vault_refs, "endpoint", slow_then_none):
             self.call("demo", tok("EMAIL_1"))                               # A
         self.assertIsNotNone(self.headers_of()["demo"], "premise: B set the server up")
-        note = json.loads(vault_refs.NOTES.read_text())[vault_refs.profile()][self.srv.url]["EMAIL_1"]
+        note = json.loads(vault_refs.NOTES.read_text())[mcp_servers.profile()][self.srv.url]["EMAIL_1"]
         when = vault_refs._seen_time(note["seen"][self.srv.url + "/mcp"])
         self.assertLess(when, began + 1, "A's time, not B's (at least 1.1 s later)")
         self.assertGreaterEqual(when, began - 1)
@@ -588,14 +588,14 @@ class Online(OnlineBase):
         self.srv.meta_status = 503
         self.call("demo", tok("EMAIL_1"))
         data = json.loads(vault_refs.PENDING.read_text())
-        data[vault_refs.profile()][self.srv.url][self.srv.url + "/mcp"]["EMAIL_1"]["seen"] = \
+        data[mcp_servers.profile()][self.srv.url][self.srv.url + "/mcp"]["EMAIL_1"]["seen"] = \
             vault_refs._now_iso(time.time() + 3600)
         vault_refs.PENDING.write_text(json.dumps(data))
         self.assertTrue(vault_refs.drop_ahead())
         self.assertNotIn("EMAIL_1", self.pending())
 
     def own_note(self, key: str) -> dict:
-        return json.loads(vault_refs.NOTES.read_text())[vault_refs.profile()][self.srv.url][key]
+        return json.loads(vault_refs.NOTES.read_text())[mcp_servers.profile()][self.srv.url][key]
 
     def test_trigger_a_failed_call_whose_record_comes_after_a_parallel_setup_lowers_the_note(self):
         # Gate A round 3 (H1, ordering 1): B set the server up and noted its later time before A's record was written;
@@ -671,9 +671,9 @@ class Online(OnlineBase):
         # Gate B (Opus) m02: a record older than a day is swept before the merge, so a new showing without a
         # metadata answer keeps its own time, not the stale one; the note then carries the time of that showing
         self.srv.meta_status = 503
-        vault_refs.DIR.mkdir(parents=True, exist_ok=True)
-        old = vault_refs._now_iso(time.time() - vault_refs.NOTE_TTL - 600)
-        vault_refs.PENDING.write_text(json.dumps({vault_refs.profile(): {self.srv.url: {
+        state_files.DIR.mkdir(parents=True, exist_ok=True)
+        old = vault_refs._now_iso(time.time() - sref_notes.NOTE_TTL - 600)
+        vault_refs.PENDING.write_text(json.dumps({mcp_servers.profile(): {self.srv.url: {
             self.srv.url + "/mcp": {"EMAIL_1": {"seen": old, "sessions": ["s9"]}}}}}))
         began = time.time()
         self.call("demo", tok("EMAIL_1"))
@@ -683,10 +683,10 @@ class Online(OnlineBase):
     def test_trigger_a_record_never_joins_a_stale_note(self):
         # Gate B (Opus) m03: a note whose time at this URL is older than a day takes no record; the record stays
         self.srv.meta_status = 503
-        vault_refs.DIR.mkdir(parents=True, exist_ok=True)
-        old = vault_refs._now_iso(time.time() - vault_refs.NOTE_TTL - 600)
+        state_files.DIR.mkdir(parents=True, exist_ok=True)
+        old = vault_refs._now_iso(time.time() - sref_notes.NOTE_TTL - 600)
         url = self.srv.url + "/mcp"
-        vault_refs.NOTES.write_text(json.dumps({vault_refs.profile(): {self.srv.url: {
+        vault_refs.NOTES.write_text(json.dumps({mcp_servers.profile(): {self.srv.url: {
             "EMAIL_1": {"seen": {url: old}, "sessions": {url: ["s9"]}}}}}))
         self.call("demo", tok("EMAIL_1"))
         self.assertIn("EMAIL_1", self.pending())
@@ -733,9 +733,9 @@ class Online(OnlineBase):
         # a record nobody swept for 24 h tells nothing: the note starts at its own time (the mutant that dropped the
         # freshness check survived)
         self.enable("demo")
-        vault_refs.DIR.mkdir(parents=True, exist_ok=True)
-        old = vault_refs._now_iso(time.time() - vault_refs.NOTE_TTL - 600)
-        vault_refs.PENDING.write_text(json.dumps({vault_refs.profile(): {self.srv.url: {
+        state_files.DIR.mkdir(parents=True, exist_ok=True)
+        old = vault_refs._now_iso(time.time() - sref_notes.NOTE_TTL - 600)
+        vault_refs.PENDING.write_text(json.dumps({mcp_servers.profile(): {self.srv.url: {
             self.srv.url + "/mcp": {"EMAIL_1": {"seen": old, "sessions": ["s9"]}}}}}))
         began = time.time()
         self.call("demo", tok("EMAIL_1"))
@@ -763,9 +763,9 @@ class Online(OnlineBase):
         self.ready()
         ahead = vault_refs._now_iso(time.time() + 3600)
         data = json.loads(vault_refs.NOTES.read_text())
-        data[vault_refs.profile()][self.srv.url]["EMAIL_1"]["seen"][self.srv.url + "/mcp"] = ahead
+        data[mcp_servers.profile()][self.srv.url]["EMAIL_1"]["seen"][self.srv.url + "/mcp"] = ahead
         vault_refs.NOTES.write_text(json.dumps(data))
-        vault_refs.PENDING.write_text(json.dumps({vault_refs.profile(): {self.srv.url: {
+        vault_refs.PENDING.write_text(json.dumps({mcp_servers.profile(): {self.srv.url: {
             self.srv.url + "/other": {"PHONE_3": {"seen": ahead, "sessions": ["s1"]}}}}}))
         real = vault_refs.atomic_write
 
@@ -780,10 +780,10 @@ class Online(OnlineBase):
     def test_trigger_notes_that_cannot_be_swept_never_stop_the_sweep_of_the_record(self):
         # Gate A round 4 (M2): the inverse order
         ahead = vault_refs._now_iso(time.time() + 3600)
-        vault_refs.DIR.mkdir(parents=True, exist_ok=True)
-        vault_refs.NOTES.write_text(json.dumps({vault_refs.profile(): {self.srv.url: {"EMAIL_1": {
+        state_files.DIR.mkdir(parents=True, exist_ok=True)
+        vault_refs.NOTES.write_text(json.dumps({mcp_servers.profile(): {self.srv.url: {"EMAIL_1": {
             "type": "EMAIL", "seen": {self.srv.url + "/mcp": ahead}, "sessions": {self.srv.url + "/mcp": ["s1"]}}}}}))
-        vault_refs.PENDING.write_text(json.dumps({vault_refs.profile(): {self.srv.url: {
+        vault_refs.PENDING.write_text(json.dumps({mcp_servers.profile(): {self.srv.url: {
             self.srv.url + "/other": {"PHONE_3": {"seen": ahead, "sessions": ["s1"]}}}}}))
         real = vault_refs.atomic_write
 
@@ -828,7 +828,7 @@ class Online(OnlineBase):
         self.assertEqual(self.headers_of(), {"demo": None})
         time.sleep(1.1)
         self.call("demo", tok("EMAIL_1"))                 # the next showing sets the server up
-        note = json.loads(vault_refs.NOTES.read_text())[vault_refs.profile()][self.srv.url]["EMAIL_1"]
+        note = json.loads(vault_refs.NOTES.read_text())[mcp_servers.profile()][self.srv.url]["EMAIL_1"]
         self.assertEqual(note["seen"][self.srv.url + "/mcp"], kept, "the failed call's time is the first sighting")
 
     def test_trigger_the_header_goes_on_that_server_only(self):
@@ -880,7 +880,7 @@ class Online(OnlineBase):
     def test_the_request_carries_k_as_base64url_and_the_seen_time(self):
         self.ready()
         seen = []
-        real = vault_refs._request
+        real = server_net._request
 
         def spy(cfg, method, url, headers, body, deadline):
             if method == "POST":
@@ -1115,11 +1115,11 @@ class Online(OnlineBase):
     def test_a_released_value_leaves_the_store_after_its_hour(self):
         self.ready()
         self.write(tok("NAME_2"))
-        self.assertTrue(vault_refs.has_released())
-        later = time.time() + vault_refs.RELEASE_WINDOW + 10
+        self.assertTrue(released_values.has_released())
+        later = time.time() + released_values.RELEASE_WINDOW + 10
         with mock.patch.object(vault_refs.time, "time", return_value=later):
-            self.assertFalse(vault_refs.has_released())
-            vault_refs.prune_released(Vault().backend)
+            self.assertFalse(released_values.has_released())
+            released_values.prune_released(Vault().backend)
         self.assertFalse((HOME / "vault-refs" / "released.json").exists())
         names = [k for k in Vault().backend.keys() if k.startswith("_maisecrets_vrel_")]
         self.assertEqual(names, [])
@@ -1131,40 +1131,40 @@ class Online(OnlineBase):
         backend, t0 = Vault().backend, time.time()
         pair = (VALUES[1], tok("NAME_2"))
         now, renewals = t0, 0
-        while now + vault_refs.RELEASE_WINDOW - 600 < t0 + vault_refs.RELEASE_CAP:
-            now += vault_refs.RELEASE_WINDOW - 600      # always inside the window of the last tool output
+        while now + released_values.RELEASE_WINDOW - 600 < t0 + released_values.RELEASE_CAP:
+            now += released_values.RELEASE_WINDOW - 600      # always inside the window of the last tool output
             renewals += 1
             with mock.patch.object(vault_refs.time, "time", return_value=now):
-                self.assertIn(pair, vault_refs.released(backend, "s1"), f"renewal {renewals}")
+                self.assertIn(pair, released_values.released(backend, "s1"), f"renewal {renewals}")
         self.assertGreater(renewals, 20)
-        with mock.patch.object(vault_refs.time, "time", return_value=t0 + vault_refs.RELEASE_CAP + 1):
-            self.assertEqual(vault_refs.released(backend, "s1"), [])
+        with mock.patch.object(vault_refs.time, "time", return_value=t0 + released_values.RELEASE_CAP + 1):
+            self.assertEqual(released_values.released(backend, "s1"), [])
         self.assertEqual([k for k in backend.keys() if k.startswith("_maisecrets_vrel_")], [])
 
     def test_a_session_without_a_tool_output_loses_its_values_after_the_window(self):
         self.ready()
         self.write(tok("NAME_2"))
-        with mock.patch.object(vault_refs.time, "time", return_value=time.time() + vault_refs.RELEASE_WINDOW + 10):
-            self.assertEqual(vault_refs.released(Vault().backend, "s1"), [])
+        with mock.patch.object(vault_refs.time, "time", return_value=time.time() + released_values.RELEASE_WINDOW + 10):
+            self.assertEqual(released_values.released(Vault().backend, "s1"), [])
 
     def test_the_end_of_a_session_deletes_its_values_and_no_other(self):
         self.ready()
         self.write(tok("NAME_2"))
         backend = Vault().backend
         other = {"NAME_9": ("other-session-" + "value9", self.srv.url)}
-        vault_refs.remember_released(backend, "s2", other)
-        self.assertEqual(vault_refs.end_session(backend, "s1"), 1)
-        self.assertEqual(vault_refs.released(backend, "s1"), [])
-        self.assertEqual(vault_refs.released(backend, "s2"), [(other["NAME_9"][0], tok("NAME_9"))])
+        released_values.remember_released(backend, "s2", other)
+        self.assertEqual(released_values.end_session(backend, "s1"), 1)
+        self.assertEqual(released_values.released(backend, "s1"), [])
+        self.assertEqual(released_values.released(backend, "s2"), [(other["NAME_9"][0], tok("NAME_9"))])
         self.assertEqual(len([k for k in backend.keys() if k.startswith("_maisecrets_vrel_")]), 1)
-        self.assertEqual(vault_refs.end_session(backend, "s2"), 1)
+        self.assertEqual(released_values.end_session(backend, "s2"), 1)
         self.assertFalse((HOME / "vault-refs" / "released.json").exists())
 
     def test_a_delete_that_fails_at_the_session_end_stays_indexed_and_expired(self):
         self.ready()
         self.write(tok("NAME_2"))
         backend = Vault().backend
-        vault_refs.remember_released(backend, "s1", {"NAME_9": ("second-" + "value9", self.srv.url)})
+        released_values.remember_released(backend, "s1", {"NAME_9": ("second-" + "value9", self.srv.url)})
         names = [i["name"] for i in json.loads((HOME / "vault-refs" / "released.json").read_text())["s1"]]
         self.assertEqual(len(names), 2, "premise: two entries")
         real = backend.delete
@@ -1174,10 +1174,10 @@ class Online(OnlineBase):
                 raise RuntimeError("keychain delete failed (rc 1)")
             real(name)
         with mock.patch.object(backend, "delete", one_fails):
-            self.assertEqual(vault_refs.end_session(backend, "s1"), 1)
+            self.assertEqual(released_values.end_session(backend, "s1"), 1)
         left = json.loads((HOME / "vault-refs" / "released.json").read_text())["s1"]
         self.assertEqual([(i["name"], i["t"]) for i in left], [(names[0], 0)], "only the failed one, expired")
-        self.assertEqual(vault_refs.released(backend, "s1"), [], "an expired entry is not hunted")
+        self.assertEqual(released_values.released(backend, "s1"), [], "an expired entry is not hunted")
         self.assertFalse((HOME / "vault-refs" / "released.json").exists(), "the prune took it")
 
     def test_a_session_end_that_the_client_stops_leaves_its_values_to_the_next_prune(self):
@@ -1187,20 +1187,20 @@ class Online(OnlineBase):
         self.ready()
         self.write(tok("NAME_2"))
         child = ("import os, sys\nsys.path[:0] = [sys.argv[1] + '/tests', sys.argv[1]]\n"
-                 "from maisecrets import vault_refs\nfrom maisecrets.vault import Vault\n"
-                 "b = Vault().backend\nb.delete = lambda name: os._exit(9)\nvault_refs.end_session(b, 's1')\n")
+                 "from maisecrets import released_values\nfrom maisecrets.vault import Vault\n"
+                 "b = Vault().backend\nb.delete = lambda name: os._exit(9)\nreleased_values.end_session(b, 's1')\n")
         r = subprocess.run([sys.executable, "-c", child, str(ROOT)], capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 9, r.stderr[-300:])
         backend = Vault().backend
         self.assertTrue([k for k in backend.keys() if k.startswith("_maisecrets_vrel_")], "premise: still stored")
-        vault_refs.prune_released(backend)
+        released_values.prune_released(backend)
         self.assertEqual([k for k in backend.keys() if k.startswith("_maisecrets_vrel_")], [])
 
     def test_repair_keeps_the_values_a_server_gave_this_hour(self):
         self.ready()
         self.write(tok("NAME_2"))
         Vault().repair()
-        self.assertIn((VALUES[1], tok("NAME_2")), vault_refs.released(Vault().backend, "s1"))
+        self.assertIn((VALUES[1], tok("NAME_2")), released_values.released(Vault().backend, "s1"))
 
     def test_a_note_of_claude_code_is_no_note_in_codex(self):
         """The notes are per client profile: a token that a Claude Code session noted stays text in Codex, whose
@@ -1208,8 +1208,8 @@ class Online(OnlineBase):
         self.ready()
         codex_home = Path(tempfile.mkdtemp(prefix="vault-refs-codex-home-"))
         with mock.patch.dict(os.environ, {"CODEX_HOME": str(codex_home)}):
-            vault_refs.use_client("codex")
-            self.addCleanup(vault_refs.use_client, "claude")
+            mcp_servers.use_client("codex")
+            self.addCleanup(mcp_servers.use_client, "claude")
             out = hooks.pre_tool({"tool_name": "Write", "session_id": "s1", "turn_id": "t", "cwd": str(self.work),
                                   "tool_input": {"file_path": str(self.work / "o.csv"), "content": tok("EMAIL_1")}})
         self.assertEqual(out, {})
@@ -1277,8 +1277,8 @@ class Online(OnlineBase):
                 with self.unreadable(vault_refs.NOTES, times):
                     self.assertEqual(key in self.shown(tok(key)), times == 1)
                 self.assertEqual(key in vault_refs.NOTES.read_text(encoding="utf-8"), times == 1)
-                first = json.loads(before)[vault_refs.profile()]
-                now = json.loads(vault_refs.NOTES.read_text(encoding="utf-8"))[vault_refs.profile()]
+                first = json.loads(before)[mcp_servers.profile()]
+                now = json.loads(vault_refs.NOTES.read_text(encoding="utf-8"))[mcp_servers.profile()]
                 for origin, notes in first.items():
                     for k in notes:
                         self.assertEqual(now[origin][k]["seen"], notes[k]["seen"])
@@ -1291,13 +1291,13 @@ class Online(OnlineBase):
         hooks._post_tool_guarded({"tool_name": "mcp__demo__customers", "mcp_server": {"name": "demo", "source": "user"},
                                   "session_id": "s1", **CLAUDE, "tool_input": {"query": tok("EMAIL_9")},
                                   "tool_response": [{"type": "text", "text": "none"}]})
-        origin = vault_refs.origin_of(self.srv.url)
+        origin = mcp_servers.origin_of(self.srv.url)
         for path, change in ((vault_refs.SENT, lambda: vault_refs.note_sent(
                                   {"tool_name": "mcp__demo__x", "mcp_server": {"name": "demo", "source": "user"},
                                    "session_id": "s1", "tool_input": {"q": tok("EMAIL_8")}}, {})),
                              (vault_refs.KEYS, lambda: vault_refs._remember_key(origin, "another-kid")),
                              (vault_refs.NOTES, lambda: vault_refs.forget(["EMAIL_1"], origin, self.srv.url + "/mcp")),
-                             (vault_refs.RELEASED, lambda: vault_refs.remember_released(
+                             (released_values.RELEASED, lambda: released_values.remember_released(
                                  mock.Mock(), "s2", {"EMAIL_1": ("x@example.org", origin)}))):
             with self.subTest(path=path.name):
                 before = path.read_bytes()
@@ -1309,18 +1309,18 @@ class Online(OnlineBase):
         # a lost index leaves the values in the store for good, and the next output shows them unmasked (#201)
         now, old = time.time(), time.time() - 10**6
         for name, change, t, reads, fails, ended in (
-                ("prune, first look", lambda b: vault_refs.prune_released(b), old, 0, True, False),
-                ("prune, under the lock", lambda b: vault_refs.prune_released(b), old, 1, True, False),
-                ("renew", lambda b: vault_refs._touch("s1", now), now - 100, 0, False, False),
-                ("mask an output", lambda b: vault_refs.released(b, "s1"), now, 0, True, False),
-                ("end", lambda b: vault_refs.end_session(b, "s1"), now, 0, True, False),
-                ("end, after the deletes", lambda b: vault_refs.end_session(b, "s1"), now, 1, True, True)):
+                ("prune, first look", lambda b: released_values.prune_released(b), old, 0, True, False),
+                ("prune, under the lock", lambda b: released_values.prune_released(b), old, 1, True, False),
+                ("renew", lambda b: released_values._touch("s1", now), now - 100, 0, False, False),
+                ("mask an output", lambda b: released_values.released(b, "s1"), now, 0, True, False),
+                ("end", lambda b: released_values.end_session(b, "s1"), now, 0, True, False),
+                ("end, after the deletes", lambda b: released_values.end_session(b, "s1"), now, 1, True, True)):
             with self.subTest(name):
-                vault_refs.RELEASED.parent.mkdir(parents=True, exist_ok=True)
+                released_values.RELEASED.parent.mkdir(parents=True, exist_ok=True)
                 item = {"name": "n1", "t": t, "u": t}
-                vault_refs.RELEASED.write_text(json.dumps({"s1": [item], "s2": [item]}), encoding="utf-8")
+                released_values.RELEASED.write_text(json.dumps({"s1": [item], "s2": [item]}), encoding="utf-8")
                 store, raised = mock.Mock(), False
-                with self.unreadable(vault_refs.RELEASED, 10**6, after=reads):
+                with self.unreadable(released_values.RELEASED, 10**6, after=reads):
                     try:
                         change(store)
                     except PermissionError:
@@ -1328,13 +1328,13 @@ class Online(OnlineBase):
                 self.assertEqual(raised, fails)
                 self.assertEqual(store.delete.call_count, 1 if ended else 0)
                 # an ended session's entry is marked expired and stays in the index for the next prune
-                self.assertEqual(json.loads(vault_refs.RELEASED.read_text(encoding="utf-8")),
+                self.assertEqual(json.loads(released_values.RELEASED.read_text(encoding="utf-8")),
                                  {"s1": [{**item, "t": 0} if ended else item], "s2": [item]})
 
     def test_connectors_and_server_states_survive_a_read_that_fails(self):
         self.ready()
-        origin = vault_refs.origin_of(self.srv.url)
-        for path, change in ((vault_refs._connectors_file(), lambda: vault_refs._write_connectors(lambda mine: None)),
+        origin = mcp_servers.origin_of(self.srv.url)
+        for path, change in ((mcp_servers._connectors_file(), lambda: mcp_servers._write_connectors(lambda mine: None)),
                              (vault_refs.STATES, lambda: vault_refs._set_state(origin, "active"))):
             with self.subTest(path.name):
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -1368,7 +1368,7 @@ class Online(OnlineBase):
             if path in (vault_refs.NOTES, vault_refs.SENT):
                 raise OSError(28, "no space")
             return real_write(path, text, *a, **kw)
-        for path in (vault_refs.NOTES, vault_refs.SENT, vault_refs.KEYS, vault_refs.claude_json()):
+        for path in (vault_refs.NOTES, vault_refs.SENT, vault_refs.KEYS, mcp_servers.claude_json()):
             yield path.name, self.unreadable(path, 10**6)
         yield "busy lock", mock.patch.object(vault_refs, "_own_lock", side_effect=vault_refs.LockTimeout("busy"))
         yield "full disk", mock.patch.object(vault_refs, "atomic_write", full)
@@ -1386,16 +1386,16 @@ class Online(OnlineBase):
 
     def test_a_half_written_client_config_withholds_a_token_as_a_read_that_fails(self):
         self.ready()
-        path = vault_refs.claude_json()
+        path = mcp_servers.claude_json()
         whole = path.read_text(encoding="utf-8")
         for half in (whole[:40], "[]", ""):
             path.write_text(half, encoding="utf-8")
             answer = self.shown(tok("NAME_8"))
             self.assertNotIn("NAME_8", answer)
             self.assertIn(path.name, answer, "the person can find the file")
-        real = vault_refs._read_again
-        with mock.patch.object(vault_refs, "_read_again", side_effect=[whole[:40], whole] + [real(path, 0)] * 9):
-            self.assertIn("demo", vault_refs._servers_or_raise(), "the client finished its write")
+        real = state_files._read_again
+        with mock.patch.object(mcp_servers, "_read_again", side_effect=[whole[:40], whole] + [real(path, 0)] * 9):
+            self.assertIn("demo", mcp_servers._servers_or_raise(), "the client finished its write")
         path.write_text("\ufeff" + whole, encoding="utf-8")       # an editor on Windows
         self.assertIn("NAME_8", self.shown(tok("NAME_8")))
 
@@ -1427,20 +1427,20 @@ class Online(OnlineBase):
 
     def test_a_damaged_list_of_sent_tokens_is_written_new_before_the_call(self):
         self.ready()
-        for damaged in ({vault_refs.profile(): 5}, {vault_refs.profile(): {vault_refs.origin_of(self.srv.url): []}}):
+        for damaged in ({mcp_servers.profile(): 5}, {mcp_servers.profile(): {mcp_servers.origin_of(self.srv.url): []}}):
             vault_refs.SENT.write_text(json.dumps(damaged), encoding="utf-8")
             self.assertEqual(self.before_the_call(tok("EMAIL_9")), {})
             self.assertIn("EMAIL_9", vault_refs.SENT.read_text(encoding="utf-8"))
 
     def test_a_connector_list_after_a_read_that_fails_is_not_an_empty_one(self):
-        path = vault_refs._connectors_file()
+        path = mcp_servers._connectors_file()
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("{}", encoding="utf-8")
         with self.unreadable(path, 10**6), self.assertRaises(PermissionError):
-            vault_refs._servers_or_raise(with_connectors=True)
-        self.assertEqual(vault_refs._servers_or_raise(with_connectors=True), vault_refs.user_servers())
+            mcp_servers._servers_or_raise(with_connectors=True)
+        self.assertEqual(mcp_servers._servers_or_raise(with_connectors=True), mcp_servers.user_servers())
         with self.unreadable(path, 10**6):
-            self.assertIn("demo", vault_refs._servers_or_raise(), "a server of the person needs no connector list")
+            self.assertIn("demo", mcp_servers._servers_or_raise(), "a server of the person needs no connector list")
 
     def test_a_client_config_that_cannot_be_written_costs_the_header_only_not_a_read_that_fails(self):
         self.ready()
@@ -1464,7 +1464,7 @@ class Online(OnlineBase):
         first, second = (tok("X_1").replace("X_1", "sref:person:" + c * 24) for c in "zy")
         self.before_the_call(first)
         self.assertIn("z" * 24, (HOME / "sref" / "sent.json").read_text(encoding="utf-8"))
-        with self.unreadable(vault_refs.claude_json(), 10**6):
+        with self.unreadable(mcp_servers.claude_json(), 10**6):
             self.assertIn("did NOT run", json.dumps(self.before_the_call(second)))
 
     def test_a_server_that_is_enabled_by_this_result_after_a_read_that_fails(self):
@@ -1514,12 +1514,12 @@ class Online(OnlineBase):
         value = "Zorblat-Quenn 7712 Ypsil"
         for service in (None, {"url": "http://127.0.0.1:9/x"}):
             self.config({"client_vault_cafile": self.srv.cert, **({"remote_detector": service} if service else {})})
-            vault_refs.remember_released(Vault(load_config()).backend, "s1", {"NAME_2": (value, "https://x.example")})
+            released_values.remember_released(Vault(load_config()).backend, "s1", {"NAME_2": (value, "https://x.example")})
             for broken in (False, True):
                 with self.subTest(service=bool(service), broken=broken):
                     hooks._live_cache.clear()
                     self.addCleanup(hooks._live_cache.clear)
-                    with self.unreadable(vault_refs.RELEASED, 10**6 if broken else 0):
+                    with self.unreadable(released_values.RELEASED, 10**6 if broken else 0):
                         try:
                             out = hooks._post_tool_guarded({
                                 "tool_name": "Bash", "session_id": "s1", **CLAUDE, "tool_input": {"command": "cat f"},
@@ -1530,26 +1530,26 @@ class Online(OnlineBase):
                     self.assertNotIn("Zorblat", json.dumps(out))
 
     def test_a_prompt_blocks_until_the_index_is_a_day_old_after_a_read_that_fails(self):
-        vault_refs.RELEASED.parent.mkdir(parents=True, exist_ok=True)
-        vault_refs.RELEASED.write_text("{}", encoding="utf-8")
+        released_values.RELEASED.parent.mkdir(parents=True, exist_ok=True)
+        released_values.RELEASED.write_text("{}", encoding="utf-8")
         prompt = {"hook_event_name": "UserPromptSubmit", "session_id": "s9", **CLAUDE, "cwd": str(self.work),
                   "prompt": "hello world"}
-        with self.unreadable(vault_refs.RELEASED, 10**6):
+        with self.unreadable(released_values.RELEASED, 10**6):
             hooks._live_cache.clear()
             self.addCleanup(hooks._live_cache.clear)
             with self.assertRaises(PermissionError):
                 hooks.user_prompt(prompt)
-            self.assertTrue(vault_refs.has_released(), "not known")
+            self.assertTrue(released_values.has_released(), "not known")
             with self.assertRaises(PermissionError):
-                vault_refs.released(mock.Mock(), "s1")
-            old = time.time() - vault_refs.RELEASE_CAP - 60
-            os.utime(vault_refs.RELEASED, (old, old))
-            self.assertFalse(vault_refs.has_released())
-            self.assertEqual(vault_refs.released(mock.Mock(), "s1"), [])
+                released_values.released(mock.Mock(), "s1")
+            old = time.time() - released_values.RELEASE_CAP - 60
+            os.utime(released_values.RELEASED, (old, old))
+            self.assertFalse(released_values.has_released())
+            self.assertEqual(released_values.released(mock.Mock(), "s1"), [])
             hooks._live_cache.clear()
             self.assertNotEqual(hooks.user_prompt(prompt).get("decision"), "block")
         for error in (PermissionError, IsADirectoryError):
-            answer = hooks._failure("user-prompt", prompt, error(13, "no", str(vault_refs.RELEASED)))
+            answer = hooks._failure("user-prompt", prompt, error(13, "no", str(released_values.RELEASED)))
             self.assertIn("released.json", json.dumps(answer), "the person can find the file")
 
     def test_a_notification_with_a_server_value_never_passes_after_a_read_that_fails(self):
@@ -1561,12 +1561,12 @@ class Online(OnlineBase):
         self.addCleanup(hooks._live_cache.clear)
         for ticket in (False, True):
             with self.subTest(ticket=ticket):
-                vault_refs.remember_released(Vault(load_config()).backend, "s1",
+                released_values.remember_released(Vault(load_config()).backend, "s1",
                                              {"NAME_2": (value, "https://x.example")})
                 hooks._live_cache.clear()
                 if ticket:
                     notification_pass.mark("s1", [text])
-                with self.unreadable(vault_refs.RELEASED, 10**6), self.assertRaises(PermissionError):
+                with self.unreadable(released_values.RELEASED, 10**6), self.assertRaises(PermissionError):
                     hooks.user_prompt(payload)
 
     def test_a_store_index_counts_as_live_after_a_read_that_fails(self):
@@ -1580,7 +1580,7 @@ class Online(OnlineBase):
     def test_the_header_stays_after_a_read_that_fails(self):
         # Opus review of #201: one failed read of the keys counted as "no server is enabled"
         self.ready()
-        real = vault_refs._read_again
+        real = state_files._read_again
         for bad in range(8):                         # one look fails for good, the looks before and after it work
             looks = []
 
@@ -1590,7 +1590,7 @@ class Online(OnlineBase):
                     if len(looks) == bad + 1:
                         raise PermissionError(13, "held by another process")
                 return real(path, *a, **kw)
-            with self.subTest(bad), mock.patch.object(vault_refs, "_read_again", read_again):
+            with self.subTest(bad), mock.patch.object(state_files, "_read_again", read_again):
                 try:
                     self.start()
                 except OSError:
@@ -1600,7 +1600,7 @@ class Online(OnlineBase):
 
     def test_the_rotation_of_a_key_survives_a_read_that_fails(self):
         self.ready()
-        before, origin = vault_refs.KEYS.read_bytes(), vault_refs.origin_of(self.srv.url)
+        before, origin = vault_refs.KEYS.read_bytes(), mcp_servers.origin_of(self.srv.url)
         for change in (lambda: vault_refs._mark_rotating(origin, "new-kid"),
                        lambda: vault_refs._settle_rotation(mock.Mock(), origin)):
             with self.unreadable(vault_refs.KEYS, 10**6), self.assertRaises(PermissionError):
@@ -1616,7 +1616,7 @@ class Online(OnlineBase):
                     reads.append(p)
                     raise PermissionError(13, "held by another process")
                 with mock.patch.object(Path, "read_text", read_text), self.assertRaises(PermissionError):
-                    vault_refs._read_or_raise(vault_refs.NOTES, None if left is None else time.monotonic() + left)
+                    state_files._read_or_raise(vault_refs.NOTES, None if left is None else time.monotonic() + left)
                 self.assertTrue(least <= len(reads) <= most, len(reads))
 
     def test_a_session_start_writes_the_header_also_after_a_read_that_fails(self):
@@ -1626,9 +1626,9 @@ class Online(OnlineBase):
         config = json.loads(path.read_text(encoding="utf-8"))
         del config["mcpServers"]["demo"]["headers"]["Client-Vault"]
         path.write_text(json.dumps(config), encoding="utf-8")
-        vault_refs.RELEASED.unlink(missing_ok=True)
-        vault_refs.RELEASED.mkdir()                  # a read fails on every system, also for root
-        self.addCleanup(vault_refs.RELEASED.rmdir)
+        released_values.RELEASED.unlink(missing_ok=True)
+        released_values.RELEASED.mkdir()                  # a read fails on every system, also for root
+        self.addCleanup(released_values.RELEASED.rmdir)
         p = subprocess.run([sys.executable, str(ROOT / "hooks" / "dispatch.py"), "session-start"],
                            input=json.dumps({"session_id": "s1", "hook_event_name": "SessionStart", "source": "startup",
                                              "cwd": str(self.work), **CLAUDE}),
@@ -1709,7 +1709,7 @@ class Online(OnlineBase):
                                   "tool_response": [{"type": "text", "text": tok("EMAIL_1")}]})
         notes = HOME / "vault-refs" / "notes.json"
         data = json.loads(notes.read_text())
-        old = vault_refs._now_iso(time.time() - vault_refs.NOTE_TTL - 60)
+        old = vault_refs._now_iso(time.time() - sref_notes.NOTE_TTL - 60)
         for by_origin in data.values():
             for by_key in by_origin.values():
                 by_key["EMAIL_1"]["seen"][self.srv.url + "/mcp"] = old
@@ -1762,7 +1762,7 @@ class Online(OnlineBase):
         self.ready()
         notes = HOME / "vault-refs" / "notes.json"
         data = json.loads(notes.read_text())
-        old = vault_refs._now_iso(time.time() - vault_refs.NOTE_TTL - 3600)
+        old = vault_refs._now_iso(time.time() - sref_notes.NOTE_TTL - 3600)
         for by_origin in data.values():
             for by_key in by_origin.values():
                 for note in by_key.values():
@@ -1902,7 +1902,7 @@ class Online(OnlineBase):
         hooks.pre_tool({"tool_name": "Bash", "session_id": "s1", **CLAUDE,
                         "tool_input": {"command": f"echo {tok('NAME_2')}"}})
         vault_refs.status_lines(load_config(), Vault().backend)
-        k = vault_refs._key(Vault().backend, vault_refs.origin_of(self.srv.url), create=False)
+        k = vault_refs._key(Vault().backend, mcp_servers.origin_of(self.srv.url), create=False)
         spellings = [k.hex(), vault_refs.bearer_of(k), __import__("base64").b64encode(k).decode()]
         holders = [str(p) for root in (HOME, self.profile) for p in root.rglob("*") if p.is_file()
                    and any(sp in p.read_text(errors="ignore") for sp in spellings)]
@@ -1920,7 +1920,7 @@ class ExpireCommand(Base):
     """`maisecrets expire` sweeps the values a server gave as well as the stored values (#150)."""
 
     def give(self, session: str = "s1") -> None:
-        vault_refs.remember_released(Vault().backend, session,
+        released_values.remember_released(Vault().backend, session,
                                      {"NAME_9": ("synthetic-server-" + "value9", "https://vault.example.test")})
 
     def expire(self) -> tuple[int, str, str]:
@@ -1928,7 +1928,7 @@ class ExpireCommand(Base):
         import io
         from maisecrets import cli
         out, err = io.StringIO(), io.StringIO()
-        later = time.time() + vault_refs.RELEASE_WINDOW + 10
+        later = time.time() + released_values.RELEASE_WINDOW + 10
         with mock.patch.object(vault_refs.time, "time", return_value=later), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             rc = cli.cmd_expire([])

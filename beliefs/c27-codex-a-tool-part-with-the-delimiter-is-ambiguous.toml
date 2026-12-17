@@ -6,6 +6,6 @@ statement = "A Codex tool name whose tool part holds `__` maps to no entry: a se
 runner = ["tests/test_codex_vault.py::ToolNames::test_every_server_codex_knows_takes_part_in_the_name_rule"]
 
 [proof]
-file = "maisecrets/codex_vault.py"
+file = "maisecrets/codex_servers.py"
 find = ''' or "__" in tool[len(namespace(hits[0])) + 2:]:'''
 replace = ''':'''

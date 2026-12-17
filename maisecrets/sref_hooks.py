@@ -44,7 +44,7 @@ def account_notice(payload: dict) -> str | None:
         return None
     from . import sref_client
     from .vault import Vault, load_config
-    from .vault_refs import origin_of, user_servers
+    from .mcp_servers import origin_of, user_servers
     backend = Vault(load_config()).backend
     seen: dict = {}
     for name, url in sorted(user_servers().items()):
@@ -66,8 +66,8 @@ def _note(payload: dict) -> str | None:
     from . import sref_notes
     from .hooks import client_of
     if client_of(payload) == "codex":
-        from . import codex_vault
-        payload = {**payload, "mcp_server": codex_vault.mcp_server_of(payload) or {}}
+        from . import codex_servers
+        payload = {**payload, "mcp_server": codex_servers.mcp_server_of(payload) or {}}
     # only references the gateway really sent this session: not a text with "sref:" in it, not one the model sent
     if not sref_notes.note_result(payload):
         return None
@@ -144,13 +144,13 @@ def login_offer(session: str | None) -> str | None:
 
 
 def connector_answer(session: str | None, server: str, answer: str, cwd: str | None = None) -> dict:
-    """The mod asked a claude.ai connector that showed references for its gateway (vault_refs.CONNECTOR_TOOL). Its
+    """The mod asked a claude.ai connector that showed references for its gateway (mcp_servers.CONNECTOR_TOOL). Its
     answer is kept as a proposal; the login command goes into the input box with a line that names the host, once per
     session and gateway. The person's Enter on it binds the connector (cli sref login). Returns {"fill", "note"}."""
     from urllib.parse import urlsplit
 
     from . import sref_notes
-    from .vault_refs import connectors, propose_connector
+    from .mcp_servers import connectors, propose_connector
     key, url, why = propose_connector(server, answer, cwd)
     origin = sref_notes.origin_of(url)
     if why or not key or not origin or key in connectors() or sref_notes.offered(origin, session) or \
@@ -193,14 +193,14 @@ def pairing_call_refusal(payload: dict) -> str | None:
 def pair_due(key: str) -> str | None:
     """The mod asks after a login of KEY succeeded: does a proposed connector wait for its pairing proof? Then the
     nonce for it, which only Python makes (#98: `pair` takes no nonce it did not issue), else None."""
-    from .vault_refs import issue_pairing_nonce
+    from .mcp_servers import issue_pairing_nonce
     return issue_pairing_nonce(key) if _SERVER_NAME_RE.fullmatch(key or "") is not None else None
 
 
 def pair_cancel(key: str) -> bool:
     """The mod's pairing could not run (no answer from Python, the connector failed): the unused login mark goes, so
     only a new typed login allows a pairing."""
-    from .vault_refs import clear_login_mark
+    from .mcp_servers import clear_login_mark
     if _SERVER_NAME_RE.fullmatch(key or "") is None:
         return False
     clear_login_mark(key)
@@ -217,17 +217,17 @@ def pair_connector(key: str, nonce: str, answer: str) -> dict:
     import time
     from urllib.parse import urlsplit
 
-    from . import sref_client, vault_refs
+    from . import mcp_servers, sref_client
     from .vault import load_config, make_backend
 
     def no(why: str) -> dict:
         return {"bound": False, "note": f"maisecrets: the claude.ai connector {key} was not bound: {why}. To try "
                                         f"again, send /maisecrets:sref login {key}."}
-    if not _SERVER_NAME_RE.fullmatch(key or "") or vault_refs.connector_key("claude_ai_" + key) != key:
+    if not _SERVER_NAME_RE.fullmatch(key or "") or mcp_servers.connector_key("claude_ai_" + key) != key:
         return {"bound": False, "note": "maisecrets: that is no claude.ai connector."}
     if not isinstance(nonce, str) or not sref_client.NONCE_RE.fullmatch(nonce):
         return no("the proof request had no valid form")
-    url, why = vault_refs.take_login_mark(key, nonce)
+    url, why = mcp_servers.take_login_mark(key, nonce)
     if why == "nonce":
         return no("the proof request was not one that maisecrets made for your login")
     if why == "expired":
@@ -267,7 +267,7 @@ def pair_connector(key: str, nonce: str, answer: str) -> dict:
         return no(f"its proof does not match your login at {host}, so it is not your gateway there or it uses "
                   "another account")
     from . import deposit
-    if not vault_refs.bind_connector(key, url, deposit.seal(make_backend(cfg), key, url)):
+    if not mcp_servers.bind_connector(key, url, deposit.seal(make_backend(cfg), key, url)):
         return no("another server or connector holds that gateway now")
     return {"bound": True, "note": f"maisecrets: the claude.ai connector {key} is bound to {host}: it proved that it "
                                    "reaches that gateway with your account."}
@@ -395,7 +395,7 @@ def serve(key: str, session: str | None, program: str, command: str) -> str:
     (hooks._serve_value_later): called only once the command opened the FIFO, so a command that never starts
     costs no resolve. The resolve (sink process), the audit line and the release for the echo replacement happen
     here. Raises Refused."""
-    from . import vault_refs
+    from . import server_net
     from .server_values import _server_release
     from .vault import Vault, load_config
     cfg = load_config()
@@ -403,7 +403,7 @@ def serve(key: str, session: str | None, program: str, command: str) -> str:
     got = fetch(cfg, vault.backend, [key], session, ("process", program or "sh"))
     _released, why = _server_release(vault, got, session, "Bash", command)
     if why:
-        raise vault_refs.Refused(why)
+        raise server_net.Refused(why)
     return got[key][0]
 
 

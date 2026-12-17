@@ -382,7 +382,7 @@ if len(sys.argv) == 2 and sys.argv[1] == "session-start":
         try:
             from pathlib import Path  # noqa: E402
             from maisecrets import status_verdict as sv  # noqa: E402
-            from maisecrets.codex_vault import codex_home  # noqa: E402
+            from maisecrets.codex_servers import codex_home  # noqa: E402
             checks = [sv.store_verdict()]
             if codex:
                 checks.append(sv.codex_verdict(Path(__file__).resolve().parent.parent, codex_home()))
@@ -434,7 +434,7 @@ if len(sys.argv) == 2 and sys.argv[1] == "session-start":
     # a newer version in the marketplace copy the client fetched (no network request; maisecrets/status_verdict.py)
     try:
         from pathlib import Path  # noqa: E402
-        from maisecrets.codex_vault import codex_home  # noqa: E402
+        from maisecrets.codex_servers import codex_home  # noqa: E402
         from maisecrets.status_verdict import newer_version_note  # noqa: E402
         note = newer_version_note(Path(__file__).resolve().parent.parent,
                                   Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude"), codex_home())
@@ -535,16 +535,16 @@ if len(sys.argv) == 2 and sys.argv[1] == "session-start":
     # vault references: the key header on the user-scope MCP servers of this profile (maisecrets/vault_refs.py); in
     # Codex the helper line of codex_vault.py
     try:
-        from maisecrets import vault_refs  # noqa: E402
-        vault_refs.use_client("codex" if codex else "claude")
+        from maisecrets import mcp_servers, released_values, vault_refs  # noqa: E402
+        mcp_servers.use_client("codex" if codex else "claude")
         try:
-            vault_refs.prune_released(v.backend)   # the values a server gave leave the store after their hour
+            released_values.prune_released(v.backend)   # the values a server gave leave the store after their hour
         except Exception:  # noqa: BLE001 - the next start or tool output prunes them; the header does not wait for it
             pass
         if codex:
-            from maisecrets import codex_vault  # noqa: E402
-            if codex_vault.available():
-                codex_vault.note_session(payload)  # the folder whose project layers Codex uses for this session
+            from maisecrets import codex_servers, codex_vault  # noqa: E402
+            if codex_servers.available():
+                codex_servers.note_session(payload)  # the folder whose project layers Codex uses for this session
                 if codex_vault.STATE.exists():
                     codex_vault.place_helper()     # an update of the plugin brings a new helper
         note = vault_refs.ensure_headers(cfg, v.backend)
@@ -555,7 +555,7 @@ if len(sys.argv) == 2 and sys.argv[1] == "session-start":
     # the state of each server with a header: one status probe per origin (no value, no token), all inside one
     # budget, and a line once when the state changed since the person last heard it
     try:
-        from maisecrets import vault_refs  # noqa: E402
+        from maisecrets import mcp_servers, released_values, vault_refs  # noqa: E402
         note = vault_refs.session_check(cfg, v.backend)
     except Exception:  # noqa: BLE001 - a state check never stops a session start
         note = None

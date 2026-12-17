@@ -33,7 +33,8 @@ import secrets
 import time
 from urllib.parse import urlencode, urlsplit
 
-from .vault_refs import Refused, _is_json, _net_errors, _request, origin_of, sent_before
+from .mcp_servers import origin_of
+from .server_net import Refused, _is_json, _net_errors, _request, sent_before
 
 OPEN, CLOSE = "⟦", "⟧"
 # the canonical form, with the optional display part a gateway may add (it is for the model; the resolver reads the id).
@@ -164,7 +165,7 @@ def discover(cfg: dict, mcp_url: str, deadline: float | None = None, patient: bo
              parallel: bool = False) -> dict | None:
     """The resolver of the gateway behind an MCP URL: {"origin", "resolve", "scope", "sinks", "authorize", "token",
     "register"}, or None when the gateway names none. Every endpoint must be https on the same origin. `patient`:
-    only the deadline bounds each request (vault_refs._request). `parallel`: both documents are asked for at once
+    only the deadline bounds each request (server_net._request). `parallel`: both documents are asked for at once
     (one round trip; the second request goes out also when the first names no resolver)."""
     deadline = deadline if deadline is not None else time.monotonic() + BUDGET
     DISCOVERY.update(why="", status=None, named=False, cert=False, cert_issuer=False, error="")
@@ -408,7 +409,7 @@ def _load(backend, origin: str, deadline: float | None = None) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-# Lock order, everywhere: the refresh lock (vault_refs.DIR/.sref-refresh.lock) first, then the store lock (HOME/.lock).
+# Lock order, everywhere: the refresh lock (state_files.DIR/.sref-refresh.lock) first, then the store lock (HOME/.lock).
 # The store lock guards every write of a login record: the jsonfile and encrypted-file stores rewrite the whole file,
 # so a Vault write that read the file before a renewal stored its pair would put the spent token back.
 STORE_WAIT = 30.0          # a Vault write holds it for moments; a rotated pair must never be dropped for it
@@ -430,7 +431,7 @@ def _refresh_lock_held(wait: float):
     without it: the refresh then finds another record than it read and drops its result (_refresh_locked)."""
     import contextlib
     from .vault import LockTimeout, _lock_for
-    from .vault_refs import DIR
+    from .state_files import DIR
 
     @contextlib.contextmanager
     def held():
@@ -481,7 +482,7 @@ def pkce() -> tuple:
 
 def _unsent(exc: BaseException) -> bool:
     """The request surely never reached the gateway: no connection, no address, no route, a handshake that failed or
-    timed out, a certificate refused in it, a deadline before the first byte of the request (vault_refs.sent_before).
+    timed out, a certificate refused in it, a deadline before the first byte of the request (server_net.sent_before).
     Anything else (a timeout or a connection that broke after the request started) may have reached it."""
     return isinstance(exc, (ConnectionRefusedError, _gaierror(), _cert_error())) or not sent_before(exc)
 
@@ -832,7 +833,7 @@ def _refresh_locked(cfg: dict, backend, found: dict, stale: str | None, deadline
     lock, so a process that waited takes the pair another one just got, and two never present the same refresh token
     (#1743 H2). A refused refresh token is forgotten and marked as ended. Raises Refused, _Revoked or LockTimeout."""
     from .vault import _lock_for
-    from .vault_refs import DIR
+    from .state_files import DIR
     host = urlsplit(found["origin"]).hostname
     lock = _lock_for(DIR / ".sref-refresh.lock")
     lock.enter(max(0.0, deadline - time.monotonic()))     # longer than the lock's own 6 s: a slow refresh
@@ -873,7 +874,7 @@ def _refresh_locked(cfg: dict, backend, found: dict, stale: str | None, deadline
         else:
             sent_at = time.time()
             # #133: "not sent yet" first; the record says "sent" right before the first byte of the request (under
-            # the lock of vault_refs._request, so a deadline and the send never both happen). A renewal killed before
+            # the lock of server_net._request, so a deadline and the send never both happen). A renewal killed before
             # that point (the computer went to sleep, no network) leaves a record that does not end the login
             _set_inflight(found["origin"], old, sent_at, sent=False)
             try:

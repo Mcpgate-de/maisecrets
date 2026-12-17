@@ -21,16 +21,19 @@ import base64
 import contextlib
 import copy
 import hashlib
-import errno
 import json
 import os
 import re
-import stat
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from .vault import _DEFAULT_HOME, HOME, LockTimeout, _lock_for, atomic_write, is_store_timeout
+from .mcp_servers import ENDPOINTS, _backup, _may_change_config, claude_json, global_file, is_codex, legacy_file, \
+    origin_of, profile, user_servers, _servers_or_raise
+from .server_net import MAX_ANSWER_BYTES, Refused, _is_json, _net_errors, _request
+from .sref_notes import MAX_NOTES_PER_ORIGIN, MAX_SESSIONS_PER_NOTE, NOTE_BUDGET, NOTE_TTL, SENT_BUDGET, _plain_brackets
+from .state_files import DIR, _bounded, _part, _read_json, _read_or_raise
+from .vault import _DEFAULT_HOME, HOME, LockTimeout, _lock_for, atomic_write
 
 OPEN, CLOSE = "⟦", "⟧"
 # the server range: no `c`, a counter from 1 (PROTOCOL.md section 1); the display part is for humans only
@@ -43,48 +46,19 @@ _HEADER_RE = re.compile(r"v=1, kid=:(?P<kid>[A-Za-z0-9+/]{43}=):")
 _TIME_RE = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|[+-]\d\d:\d\d)")
 MAX_REFS = 100
 MAX_REQUEST_BYTES = 64 * 1024
-MAX_ANSWER_BYTES = 1024 * 1024
 METADATA_TTL = 3600                   # an answer of the metadata endpoint, either way, is kept this long
-CONNECT_TIMEOUT = 2.0
-SOCKET_TIMEOUT = 4.0
 BUDGET = 5.5                          # both requests together, inside the hook's 7 s watchdog
-MAX_NOTES_PER_ORIGIN = 5000
 LOCK_STALE = 10.0                     # the client's own lock rule for its config file
 
-DIR = HOME / "vault-refs"
 NOTES = DIR / "notes.json"            # profile -> origin -> key -> {"type", "seen", "display", "sessions": by MCP URL}
 SENT = DIR / "sent.json"              # profile -> origin -> key -> time: server keys the model sent in a call
-RELEASED = DIR / "released.json"      # session -> [{"name", "t"}]: the values a server gave, kept in the store 1 h
-NOTE_TTL = 24 * 3600                  # a token seen longer ago than this stays text
 CLOCK_STEP = 60                       # seconds a sighting may lie ahead: a time service moved the clock back a little
-RELEASE_WINDOW = 3600                 # a value a server gave is hunted in tool output this long after the session's
-#                                       last tool output, as a stored one
-RELEASE_CAP = 86400                   # and never longer than this after it was given, as the note of a reference
-MAX_SESSIONS_PER_NOTE = 20
 KEYS = DIR / "keys.json"              # profile -> origin -> {"kid", "created", "entries": [[name, url]]}; never K
 DISCOVERY_BUDGET = 4.0                # the one metadata request of the post-tool hook (watchdog 16 s, lock wait 5 s)
-# the whole work of the post-tool hook here: every lock wait, the metadata request and the header write. Each lock
-# waited up to its own 6 s before, one after the other: more than 16 s in the worst case, and then the watchdog
-# withheld the output of the tool (L1, 2026-10-16). The rest of the hook (the redaction) keeps the other 8 s
-NOTE_BUDGET = 8.0
-SENT_BUDGET = 2.0       # the tokens of a call, before it runs (note_sent): the pre-tool watchdog ends at 7 s
-ENDPOINTS = DIR / "endpoints.json"    # origin + path -> {"endpoint", "t"}
 # profile -> origin -> MCP URL -> key -> {"seen", "sessions", "display", "conflict"}: the first sightings of an entry
 # that is not set up, kept only to give the note its first time when the entry is set up later (#202). Never resolved,
 # never a reason to deny
 PENDING = DIR / "pending.json"
-
-
-def _net_errors() -> tuple:
-    """The errors of one request. http.client and ssl are imported only when a request runs: every hook call
-    imports this module, and the two cost about 20 ms (hook time without a user-scope server stays as it was)."""
-    import http.client
-    import ssl
-    return (OSError, http.client.HTTPException, ssl.SSLError)
-
-
-class Refused(Exception):
-    """No value: the reason names keys, the origin and the status, never a value."""
 
 
 # ------------------------------------------------------------------ tokens --
@@ -102,459 +76,9 @@ def _now_iso(t: float | None = None) -> str:
 
 
 # ---------------------------------------------------------- client config --
-_CLIENT = {"name": "claude"}
-
-
-def use_client(client: str, from_payload: bool = False) -> None:
-    """The client of this hook run: "codex" takes the client config of Codex (codex_vault.py), any other value the one
-    of Claude Code. One hook process serves one payload, so this is set once at its start. `from_payload`: the hook
-    dispatcher set it from the payload, which a command run inside that hook keeps (#211)."""
-    _CLIENT["name"] = "codex" if client == "codex" else "claude"
-    _CLIENT["from_payload"] = from_payload
-
-
-def is_codex() -> bool:
-    return _CLIENT["name"] == "codex"
-
-
-def global_file() -> Path:
-    """`<CLAUDE_CONFIG_DIR or home>/.claude<suffix>.json`: the client's default global config (Claude Code 2.1.301,
-    function `b`). The suffix is `-custom-oauth` when CLAUDE_CODE_CUSTOM_OAUTH_URL is set; a public build has no
-    other."""
-    base = os.environ.get("CLAUDE_CONFIG_DIR")
-    suffix = "-custom-oauth" if os.environ.get("CLAUDE_CODE_CUSTOM_OAUTH_URL") else ""
-    return (Path(base) if base else Path.home()) / f".claude{suffix}.json"
-
-
-def legacy_file() -> Path:
-    """`<config home>/.config.json` (2.1.301, `legacyPath`). The config home is CLAUDE_CONFIG_DIR, also when it is
-    empty (`??` in the client: then `.config.json` relative to the working folder), else ~/.claude; the client
-    normalizes it to NFC, and so does this. hooks/guard.py _client_config has the same rule."""
-    import unicodedata
-    base = os.environ.get("CLAUDE_CONFIG_DIR")
-    home = base if base is not None else str(Path.home() / ".claude")
-    return Path(unicodedata.normalize("NFC", home)) / ".config.json"
-
-
-def claude_json() -> Path:
-    """The config file the client reads and writes, with the user-scope MCP servers in it. The rule of Claude Code
-    2.1.301 (function `v_`): `.config.json` in the config home when it is a regular file and it is not empty, or it
-    is empty with a write bit set and the global file does not exist; else the global file. statSync and existsSync
-    follow a link, as os.stat and os.path.exists do. The other file is then a stale copy: never read or written."""
-    legacy, other = legacy_file(), global_file()
-    try:
-        st = os.stat(legacy)
-        if stat.S_ISREG(st.st_mode) and (st.st_size > 0 or ((st.st_mode & 0o222) and not os.path.exists(other))):
-            return legacy
-    except (OSError, ValueError):
-        pass
-    return other
-
-
-def config_files() -> list[str]:
-    """Every file the client may read, the chosen one first: a Bash value that names one is refused (C27). The plain
-    `.claude.json` stays in the list when a custom OAuth URL names another global file (Gate B review)."""
-    chosen = claude_json()
-    base = os.environ.get("CLAUDE_CONFIG_DIR")
-    plain = (Path(base) if base else Path.home()) / ".claude.json"
-    out: list[str] = []
-    for f in (chosen, legacy_file(), global_file(), plain):
-        # a relative name (an empty CLAUDE_CONFIG_DIR) would refuse every value that holds `.config.json`
-        if f.is_absolute() and str(f) not in out:
-            out.append(str(f))
-    return out
-
-
-def profile() -> str:
-    """The id of this client profile: the global file, also when the client uses `.config.json`. It stays the same
-    when the client changes the file, so the key of an origin stays the same (with no custom OAuth URL, it is the id
-    that 0.6.29 and 0.6.30 used)."""
-    if is_codex():
-        from . import codex_vault
-        return codex_vault.profile()
-    return str(global_file().resolve())
-
-
-def origin_of(url: object) -> str | None:
-    """The origin of an https URL with a host: the scheme, the host and a port other than 443, in lower case."""
-    if not isinstance(url, str):
-        return None
-    try:
-        parts = urlsplit(url.strip())
-        port = parts.port
-    except ValueError:
-        return None
-    if parts.scheme.lower() != "https" or not parts.hostname or parts.username or parts.password:
-        return None
-    if port == 0:
-        return None
-    host = parts.hostname.lower()
-    if ":" in host:
-        host = f"[{host}]"
-    return f"https://{host}" + (f":{port}" if port and port != 443 else "")
-
-
-def _read_json(path: Path) -> dict | None:
-    """For a look only. None: absent, damaged, or not readable now."""
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return data if isinstance(data, dict) else None
-
-
-def _read_again(path: Path, seconds: float, deadline: float | None = None) -> str:
-    """The text of a file; a file that is there and cannot be read (Windows refuses a file that another process
-    holds) is tried again for these seconds, never past the deadline."""
-    last = time.monotonic() + seconds
-    last = last if deadline is None else min(last, deadline)
-    while True:
-        try:
-            return path.read_text(encoding="utf-8")
-        except FileNotFoundError:
-            raise
-        except OSError:
-            if time.monotonic() + 0.02 > last:
-                raise
-            time.sleep(0.02)
-
-
-def _read_or_raise(path: Path, deadline: float | None = None) -> dict:
-    """The file's data, {} only for a file that is absent (or damaged: the data is gone). A file that cannot be read
-    now still holds its data: {} before a write would overwrite it (a lost first sighting let an old token get
-    another person's value, #201), and {} for the values to mask would show them. After 0.5 s of tries, or at the
-    deadline, the error goes to the caller."""
-    try:
-        data = json.loads(_read_again(path, 0.5, deadline))
-    except (FileNotFoundError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
-
-
-def user_servers(config: dict | None = None) -> dict[str, str]:
-    """name -> URL of each user-scope server (top-level `mcpServers`) with an https URL, and of each claude.ai
-    connector whose gateway named its URL (connectors(); a user-scope server of the same name wins). None with an
-    empty CLAUDE_CONFIG_DIR: the client then reads `.config.json` in its own working folder, which a hook cannot
-    know."""
-    if is_codex():
-        from . import codex_vault
-        return codex_vault.user_servers(config)
-    if config is None and os.environ.get("CLAUDE_CONFIG_DIR") == "":
-        return {}
-    data = config if config is not None else (_read_json(claude_json()) or {})
-    servers = data.get("mcpServers")
-    own = {name: spec["url"] for name, spec in servers.items()
-           if isinstance(spec, dict) and origin_of(spec.get("url"))} if isinstance(servers, dict) else {}
-    return {**(connectors() if config is None else {}), **own}
-
-
-def _servers_or_raise(deadline: float | None = None, with_connectors: bool = False) -> dict[str, str]:
-    """user_servers(), but a config that is there and cannot be read raises OSError: "no such server" for it would
-    drop what a result showed without a word (#201). The connectors only when the caller asks for one."""
-    if is_codex():
-        from . import codex_vault
-        return codex_vault.user_servers(codex_vault.config_or_raise())
-    own = {}
-    if os.environ.get("CLAUDE_CONFIG_DIR") != "":
-        path, last = claude_json(), time.monotonic() + 0.5
-        last = last if deadline is None else min(last, deadline)
-        while True:
-            try:
-                own = user_servers(json.loads(_read_again(path, last - time.monotonic()).lstrip("\ufeff")))
-                break
-            except FileNotFoundError:
-                break
-            except (ValueError, AttributeError) as exc:     # the client may be in the middle of a write
-                if time.monotonic() + 0.02 > last:
-                    raise OSError(errno.EIO, "not complete", str(path)) from exc
-                time.sleep(0.02)
-    if not with_connectors:
-        return own
-    _read_or_raise(_connectors_file(), deadline)
-    return {**connectors(), **own}
-
-
-def own_servers() -> set:
-    """The names of the user-scope servers of the client's config (no connectors): a connector never takes one."""
-    data = (_read_json(claude_json()) or {}) if os.environ.get("CLAUDE_CONFIG_DIR") != "" else {}
-    servers = data.get("mcpServers")
-    return set(servers) if isinstance(servers, dict) else set()
-
-
-def configured_names(cwd: object = None) -> set:
-    """Every MCP server name of the client's own config: user scope, local scope of each project, and the project's
-    .mcp.json in `cwd`. A server of these named like a connector ("claude_ai_X") is not one."""
-    data = (_read_json(claude_json()) or {}) if os.environ.get("CLAUDE_CONFIG_DIR") != "" else {}
-    names = set(own_servers())
-    for proj in (data.get("projects") or {}).values() if isinstance(data.get("projects"), dict) else []:
-        if isinstance(proj, dict) and isinstance(proj.get("mcpServers"), dict):
-            names |= set(proj["mcpServers"])
-    if isinstance(cwd, str) and cwd:
-        mcp = _read_json(Path(cwd) / ".mcp.json") or {}
-        if isinstance(mcp.get("mcpServers"), dict):
-            names |= set(mcp["mcpServers"])
-    # in their tool-name spelling: a server named "claude.ai Foo" in a config is spelled as a connector would be
-    return {m for m in map(mangled, names) if m}
-
-
-# claude.ai connectors (source "claudeai" in the hook). The client writes no URL of theirs into its config, and it
-# hands no plugin the `_meta` of a result (Claude Code 2.1.329: a server flag of Anthropic, off), and a result's text
-# cannot say which server spoke. So the mod asks the connector's own tool `sensitive_references_resource` for its
-# gateway. That answer is only a proposal (propose_connector): the connector is bound to the URL when the person's
-# login for it succeeds (bind_connector, from `/maisecrets:sref login NAME`, whose line names the host); for a gateway
-# that names a pairing endpoint, only once the connector answered a nonce with the person's proof after that login
-# (#91, mark_login, sref_hooks.pair_connector). A binding is
-# never re-pointed, never takes an origin that a server of the config or another binding holds, never a configured
-# name; `/maisecrets:sref logout NAME` undoes it
-CONNECTOR_TOOL = "sensitive_references_resource"
-_CONNECTOR_KEY = re.compile(r"[A-Za-z0-9_-]{1,64}")
-
-
-def mangled(name: object) -> str | None:
-    """A server name as Claude Code spells it in a tool name: each character outside [A-Za-z0-9_-] becomes `_`; for a
-    name that starts with "claude.ai ", each run of `_` becomes one and a `_` at either end goes (Claude Code 2.1.330,
-    its function `xn`): "claude.ai Acme (prod)" is "claude_ai_Acme_prod". So the key from the hook's display name equals
-    the key from the tool name, and a key never holds `__` when it comes from a display name."""
-    if not isinstance(name, str) or not name.strip():
-        return None
-    out = re.sub(r"[^A-Za-z0-9_-]", "_", name.strip())
-    if name.startswith("claude.ai "):
-        out = re.sub(r"^_|_$", "", re.sub(r"_+", "_", out))
-    return out or None
-
-
-def connector_key(name: object) -> str | None:
-    """The name a command takes for a claude.ai connector: its tool-name spelling without `claude_ai_`, the same from
-    the hook ("claude.ai Team GW") and from the tool name ("claude_ai_Team_GW"): "Team_GW". None for anything else."""
-    m = mangled(name)
-    key = m[len("claude_ai_"):] if m and m.startswith("claude_ai_") else ""
-    return key if _CONNECTOR_KEY.fullmatch(key) else None
-
-
-def _connectors_file() -> Path:
-    return HOME / "sref" / "connectors.json"
-
-
-def _connector_data() -> dict:
-    mine = (_read_json(_connectors_file()) or {}).get(profile())
-    return mine if isinstance(mine, dict) else {}
-
-
-PROPOSAL_TTL = 3600       # a proposal that no login took within an hour is gone
-
-
-def connectors(pending: bool = False) -> dict[str, str]:
-    """key -> MCP URL of each claude.ai connector bound in this profile; with `pending`, of each one proposed in the
-    last PROPOSAL_TTL and not yet bound (a typed login for it binds it)."""
-    part = _connector_data().get("pending" if pending else "bound")
-    if not isinstance(part, dict):
-        return {}
-    now = time.time()
-    out = {}
-    for k, v in part.items():
-        url, t = (v.get("url"), v.get("t")) if isinstance(v, dict) else (v, None)
-        if pending and not (isinstance(t, (int, float)) and now - PROPOSAL_TTL < t <= now + 60):
-            continue
-        if isinstance(k, str) and _CONNECTOR_KEY.fullmatch(k) and origin_of(url):
-            out[k] = url
-    return out
-
-
-def _held_origins(skip: str) -> set:
-    """The origins that a server of the config or another bound connector holds."""
-    own = {origin_of(u) for n, u in user_servers().items() if n not in connectors()}
-    return own | {origin_of(u) for k, u in connectors().items() if k != skip}
-
-
-def _write_connectors(change) -> object:
-    path = _connectors_file()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with _lock_for(path.parent / ".connectors.lock"):
-        data = _read_or_raise(path)
-        mine = data.get(profile())
-        mine = mine if isinstance(mine, dict) else {}
-        for part in ("bound", "pending"):
-            mine[part] = mine.get(part) if isinstance(mine.get(part), dict) else {}
-        out = change(mine)
-        data[profile()] = mine
-        atomic_write(path, json.dumps(data, indent=1))
-    return out
-
-
-def propose_connector(server: object, answer: object, cwd: object = None) -> tuple:
-    """The answer of a connector's own CONNECTOR_TOOL, kept as a proposal for its key. Returns (key, url, why): why is
-    None when the key is proposed or bound to that URL."""
-    key = connector_key(server)
-    if not key or mangled(server) != server:
-        return None, None, "not a claude.ai connector"
-    if server in configured_names(cwd) or key in own_servers():
-        return key, None, "a server of your own configuration has that name"
-    try:
-        data = json.loads(answer) if isinstance(answer, str) else None
-    except ValueError:
-        data = None
-    url = data.get("resource").strip() if isinstance(data, dict) and isinstance(data.get("resource"), str) else ""
-    if not origin_of(url):
-        return key, None, "the connector named no https URL"
-    bound = connectors().get(key)
-    if bound:
-        return key, bound, None if bound == url else "this connector is bound to another URL"
-    if origin_of(url) in _held_origins(key):
-        return key, None, "a server of your configuration or another connector holds that gateway"
-
-    def change(mine):
-        mine["pending"][key] = {"url": url, "t": time.time()}
-    _write_connectors(change)
-    return key, url, None
-
-
-def bind_connector(key: str, url: str, mac: str | None = None) -> bool:
-    """The person's login for a proposed connector succeeded: bind it. False when the proposal changed or another
-    binding or server now holds the origin. `mac`: the seal of a binding that a pairing proof made (deposit.seal, D7);
-    only such a binding takes a deposit (#100)."""
-    if connectors(pending=True).get(key) != url or origin_of(url) in _held_origins(key):
-        return False
-
-    def change(mine):
-        mine["bound"][key] = {"url": url, "paired": True, "mac": mac} if mac else url
-        mine["pending"].pop(key, None)
-    _write_connectors(change)
-    return True
-
-
-LOGIN_MARK_TTL = 900      # #91: a typed login lets one pairing follow within 15 minutes
-
-
-def mark_login(key: str, url: str) -> bool:
-    """The person's typed login for a proposed connector of a gateway with a pairing proof succeeded at `url` (the URL
-    that login used): one pairing (take_login_mark) may follow within LOGIN_MARK_TTL. False when the proposal expired
-    or names another URL now."""
-    if key not in connectors(pending=True):
-        return False
-
-    def change(mine):
-        entry = mine["pending"].get(key)
-        if not isinstance(entry, dict) or entry.get("url") != url:
-            return False                 # the proposal names another URL than the one this login used
-        entry["login_t"] = time.time()
-        return True
-    return bool(_write_connectors(change))
-
-
-def clear_login_mark(key: str) -> None:
-    """An unused login mark goes: a new login of the key starts, or the mod's pairing could not run."""
-    if "login_t" not in (_connector_data().get("pending", {}).get(key) or {}):
-        return
-
-    def change(mine):
-        entry = mine["pending"].get(key)
-        if isinstance(entry, dict):
-            entry.pop("login_t", None)
-            entry.pop("nonce_h", None)
-    _write_connectors(change)
-
-
-def _fresh_mark(entry: object, now: float) -> bool:
-    t = entry.get("login_t") if isinstance(entry, dict) else None
-    return isinstance(t, (int, float)) and not isinstance(t, bool) and now - LOGIN_MARK_TTL < t <= now + 60
-
-
-def login_mark_due(key: str) -> bool:
-    """A proposal of this key waits for its pairing: a fresh, unused login mark."""
-    return key in connectors(pending=True) and _fresh_mark(_connector_data().get("pending", {}).get(key), time.time())
-
-
-def _nonce_hash(nonce: str) -> str:
-    return hashlib.sha256(nonce.encode("utf-8", "surrogatepass")).hexdigest()
-
-
-def issue_pairing_nonce(key: str) -> str | None:
-    """#98: the nonce of the mod's pairing, made here and not by the caller of `pair`. Only its hash is kept with a
-    fresh login mark; a second call replaces it. None when no proposal of this key waits for its pairing."""
-    import secrets
-    if not login_mark_due(key):
-        return None
-    nonce = secrets.token_urlsafe(32)
-
-    def change(mine):
-        entry = mine["pending"].get(key)
-        if not isinstance(entry, dict) or not _fresh_mark(entry, time.time()):
-            return None
-        entry["nonce_h"] = _nonce_hash(nonce)
-        return nonce
-    return _write_connectors(change)
-
-
-def take_login_mark(key: str, nonce: str = "") -> tuple:
-    """(url, None) once, when the proposal of this key holds a fresh login mark and `nonce` is the one
-    issue_pairing_nonce made for it; else (None, why): "no login" (no mark, or one older than LOGIN_MARK_TTL),
-    "nonce" (no nonce issued, or another one) or "expired" (the proposal itself expired). The mark and the nonce go
-    either way (used once, also by a pairing that fails)."""
-    import hmac
-    url = connectors(pending=True).get(key)
-
-    def change(mine):
-        entry = mine["pending"].get(key)
-        if not isinstance(entry, dict) or "login_t" not in entry:
-            return None, "no login"
-        fresh = _fresh_mark(entry, time.time())
-        entry.pop("login_t", None)
-        issued = entry.pop("nonce_h", None)
-        if not fresh:
-            return None, "no login"
-        if not url or entry.get("url") != url:
-            return None, "expired"
-        if not isinstance(issued, str) or not isinstance(nonce, str) or \
-                not hmac.compare_digest(issued.encode("ascii", "replace"), _nonce_hash(nonce).encode("ascii")):
-            return None, "nonce"
-        return url, None
-    return _write_connectors(change)
-
-
-def forget_connector(key: str) -> bool:
-    """`/maisecrets sref logout NAME` of a connector: its binding and its proposal go."""
-    if key not in connectors() and key not in connectors(pending=True):
-        return False
-
-    def change(mine):
-        mine["bound"].pop(key, None)
-        mine["pending"].pop(key, None)
-    _write_connectors(change)
-    return True
-
-
-def server_key(payload: dict, servers: dict | None = None) -> str | None:
-    """The name under which user_servers() holds the MCP server of this tool call: a user-scope server by its own
-    name, a claude.ai connector by its connector_key once bound and when no user-scope server has that name. None for
-    any other source (a project's server is never one). `servers`: user_servers(), when the caller has read it."""
-    server = payload.get("mcp_server") if isinstance(payload.get("mcp_server"), dict) else {}
-    name = server.get("name")
-    if server.get("source") == "user":
-        return name if isinstance(name, str) else None
-    if server.get("source") != "claudeai":
-        return None
-    key = connector_key(name)
-    cwd = payload.get("cwd")
-    return key if key and key in (connectors() if servers is None else servers) and key not in own_servers() \
-        and mangled(name) not in configured_names(cwd) else None
 
 
 # ------------------------------------------------------------------- the key --
-@contextlib.contextmanager
-def _bounded(lock, deadline: float | None):
-    """`with lock`, with a wait that ends at the deadline (time.monotonic) of the step at the latest: the lock's own
-    wait (6 s) is longer than the budget of a hook step. A lock this process holds already is entered at once.
-    Raises LockTimeout as the lock does. Without a deadline, the lock as it is."""
-    if deadline is None or lock.held_here():
-        with lock:
-            yield lock
-        return
-    # the wait of this call only, as an argument: a shared attribute was overwritten by a second waiter
-    lock.enter(max(0.0, min(type(lock).LOCK_DEADLINE, deadline - time.monotonic())))
-    try:
-        yield lock
-    finally:
-        lock.__exit__(None, None, None)
 
 
 def _own_lock(deadline: float | None = None):
@@ -721,17 +245,6 @@ def _write_config(path: Path, data: dict) -> None:
             pass
 
 
-def _backup(path: Path, backup: Path) -> None:
-    """A copy of the config with mode 0600 from its first byte; a link at the backup path is removed, not followed."""
-    try:
-        os.unlink(backup)
-    except FileNotFoundError:
-        pass
-    fd = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
-    with os.fdopen(fd, "wb") as f:
-        f.write(path.read_bytes())
-
-
 def _header_key(headers: dict) -> str | None:
     return next((h for h in headers if isinstance(h, str) and h.lower() == HEADER.lower()), None)
 
@@ -739,26 +252,6 @@ def _header_key(headers: dict) -> str | None:
 def _kid_in(value: object) -> str | None:
     m = _HEADER_RE.fullmatch(value) if isinstance(value, str) else None
     return m.group("kid") if m else None
-
-
-def _may_change_config() -> bool:
-    """A test home never changes the client config of the person; a test sets CLAUDE_CONFIG_DIR to its own folder.
-    Under the test suite (tests/_isolate.py) the config must also lie in the temp folder of the run: an inherited
-    CLAUDE_CONFIG_DIR of a real profile is refused (Gate A review of the trigger). Both the file and its target must
-    lie there: the lock and the backup go beside the file. An empty CLAUDE_CONFIG_DIR is refused: the client then
-    takes `.config.json` relative to its working directory, which a hook cannot know."""
-    if is_codex():
-        from . import codex_vault
-        return codex_vault.may_change_config()
-    if os.environ.get("CLAUDE_CONFIG_DIR") == "":
-        return False
-    if os.environ.get("MAISECRETS_TEST_HOME_OWNED"):
-        import tempfile
-        tmp = os.path.realpath(tempfile.gettempdir())
-        chosen = claude_json()
-        return all(p.startswith(tmp + os.sep) for p in (os.path.realpath(str(chosen)),
-                                                         os.path.realpath(str(chosen.parent))))
-    return HOME == _DEFAULT_HOME or bool(os.environ.get("CLAUDE_CONFIG_DIR"))
 
 
 def ensure_headers(cfg: dict, backend) -> str | None:
@@ -961,12 +454,6 @@ def _off(cfg: dict | None) -> bool:
     return cfg is not None and cfg.get("client_header", True) is False
 
 
-def _plain_brackets(s: str) -> str:
-    """s with the JSON escapes of the two brackets read: a server that parses JSON text gets the token. Other
-    encodings (base64, a split token) are not read."""
-    return re.sub(r"\\u27e([67])", lambda m: OPEN if m[1] == "6" else CLOSE, s, flags=re.I) if "\\u27" in s else s
-
-
 def _tokens(node, found: dict) -> dict:
     """key -> (type, the display parts) of each server-range token in the strings of node, added to found."""
     if isinstance(node, str):
@@ -977,13 +464,6 @@ def _tokens(node, found: dict) -> dict:
         for x in [*node, *node.values()] if isinstance(node, dict) else node:
             _tokens(x, found)
     return found
-
-
-def _part(data: dict, key: str) -> dict:
-    """data[key], a new dict when it is absent or damaged."""
-    if not isinstance(data.get(key), dict):
-        data[key] = {}
-    return data[key]
 
 
 def _mark_sent(origin: str, asked, now: float, deadline: float | None) -> dict:
@@ -1462,126 +942,6 @@ def find_noted(text: str, cfg: dict | None, session: str | None) -> list[tuple[s
 
 
 # --------------------------------------------------------------- transport --
-def _cafile(cfg: dict) -> str | None:
-    f = cfg.get("client_vault_cafile")
-    return f if isinstance(f, str) and f else None
-
-
-def _request(cfg: dict, method: str, url: str, headers: dict, body: bytes | None, deadline: float,
-             patient: bool = False, peer_check=None, before_send=None):
-    """_send in a thread that the caller waits for until the deadline only: a socket timeout bounds one read, not a
-    server that sends one header line every few seconds. `patient`: only the deadline bounds the connection and each
-    read (a command the person typed on a slow network); else CONNECT_TIMEOUT and SOCKET_TIMEOUT do too. `peer_check`:
-    called with the server's certificate after the handshake and before the request; it raises to stop the request.
-    `before_send`: called after the handshake, right before the first byte of the request; it raises to stop it.
-
-    An error with `not_sent` True (sent_before): the request surely never left this computer. The connection or the
-    TLS handshake failed, a check before the request refused it, or the deadline came before the request started; in
-    the last case the thread never starts the request later, and the error has `deadline` True too (the caller's
-    time ended, which says nothing about the network). The caller waits for `before_send` once it started: it writes
-    one small file."""
-    import threading
-    box: dict = {}
-    gate = threading.Lock()
-
-    def ready() -> None:
-        # the deadline and the start of the request decide under one lock: one or the other, never both
-        with gate:
-            if box.get("cancelled"):
-                late = TimeoutError("no time left before the request")
-                late.deadline = True
-                raise late
-            if before_send is not None:
-                before_send()
-            box["sending"] = True
-
-    def run() -> None:
-        try:
-            box["ok"] = _send(cfg, method, url, headers, body, deadline, patient, peer_check, ready)
-        except BaseException as exc:  # noqa: BLE001 - handed to the caller
-            box["err"] = exc
-    t = threading.Thread(target=run, daemon=True)
-    t.start()
-    t.join(max(0.0, deadline - time.monotonic()) + 0.1)
-    with gate:
-        if "ok" not in box and "err" not in box:
-            box["cancelled"] = True
-    if "ok" in box:
-        return box["ok"]
-    if "err" in box:
-        raise box["err"]
-    exc = TimeoutError("the server took too long")
-    exc.not_sent = not box.get("sending")
-    exc.deadline = True
-    raise exc
-
-
-def sent_before(exc: BaseException) -> bool:
-    """False when the error of _request says the request surely never left this computer."""
-    return not getattr(exc, "not_sent", False)
-
-
-def _send(cfg: dict, method: str, url: str, headers: dict, body: bytes | None, deadline: float,
-          patient: bool = False, peer_check=None, ready=None):
-    """One HTTPS request with no redirect and no proxy. Returns (status, headers, body) with the body cut above
-    MAX_ANSWER_BYTES + 1, so a longer body is seen as too long. An error before the first byte of the request (no
-    time, the connection, the handshake, peer_check, `ready`) carries `not_sent` True."""
-    import http.client
-    parts = urlsplit(url)
-    conn = None
-    bounded = True                  # the caller's deadline, not CONNECT_TIMEOUT, bounds the connection
-    try:
-        left = deadline - time.monotonic()
-        if left <= 0.2:
-            raise TimeoutError("no time left")
-        bounded = patient or left < CONNECT_TIMEOUT
-        from .detection.remote import tls_context
-        ctx = tls_context(_cafile(cfg))
-        conn = http.client.HTTPSConnection(parts.hostname, 443 if parts.port is None else parts.port,
-                                           timeout=left if patient else min(CONNECT_TIMEOUT, left),
-                                           context=ctx)
-        conn.connect()
-        if peer_check is not None:
-            peer_check(conn.sock.getpeercert())          # the deposit's tripwire (D9): before any byte of the body
-        left = max(0.2, deadline - time.monotonic())
-        conn.sock.settimeout(left if patient else min(SOCKET_TIMEOUT, left))
-        path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
-        if ready is not None:
-            ready()
-    except BaseException as exc:
-        if conn is not None:
-            conn.close()
-        try:
-            exc.not_sent = True
-            # socket.timeout is no TimeoutError before Python 3.10; http.client loaded socket already, so it is read
-            # from sys.modules, not imported here (C33: only the modules of a service import a network library)
-            import sys
-            sock = sys.modules.get("socket")
-            timeouts = (TimeoutError,) + ((sock.timeout,) if sock is not None else ())
-            if bounded and isinstance(exc, timeouts):
-                exc.deadline = True
-        except AttributeError:
-            pass
-        raise
-    try:
-        conn.request(method, path, body=body, headers=headers)
-        answer = conn.getresponse()
-        chunks, size = [], 0
-        while size <= MAX_ANSWER_BYTES:
-            if time.monotonic() > deadline:
-                raise TimeoutError("the answer took too long")
-            chunk = answer.read(65536)
-            if not chunk:
-                break
-            chunks.append(chunk)
-            size += len(chunk)
-        return answer.status, {k.lower(): v for k, v in answer.getheaders()}, b"".join(chunks)
-    finally:
-        conn.close()
-
-
-def _is_json(headers: dict) -> bool:
-    return headers.get("content-type", "").split(";")[0].strip().lower() == "application/json"
 
 
 def endpoint(cfg: dict, url: str, deadline: float) -> str | None:
@@ -1631,23 +991,6 @@ def endpoint(cfg: dict, url: str, deadline: float) -> str | None:
     except (LockTimeout, OSError):
         pass                                    # the answer holds; a busy lock only costs the next call one request
     return found
-
-
-SREF_SEEN_KEEP = 7 * 86400
-
-
-def offers_sref(url: str) -> bool:
-    """The last metadata answer of this MCP URL (endpoint(), within SREF_SEEN_KEEP) named Sensitive References. Reads
-    the file only: no request (#109)."""
-    origin = origin_of(url)
-    if not origin:
-        return False
-    path = urlsplit(url).path
-    hit = (_read_json(ENDPOINTS) or {}).get(origin + ("" if path == "/" else path))
-    try:
-        return isinstance(hit, dict) and hit.get("sref") is True and 0 <= time.time() - float(hit["t"]) < SREF_SEEN_KEEP
-    except (KeyError, TypeError, ValueError):
-        return False
 
 
 # ---------------------------------------------------------------- the resolve --
@@ -2041,215 +1384,19 @@ def rotate_lost(backend, deadline: float | None = None) -> list[str]:
     return out
 
 
-def remember_released(backend, session: str | None, values: dict[str, tuple[str, str]]) -> None:
-    """The values a server gave for this session go into the store as one entry with no placeholder, for
-    RELEASE_WINDOW: a command that prints one, or an Edit result that shows it, is redacted to the server's token
-    like a value the session resolved (Fable review). Older entries leave the store here."""
-    if not session or not values:
-        return
-    now = time.time()
-    import secrets
-    name = "_maisecrets_vrel_" + secrets.token_hex(12)
-    try:
-        backend.put(name, json.dumps([[v, f"{OPEN}{k}{CLOSE}"] for k, (v, _o) in values.items()]),
-                    label="maisecrets server values", comment="maisecrets: values a server gave, for one hour; "
-                                                              "not a placeholder value.")
-        with _lock_for(DIR / ".lock"):
-            data = _prune(backend, _read_or_raise(RELEASED), now)
-            data.setdefault(session, []).append({"name": name, "t": now, "u": now})
-            atomic_write(RELEASED, json.dumps(data, indent=1))
-    except BaseException:
-        # not in the list, the entry would never leave the store: it goes now (Gate A review)
-        try:
-            backend.delete(name)
-        except (RuntimeError, OSError):
-            pass
-        raise
-
-
-def _expired(item: object, now: float) -> bool:
-    """Past RELEASE_WINDOW since the session's last tool output ("u"), or past RELEASE_CAP since the value was given."""
-    try:
-        given = float(item.get("t"))
-        used = float(item.get("u", given))
-        # a clock that steps back a little (a sync) keeps the record: with no margin the value was no longer replaced
-        return not (-60 <= now - used < RELEASE_WINDOW and -60 <= now - given < RELEASE_CAP)
-    except (TypeError, ValueError, AttributeError):
-        return True
-
-
-def _prune(backend, data: dict, now: float, tally: dict | None = None) -> dict:
-    """data without the entries older than RELEASE_WINDOW; their values leave the store. `tally` counts the entries
-    whose delete went ("removed") and those the store refused ("refused")."""
-    out: dict = {}
-    for sess, items in data.items():
-        keep = []
-        for item in items if isinstance(items, list) else []:
-            if not _expired(item, now):
-                keep.append(item)
-            elif isinstance(item, dict) and isinstance(item.get("name"), str):
-                try:
-                    backend.delete(item["name"])
-                except (RuntimeError, OSError) as exc:
-                    if is_store_timeout(exc):
-                        raise                    # a store that does not answer fails the hook, never a skip (C12)
-                    keep.append(item)            # tried again at the next prune
-                    if tally is not None:
-                        tally["refused"] = tally.get("refused", 0) + 1
-                    continue
-                if tally is not None:
-                    tally["removed"] = tally.get("removed", 0) + 1
-        if keep:
-            out[sess] = keep
-    return out
-
-
-def prune_released(backend) -> tuple[int, int]:
-    """At session start, when an expired entry is seen, and in `maisecrets expire`: the values older than their hour
-    leave the store. Returns (entries removed, entries whose delete the store refused); a refused one stays indexed."""
-    data = _read_or_raise(RELEASED)
-    if not data:
-        return 0, 0
-    now = time.time()
-    if not any(_expired(i, now) for items in data.values() for i in (items if isinstance(items, list) else [None])):
-        return 0, 0
-    tally: dict = {}
-    with _lock_for(DIR / ".lock"):
-        data = _prune(backend, _read_or_raise(RELEASED), now, tally)
-        if data:
-            atomic_write(RELEASED, json.dumps(data, indent=1))
-        else:
-            try:
-                RELEASED.unlink()
-            except OSError:
-                pass
-    return tally.get("removed", 0), tally.get("refused", 0)
-
-
-TOUCH_EVERY = 60                      # seconds: a tool output of the session renews its values at most this often
-
-
-def _touch(session: str, now: float) -> None:
-    """The session is still at work: its values stay for RELEASE_WINDOW from now (never past RELEASE_CAP)."""
-    try:
-        with _lock_for(DIR / ".lock"):
-            data = _read_or_raise(RELEASED)
-            items = data.get(session)
-            if not isinstance(items, list):
-                return
-            for i in items:
-                if isinstance(i, dict) and not _expired(i, now):
-                    i["u"] = now
-            atomic_write(RELEASED, json.dumps(data, indent=1))
-    except (OSError, LockTimeout):
-        pass               # the values keep their hour; a missed renewal never stops a tool result
-
-
-def _read_released() -> dict:
-    """The index for a look. One that cannot be read raises, unless nobody wrote it for RELEASE_CAP: no value in it is
-    live then, and a file of another user must not stop the tool outputs for good."""
-    try:
-        return _read_or_raise(RELEASED)
-    except OSError:
-        if time.time() - RELEASED.stat().st_mtime > RELEASE_CAP:
-            return {}
-        raise
-
-
-def released(backend, session: str | None) -> list[tuple[str, str]]:
-    """(value, token) for every value a server gave this session that is not expired; each call is a tool output of
-    the session, so it renews them (RELEASE_WINDOW from now, at most RELEASE_CAP after they were given)."""
-    items = _read_released().get(session or "") if session else None
-    out: list[tuple[str, str]] = []
-    now = time.time()
-    if any(_expired(i, now) for i in (items if isinstance(items, list) else [])):
-        prune_released(backend)
-    if any(isinstance(i, dict) and not _expired(i, now) and now - float(i.get("u", i.get("t")) or 0) >= TOUCH_EVERY
-           for i in (items if isinstance(items, list) else [])):
-        _touch(str(session), now)
-    for item in items if isinstance(items, list) else []:
-        if _expired(item, now):
-            continue
-        raw = backend.get(str(item.get("name")))
-        try:
-            pairs = json.loads(raw) if raw else []
-        except ValueError:
-            pairs = []
-        out.extend((v, t) for v, t in pairs if isinstance(v, str) and isinstance(t, str))
-    return out
-
-
-def end_session(backend, session: str | None) -> int:
-    """SessionEnd: the values a server gave this session leave the store now. Returns how many entries went. A crashed
-    session sends no SessionEnd; then its values go at their expiry, at the latest at the next session start.
-    The entries are first marked expired and stay in the index, so a hook that the client stops in the middle leaves
-    them to the next prune; only the names whose delete went leave the index (Opus review). The deletes run outside
-    the lock: a keychain delete is a process each, and another session's tool output waits for this lock. A delete
-    of a name that is gone already succeeds in every backend."""
-    if not session:
-        return 0
-    with _lock_for(DIR / ".lock"):
-        data = _read_or_raise(RELEASED)
-        items = data.get(session)
-        if not isinstance(items, list):
-            return 0
-        data[session] = [{**i, "t": 0} for i in items if isinstance(i, dict) and isinstance(i.get("name"), str)]
-        _write_released(data)
-        names = [i["name"] for i in data[session]]
-    gone = set()
-    for name in names:
-        try:
-            backend.delete(name)
-            gone.add(name)
-        except (RuntimeError, OSError) as exc:
-            if is_store_timeout(exc):
-                raise                             # no wait per name: the next prune deletes them (C12)
-            # expired and indexed: the next prune tries the delete again
-    with _lock_for(DIR / ".lock"):
-        data = _read_or_raise(RELEASED)
-        keep = [i for i in data.get(session) or [] if not (isinstance(i, dict) and i.get("name") in gone)]
-        if keep:
-            data[session] = keep
-        else:
-            data.pop(session, None)
-        _write_released(data)
-    return len(gone)
-
-
-def _write_released(data: dict) -> None:
-    """The released index, or no file when it is empty. Under DIR/.lock."""
-    if data:
-        atomic_write(RELEASED, json.dumps(data, indent=1))
-        return
-    try:
-        RELEASED.unlink()
-    except OSError:
-        pass
-
-
-def has_released() -> bool:
-    """Any value a server gave in the last hour, in any session: then the output hook opens the store."""
-    now = time.time()
-    try:
-        data = _read_released()
-    except OSError:
-        return True                     # not known: the output hook opens the store, and released() withholds
-    return any(not _expired(i, now) for items in data.values() for i in (items if isinstance(items, list) else []))
-
-
 def _status_rows(cfg: dict, backend, check: bool = True) -> tuple[list[str], list[tuple]]:
     """(the lines about the client config, one (name, origin, record or None, why) per user-scope server)."""
     if cfg.get("client_header", True) is False:
         return ["vault references: off (client_header false)"], []
     if is_codex():
-        from . import codex_vault
-        if not codex_vault.available():
+        from . import codex_servers
+        if not codex_servers.available():
             return ["vault references in Codex: off (they need Python 3.11 or later, and Windows is not supported "
                     "yet)"], []
         if HOME != _DEFAULT_HOME and not os.environ.get("CODEX_HOME"):
             return ["vault references: off, because this maisecrets home is not the default one and CODEX_HOME is "
                     "not set"], []
-        lines = [f"vault references: client config {codex_vault.profile()} (Codex)"]
+        lines = [f"vault references: client config {codex_servers.profile()} (Codex)"]
     else:
         if HOME != _DEFAULT_HOME and not os.environ.get("CLAUDE_CONFIG_DIR"):
             return ["vault references: off, because this maisecrets home is not the default one and CLAUDE_CONFIG_DIR "

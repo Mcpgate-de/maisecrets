@@ -6,6 +6,6 @@ statement = "A Codex session whose start saw a project layer or profile file wit
 runner = ["tests/test_codex_vault.py::ToolNames::test_a_layer_deleted_during_the_session_still_names_nothing"]
 
 [proof]
-file = "maisecrets/codex_vault.py"
+file = "maisecrets/codex_servers.py"
 find = '''    if not isinstance(rec, dict) or not isinstance(rec.get("cwd"), str) or rec.get("moved") is not False:'''
 replace = '''    if not isinstance(rec, dict) or not isinstance(rec.get("cwd"), str):'''

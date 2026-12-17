@@ -1486,8 +1486,8 @@ def _pre_bash(payload: dict, cfg: dict, tool_input: dict) -> dict:
     if why:
         return _deny(why)
     from pathlib import Path as _P
-    from . import codex_trust, codex_vault          # a review run that would review nothing, or unprotected (#145)
-    why = codex_trust.exec_refusal(command, _P(__file__).resolve().parent.parent, codex_vault.codex_home())
+    from . import codex_servers, codex_trust          # a review run that would review nothing, or unprotected (#145)
+    why = codex_trust.exec_refusal(command, _P(__file__).resolve().parent.parent, codex_servers.codex_home())
     if why:
         return _deny(why)
     # ssh consent (#8), before any value is recorded or served: a refusal leaves no audit line
@@ -2277,8 +2277,8 @@ def _note_sent(payload: dict, cfg: dict) -> None:
             "sref:" not in json.dumps(payload.get("tool_input"), ensure_ascii=False):
         return
     if client_of(payload) == "codex":
-        from . import codex_vault
-        payload = {**payload, "mcp_server": codex_vault.mcp_server_of(payload) or {}}
+        from . import codex_servers
+        payload = {**payload, "mcp_server": codex_servers.mcp_server_of(payload) or {}}
     vault_refs.note_sent(payload, cfg)
     sref_notes.note_sent(payload)
 
@@ -2449,9 +2449,9 @@ def post_tool(payload: dict) -> dict:
         if vault is None:
             vault = Vault(cfg)
             resolved = _resolved_values(vault, session)
-            from . import vault_refs
+            from . import released_values
             # the server values the exact redaction does not hunt: under 8 characters, or a word such as a name
-            short_server = [(v, r) for v, r in vault_refs.released(vault.backend, session)
+            short_server = [(v, r) for v, r in released_values.released(vault.backend, session)
                             if v and (len(v) < _EXACT_MIN_LEN or detect.reads_as_word(v))]
         out = s
         if matches and _has_live(cfg):
@@ -2652,8 +2652,8 @@ def _has_live(cfg: dict) -> bool:
             # is withheld
             _live_cache["v"] = True
         if not _live_cache["v"]:
-            from . import vault_refs
-            _live_cache["v"] = vault_refs.has_released()        # a value a server gave this hour
+            from . import released_values
+            _live_cache["v"] = released_values.has_released()        # a value a server gave this hour
     return _live_cache["v"]
 
 
@@ -2773,9 +2773,9 @@ def _note_shown(payload: dict, enable: bool = True) -> str | None:
     cfg = load_config()
     if client_of(payload) == "codex":
         # Codex names the tool only: the user entry comes from its name rule, and only when no project layer of the
-        # session folder can give that name another server (codex_vault.mcp_server_of)
-        from . import codex_vault
-        payload = {**payload, "mcp_server": codex_vault.mcp_server_of(payload) or {}}
+        # session folder can give that name another server (codex_servers.mcp_server_of)
+        from . import codex_servers
+        payload = {**payload, "mcp_server": codex_servers.mcp_server_of(payload) or {}}
     # before the redaction, from the result as the server sent it; the result itself does not change
     return vault_refs.note_result(payload, cfg, Vault(cfg).backend if enable else None)[1]
 
@@ -3214,9 +3214,9 @@ def main(argv: list[str]) -> int:
     from .placeholder import REFERENCES
     detect.use_references(REFERENCES)
     try:
-        from . import vault_refs
+        from . import mcp_servers
         # vault references read the client config of this payload's client (Claude Code or Codex)
-        vault_refs.use_client(client_of(payload), from_payload=True)
+        mcp_servers.use_client(client_of(payload), from_payload=True)
     except Exception as exc:  # noqa: BLE001 - without it a server token stays text
         _debug(f"vault-refs client: {type(exc).__name__}")
     started = time.time()

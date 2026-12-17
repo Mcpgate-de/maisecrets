@@ -49,12 +49,12 @@ def _names_a_guarded_file(value: str, cwd: str) -> bool:
 def _holds_a_guarded_folder(value: str) -> bool:
     """The value holds the spelling of a guarded folder anywhere: a path with a space splits into pieces that each
     look harmless (Gate A review, round 2)."""
-    from . import vault_refs
+    from . import mcp_servers
     from .vault import HOME
     home = os.path.expanduser("~")
     config_dir = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(home, ".claude")
     spellings = {str(HOME), os.path.realpath(str(HOME)), config_dir, os.path.realpath(config_dir),
-                 *vault_refs.config_files(), os.path.join(home, ".ssh"), "~/.ssh", "~/.claude", "~/.maisecrets",
+                 *mcp_servers.config_files(), os.path.join(home, ".ssh"), "~/.ssh", "~/.claude", "~/.maisecrets",
                  "$HOME/.ssh", "${HOME}/.ssh", "$HOME/.claude", "${HOME}/.claude"}
     # the Codex config and its folder: the helper line and the hooks of Codex live there
     codex_home = os.environ.get("CODEX_HOME") or os.path.join(home, ".codex")
@@ -63,7 +63,7 @@ def _holds_a_guarded_folder(value: str) -> bool:
 
 
 def _a_guarded_path(v: str, cwd: str) -> bool:
-    from . import vault_refs
+    from . import mcp_servers
     try:
         if _store_read_match(v) or _in_the_home(v, cwd) or _is_ssh_config_path(v, cwd):
             return True
@@ -72,7 +72,7 @@ def _a_guarded_path(v: str, cwd: str) -> bool:
         config_dir = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
         folder = os.path.realpath(config_dir)
         codex = os.path.realpath(os.environ.get("CODEX_HOME") or os.path.join(os.path.expanduser("~"), ".codex"))
-        return real in {os.path.realpath(f) for f in vault_refs.config_files()} or real == folder \
+        return real in {os.path.realpath(f) for f in mcp_servers.config_files()} or real == folder \
             or real.startswith(folder + os.sep) or real == codex or real.startswith(codex + os.sep)
     except (OSError, ValueError):
         return True                             # a path we cannot judge is refused, not served

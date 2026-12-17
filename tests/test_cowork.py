@@ -491,7 +491,7 @@ class OutputTests(unittest.TestCase):
 
     def test_the_sref_discovery_in_cowork_ends_before_the_run_is_ended(self):
         from contextlib import redirect_stdout
-        from maisecrets import cli, sref_client, vault_refs
+        from maisecrets import cli, mcp_servers, sref_client
         left = []
 
         def discover(cfg, url, end=None, **kw):
@@ -503,8 +503,8 @@ class OutputTests(unittest.TestCase):
             left.clear()
             flag = {prompt_commands.COWORK_SREF_ENV: "1"} if quick else {}
             with mock.patch.dict(os.environ, self._isolated({**COWORK, **flag})), \
-                    mock.patch.object(vault_refs, "user_servers", lambda: {"gw": "https://gw.example/mcp"}), \
-                    mock.patch.object(vault_refs, "connectors", lambda **kw: {}), \
+                    mock.patch.object(mcp_servers, "user_servers", lambda: {"gw": "https://gw.example/mcp"}), \
+                    mock.patch.object(mcp_servers, "connectors", lambda **kw: {}), \
                     mock.patch.object(sref_client, "discover_typed", discover), redirect_stdout(io.StringIO()):
                 cli.cmd_sref([])
             self.assertEqual(len(left), 1)
@@ -1019,7 +1019,7 @@ class CoworkDeviceLoginTests(unittest.TestCase):
         a login (prompt_commands._cowork_sref writes it; `typed` False: the AI's run, no mark) and the run's end,
         `left` seconds from now."""
         from contextlib import ExitStack, redirect_stdout
-        from maisecrets import cli, events, sref_client, vault, vault_refs
+        from maisecrets import cli, events, mcp_servers, sref_client, vault
         if typed and args[:1] == ("login",) and len(args) == 2:
             events.note_typed_device_login(args[1], SESSION)
         out = io.StringIO()
@@ -1027,8 +1027,8 @@ class CoworkDeviceLoginTests(unittest.TestCase):
             stack.enter_context(mock.patch.dict(os.environ, {
                 **COWORK, prompt_commands.COWORK_SREF_ENV: "1", "CLAUDE_CODE_SESSION_ID": SESSION,
                 prompt_commands.COWORK_SREF_END_ENV: f"{time.time() + left:.3f}"}))
-            stack.enter_context(mock.patch.object(vault_refs, "user_servers", return_value=servers or {}))
-            stack.enter_context(mock.patch.object(vault_refs, "connectors", lambda **kw: {}))
+            stack.enter_context(mock.patch.object(mcp_servers, "user_servers", return_value=servers or {}))
+            stack.enter_context(mock.patch.object(mcp_servers, "connectors", lambda **kw: {}))
             stack.enter_context(mock.patch.object(cli, "load_config", return_value=self.cfg))
             stack.enter_context(mock.patch.object(vault, "load_config", return_value=self.cfg))
             # no real background process in a test: the start is noted, and test_the_background_poller_* runs the loop
@@ -1037,13 +1037,13 @@ class CoworkDeviceLoginTests(unittest.TestCase):
             stack.enter_context(mock.patch.object(sref_client, "poller_alive", lambda origin: self.poller_alive))
             stack.enter_context(redirect_stdout(out))
             code = cli.cmd_sref(list(args))
-        origin = vault_refs.origin_of(self.url)
+        origin = mcp_servers.origin_of(self.url)
         self.addCleanup(sref_client.forget, vault.make_backend(self.cfg), origin)
         return code, out.getvalue()
 
     def due(self) -> None:
-        from maisecrets import sref_client, vault, vault_refs
-        backend, origin = vault.make_backend(self.cfg), vault_refs.origin_of(self.url)
+        from maisecrets import mcp_servers, sref_client, vault
+        backend, origin = vault.make_backend(self.cfg), mcp_servers.origin_of(self.url)
         rec = sref_client.device_pending(backend, origin)
         sref_client._device_keep(backend, origin, {**rec, "next": 0})
         self.srv.due()
@@ -1091,7 +1091,7 @@ class CoworkDeviceLoginTests(unittest.TestCase):
 
     def test_the_background_poller_finishes_the_login_and_the_answer_still_names_the_step(self):
         # Cowork stops an idle task's VM and the poller with it (measured 2026-12-04): the answer names the command
-        from maisecrets import sref_client, vault, vault_refs
+        from maisecrets import mcp_servers, sref_client, vault
         code, text = self.sref("login", self.url)
         self.assertEqual(code, 0, text)
         self.assertIn("Cowork can stop it when the task waits for a few minutes.", text)
@@ -1103,7 +1103,7 @@ class CoworkDeviceLoginTests(unittest.TestCase):
         state, naps = self.run_poller(self.started[0])
         self.assertEqual(state, sref_client.DEVICE_DONE)
         self.assertGreater(len(naps), 0, "the poller waited for the gateway's interval")
-        self.assertTrue(sref_client.logged_in(vault.make_backend(self.cfg), vault_refs.origin_of(self.url)))
+        self.assertTrue(sref_client.logged_in(vault.make_backend(self.cfg), mcp_servers.origin_of(self.url)))
         starts = self.srv.device_starts
         code, text = self.sref("login", self.url)
         self.assertEqual(code, 0, text)
@@ -1112,12 +1112,12 @@ class CoworkDeviceLoginTests(unittest.TestCase):
         self.assertEqual(len(self.started), 1)
 
     def test_the_background_poller_ends_when_the_person_declines(self):
-        from maisecrets import sref_client, vault, vault_refs
+        from maisecrets import mcp_servers, sref_client, vault
         self.sref("login", self.url)
         self.srv.deny()
         state, naps = self.run_poller(self.started[0])
         self.assertEqual(state, "ended")
-        self.assertFalse(sref_client.logged_in(vault.make_backend(self.cfg), vault_refs.origin_of(self.url)))
+        self.assertFalse(sref_client.logged_in(vault.make_backend(self.cfg), mcp_servers.origin_of(self.url)))
 
     def test_the_background_poller_starts_no_code(self):
         from maisecrets import sref_client
@@ -1354,7 +1354,7 @@ class CoworkDeviceLoginTests(unittest.TestCase):
     def test_the_poller_takes_over_a_new_code_that_replaced_its_own(self):
         # the code the poller asked for ended, and a typed step stored a new one in the meantime: the poller asks for
         # the new one and does not end
-        from maisecrets import sref_client, vault, vault_refs
+        from maisecrets import mcp_servers, sref_client, vault
         self.sref("login", self.url)
         found = self.started[0]
         self.srv.deny()
@@ -1372,7 +1372,7 @@ class CoworkDeviceLoginTests(unittest.TestCase):
         with mock.patch.object(sref_client, "device_poll", first_ended):
             state, naps = self.run_poller(found)
         self.assertEqual(state, sref_client.DEVICE_DONE)
-        self.assertTrue(sref_client.logged_in(vault.make_backend(self.cfg), vault_refs.origin_of(self.url)))
+        self.assertTrue(sref_client.logged_in(vault.make_backend(self.cfg), mcp_servers.origin_of(self.url)))
 
     def test_a_typed_step_while_the_poller_waits_names_the_step_after_the_consent(self):
         import re
@@ -1434,7 +1434,7 @@ class CoworkDeviceLoginTests(unittest.TestCase):
 
     def test_a_token_the_gateway_refuses_after_a_renewal_ends_the_login(self):
         # _post renews once after a 401; a second 401 is the gateway's word that the login is no longer valid
-        from maisecrets import sref_client, vault, vault_refs
+        from maisecrets import mcp_servers, sref_client, vault
         self.sref("login", self.url)
         self.srv.approve()
         self.due()
@@ -1444,7 +1444,7 @@ class CoworkDeviceLoginTests(unittest.TestCase):
             code, text = self.sref("login", self.url)
         self.assertEqual(code, 0, text)
         self.assertIn("**maisecrets: log in to 127.0.0.1**", text)
-        self.assertFalse(sref_client.logged_in(vault.make_backend(self.cfg), vault_refs.origin_of(self.url)))
+        self.assertFalse(sref_client.logged_in(vault.make_backend(self.cfg), mcp_servers.origin_of(self.url)))
         self.assertEqual(self.srv.device_starts, starts + 1)
 
     def test_a_typed_check_of_a_valid_login_renews_nothing(self):
@@ -1458,12 +1458,12 @@ class CoworkDeviceLoginTests(unittest.TestCase):
         self.assertEqual(len(self.srv.refreshes), refreshes, "the check used the access token; no refresh rotated")
 
     def test_a_gateway_error_on_the_check_keeps_the_login_and_starts_no_code(self):
-        from maisecrets import sref_client, vault, vault_refs
+        from maisecrets import mcp_servers, sref_client, vault
         self.sref("login", self.url)
         self.srv.approve()
         self.due()
         self.assertIn("logged in to 127.0.0.1", self.sref("login", self.url)[1])
-        backend, origin = vault.make_backend(self.cfg), vault_refs.origin_of(self.url)
+        backend, origin = vault.make_backend(self.cfg), mcp_servers.origin_of(self.url)
         starts = self.srv.device_starts
         with mock.patch.object(sref_client, "_post", return_value=(503, {})):
             code, text = self.sref("login", self.url)
@@ -1480,9 +1480,9 @@ class CoworkDeviceLoginTests(unittest.TestCase):
         self.assertEqual(self.srv.device_starts, starts, "no new code")
 
     def test_the_end_of_a_code_forgets_only_that_code(self):
-        from maisecrets import sref_client, vault, vault_refs
+        from maisecrets import mcp_servers, sref_client, vault
         self.sref("login", self.url)
-        backend, origin = vault.make_backend(self.cfg), vault_refs.origin_of(self.url)
+        backend, origin = vault.make_backend(self.cfg), mcp_servers.origin_of(self.url)
         rec = sref_client.device_pending(backend, origin)
         sref_client._device_end(backend, origin, "an older code ended", 0.5, keep_client=True, code="x" * 20)
         self.assertEqual(sref_client.device_pending(backend, origin), rec, "a newer code stays")
@@ -1505,13 +1505,13 @@ class CoworkDeviceLoginTests(unittest.TestCase):
 
     def test_the_real_poller_process_says_ok_and_finishes_the_login(self):
         # the real child: Python with the poller entry, the temp home, the fake gateway
-        from maisecrets import sref_client, vault, vault_refs
+        from maisecrets import mcp_servers, sref_client, vault
         conf = vault.HOME / "config.json"
         before = conf.read_text(encoding="utf-8")
         self.addCleanup(conf.write_text, before, encoding="utf-8")
         conf.write_text(json.dumps({**json.loads(before), "client_vault_cafile": self.srv.cert}), encoding="utf-8")
         self.sref("login", self.url)
-        backend, origin = vault.make_backend(self.cfg), vault_refs.origin_of(self.url)
+        backend, origin = vault.make_backend(self.cfg), mcp_servers.origin_of(self.url)
         self.addCleanup(lambda: sref_client.device_forget(backend, origin))      # a poller left behind then ends
         self.srv.approve()
         self.assertTrue(sref_client.start_device_poller(self.started[0]), "the child said ok")
@@ -1584,12 +1584,12 @@ class CoworkDeviceLoginTests(unittest.TestCase):
 
     def test_the_real_background_discovery_fills_the_cache_of_the_next_step(self):
         # the real child: Python with the discovery entry, the temp home, the fake gateway
-        from maisecrets import ner_gateway, sref_client, vault, vault_refs
+        from maisecrets import mcp_servers, ner_gateway, sref_client, vault
         conf = vault.HOME / "config.json"
         before = conf.read_text(encoding="utf-8")
         self.addCleanup(conf.write_text, before, encoding="utf-8")
         conf.write_text(json.dumps({**json.loads(before), "client_vault_cafile": self.srv.cert}), encoding="utf-8")
-        origin = vault_refs.origin_of(self.url)
+        origin = mcp_servers.origin_of(self.url)
         self.assertIsNone(ner_gateway.last_good(origin, self.url, 600), "the premise: no cached discovery")
         self.assertTrue(sref_client.start_background_discovery(self.url))
         end = time.monotonic() + 30

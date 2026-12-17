@@ -758,11 +758,11 @@ class SyncedInstallTests(_Env):
     def test_wipe_deletes_the_copies_of_the_client_config_it_made(self):
         # the guard's settings copies and the config copy before a header change may hold tokens; wipe takes them,
         # and nothing else beside them (#90)
-        from maisecrets import vault, vault_refs
+        from maisecrets import mcp_servers, vault
         settings = self.claude / "settings.json"
         settings.write_text(json.dumps({"env": {"A_TOKEN": "x"}}))
         made = [self.claude / "settings.json.bak-maisecrets-20260101-120000",
-                vault_refs.claude_json().with_name(vault_refs.claude_json().name + ".maisecrets-backup")]
+                mcp_servers.claude_json().with_name(mcp_servers.claude_json().name + ".maisecrets-backup")]
         kept = [self.claude / "settings.json.bak-mine", self.claude / "settings.json.bak-maisecrets-x", settings]
         for f in made + kept[:2]:
             f.write_text("{}")

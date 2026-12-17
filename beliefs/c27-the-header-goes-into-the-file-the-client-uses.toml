@@ -6,7 +6,7 @@ statement = "When the client uses a non-empty .config.json in its config folder,
 runner = ["tests/test_vault_config_path.py::Write::test_the_header_goes_into_config_json"]
 
 [proof]
-file = "maisecrets/vault_refs.py"
+file = "maisecrets/mcp_servers.py"
 find = '''    legacy, other = legacy_file(), global_file()
     try:'''
 replace = '''    legacy, other = legacy_file(), global_file()

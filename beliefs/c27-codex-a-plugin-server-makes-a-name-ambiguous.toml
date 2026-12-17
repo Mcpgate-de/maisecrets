@@ -6,6 +6,6 @@ statement = "A Codex plugin server, a stdio entry or a switched-off entry whose 
 runner = ["tests/test_codex_vault.py::ToolNames::test_a_plugin_server_of_the_same_name_names_nothing"]
 
 [proof]
-file = "maisecrets/codex_vault.py"
+file = "maisecrets/codex_servers.py"
 find = '''    name = server_of_tool(payload.get("tool_name"), servers, [*(n for n in every if n not in servers), *plugins])'''
 replace = '''    name = server_of_tool(payload.get("tool_name"), servers, [])'''

@@ -39,7 +39,7 @@ class RunsMaisecretsCodeTests(unittest.TestCase):
         Path(self.cwd, "detects.py").write_text("from maisecrets.detection import Detector\nimport maisecrets\n")
 
     def test_python_code_in_the_command_that_imports_maisecrets_is_refused(self):
-        for cmd in ('python3 -c "from maisecrets import vault_refs; vault_refs.bind_connector(1)"',
+        for cmd in ('python3 -c "from maisecrets import vault_refs; mcp_servers.bind_connector(1)"',
                     "python3 -c 'import maisecrets.vault as v'",
                     "python3 -c 'import os, maisecrets.hub'",
                     'python3 -c "from maisecrets.sref_hooks import pair_connector"',
