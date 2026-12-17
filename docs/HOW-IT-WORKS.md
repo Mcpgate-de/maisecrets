@@ -363,8 +363,10 @@ record (`findings_by_leaf`) share one pool of 64 KB for their gzip output; each 
 inflate 4 bytes per character of its own encoding. A key file inflates to about 1 byte per
 character, so records that spend the pool do not hide it; text that compresses more than 4:1 is
 read only to that point then. The result hook scans the strings of one tool result inside one gzip pool of
-1 MB above each run's own 4 bytes per character (#119): a string whose gzip the spent pool cuts short is
-withheld with a note, never read in part, and goes to a name service as filler only. The bounds count work, not time, so a busy machine decodes the
+1 MB above each run's own 4 bytes per character (#119): a string whose gzip a limit cuts short or never lets start (the spent pool, the rest of the text's 64 KB, no
+candidate left), with bytes after its first gzip member, or with a gzip run it cannot read in full for another
+reason (over 16,384 characters, cut into lines) (#214), is withheld with a note; gzip inside a decoded run is not
+inflated a second time, and goes to a name service as filler only. The bounds count work, not time, so a busy machine decodes the
 same. A text whose every line changes (a log in colour) is scanned twice, which about doubles its
 time. The typed prompt is scanned as it is, so a block there needs the value in the clear.
 

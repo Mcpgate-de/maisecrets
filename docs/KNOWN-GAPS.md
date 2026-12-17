@@ -201,8 +201,17 @@ a to-do.
   Bash output that Claude Code sends as an image.
 - **A tool result with much gzip output loses its later gzip strings (#119).**
   The strings of one result share one gzip pool of 1 MB above each run's own
-  4 bytes per encoded character. A string whose gzip the spent pool cuts short
-  is withheld with a note, never passed in part. In 584,426 tool results measured locally, the largest gzip
+  4 bytes per encoded character. A string whose gzip a limit cuts short or
+  never lets start (the spent pool, the rest of the text's 64 KB, no candidate
+  left), or with bytes after its first gzip member (#214), is withheld with a
+  note. So is a gzip run that is not read in full for another reason: over
+  16,384 characters, after 64 other runs or a spent budget, or cut into lines
+  (wrapped base64); a stray byte after the member counts too. Not covered, as
+  before: gzip inside a decoded run or inside gzip output is not inflated a
+  second time (a Helm release secret is base64 of base64 gzip), a text over
+  1 MB is not decoded, a zlib stream without the gzip header is not inflated,
+  and a run glued to other run characters is no run; their bytes reach the
+  model as base64 or hex. In 584,426 tool results measured locally, the largest gzip
   output of one result was 26 bytes.
 - **After the gzip budget of a record scan is spent, highly compressed text is
   read only in part (#116).** The library's record scan (`findings_by_leaf`)

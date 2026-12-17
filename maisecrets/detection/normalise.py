@@ -257,7 +257,8 @@ def _text(raw: bytes):
 @contextlib.contextmanager
 def one_gzip_pool(size: int = MAX_DECODED):
     """The texts normalised inside share one pool of `size` bytes for the gzip output above GZIP_OWN per encoded
-    character. Nested: the outer pool holds. pool_cuts() counts the gzip runs whose inflate the pool ended."""
+    character. Nested: the outer pool holds. pool_cuts() counts the gzip runs read only in part: an inflate a limit
+    ended or never let start, or bytes after the first member (#214)."""
     if _POOL.get() is not None:
         yield
         return
@@ -278,16 +279,22 @@ def pool_cuts() -> int:
 _PIECE = 4   # input bytes per inflate step; deflate makes at most 1032 bytes of one input byte
 
 
+def _member_follows(rest: bytes) -> bool:
+    """Whether anything but zero padding follows the first gzip member: a further member, or bytes that no inflate
+    reads (a value there would reach the model unread, Gate B of #214)."""
+    return bool(rest.lstrip(b"\x00"))
+
+
 def _inflate(raw: bytes, cap: int):
     """(the gzip output up to cap or None when the stream is broken, the bytes inflated, whether the stream ended
-    within the cap). A broken stream is inflated
+    within the cap, whether another gzip member follows: only the first is inflated, #214). A broken stream is inflated
     again in small pieces, so a stream that breaks late (a wrong trailer) counts the work before the break; the output
     of the piece that breaks is lost, and counts at its most (deflate gives at most 1032 bytes per input byte; one
     more for the bits zlib holds). So a broken stream is inflated twice and counted once."""
     try:
         whole = zlib.decompressobj(16 + zlib.MAX_WBITS)
         got = whole.decompress(raw, cap)
-        return got, len(got), whole.eof
+        return got, len(got), whole.eof, whole.eof and _member_follows(whole.unused_data)
     except zlib.error:
         pass
     d = zlib.decompressobj(16 + zlib.MAX_WBITS)
@@ -299,34 +306,57 @@ def _inflate(raw: bytes, cap: int):
             i += _PIECE
             tail = d.unconsumed_tail
     except zlib.error:
-        return None, len(out) + min(cap - len(out), (_PIECE + 1) * 1032), False
-    return bytes(out), len(out), d.eof
+        return None, len(out) + min(cap - len(out), (_PIECE + 1) * 1032), False, False
+    return bytes(out), len(out), d.eof, d.eof and _member_follows(d.unused_data)
 
 
 def _gunzip(raw: bytes, budget: Budget, own: int):
-    if raw[:2] != b"\x1f\x8b" or budget.candidates <= 0:
-        return None   # no candidate left: the take after the inflate would refuse its output
+    if raw[:2] != b"\x1f\x8b":
+        return None
     pool = _POOL.get()
     cap = budget.decoded if pool is None else min(budget.decoded, own + pool[0])
-    if cap <= 0:
-        return None
-    out, n, done = _inflate(raw, cap)
+    if budget.candidates <= 0 or cap <= 0:
+        if pool is not None:
+            pool[1] += 1   # a gzip run no limit lets inflate is a text read in part too (Gate B of #214)
+        return None   # no candidate left: the take after the inflate would refuse its output
+    out, n, done, more = _inflate(raw, cap)
     if pool is not None:   # the work, also of a broken stream (its trailer fails after the inflate)
         pool[0] -= max(0, n - own)
-        if out is not None and not done and len(out) >= cap and cap < budget.decoded:
-            pool[1] += 1   # the pool, not the text's own limit, ended this inflate
+        if out is not None and not done:
+            pool[1] += 1   # the stream did not end: a limit ended it, or it is cut (base64 wrapped into lines, #214)
+        elif out is not None and more:
+            pool[1] += 1   # a further gzip member (cat a.gz b.gz) is not read: the text is read in part (#214)
     if out is None or not budget.take(len(out)):
         return None
     return out
 
 
+def _is_gzip_run(run: str) -> bool:
+    """Whether a base64 or hex run starts with the gzip magic (1f 8b): base64 `H4sI`, hex `1f8b`."""
+    return run.startswith("H4sI") or run[:4].lower() == "1f8b"
+
+
+def _cut() -> None:
+    """A gzip run that is not read in full: one cut of the current pool, if any (#214)."""
+    pool = _POOL.get()
+    if pool is not None:
+        pool[1] += 1
+
+
 def decode_run(run: str, depth: int = MAX_DEPTH, budget=None):
-    """The text a base64 or hex run encodes, with runs inside it decoded too while depth lasts; None: no text."""
+    """The text a base64 or hex run encodes, with runs inside it decoded too while depth lasts; None: no text. Inside a
+    pool, a gzip run that a bound keeps from being read in full is a cut (#214): too long, or no budget. Gzip inside a
+    decoded run stays unread and is no cut: a Helm release secret (base64 of base64 gzip) would be withheld whole
+    (Gate B round 3)."""
     budget = budget or Budget()
     if depth <= 0 or len(run) > MAX_RUN:
+        if _is_gzip_run(run):
+            _cut()
         return None
     raw = _bytes(run)
     if raw is None or not budget.take(len(raw)):
+        if raw is not None and raw[:2] == b"\x1f\x8b":
+            _cut()
         return None
     if depth > 1:
         inner = _gunzip(raw, budget, GZIP_OWN * len(run))
@@ -377,7 +407,15 @@ def _stage(name: str, text: str, field_of=None):
     if name == "decode":
         if field_of is None:
             budget = Budget()
-            return _sub(text, RUN_RE, lambda m: decode_run(m.group(0), MAX_DEPTH, budget) or m.group(0), budget.spent)
+            looked = [0]
+
+            def one(m):
+                looked[0] = m.end()
+                return decode_run(m.group(0), MAX_DEPTH, budget) or m.group(0)
+            out = _sub(text, RUN_RE, one, budget.spent)
+            if budget.spent() and any(_is_gzip_run(m.group(0)) for m in RUN_RE.finditer(text, looked[0])):
+                _cut()                        # a gzip run after the spent budget is not read (Gate B of #214)
+            return out
         # a record scan: each field spends its own budget, as a scan of the field alone would (gateway review,
         # 2026-11-03: 70 hashes in one record kept a base64 secret in a later field from being decoded)
         budgets: dict = {}

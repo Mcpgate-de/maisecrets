@@ -2358,8 +2358,8 @@ def _images_as_notes(resp, paths: set, at: tuple = ()):
 # #119: the gzip output that one tool result may inflate in all its strings above each run's own part (GZIP_OWN
 # bytes per encoded character). Field data (584,426 local tool results): 2 held gzip, the largest inflated to 26 bytes
 GZIP_POOL = 1_048_576
-GZIP_HELD = ("[maisecrets withheld this text: the compressed data of this tool result used up what one result may "
-             "unpack, so the masking could not read all of this text.]")
+GZIP_HELD = ("[maisecrets withheld this text: it holds compressed data that the masking could not unpack in full (too "
+             "much for one tool result, or a second compressed part), so it could not check all of it.]")
 
 
 HELD_LINE_MIN = 20   # a shorter line of a withheld text stays in a transcript: it is likely to stand elsewhere too
@@ -2411,7 +2411,7 @@ def post_tool(payload: dict) -> dict:
     hidden = {"n": 0}
     hidden_runs: list[str] = []
 
-    # one gzip pool for the whole result (#119): a text whose gzip the pool cut short is withheld, never read in part
+    # one gzip pool for the whole result (#119): a text with gzip it could not read in full is withheld (#214)
     from .detection import normalise as _norm
     starved: set = set()
     gz_held = {"n": 0}
@@ -2539,7 +2539,8 @@ def post_tool(payload: dict) -> dict:
     if swap and not hit["n"] and not hidden["n"]:
         if client_of(payload) == "codex":
             return {"decision": "block", "reason": f"[maisecrets: {swap[2]}]\n\n{file_reads.as_text(new_response)}"}
-        return {"systemMessage": swap[2],
+        return {"systemMessage": swap[2] + (f" It withheld {gz_held['n']} text(s) whose compressed data it could not "
+                                            "unpack in full." if gz_held["n"] else ""),
                 "hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedToolOutput": new_response}}
     if not hit["n"] and not hidden["n"]:
         return _tw.rest_only(payload, new_response, held=bool(gz_held["n"]))
@@ -2573,7 +2574,9 @@ def post_tool(payload: dict) -> dict:
             return {"decision": "block",
                     "reason": f"[maisecrets: the tool ran and finished; this is not an error. {note}]\n\n{cleaned}"}
         return {
-            "systemMessage": f"maisecrets removed {hidden['n']} invisible character(s) from this {tool} result. "
+            "systemMessage": (f"maisecrets withheld {gz_held['n']} text(s) whose compressed data it could not unpack "
+                              "in full. " if gz_held["n"] else "") +
+                             f"maisecrets removed {hidden['n']} invisible character(s) from this {tool} result. "
                              "They can hide instructions; the text around them stays.",
             "hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedToolOutput": new_response,
                                    "additionalContext": note},
@@ -2615,6 +2618,8 @@ def post_tool(payload: dict) -> dict:
         "systemMessage": f"maisecrets masked {hit['n']} value(s) in this {tool} "
                          f"result before the AI saw it: {shown}."
                          + (f" It also removed {hidden['n']} invisible character(s)." if hidden["n"] else "")
+                         + (f" It withheld {gz_held['n']} text(s) whose compressed data it could not unpack in full."
+                            if gz_held["n"] else "")
                          + (f" {swap[2]}" if swap else "")
                          + not_a_secret.hint(entries),
         "hookSpecificOutput": {

@@ -69,7 +69,7 @@ def cut(layer, s: str, found: list) -> tuple:
 
 def rest_only(payload: dict, new_response, codex: bool | None = None, held: bool = False) -> dict:
     """The answer of post_tool for a result in which nothing was masked: {} unless the walk withheld a rest or a text
-    (`held`: its gzip was more than the result's pool, #119); then the walked result in place of the output (Codex: a
+    (`held`: its gzip could not be read in full, #119 and #214); then the walked result in place of the output (Codex: a
     block whose reason is the output)."""
     from . import remote_layer as _rl
     if not _rl.NER_DOWN.get("cut") and not held:
@@ -84,8 +84,8 @@ def rest_only(payload: dict, new_response, codex: bool | None = None, held: bool
                 "reason": f"[maisecrets: the tool ran and finished; this is not an error.]\n\n{text}"}
     out = {"hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedToolOutput": new_response}}
     if held:   # the person sees it too, not only the model (Gate B of #119)
-        out["systemMessage"] = ("maisecrets withheld a text of this tool result: its compressed data was more than "
-                                "one result may unpack, so it could not be checked.")
+        out["systemMessage"] = ("maisecrets withheld a text of this tool result: its compressed data could not be "
+                                "unpacked in full, so it could not be checked.")
     return out
 
 
