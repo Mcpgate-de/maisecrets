@@ -683,7 +683,8 @@ class DockerLogsOptionsAfterTheNameOfIssue141Tests(unittest.TestCase):
                        "docker logs -- web", "docker logs --tail 5 -- web", "docker logs web --tail 5 --",
                        "docker logs web -n50", "docker logs web -tn 50", "docker logs web -tn50",
                        "docker logs web --timestamps=true", "docker compose logs api worker --tail 20",
-                       "docker compose logs api --tail 20 worker", "docker compose logs --tail 20"):
+                       "docker compose logs api --tail 20 worker", "docker compose logs --tail 20",
+                       "docker compose logs -- api", "docker logs web --", "docker exec web ls -t"):
             with self.subTest(remote):
                 self.assertEqual(_calls("ssh lb1 " + shlex_quote(remote)), [("lb1", "read")])
 
@@ -694,7 +695,9 @@ class DockerLogsOptionsAfterTheNameOfIssue141Tests(unittest.TestCase):
                        "docker logs -- -f", "docker logs web -- --tail 5", "docker logs web -tf",
                        "docker logs web -ft", "docker logs web -n", "docker logs web --timestamps=yes",
                        "docker logs web --follow=true", "docker compose logs api worker --follow",
-                       "docker exec web -i ls"):
+                       "docker exec web -i ls",
+                       # exec keeps its options before the program: -i here is an option of cat (Gate B)
+                       "docker exec web cat /etc/hostname -i", "docker compose logs api -- -f"):
             with self.subTest(remote):
                 self.assertEqual(_calls("ssh lb1 " + shlex_quote(remote)), [("lb1", "write")])
 
