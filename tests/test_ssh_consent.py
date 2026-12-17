@@ -610,6 +610,68 @@ class LocalCodeOfIssue130Tests(unittest.TestCase):
                 self.assertEqual(_decision(_pre(command)), "ask")
 
 
+class MetadataReadsAndNoOpsOfIssue141Tests(unittest.TestCase):
+    """#141 proposals 3 to 5 (field data): the clock, a wait, a no-op, a program lookup and a line of fixed text are
+    reads; each form that sets the clock, runs a program, waits without end or writes a file keeps the ask, with the
+    reason of its own."""
+
+    def test_the_clock_a_wait_a_lookup_and_fixed_text_are_reads(self):
+        for remote in ("date; hostname; uname -a", "date -u +%F", "date '+%F %T'", "date -I", "date -Iseconds",
+                       "date --iso-8601=seconds", "date -uR", "date --universal", "date '+%F (%Z)'", "date +%s",
+                       "sleep 2; true; uptime", "sleep 0.5", "sleep .5", "sleep 2s", "sleep 1m", "sleep 300",
+                       "which docker", "which -a python3", "which git docker", "command -v nginx",
+                       "command -v git jq", "echo", "echo a b c", "echo == disk; df -h", "echo '--- disk ---'; df -h",
+                       "echo ---", "echo -n start; uptime", "echo -e done", "echo -ne x", "echo -E x",
+                       "echo -e '\\n=== mem ==='; free -h", "echo -e 'a\\tb'"):
+            with self.subTest(remote):
+                self.assertEqual(_calls("ssh lb1 " + shlex_quote(remote)), [("lb1", "read")])
+
+    def test_a_clock_change_a_program_start_or_a_file_write_keeps_the_ask_with_its_reason(self):
+        cases = {
+            "date with an option or operand outside the display forms": (
+                "date -s 2026-01-01", "date 010100002026", "date --set=now", "date +%F extra", "date +%F +%T",
+                "date -u 010100002026", "date +%F -u", "date -d tomorrow", "date @123",
+                "date -s '+1 hour'", "date -us '+1 hour'", "date -r /etc/passwd", "date -f /etc/passwd",
+                "date --file=/etc/shadow", "date --reference=/x", "date -v+1d", "date -j", "date --debug",
+                "date '+%F|%T'"),
+            "command without -v NAME (it runs the program)": (
+                "command nginx", "command -v", "command ls -v", "command -v ls -la", "command -v ./x", "command -v x/y",
+                "command -p ls"),
+            "which with an option, a path or no name": ("which", "which ../x", "which x/y", "which -s x", "which -i x"),
+            f"sleep longer than {ssh_consent._SLEEP_MAX} s or not one number": (
+                "sleep infinity", "sleep", "sleep 1 2", "sleep -1", "sleep 1d", "sleep 2h", "sleep 301", "sleep 6m",
+                "sleep \u0663", "sleep 1e2"),
+            "true with an operand": ("true x",),
+        }
+        for why, remotes in cases.items():
+            for remote in remotes:
+                with self.subTest(remote):
+                    v = ssh_consent.classify("ssh lb1 " + shlex_quote(remote), parse)
+                    self.assertEqual([(c.host, c.kind) for c in v.calls], [("lb1", "write")],
+                                     "an ssh call that is not a read asks (none would skip the ask too)")
+                    self.assertIn(why, v.calls[0].why)
+
+    def test_a_redirect_a_pipe_into_a_program_or_an_expansion_keeps_the_ask(self):
+        for remote in ("echo x > /etc/motd", "echo x >> ~/.bashrc", "echo x 2>/tmp/a", "echo x | sh",
+                       "echo x | tee /etc/motd", "echo x | xargs rm", "echo $HOME", "echo `id`", "which $(id -un)",
+                       "sleep 1; rm -f /tmp/x", "true && reboot"):
+            with self.subTest(remote):
+                self.assertEqual(_calls("ssh lb1 " + shlex_quote(remote)), [("lb1", "write")])
+
+    def test_the_new_reads_behind_sudo_n_docker_exec_su_c_and_in_a_fixed_host_loop(self):
+        for command, want in (("ssh lb1 'sudo -n date'", [("lb1", "read")]),
+                              ("ssh lb1 'sudo -n date -s now'", [("lb1", "write")]),
+                              ("ssh lb1 'docker exec web date'", [("lb1", "read")]),
+                              ("ssh lb1 'docker exec web command nginx'", [("lb1", "write")]),
+                              ("ssh lb1 'sudo -n su - root -c \"date; uptime\"'", [("lb1", "read")]),
+                              ("ssh lb1 'sudo -n su - root -c \"date -s now\"'", [("lb1", "write")]),
+                              ("for h in lb1 lb2; do ssh $h 'date; uptime'; done", [("lb1", "read"), ("lb2", "read")]),
+                              ("for h in lb1 lb2; do ssh $h 'date -s now'; done",
+                               [("lb1", "write"), ("lb2", "write")])):
+            with self.subTest(command):
+                self.assertEqual(_calls(command), want)
+
+
 class FieldMentionsOfIssue141Tests(unittest.TestCase):
     """#141: two asks of 2026-12-02 where the line starts no ssh. The word sat in a sed and a grep pattern of a line
     whose loop runs $s over shell names, and in a path in PYTHONPATH before a command."""
