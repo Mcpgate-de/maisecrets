@@ -610,6 +610,27 @@ class LocalCodeOfIssue130Tests(unittest.TestCase):
                 self.assertEqual(_decision(_pre(command)), "ask")
 
 
+class MetadataReadsAndNoOpsOfIssue141Tests(unittest.TestCase):
+    """#141 proposals 3 to 5 (field data): the clock, a wait, a no-op, a program lookup and a line of fixed text are
+    reads; each form that sets the clock, runs a program or writes a file keeps the ask."""
+
+    def test_the_clock_a_wait_a_lookup_and_fixed_text_are_reads(self):
+        for remote in ("date; hostname; uname -a", "date -u +%F", "date '+%F %T'", "date -I", "sleep 2; true; uptime",
+                       "sleep 0.5", "which docker", "which -a python3", "command -v nginx",
+                       "echo == disk; df -h", "echo -n start; uptime", "echo -e done"):
+            with self.subTest(remote):
+                self.assertEqual(kind("ssh lb1 " + shlex_quote(remote)), "read")
+
+    def test_a_clock_change_a_program_start_or_a_file_write_keeps_the_ask(self):
+        for remote in ("date -s 2026-01-01", "date 010100002026", "date --set=now", "date +%F extra",
+                       "command nginx", "command -v", "command -p ls", "which", "which ../x",
+                       "sleep infinity", "sleep 1; rm -f /tmp/x", "true && reboot",
+                       "echo x > /etc/motd", "echo x >> ~/.bashrc", "echo x 2>/tmp/a", "echo x | sh",
+                       "echo x | tee /etc/motd", "echo $HOME", "echo `id`", "echo -e '\\x41'"):
+            with self.subTest(remote):
+                self.assertNotEqual(kind("ssh lb1 " + shlex_quote(remote)), "read")
+
+
 class FieldMentionsOfIssue141Tests(unittest.TestCase):
     """#141: two asks of 2026-12-02 where the line starts no ssh. The word sat in a sed and a grep pattern of a line
     whose loop runs $s over shell names, and in a path in PYTHONPATH before a command."""

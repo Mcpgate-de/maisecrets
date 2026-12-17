@@ -103,7 +103,16 @@ _READ: dict[str, tuple[set[str], str]] = {
     "wc": ({"-l", "-c", "-w", "-m"}, "paths"),
     "du": ({"-s", "-h", "-sh", "-c"}, "paths"),
     "systemctl": ({"--no-pager"}, "systemctl"),
+    # #141 (field data): the clock, a wait, a no-op, a program lookup and a line of fixed text
+    "date": ({"-u", "-R", "-I", "--utc"}, "date"),
+    "sleep": (set(), "seconds"),
+    "true": (set(), "none"),
+    "which": ({"-a"}, "names"),
+    "command": (set(), "lookup"),
+    "echo": ({"-n", "-e"}, "text"),
 }
+_PROGRAM_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
+_DATE_FORMAT = re.compile(r"^\+[%A-Za-z0-9 :_./,-]*$")
 _SYSTEMCTL_VERBS = {"is-active", "is-enabled", "is-failed", "list-units", "list-timers"}
 _UNIT_RE = re.compile(r"^[A-Za-z0-9@._:-]+$")
 _PATH_RE = re.compile(r"^/[A-Za-z0-9._/+@-]*$")
@@ -369,6 +378,8 @@ def _why_not_read(remote: str, parse: Parser, tty: bool = False, local_dollar: b
 
 
 def _args_ok(cmd: str, args: list[str], opts: set[str], mode: str) -> bool:
+    if mode == "lookup":                     # command -v NAME only: `command NAME` runs NAME
+        return args[:1] == ["-v"] and len(args) > 1 and all(_PROGRAM_NAME_RE.match(a) for a in args[1:])
     rest: list[str] = []
     for a in args:
         if a in opts:                        # a named option, also BSD style without a dash
@@ -382,6 +393,14 @@ def _args_ok(cmd: str, args: list[str], opts: set[str], mode: str) -> bool:
         return all(_path_ok(p) for p in rest)
     if mode == "systemctl":
         return bool(rest) and rest[0] in _SYSTEMCTL_VERBS and all(_UNIT_RE.match(u) for u in rest[1:])
+    if mode == "date":                       # no operand but a +FORMAT: a time operand sets the clock
+        return len(rest) <= 1 and all(_DATE_FORMAT.match(r) for r in rest)
+    if mode == "seconds":
+        return len(rest) == 1 and bool(re.fullmatch(r"\d+(?:\.\d+)?[smh]?", rest[0]))
+    if mode == "names":
+        return bool(rest) and all(_PROGRAM_NAME_RE.match(r) for r in rest)
+    if mode == "text":                       # fixed text; a redirect or $ is judged before the words
+        return all("\\" not in r for r in rest) if "-e" in args else True
     return False
 
 

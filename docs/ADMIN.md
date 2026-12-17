@@ -302,7 +302,9 @@ host, `sshfs`, `ssh-copy-id`, `mosh`, `autossh`), also behind `cd …&&`,
   `2>&1` and `>/dev/null` (any other redirect asks, also a local one: the hook
   cannot tell a quoted `">"` that ssh hands to the remote shell from a local
   one): host metadata (`uptime`, `df -h`, `free`, `uname`, `ls`, `du`, `wc`,
-  `stat`, `systemctl is-active`), and since #117 the reads of content: `cat`,
+  `stat`, `systemctl is-active`; since #141 also `date` with no operand but a
+  `+FORMAT`, `sleep N`, `true`, `which`, `command -v` and `echo` of fixed
+  text), and since #117 the reads of content: `cat`,
   `head`, `tail` (not `-f`), `grep` (not `-r`, `-d` or `-f`), `sha256sum`,
   `find` without an action, `sort`, `uniq`, `cut` and `tr` in a pipe, `cd`
   and `&&` between them, `docker ps`, `docker logs` (not `-f`), `docker
