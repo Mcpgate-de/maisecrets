@@ -455,7 +455,7 @@ def _dmesg_ok(args: list[str]) -> bool:
         elif a == "-l" and k + 1 < len(args) and _DMESG_LEVEL.fullmatch(args[k + 1]):
             k += 1
         elif not (a.startswith("--level=") and _DMESG_LEVEL.fullmatch(a[8:]) or
-                  a.startswith("-l") and not a.startswith("--") and _DMESG_LEVEL.fullmatch(a[2:])):
+                  a.startswith("-l") and _DMESG_LEVEL.fullmatch(a[2:])):
             return False
         k += 1
     return nopager or not human

@@ -756,7 +756,8 @@ class HostStateReadsOfIssue141Tests(unittest.TestCase):
     def test_stats_that_stream_a_wide_template_or_another_verb_keeps_the_ask(self):
         self._all(("docker stats", "docker stats web", "docker stats --no-stream=false", "docker stats -a",
                    "docker stats --format --no-stream", "docker stats web --no-stream",
-                   "docker stats --no-stream -- web", "docker stats --no-stream --format '{{json .}}'",
+                   "docker stats --no-stream -- web", "docker stats --no-stream web ../x",
+                   "docker stats --no-stream --format '{{json .}}'",
                    "docker stats --no-stream --format '{{.Repository}}'", "docker stats --no-stream --format json",
                    "docker images --format '{{json .}}'", "docker images --format json",
                    "docker images --format '{{.Name}}'", "docker images --format '{{printf \"%v\" .}}'",
