@@ -144,12 +144,7 @@ maisecrets has no server, no account, no API key and no telemetry. It needs no c
   your values, not a login to maisecrets, and they never go to the publisher.
 - The values it finds stay on your machine, in the store above, and expire (24 hours by default).
 - It reads no credential of yours to send it anywhere. Where the source reads a token, an environment variable or a
-  header, it does so to detect a value and mask it, or to recognise a server token that one of your own MCP servers
-  sent.
-- Vault references (optional, off until such a server sends a token): for an MCP server that you added yourself
-  (user scope, an `https` URL) and that names a vault endpoint, maisecrets makes a random key per server and asks
-  that same server over HTTPS for the values behind its own tokens. No request goes to any other host.
-  `client_header: false` turns this off.
+  header, it does so to detect a value and mask it.
 - `/maisecrets report` prints an issue text and a prefilled link. It opens no browser and sends nothing.
 - The star line and button (Claude Code with the mod): only after your click, maisecrets runs your own GitHub CLI
   once, `gh api --hostname github.com -X PUT user/starred/Mcpgate-de/maisecrets`. `gh` uses the github.com login

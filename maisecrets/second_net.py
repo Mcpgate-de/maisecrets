@@ -409,7 +409,7 @@ def _mask_result(payload: dict) -> dict:
     if not isinstance(texts, list) or not all(isinstance(t, str) for t in texts):
         raise ValueError("texts")
     session = payload.get("session_id") if isinstance(payload.get("session_id"), str) else None
-    from . import detect, hooks, vault_refs
+    from . import detect, hooks, mcp_servers
     from .home import regions_from_config
     from .placeholder import REFERENCES
     from .sources import PLUGIN_SOURCES
@@ -418,7 +418,7 @@ def _mask_result(payload: dict) -> dict:
     detect.use_regions(regions_from_config)
     detect.use_sources(PLUGIN_SOURCES)
     detect.use_references(REFERENCES)
-    vault_refs.use_client("claude")
+    mcp_servers.use_client("claude")
     # the shape of a Claude Code payload (prompt_id): the answer is Claude's updatedToolOutput. No file path, so a
     # value in a test file is masked here, where post_tool may keep it as a fixture
     tool = str(payload.get("tool_name") or "tool")[:80]

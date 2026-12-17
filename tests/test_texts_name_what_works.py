@@ -20,7 +20,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _isolate  # noqa: E402,F401  first: a temp vault home, never the real one
 
-from maisecrets import cli, codex_vault, hooks, notices, settings, terms_cli  # noqa: E402
+from maisecrets import cli, hooks, notices, settings, terms_cli  # noqa: E402
 from maisecrets.vault import HOME, Vault  # noqa: E402
 
 CONFIG = '{"backend": "jsonfile", "allow_plaintext_store": true}'
@@ -121,15 +121,6 @@ class SendCommandTests(unittest.TestCase):
             reason = out["hookSpecificOutput"]["permissionDecisionReason"]
             self.assertIn("/maisecrets send sends the blocked prompt", reason)
             self.assertNotIn("/ms ", reason)
-
-
-class CodexTests(unittest.TestCase):
-    def test_codex_is_told_the_sentence_it_can_send(self):
-        # Codex has no plugin slash commands; its form of a settings change is `maisecrets: set KEY VALUE`
-        text = codex_vault.notice("probe-server")
-        self.assertIn("send this alone as your prompt: maisecrets: set client_header off.", text)
-        self.assertNotIn("/maisecrets settings", text)
-        self.assertIn("the AI still sees only placeholders", text)
 
 
 class ListAndTermTests(unittest.TestCase):

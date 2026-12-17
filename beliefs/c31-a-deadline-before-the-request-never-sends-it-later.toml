@@ -6,7 +6,7 @@ statement = "A request whose deadline came while it still connected counts as ne
 runner = ["tests/test_sref_client.py::SrefClientTests::test_a_deadline_inside_the_handshake_never_sends_the_request_later"]
 
 [proof]
-file = "maisecrets/vault_refs.py"
+file = "maisecrets/server_net.py"
 find = '''            if box.get("cancelled"):
                 late = TimeoutError("no time left before the request")'''
 replace = '''            if False:

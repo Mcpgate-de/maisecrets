@@ -6,6 +6,6 @@ statement = "A pairing more than 15 minutes after the typed login binds nothing.
 runner = ["tests/test_sref_hooks.py::SrefBashTests::test_no_login_mark_a_stale_one_or_a_bad_nonce_binds_nothing"]
 
 [proof]
-file = "maisecrets/vault_refs.py"
+file = "maisecrets/mcp_servers.py"
 find = '''now - LOGIN_MARK_TTL < t <= now + 60'''
 replace = '''t <= now + 60'''

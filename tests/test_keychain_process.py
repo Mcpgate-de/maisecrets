@@ -590,41 +590,41 @@ class HookPathCatchesTests(unittest.TestCase):
         return b
 
     def test_the_prune_of_server_values(self):
-        from maisecrets import vault_refs
+        from maisecrets import released_values
         data = {"s1": [{"name": "_maisecrets_vrel_a", "t": 0}, {"name": "_maisecrets_vrel_b", "t": 0}]}
         with self.assertRaises(CodedError):
-            vault_refs._prune(self.backend(self.LATE), json.loads(json.dumps(data)), time.time())
+            released_values._prune(self.backend(self.LATE), json.loads(json.dumps(data)), time.time())
         b = self.backend(self.REFUSED)
-        self.assertEqual(vault_refs._prune(b, json.loads(json.dumps(data)), time.time()), data)
+        self.assertEqual(released_values._prune(b, json.loads(json.dumps(data)), time.time()), data)
         self.assertEqual(b.delete.call_count, 2)
 
     def test_the_session_end(self):
-        from maisecrets import vault_refs
+        from maisecrets import released_values, state_files
         from maisecrets.home import atomic_write
-        self.addCleanup(lambda: vault_refs.RELEASED.unlink() if vault_refs.RELEASED.exists() else None)
+        self.addCleanup(lambda: released_values.RELEASED.unlink() if released_values.RELEASED.exists() else None)
         for exc in (self.LATE, self.REFUSED):
             with self.subTest(exc=exc.incident_cause):
-                vault_refs.DIR.mkdir(parents=True, exist_ok=True)
-                atomic_write(vault_refs.RELEASED, json.dumps(
+                state_files.DIR.mkdir(parents=True, exist_ok=True)
+                atomic_write(released_values.RELEASED, json.dumps(
                     {"s1": [{"name": "_maisecrets_vrel_a", "t": time.time()},
                             {"name": "_maisecrets_vrel_b", "t": time.time()}]}))
                 b = self.backend(exc)
                 if exc is self.LATE:
                     with self.assertRaises(CodedError):
-                        vault_refs.end_session(b, "s1")
+                        released_values.end_session(b, "s1")
                     self.assertEqual(b.delete.call_count, 1, "no wait for each name")
                 else:
-                    self.assertEqual(vault_refs.end_session(b, "s1"), 0)
+                    self.assertEqual(released_values.end_session(b, "s1"), 0)
                     self.assertEqual(b.delete.call_count, 2)
-                left = json.loads(vault_refs.RELEASED.read_text(encoding="utf-8"))["s1"]
+                left = json.loads(released_values.RELEASED.read_text(encoding="utf-8"))["s1"]
                 self.assertEqual([i["t"] for i in left], [0, 0], "expired and indexed: the next prune deletes them")
 
     def test_the_notes_of_a_tool_result(self):
-        from maisecrets import hooks, sref_hooks, vault_refs
+        from maisecrets import hooks, sref_hooks
         mcp = {"hook_event_name": "PostToolUse", "tool_name": "mcp__fake__read", "session_id": "S1",
-               "tool_input": {}, "tool_response": "fake output \u27e6EMAIL_1\u27e7"}
+               "tool_input": {}, "tool_response": "fake output"}
         bash = {**mcp, "tool_name": "Bash", "tool_input": {"command": "true"}, "tool_response": "fake output"}
-        for name, target, payload in (("note_result", mock.patch.object(vault_refs, "note_result"), mcp),
+        for name, target, payload in (("sref note of an MCP result", mock.patch.object(hooks, "_sref_note"), mcp),
                                       ("sref note", mock.patch.object(hooks, "_sref_note"), bash),
                                       ("account", mock.patch.object(sref_hooks, "account_notice"), bash)):
             with self.subTest(name=name):

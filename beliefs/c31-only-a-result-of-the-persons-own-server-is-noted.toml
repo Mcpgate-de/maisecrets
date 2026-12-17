@@ -1,0 +1,13 @@
+# c31-only-a-result-of-the-persons-own-server-is-noted: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c31-only-a-result-of-the-persons-own-server-is-noted"
+control = "C31"
+serves = ["M3.3"]
+statement = '''Only a result of an MCP server of the person's own configuration notes a reference: a server of a project's .mcp.json cannot make one resolve.'''
+runner = ["tests/test_sref_notes.py::SrefNoteTests::test_only_a_server_of_the_user_configuration_counts"]
+
+[proof]
+file = "maisecrets/mcp_servers.py"
+find = '''    if server.get("source") == "user":
+        return name'''
+replace = '''    if server.get("source") in ("user", "project"):
+        return name'''

@@ -216,7 +216,7 @@ _SREF_LOGIN_RE = re.compile(r"\A\s*/maisecrets:sref[ \t]+login[ \t]+([A-Za-z0-9_
 
 def note_typed_login(prompt: str, payload: dict, typed: bool) -> None:
     """The person typed (or pressed the pane button for) /maisecrets sref login NAME in this session: the command that
-    this session runs may bind a proposed claude.ai connector NAME (vault_refs.bind_connector). Never raises."""
+    this session runs may bind a proposed claude.ai connector NAME (mcp_servers.bind_connector). Never raises."""
     m = _SREF_LOGIN_RE.match(prompt or "")
     session = payload.get("session_id")
     if not m or not typed or payload.get("agent_id") or not isinstance(session, str) or not session:

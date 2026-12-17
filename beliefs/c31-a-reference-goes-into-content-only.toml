@@ -1,0 +1,13 @@
+# c31-a-reference-goes-into-content-only: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c31-a-reference-goes-into-content-only"
+control = "C31"
+serves = ["M3.3"]
+statement = '''A reference in a file path of Write, Edit or NotebookEdit is refused: the gateway would choose the file after the home check saw only the reference.'''
+runner = ["tests/test_sref_hooks.py::SrefBashTests::test_a_reference_in_the_path_is_refused"]
+
+[proof]
+file = "maisecrets/hooks.py"
+find = '''    if outside:
+        return _deny(f"maisecrets: ⟦{outside[0]}⟧ came from a server'''
+replace = '''    if False:
+        return _deny(f"maisecrets: ⟦{outside[0]}⟧ came from a server'''

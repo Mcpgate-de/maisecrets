@@ -196,7 +196,7 @@ mission = "M4"
 
 [[claim]]
 source = "PRIVACY.md"
-quote = "Vault references (only after an MCP server you added yourself sent a server token and names a vault endpoint)"
+quote = "Sensitive References (only after a gateway of yours showed one)"
 kind = "promise"
 mission = "M3"
 
@@ -232,12 +232,6 @@ mission = "M6"
 
 [[claim]]
 source = "PRIVACY.md"
-quote = "Vault references: after an MCP server that you added yourself"
-kind = "promise"
-mission = "M3"
-
-[[claim]]
-source = "PRIVACY.md"
 quote = "A named-entity service (`remote_detector`, off by default)"
 kind = "promise"
 mission = "M6"
@@ -250,7 +244,7 @@ mission = "M6"
 
 [[claim]]
 source = "PRIVACY.md"
-quote = "holds the server tokens seen, the key ids and endpoints, each server's link state and the copy of the Codex profile file (below), never a value or a key of maisecrets; a value a server gave stays in the store for one hour"
+quote = "holds the names of the store entries of the values a gateway gave and the folder each Codex session began in, never a value or a key of maisecrets; a value a gateway gave stays in the store for one hour after the last output of its session, at most 24 hours"
 kind = "promise"
 mission = "M4"
 

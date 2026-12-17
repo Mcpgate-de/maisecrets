@@ -6,7 +6,7 @@ statement = "Each pairing sends the connector a fresh random nonce of 43 base64u
 runner = ["tests/test_sref_hooks.py::SrefBashTests::test_a_second_pair_due_replaces_the_nonce_and_a_nonce_serves_once"]
 
 [proof]
-file = "maisecrets/vault_refs.py"
+file = "maisecrets/mcp_servers.py"
 find = '''    nonce = secrets.token_urlsafe(32)
 '''
 replace = '''    nonce = "n" * 43

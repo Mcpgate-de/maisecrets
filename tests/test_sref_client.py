@@ -16,6 +16,7 @@ import tempfile
 import time
 import unittest
 import urllib.request
+from urllib.parse import parse_qsl, urlencode
 from pathlib import Path
 from unittest import mock
 
@@ -31,7 +32,7 @@ from maisecrets.vault import JsonFileBackend  # noqa: E402
 HAS_OPENSSL = shutil.which("openssl") is not None
 if HAS_OPENSSL:
     from sref_server import SrefServer  # noqa: E402
-    from vault_server import make_cert  # noqa: E402
+    from local_tls import make_cert  # noqa: E402
 
 VALUE_MAIL, VALUE_NAME = "value-one@example.org", "Value Two"
 _CERT: tuple | None = None
@@ -122,6 +123,122 @@ class SrefClientTests(unittest.TestCase):
         self.assertTrue(S.logged_in(self.backend, self.found["origin"]))
         stored = self.backend.get(S._entry(self.found["origin"]))
         self.assertIn("srefr_", stored)
+
+    def _answer(self, change):
+        """A login whose browser answer `change` (query pairs -> query pairs) rewrites; (the refusal or "", the bodies
+        that went to a token endpoint)."""
+        real, sent = S._request, []
+
+        def spy(cfg, method, url, headers, body, *a, **k):
+            if url.endswith("/auth/token"):
+                sent.append((url, body))
+            return real(cfg, method, url, headers, body, *a, **k)
+
+        def browser(url):
+            ctx = ssl.create_default_context(cafile=self.srv.cert)
+            opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx), _NoRedirect())
+            with self.assertRaises(urllib.error.HTTPError) as got:
+                opener.open(url)
+            location = got.exception.headers["Location"]
+            got.exception.close()
+            base, query = location.split("?", 1)
+            try:
+                urllib.request.urlopen(base + "?" + urlencode(change(parse_qsl(query))), timeout=5).close()
+            except urllib.error.HTTPError as exc:
+                exc.close()
+        with mock.patch.object(S, "_request", spy):
+            try:
+                S.login(self.cfg, self.backend, self.found, browser, wait=10)
+            except S.Refused as exc:
+                return str(exc), sent
+        return "", sent
+
+    def test_an_answer_of_another_issuer_sends_no_code_and_ends_the_login(self):
+        # #216: a server the person logs in to sends the browser on to an honest gateway; that gateway's code must not
+        # go to the first server's token endpoint
+        other = "https://honest.example"
+
+        def swap(pairs):
+            return [(k, other if k == "iss" else v) for k, v in pairs]
+        for name, change in (
+                ("another issuer", swap),
+                ("no issuer, though the metadata announces one", lambda p: [x for x in p if x[0] != "iss"]),
+                ("an empty issuer", lambda p: [(k, "" if k == "iss" else v) for k, v in p]),
+                # the redirect address registered at the honest gateway can carry an iss of its own, before the real one
+                ("the right issuer first, the real one after it", lambda p: [("iss", self.srv.url)] + swap(p)),
+                ("the real one first, the right issuer after it", lambda p: swap(p) + [("iss", self.srv.url)]),
+                ("two codes", lambda p: p + [("code", "x")]),
+                ("the state twice", lambda p: p + [("state", "x")]),
+                ("any other name twice", lambda p: p + [("x", "1"), ("x", "2")]),
+                ("a refusal of another issuer", lambda p: [("error", "access_denied")]
+                 + [x for x in swap(p) if x[0] != "code"])):
+            with self.subTest(name):
+                began = time.monotonic()
+                why, sent = self._answer(change)
+                self.assertLess(time.monotonic() - began, 8, "the answer ends the login, not its wait of 10 s")
+                self.assertIn("did not come from this gateway", why)
+                self.assertEqual(sent, [], "no code and no verifier left the computer")
+                self.assertFalse(S.logged_in(self.backend, self.found["origin"]))
+
+    def test_the_answer_of_this_issuer_logs_in(self):
+        why, sent = self._answer(lambda p: p)
+        self.assertEqual((why, len(sent)), ("", 1))
+        self.assertTrue(S.logged_in(self.backend, self.found["origin"]))
+
+    def test_a_gateway_that_announces_no_issuer_parameter_may_leave_it_out(self):
+        self.found = {**self.found, "iss_always": False}
+        self.assertEqual(self._answer(lambda p: [x for x in p if x[0] != "iss"])[0], "")
+        for other in ("https://honest.example", ""):
+            with self.subTest(other):
+                self.assertIn("did not come from this gateway",
+                              self._answer(lambda p: [(k, other if k == "iss" else v) for k, v in p])[0])
+
+    def _metadata(self, change: dict):
+        """discover() with `change` laid over the login metadata; None drops the field."""
+        real = S._get_json
+
+        def get(cfg, where, *a, **k):
+            data = real(cfg, where, *a, **k)
+            if not where.endswith("oauth-authorization-server"):
+                return data
+            return {k: v for k, v in {**data, **change}.items() if v is not None}
+        with mock.patch.object(S, "_get_json", get):
+            return S.discover(self.cfg, self.srv.url + "/mcp")
+
+    def test_metadata_of_another_issuer_names_no_resolver(self):
+        url = self.srv.url
+        for issuer in ("https://honest.example", None, url + "/tenant", url + "?x=1", 7):
+            with self.subTest(issuer):
+                self.assertIsNone(self._metadata({"issuer": issuer}))
+                self.assertTrue(S.discovery_failed(), "said as a failure, not as a server without references")
+                self.assertIn("does not name this server as its issuer", S.no_resolver("gw"))
+        self.assertEqual((self.found["issuer"], self.found["iss_always"], self.found["s256"]), (url, True, True))
+        # a slash at the end is the same server; the browser's answer must then repeat it
+        slash = self._metadata({"issuer": url + "/"})
+        self.assertTrue(S._answer_ok({"iss": [url + "/"]}, slash))
+        self.assertFalse(S._answer_ok({"iss": [url]}, slash))
+
+    def test_metadata_without_s256_stops_the_login_in_the_browser_only(self):
+        self.srv.device = True
+        for methods in (None, "S256", ["plain"]):
+            with self.subTest(methods):
+                self.found = self._metadata({"code_challenge_methods_supported": methods})
+                self.assertEqual(self.found["device"], self.srv.url + "/auth/device", "the device login needs no PKCE")
+                opened = []
+                with self.assertRaisesRegex(S.Refused, "does not list S256"):
+                    S.login(self.cfg, self.backend, self.found, opened.append, wait=5)
+                self.assertEqual(opened, [])
+
+    def test_metadata_that_announces_no_issuer_parameter_is_kept_so(self):
+        self.assertIs(self._metadata({"authorization_response_iss_parameter_supported": None})["iss_always"], False)
+
+    def test_a_kept_discovery_without_an_issuer_is_not_used(self):
+        # a record of a version before #216 has no such field: a login with it could not check the answer
+        origin = self.found["origin"]
+        old = {k: v for k, v in self.found.items() if k not in ("issuer", "iss_always", "s256")}
+        self.assertTrue(S._same_origin(self.found, origin), "premise")
+        for found in (old, {**self.found, "issuer": "https://honest.example"}):
+            self.assertFalse(S._same_origin(found, origin))
 
     def test_a_forged_state_ends_the_login_without_a_token(self):
         with self.assertRaises(S.Refused):
@@ -644,6 +761,40 @@ class SrefClientTests(unittest.TestCase):
         self._refresh_in_process(8)
         self.assertEqual(self.srv.refreshes, [old])
 
+    def test_a_server_that_drips_its_headers_ends_at_the_deadline(self):
+        # one header line every 0.3 s: each read is short, the whole answer is not
+        import http.server
+        import ssl
+        import threading
+        from local_tls import _QuietServer
+        from maisecrets import server_net
+
+        class Drip(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                self.wfile.write(b"HTTP/1.1 200 OK\r\n")
+                for i in range(20):
+                    time.sleep(0.3)
+                    self.wfile.write(f"X-Drip-{i}: x\r\n".encode())
+
+            def log_message(self, *a) -> None:
+                pass
+        server = _QuietServer(("127.0.0.1", 0), Drip)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(*_cert())
+        server.socket = ctx.wrap_socket(server.socket, server_side=True)
+        server.daemon_threads = True
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        began = time.monotonic()
+        with self.assertRaises(TimeoutError) as cm:
+            server_net._request({"client_vault_cafile": _cert()[0]}, "GET",
+                                f"https://127.0.0.1:{server.server_address[1]}/", {}, None, began + 1.0)
+        self.assertLess(time.monotonic() - began, 3.0)
+        self.assertTrue(server_net.sent_before(cm.exception), "the request left this computer")
+
     def test_a_connect_timeout_inside_the_callers_deadline_is_no_outage(self):
         # Gate A round 2: socket.timeout is no TimeoutError before Python 3.10; a connect that the caller's short
         # deadline bounded ran out of time, which says nothing about the network
@@ -974,8 +1125,8 @@ class SrefClientTests(unittest.TestCase):
         self.assertNotEqual(now, old["refresh"], "the spent token was not written back")
 
     def test_a_released_value_written_during_a_renewal_never_puts_the_spent_token_back(self):
-        from maisecrets import vault_refs
-        self._race_a_raw_writer(lambda b: vault_refs.remember_released(
+        from maisecrets import released_values
+        self._race_a_raw_writer(lambda b: released_values.remember_released(
             b, "s-race", {"vref:synthetic-" + "a" * 20: ("synthetic-released-value-9", "https://vault.example.test")}))
 
     def test_the_name_services_secret_written_during_a_renewal_never_puts_the_spent_token_back(self):
@@ -1035,7 +1186,7 @@ class SrefClientTests(unittest.TestCase):
         # a renewal marks a login as ended under the refresh lock; a login that cleared the mark after it released
         # that lock could erase a newer "ended"
         from maisecrets.vault import _lock_for
-        from maisecrets.vault_refs import DIR
+        from maisecrets.state_files import DIR
         seen: list = []
         real = S._clear_ended
 
@@ -1250,9 +1401,9 @@ class SrefClientTests(unittest.TestCase):
         return S.discover_typed(self.cfg, self.srv.url + "/mcp", **kw)
 
     def test_a_slow_gateway_fails_the_hook_budget_and_passes_the_budget_of_a_typed_command(self):
-        from maisecrets import vault_refs
+        from maisecrets import server_net
         # a read that stalls longer than the socket timeout of a hook: only the deadline bounds a typed command
-        with mock.patch.object(vault_refs, "SOCKET_TIMEOUT", 0.3):
+        with mock.patch.object(server_net, "SOCKET_TIMEOUT", 0.3):
             self.srv.discovery_delays = [0.8]
             self.assertIsNone(S.discover(self.cfg, self.srv.url + "/mcp", time.monotonic() + 3.0))
             self.assertEqual(S.DISCOVERY["why"], "timeout")
@@ -1264,13 +1415,13 @@ class SrefClientTests(unittest.TestCase):
 
     def test_a_slow_handshake_waits_for_the_budget_of_a_typed_command_not_the_connect_timeout(self):
         import socket
-        from maisecrets import vault_refs
+        from maisecrets import server_net
         silent = socket.socket()
         silent.bind(("127.0.0.1", 0))
         silent.listen(4)                             # accepts the connection and never starts the TLS handshake
         self.addCleanup(silent.close)
         url = f"https://127.0.0.1:{silent.getsockname()[1]}/mcp"
-        with mock.patch.object(vault_refs, "CONNECT_TIMEOUT", 0.2):
+        with mock.patch.object(server_net, "CONNECT_TIMEOUT", 0.2):
             t0 = time.monotonic()
             self.assertIsNone(S.discover(self.cfg, url, t0 + 1.5))
             self.assertLess(time.monotonic() - t0, 1.0, "a hook keeps its connect timeout")
@@ -1355,17 +1506,17 @@ class SrefClientTests(unittest.TestCase):
                 self.assertTrue(note.startswith("the gateway did not answer within"), note)
 
     def test_a_typed_login_waits_for_a_slow_registration_and_a_slow_code_exchange(self):
-        from maisecrets import vault_refs
+        from maisecrets import server_net
         # each answer stalls longer than the read timeout of a hook: only the deadline bounds a typed login
-        with mock.patch.object(vault_refs, "SOCKET_TIMEOUT", 0.3):
+        with mock.patch.object(server_net, "SOCKET_TIMEOUT", 0.3):
             self.srv.register_delays, self.srv.code_delays = [0.8], [0.8]
             S.login(self.cfg, self.backend, self.found, self.browser, wait=10, budget=3.0, patient=True)
         self.assertTrue(S.logged_in(self.backend, self.found["origin"]))
         self.assertEqual(self.srv.code_exchanges, 1)
 
     def test_a_login_with_the_hook_limits_fails_on_a_slow_registration(self):
-        from maisecrets import vault_refs
-        with mock.patch.object(vault_refs, "SOCKET_TIMEOUT", 0.3):
+        from maisecrets import server_net
+        with mock.patch.object(server_net, "SOCKET_TIMEOUT", 0.3):
             self.srv.register_delays = [0.8]
             with self.assertRaises(S.Refused):
                 S.login(self.cfg, self.backend, self.found, self.browser, wait=10, budget=3.0)
@@ -1441,11 +1592,11 @@ class SrefClientTests(unittest.TestCase):
     def sref_command(self, args: list, servers: dict, **consts) -> tuple:
         import io
         from contextlib import ExitStack, redirect_stdout
-        from maisecrets import cli, ner_gateway, vault_refs
+        from maisecrets import cli, mcp_servers, ner_gateway
         self.addCleanup(ner_gateway.CACHE.unlink, missing_ok=True)
         out = io.StringIO()
         with ExitStack() as stack:
-            stack.enter_context(mock.patch.object(vault_refs, "user_servers", return_value=servers))
+            stack.enter_context(mock.patch.object(mcp_servers, "user_servers", return_value=servers))
             stack.enter_context(mock.patch.object(cli, "load_config", return_value={
                 **self.cfg, "backend": "jsonfile", "allow_plaintext_store": True}))
             for k, v in consts.items():
@@ -1621,6 +1772,7 @@ class ProfileNameTests(unittest.TestCase):
     def found(self, block: dict) -> dict:
         meta = {"sensitive_references": {"resolve_endpoint": self.ORIGIN + "/sensitive-references/resolve", **block}}
         auth = {f"{k}_endpoint": f"{self.ORIGIN}/auth/{k}" for k in ("authorization", "token", "registration")}
+        auth.update(issuer=self.ORIGIN, code_challenge_methods_supported=["S256"])
         with mock.patch.object(S, "_get_json", side_effect=[meta, auth]):
             return S.discover({}, self.ORIGIN + "/mcp")
 
@@ -1717,14 +1869,14 @@ class StatusWithoutReferencesTests(unittest.TestCase):
     def status(self, answer) -> tuple:
         import io
         from contextlib import redirect_stdout
-        from maisecrets import cli, vault_refs
+        from maisecrets import cli, mcp_servers
 
         def request(cfg, method, url, headers, body, deadline, **kw):
             if isinstance(answer, BaseException):
                 raise answer
             return answer
         out = io.StringIO()
-        with mock.patch.object(vault_refs, "user_servers", return_value=self.SERVERS), \
+        with mock.patch.object(mcp_servers, "user_servers", return_value=self.SERVERS), \
                 mock.patch.object(S, "_request", side_effect=request), \
                 mock.patch.object(cli, "load_config", return_value={"backend": "jsonfile",
                                                                     "allow_plaintext_store": True}), \
@@ -1779,7 +1931,7 @@ class StatusWithoutReferencesTests(unittest.TestCase):
     def test_a_failed_server_next_to_a_working_one_is_named_and_exits_1(self):
         import io
         from contextlib import redirect_stdout
-        from maisecrets import cli, vault_refs
+        from maisecrets import cli, mcp_servers
         servers = {"good-gw": "https://gw.example.com/mcp", "slow-mcp": "https://slow.example.com/mcp"}
 
         def discover(cfg, url, *a):
@@ -1789,7 +1941,7 @@ class StatusWithoutReferencesTests(unittest.TestCase):
             S.DISCOVERY.update(why="timeout", status=None, named=False)
             return None
         out = io.StringIO()
-        with mock.patch.object(vault_refs, "user_servers", return_value=servers), \
+        with mock.patch.object(mcp_servers, "user_servers", return_value=servers), \
                 mock.patch.object(S, "discover", side_effect=discover), \
                 mock.patch.object(cli, "load_config", return_value={"backend": "jsonfile",
                                                                     "allow_plaintext_store": True}), \
@@ -1804,12 +1956,12 @@ class StatusWithoutReferencesTests(unittest.TestCase):
     def test_a_silent_gateway_with_a_good_discovery_of_this_week_is_used_and_said(self):
         import io
         from contextlib import redirect_stdout
-        from maisecrets import cli, ner_gateway, vault_refs
+        from maisecrets import cli, mcp_servers, ner_gateway
         url, origin = "https://gw.example.com/mcp", "https://gw.example.com"
         good = {"origin": origin, "resolve": origin + "/sensitive-references/resolve", "ner": None,
                 "scope": S.SCOPE, "process_scope": None, "display_scope": None, "sinks": ["local-file-1"],
                 "sink_types": ["local_file"], "authorize": origin + "/auth/authorize", "token": origin + "/auth/token",
-                "register": origin + "/register"}
+                "register": origin + "/register", "issuer": origin, "iss_always": True}
         ner_gateway._keep(origin, good, url)
         self.addCleanup(ner_gateway.CACHE.unlink, missing_ok=True)
         calls = []
@@ -1819,7 +1971,7 @@ class StatusWithoutReferencesTests(unittest.TestCase):
             S.DISCOVERY.update(why="timeout", status=None, named=False)
             return None
         out = io.StringIO()
-        with mock.patch.object(vault_refs, "user_servers", return_value={"gw": url}), \
+        with mock.patch.object(mcp_servers, "user_servers", return_value={"gw": url}), \
                 mock.patch.object(S, "discover", side_effect=discover), \
                 mock.patch.object(cli, "load_config", return_value={"backend": "jsonfile",
                                                                     "allow_plaintext_store": True}), \

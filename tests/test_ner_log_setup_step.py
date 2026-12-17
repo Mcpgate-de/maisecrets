@@ -43,7 +43,7 @@ class SetupStepTests(unittest.TestCase):
         def found_for(cfg, origin, url, deadline):
             time.sleep(discovery)
             if discovery_times_out and time.monotonic() >= deadline:
-                sref_client.DISCOVERY.update(why="timeout")    # as vault_refs._request does at a passed deadline
+                sref_client.DISCOVERY.update(why="timeout")    # as server_net._request does at a passed deadline
                 return None
             return FOUND
 

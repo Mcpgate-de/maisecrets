@@ -727,14 +727,13 @@ class StatusOutputTests(unittest.TestCase):
         self.assertFalse(any(ln.split()[:2] == ["!", "mod"] for ln in out), out)
         self.assertNotIn("mod off", out[0])
 
-    def test_all_shows_the_checks_then_the_details_with_grouped_vault_references(self):
+    def test_all_shows_the_checks_then_the_details(self):
         out = self.run_status(["all"], servers=8)
         self.assertEqual([ln.split()[1] for ln in out[2:8]], list(sv.NAMES))
         details = out[out.index("Details"):]
         self.assertTrue(any(ln.startswith("maisecrets ") for ln in details))
         self.assertTrue(any(ln.startswith("hooks: ") for ln in details), "the longer fact of a check")
-        refs = [ln for ln in details if ln.startswith("vault references: ") and "client config" not in ln]
-        self.assertEqual(refs, ["vault references: not used yet: 8 (srv0, srv1, \u2026)"])
+        self.assertFalse(any("vault reference" in ln for ln in details), "removed in #215")
         self.assertFalse(any(ln.startswith("all details:") for ln in out))
 
 

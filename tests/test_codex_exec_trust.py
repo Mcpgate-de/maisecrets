@@ -21,7 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import _isolate  # noqa: E402,F401  first: a temp vault home, never the real one
 from _hygiene import CLAUDE  # noqa: E402
-from maisecrets import codex_trust, codex_vault, hooks, status_verdict  # noqa: E402
+from maisecrets import codex_servers, codex_trust, hooks, status_verdict  # noqa: E402
 from test_codex_trust import FIXTURE_DECLARATION, write_fixture  # noqa: E402
 
 KEY = "maisecrets@fxm:hooks/hooks.json:user_prompt_submit:0:0"
@@ -235,7 +235,7 @@ class CodexRunRefusalTests(unittest.TestCase):
         self.config(None)
         payload = {"tool_name": "Bash", "tool_input": {"command": "codex exec 'review the diff'"},
                    "session_id": "S1", **CLAUDE}
-        with mock.patch.object(codex_vault, "codex_home", return_value=self.home), \
+        with mock.patch.object(codex_servers, "codex_home", return_value=self.home), \
                 mock.patch.object(status_verdict, "codex_verdict", return_value=status_verdict.Check(
                     "FAIL", "codex", "hooks not trusted", None, "codex hooks: 1 of 1 not trusted")) as verdict:
             out = hooks.pre_tool(payload)["hookSpecificOutput"]

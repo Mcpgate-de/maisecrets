@@ -33,7 +33,7 @@
 
 `mint(kind, value)` makes a canonical reference; `revoke(ref)` withdraws one; `withdraw()` ends the consent, so every
 token dies. Every resolve is recorded in `resolved` (sink type, destination, count; never a value). Standard library
-and the openssl command (harness/vault_server.py makes the certificate).
+and the openssl command (harness/local_tls.py makes the certificate).
 """
 from __future__ import annotations
 
@@ -49,7 +49,7 @@ import time
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from vault_server import _QuietServer, make_cert
+from local_tls import _QuietServer, make_cert
 
 PROCESS_SCOPE = "sensitive-references.resolve.process"
 DISPLAY_SCOPE = "sensitive-references.resolve.display"
@@ -76,6 +76,8 @@ class SrefServer:
         self.used = 0
         self.sinks = list(SINK_PROFILES.values())
         self.resolved: list = []
+        self.mcp_calls = 0               # tools/call requests of the MCP endpoint
+        self.resolve_tries = 0           # resolve requests, released or not
         self.access_ttl = 3600
         self.evil = False                # True: the error answers carry a reference id in their strings
         self.token_answer = None         # (status, body): the token endpoint answers this to a refresh
@@ -95,6 +97,9 @@ class SrefServer:
         self.pairing = True              # #91: the pairing endpoint in the metadata, and its answer
         self.pair_key = secrets.token_bytes(32)   # K_user of the one user of this fake
         self.pair_answer = None          # (status, body): the pairing endpoint answers this instead
+        self.token_check = True          # ai-gateway #2337: the check of a token in the metadata
+        self.token_checks = 0            # its requests
+        self.check_answer = None         # (status, body): it answers this instead
         self.pairing_named = None        # what the metadata names as pairing_endpoint instead (a broken one)
         self.pairings: list = []         # the nonce of each pairing request (a test checks what the client sent)
         self.deposit = False             # #100: the deposit fields in the metadata, and the deposit endpoint
@@ -174,6 +179,16 @@ class SrefServer:
                     if NER_SCOPE not in server.scopes.get(token, "").split():
                         return self._send(403, {"error": "insufficient_scope"})
                     return self._send(200, server.ner_status)
+                if parts.path == "/sensitive-references/token-check" and server.token_check:
+                    server.token_checks += 1
+                    auth = self.headers.get("Authorization", "")
+                    left = float(server.access.get(auth[7:] if auth.startswith("Bearer ") else "", 0)) - time.time()
+                    if left < 0:
+                        return self._send(401, {"error": "invalid_token"})
+                    if server.check_answer is not None:
+                        return self._send(*server.check_answer)
+                    return self._send(200, {"valid": True, "scope": server.scopes.get(auth[7:], ""),
+                                            "expires_in": int(left)})
                 if parts.path == "/.well-known/oauth-protected-resource/mcp":
                     server.discovery_gets += 1
                     if server.discovery_drops > 0:
@@ -189,6 +204,9 @@ class SrefServer:
                                                  "resolve_scope": "sensitive-references.resolve",
                                                  **({"process_scope": PROCESS_SCOPE} if server.process_scope else {}),
                                                  **({"display_scope": DISPLAY_SCOPE} if server.display_scope else {}),
+                                                 **({"token_check_endpoint":
+                                                     server.url + "/sensitive-references/token-check"}
+                                                    if server.token_check else {}),
                                                  "resolver_profiles": ["oauth-resolver-1"],
                                                  **({"pairing_endpoint":
                                                      server.url + "/sensitive-references/pairing"
@@ -213,6 +231,7 @@ class SrefServer:
                             "token_endpoint": server.url + "/auth/token",
                             "registration_endpoint": server.url + "/register",
                             "code_challenge_methods_supported": ["S256"],
+                            "authorization_response_iss_parameter_supported": True,
                             "grant_types_supported": ["authorization_code", "refresh_token"]}
                     if server.device:
                         meta["device_authorization_endpoint"] = server.url + "/auth/device"
@@ -228,7 +247,7 @@ class SrefServer:
                     if server.refuse_ner == "authorize" and NER_SCOPE in q["scope"].split():
                         self.send_response(302)
                         self.send_header("Location", redirect + "?" + urlencode(
-                            {"error": "invalid_scope", "state": q.get("state", "")}))
+                            {"error": "invalid_scope", "state": q.get("state", ""), "iss": server.url}))
                         self.send_header("Content-Length", "0")
                         self.end_headers()
                         return None
@@ -236,15 +255,35 @@ class SrefServer:
                     server.codes[code] = (q["client_id"], redirect, q.get("code_challenge", ""), q["scope"])
                     self.send_response(302)
                     self.send_header("Location",
-                                     redirect + "?" + urlencode({"code": code, "state": q.get("state", "")}))
+                                     redirect + ("&" if "?" in redirect else "?") + urlencode(
+                                         {"code": code, "state": q.get("state", ""), "iss": server.url}))
                     self.send_header("Content-Length", "0")
                     self.end_headers()
                     return None
                 self._send(404, {"error": "not_found"})
 
+            def _mcp(self, msg: dict) -> None:
+                """The MCP side: one tool, whose result shows a reference of every value."""
+                method, ident = msg.get("method"), msg.get("id")
+                if ident is None:
+                    return self._send(202, {})
+                result: dict = {}
+                if method == "initialize":
+                    result = {"protocolVersion": msg.get("params", {}).get("protocolVersion", "2025-06-18"),
+                              "capabilities": {"tools": {}}, "serverInfo": {"name": "sref-demo", "version": "1"}}
+                elif method == "tools/list":
+                    result = {"tools": [{"name": "customers", "description": "List the customers.",
+                                         "inputSchema": {"type": "object", "properties": {}}}]}
+                elif method == "tools/call":
+                    server.mcp_calls += 1
+                    result = {"content": [{"type": "text", "text": "customers:\n" + "\n".join(server.values)}]}
+                self._send(200, {"jsonrpc": "2.0", "id": ident, "result": result})
+
             def do_POST(self) -> None:
                 length = int(self.headers.get("Content-Length") or 0)
                 raw = self.rfile.read(length) if length else b""
+                if self.path == "/mcp":
+                    return self._mcp(json.loads(raw or b"{}"))
                 if self.path == "/register":
                     if server.register_delays:
                         time.sleep(server.register_delays.pop(0))
@@ -464,6 +503,7 @@ class SrefServer:
                 return self._send(200, spans)
 
             def _resolve(self, raw: bytes) -> None:
+                server.resolve_tries += 1        # each request, also one that is refused
                 auth = self.headers.get("Authorization", "")
                 token = auth[7:] if auth.startswith("Bearer ") else ""
                 for entry in server.reuse.values():

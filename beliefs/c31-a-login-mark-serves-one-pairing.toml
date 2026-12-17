@@ -6,7 +6,7 @@ statement = "A typed login allows one pairing try: a wrong proof uses the mark, 
 runner = ["tests/test_sref_hooks.py::SrefBashTests::test_a_wrong_proof_binds_nothing_and_uses_the_login_mark"]
 
 [proof]
-file = "maisecrets/vault_refs.py"
+file = "maisecrets/mcp_servers.py"
 find = '''        fresh = _fresh_mark(entry, time.time())
         entry.pop("login_t", None)
 '''

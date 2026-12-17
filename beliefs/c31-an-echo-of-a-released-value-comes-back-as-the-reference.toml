@@ -7,5 +7,5 @@ runner = ["tests/test_sref_hooks.py::SrefBashTests::test_an_echo_of_the_value_co
 
 [proof]
 file = "maisecrets/server_values.py"
-find = "    vault_refs.remember_released(vault.backend, session, got)"
+find = "    released_values.remember_released(vault.backend, session, got)"
 replace = "    pass"

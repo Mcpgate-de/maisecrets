@@ -34,7 +34,7 @@ from maisecrets.vault import JsonFileBackend  # noqa: E402
 HAS_OPENSSL = shutil.which("openssl") is not None
 if HAS_OPENSSL:
     from sref_server import NER_SCOPE, SrefServer  # noqa: E402
-    from vault_server import make_cert  # noqa: E402
+    from local_tls import make_cert  # noqa: E402
 
 _CERT: tuple | None = None
 TEXT = "the ticket of Dana " + "Okafor is open"
@@ -77,11 +77,11 @@ class CommandTests(unittest.TestCase):
         import io
         from contextlib import redirect_stdout
         from unittest import mock
-        from maisecrets import cli, vault_refs
+        from maisecrets import cli, mcp_servers
         servers = {"team-gw": "https://gw.example.com/mcp", "other-gw": "https://other.example.com/mcp"}
         found = {"team-gw": {"origin": "https://gw.example.com"}, "other-gw": {"origin": "https://other.example.com"}}
         conf = ner_setup.updated({}, "gateway:https://gw.example.com/mcp")
-        with mock.patch.object(vault_refs, "user_servers", return_value=servers), \
+        with mock.patch.object(mcp_servers, "user_servers", return_value=servers), \
                 mock.patch.object(S, "discover", side_effect=lambda cfg, url, *a: found[
                     next(k for k, v in servers.items() if v == url)]), \
                 mock.patch.object(S, "forget") as forget:
@@ -101,10 +101,10 @@ class CommandTests(unittest.TestCase):
         import io
         from contextlib import redirect_stdout
         from unittest import mock
-        from maisecrets import cli, vault_refs
+        from maisecrets import cli, mcp_servers
         servers = {"team-gw": "https://gw.example.com/mcp"}
         out = io.StringIO()
-        with mock.patch.object(vault_refs, "user_servers", return_value=servers), \
+        with mock.patch.object(mcp_servers, "user_servers", return_value=servers), \
                 mock.patch.object(S, "discover", return_value={"origin": "https://gw.example.com"}), \
                 mock.patch.object(S, "forget", side_effect=RuntimeError("Credential Locker delete failed (rc 4)")), \
                 mock.patch.object(cli, "load_config", return_value={"backend": "jsonfile",
@@ -118,11 +118,11 @@ class CommandTests(unittest.TestCase):
         import io
         from contextlib import redirect_stdout
         from unittest import mock
-        from maisecrets import cli, vault_refs
+        from maisecrets import cli, mcp_servers
         servers = {"team-gw": "https://gw.example.com/mcp", "other-gw": "https://other.example.com/mcp"}
         found = {"team-gw": {"origin": "https://gw.example.com"}, "other-gw": {"origin": "https://other.example.com"}}
         out = io.StringIO()
-        with mock.patch.object(vault_refs, "user_servers", return_value=servers), \
+        with mock.patch.object(mcp_servers, "user_servers", return_value=servers), \
                 mock.patch.object(S, "discover", side_effect=lambda cfg, url, *a: found[
                     next(k for k, v in servers.items() if v == url)]), \
                 mock.patch.object(S, "login") as login, \
@@ -139,10 +139,10 @@ class CommandTests(unittest.TestCase):
         import io
         from contextlib import redirect_stdout
         from unittest import mock
-        from maisecrets import cli, vault_refs
+        from maisecrets import cli, mcp_servers
         servers = {"team-gw": "https://gw.example.com/mcp"}
         out = io.StringIO()
-        with mock.patch.object(vault_refs, "user_servers", return_value=servers), \
+        with mock.patch.object(mcp_servers, "user_servers", return_value=servers), \
                 mock.patch.object(S, "discover", return_value={"origin": "https://gw.example.com"}), \
                 mock.patch.object(S, "login", return_value=S.NER_NOT_GRANTED), \
                 mock.patch.object(cli, "load_config", return_value={"backend": "jsonfile",
@@ -156,11 +156,11 @@ class CommandTests(unittest.TestCase):
         import shlex
         from contextlib import redirect_stdout
         from unittest import mock
-        from maisecrets import cli, vault_refs
+        from maisecrets import cli, mcp_servers
         servers = {"team gw": "https://gw.example.com/mcp", "other;gw": "https://other.example.com/mcp"}
         found = {"team gw": {"origin": "https://gw.example.com"}, "other;gw": {"origin": "https://other.example.com"}}
         out = io.StringIO()
-        with mock.patch.object(vault_refs, "user_servers", return_value=servers), \
+        with mock.patch.object(mcp_servers, "user_servers", return_value=servers), \
                 mock.patch.object(S, "discover", side_effect=lambda cfg, url, *a: found[
                     next(k for k, v in servers.items() if v == url)]), \
                 mock.patch.object(S, "login"), \

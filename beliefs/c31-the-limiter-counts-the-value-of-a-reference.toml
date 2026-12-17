@@ -1,0 +1,14 @@
+# c31-the-limiter-counts-the-value-of-a-reference: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c31-the-limiter-counts-the-value-of-a-reference"
+control = "C31"
+serves = ["M3.5"]
+statement = '''A gateway's value counts in max_keys_per_session and max_resolves_per_hour (C7) before it is released, as KEY@host.'''
+runner = ["tests/test_sref_hooks.py::SrefBashTests::test_the_limiter_counts_the_value_of_a_reference"]
+
+[proof]
+file = "maisecrets/vault.py"
+find = '''        failed = self._limit_all(keys, session)
+        if failed:
+            return failed[0]
+        for key in dict.fromkeys(keys):'''
+replace = '''        for key in dict.fromkeys(keys):'''
