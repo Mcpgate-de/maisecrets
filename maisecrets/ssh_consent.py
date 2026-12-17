@@ -658,7 +658,7 @@ def _opts_then(args: list[str], spec: "tuple[set[str], set[str]]",
         if opt is None:
             return None
         val, k = _valued(args, k, opt)
-        if val is not None and not opt.startswith("--") and val.startswith("="):
+        if opt == "-f" and a.startswith("-f="):
             val = val[1:]                    # docker's flag parser reads -f=x as the value x (Gate A)
         if val is None or opt in ("-w", "--workdir") and not _path_ok(val):
             return None

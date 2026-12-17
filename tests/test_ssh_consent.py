@@ -787,6 +787,12 @@ class HostStateReadsOfIssue141Tests(unittest.TestCase):
         self.assertEqual(ssh_consent._opts_then(["-f=dangling=true", "--no-trunc"], ssh_consent._DOCKER_IMAGES, seen),
                          [])
         self.assertEqual(seen, [("-f", "dangling=true"), ("--no-trunc", None)])
+        # Gate A round 2: only the attached -f=, never a separate value or the workdir of exec
+        self.assertEqual(ssh_consent._opts_then(["-f", "=x"], ssh_consent._DOCKER_IMAGES, seen), [])
+        self.assertEqual(seen[-1], ("-f", "=x"))
+        for remote in ("docker exec -w =/app web ls", "docker exec -w=/app web ls"):
+            with self.subTest(remote):
+                self.assertEqual(_calls("ssh lb1 " + shlex_quote(remote)), [("lb1", "write")])
         self.assertEqual(_calls("ssh lb1 " + shlex_quote("docker stats --format '{{.Name}}' --no-stream=x")),
                          [("lb1", "write")])
 
