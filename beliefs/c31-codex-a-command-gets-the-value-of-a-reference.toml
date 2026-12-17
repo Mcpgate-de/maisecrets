@@ -1,0 +1,12 @@
+# c31-codex-a-command-gets-the-value-of-a-reference: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c31-codex-a-command-gets-the-value-of-a-reference"
+control = "C31"
+serves = ["M3.3"]
+statement = "In Codex a reference that a result of this session showed reaches apply_patch and a shell command as its value: the child that serves it reads the notes of the Codex config."
+runner = ["tests/test_sref_codex.py::CodexTests::test_apply_patch_and_bash_get_the_values"]
+
+[proof]
+file = "maisecrets/sref_hooks.py"
+find = '''    mcp_servers.use_client(client)
+'''
+replace = ''''''

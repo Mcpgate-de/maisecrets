@@ -9,6 +9,12 @@ each client protects per data flow, with the proof, is in [PROTECTION-MATRIX.md]
 What the plugin does not protect. Each item is a limit of the mechanism, not
 a to-do.
 
+- **A password table split over the fields of a record (#220, #221).** A CSV, bar or tab table goes on in the next
+  string of a JSON record when one of its first 20 rows reads as a row of it. Each item of a list is a record of its
+  own: a table does not go on from one list item into the next. A row in the next field, after CR CR LF or behind
+  spaces never takes the place of a value of another type, such as an e-mail address or a phone number: a password
+  part beside such a value can stay in the clear. A row whose name cell starts with `password:` can leave the part
+  before the comma in the clear (as in 0.9.64).
 - **Terminal escapes in a tool result (#213).** The text of a window title (OSC 0,
   1 or 2) is scanned on its own, up to 512 characters and the first 64 distinct
   titles of a text; a value found there is masked at its place in the title. The text of other terminal commands (a link target of OSC 8, OSC 7, 9, 777, 1337,
@@ -345,6 +351,16 @@ a to-do.
   again, and maisecrets treats that reference as any other (C31). The gateway refuses a SECRET that is too weak to
   find again (`weak_secret`): such a value does not go into the action. Any other read-back depends on the
   gateway's result scrub.
+- **One login for each host of Sensitive References.** A login belongs to the MCP server it was made for. A second
+  MCP URL on the same host uses it only when it names the same endpoints. When the gateway moves its endpoints,
+  the second URL waits until the first URL renews the login. A new login for another server of the host replaces
+  the first one (#218). A login made with a version before 0.9.65 does not name its server: the first server of the
+  host that uses it after the update gets it, and keeps it. To bind it to your own server at once, log in again
+  there. A device code that waits belongs to the server that started it.
+- **A value that names a configuration file in its words is refused for Bash.** A value that a server chose and that
+  holds a file name of maisecrets, of ssh or of the client configuration (`.claude.json`, `.config.json`) is refused
+  when a command fetches it, also when the file name stands in a sentence. Two references side by side in one word
+  can spell such a name together; maisecrets does not join them (#217).
 - **Detection can take a secret for a personal value.** If maisecrets types a secret as a phone number or a
   name, the gateway's `deposit_any_field` lets that value go into any text field of a listed tool. A later read
   of that field through the connector passes Anthropic's proxy, and only the gateway's own result scrub masks it.

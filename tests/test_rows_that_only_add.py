@@ -1,0 +1,215 @@
+"""The rows of a table in the next string, and after CR CR LF, only add findings (Gate B of #220 and #221).
+
+Run: python3 -m unittest tests.test_rows_that_only_add -v
+"""
+from __future__ import annotations
+
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _isolate  # noqa: E402,F401  first: a temp vault home, never the real one
+
+from maisecrets.detection import Detector, leaves  # noqa: E402
+
+FIRST = "Aa1" + "#bQz!x"
+A, B = "Xy7%" + "synth", "Kq47" + "!zzW"
+P, Q = "Kp7%" + "synth" + "0047!Zx", "Bb2" + "#bQz!y"
+OWN = "title,username,password\nshop,u1," + FIRST
+WITH_URL = "url,username,password\nhttps://a.example.net,u1," + FIRST
+
+
+class Base(unittest.TestCase):
+    d = Detector()
+
+    def secrets(self, obj, key: str) -> list:
+        return [obj[key][m.start:m.end] for leaf, m in leaves.findings_by_leaf(self.d, obj)
+                if leaf is not None and leaf.path == (key,) and m.type == "SECRET"]
+
+
+class UnionTests(Base):
+    def test_a_row_takes_no_part_of_a_password_that_another_rule_found(self):
+        for sep in (",", ";"):
+            table = ("username,password\nu1," + FIRST).replace(",", sep)
+            for first in (table, table.split("\n")[0]):
+                for key in ("password", "api_key", "client_secret", "db_password"):
+                    with self.subTest(sep=sep, key=key, rows=first.count("\n")):
+                        self.assertEqual(self.secrets({"notes": first, key: A + sep + B}, key), [A + sep + B])
+
+    def test_the_same_deeper_in_the_string(self):
+        second = "u2," + Q + "\npassword: " + A + "," + B
+        got = self.secrets({"notes": "username,password\nu1," + FIRST, "b": second}, "b")
+        self.assertIn(A + "," + B, got)
+
+    def test_the_same_after_cr_cr_lf(self):
+        t = "username,password\r\r\npassword: " + A + "," + B
+        self.assertIn(A + "," + B, [t[m.start:m.end] for m in self.d.findings(t, "tool")])
+
+    def test_a_row_inside_a_finding_leaves_it_as_it_is(self):
+        from maisecrets.detection.core import Match
+        from maisecrets.detection.export_cells import add_rows
+        t = "0123456789"
+        found = [Match("label", "SECRET", t[0:8], 0, 8)]
+        add_rows(t, [Match("row", "SECRET", t[2:5], 2, 5)], found)
+        self.assertEqual([(f.kind, f.start, f.end) for f in found], [("label", 0, 8)])
+
+    def test_a_row_over_values_of_another_type_leaves_them_their_type(self):
+        obj = {"a": "title,username,password\nshop,u1," + FIRST,
+               "b": "contacts,u,al.one@mailbox.org b.two@mailbox.org\nshop,u," + Q}
+        got = [(m.type, obj["b"][m.start:m.end]) for leaf, m in leaves.findings_by_leaf(self.d, obj)
+               if leaf and leaf.path == ("b",)]
+        self.assertEqual([t for t, _v in got], ["EMAIL", "EMAIL", "SECRET"])
+
+    def test_an_allowed_value_in_a_row_stays(self):
+        from unittest import mock
+        from maisecrets.detection import core
+        obj = {"a": OWN, "b": "db,u2," + Q + "\nweb,u3," + P}
+        with mock.patch.object(core, "allow_list", return_value=(frozenset({Q}), frozenset())):
+            self.assertEqual(self.secrets(obj, "b"), [P])
+
+    def test_a_row_that_cuts_a_finding_takes_its_place_with_both(self):
+        from maisecrets.detection.core import Match
+        from maisecrets.detection.export_cells import add_rows
+        t = "0123456789abcdef"
+
+        def m(a, b, kind="x"):
+            return Match(kind, "SECRET", t[a:b], a, b)
+        found = [m(0, 4), m(6, 9), m(12, 14)]
+        add_rows(t, [m(3, 7), m(12, 13), m(10, 11)], found)
+        self.assertEqual([(f.start, f.end, f.value) for f in found],
+                         [(0, 9, t[0:9]), (10, 11, t[10:11]), (12, 14, t[12:14])])
+
+
+class FirstRowTests(Base):
+    def test_any_of_the_first_rows_shows_the_table(self):
+        later = "\nweb,u3," + P
+        for first in ("db,u2,", "db,u2,correct" + "horse", "db,u2,48201957", 'db,u2,"my ' + Q + '"',
+                      "password,u2," + Q):
+            with self.subTest(first):
+                self.assertIn(P, self.secrets({"a": OWN, "b": first + later}, "b"))
+
+    def test_a_title_named_password_is_no_header(self):
+        self.assertEqual(self.secrets({"a": OWN, "b": "password,u2," + Q}, "b"), [Q])
+        self.assertEqual(self.secrets({"a": OWN.replace(",", " | "), "b": "password | u2 | " + Q}, "b"), [Q])
+
+    def test_a_url_cell_may_be_empty_or_a_host(self):
+        for first in (",u2," + Q, "b.example.net,u2," + Q, "b.example.net/login,u2," + Q):
+            with self.subTest(first):
+                self.assertEqual(self.secrets({"a": WITH_URL, "b": first}, "b"), [Q])
+        bare = WITH_URL.replace("https://a.example.net", "")
+        self.assertEqual(self.secrets({"a": bare, "b": "https://b.example.net,u2," + Q}, "b"), [Q])
+
+    def test_a_url_column_with_other_text_is_no_row(self):
+        self.assertEqual(self.secrets({"a": WITH_URL, "b": "two words,u2,release208"}, "b"), [])
+        self.assertEqual(self.secrets({"a": OWN, "b": "db,https://b.example.net,release208"}, "b"), [])
+
+    def test_a_url_column_whose_own_rows_hold_names_takes_names_in_the_next_string(self):
+        own = "url,username,password\nrouter,u1," + FIRST
+        self.assertEqual(self.secrets({"a": own, "b": "switch,u2," + Q}, "b"), [Q])
+        self.assertEqual(self.secrets({"a": WITH_URL, "b": "switch,u2," + Q}, "b"), [])
+
+    def test_a_table_with_a_space_after_the_comma(self):
+        self.assertEqual(self.secrets({"a": OWN.replace(",", ", "), "b": "db, u2, " + Q}, "b"), [Q])
+        self.assertEqual(self.secrets({"a": OWN, "b": "well, then, release208"}, "b"), [])
+
+    def test_a_bar_row_with_an_empty_password_first(self):
+        table = "| service | password |\n|---|---|\n| a | " + FIRST + " |"
+        self.assertIn(P, self.secrets({"a": table, "b": "| b |  |\n| c | " + P + " |\n| d | 7391ab!X |"}, "b"))
+
+    def test_a_row_far_below_shows_nothing(self):
+        for sep in (",", " | "):
+            rows = [("x", "y", "one two three")] * 25 + [("web", "u3", "release208")]
+            second = "\n".join(sep.join(r) for r in rows)
+            with self.subTest(sep):
+                self.assertEqual(self.secrets({"a": OWN.replace(",", sep), "b": second}, "b"), [])
+
+
+class LineEndTests(Base):
+    def test_a_tab_pair_with_each_line_end(self):
+        for end in ("\n", "\r\n", "\n\r", "\r\r\n", "\r"):
+            t = "notes" + end + "password\t" + Q + end + "done"
+            with self.subTest(end=end):
+                self.assertEqual([t[m.start:m.end] for m in self.d.findings(t, "tool")], [Q])
+
+
+    def test_a_bar_table_with_each_line_end(self):
+        for end in ("\n", "\r\n", "\n\r", "\r\r\n"):
+            t = end.join(["| site | password |", "|---|---|", "| a | " + Q + " |", "| b | " + P + " |"]) + end
+            with self.subTest(end=end):
+                self.assertEqual(sorted(t[m.start:m.end] for m in self.d.findings(t, "tool")), sorted([Q, P]))
+
+    def test_a_bar_table_with_a_separator_under_its_first_row_is_a_table_of_its_own(self):
+        a = "| site | password |\n|---|---|\n| a | " + FIRST + " |"
+        self.assertEqual(self.secrets({"a": a, "b": "| name | note |\n|---|---|\n| x | " + Q + " |"}, "b"), [])
+
+
+class CostTests(Base):
+    def test_every_row_after_cr_cr_lf_is_read(self):
+        rows = "".join("https://s.example.net,u," + P + "\r\r\n" for _ in range(12000))
+        self.assertEqual(len(self.d.findings("url,username,password\r\r\n" + rows, "tool")), 12000)
+
+    def test_long_rows_before_many_headers_cost_in_line(self):
+        pad = "lorem ipsum " * 600
+        shapes = {
+            "export": lambda n: {f"k{i}": f"https://a.example.net,u,{P},{pad}\nurl,username,password,notes"
+                                 for i in range(n)},
+            "export, each header another": lambda n: {f"k{i}": f"a{i},u,{P},{pad}\ntitle{i},username,password,notes"
+                                                      for i in range(n)},
+            "bars": lambda n: {f"k{i}": f"s | {P} | {pad}\nservice | password | notes" for i in range(n)}}
+        for name, make in shapes.items():
+            with self.subTest(name):
+                self.assertLess(self.read(make(80)), 2.6 * self.read(make(40)))
+
+    def read(self, obj) -> int:
+        """The characters that the rules read for rows past the field of their header."""
+        from unittest import mock
+        from maisecrets.detection import export_cells
+        spent: list = []
+        real = export_cells.Budget.spend
+
+        def spend(self, n):
+            spent.append(n)
+            return real(self, n)
+        with mock.patch.object(export_cells.Budget, "spend", spend):
+            leaves.findings_by_leaf(self.d, obj)
+        self.assertGreater(sum(spent), 0)
+        return sum(spent)
+
+    def test_a_row_is_read_once_for_each_shape_of_a_table(self):
+        pad = "lorem ipsum " * 600
+        for name, make in (("export", lambda i: f"https://a.example.net,u,{P},{pad}\nurl,username,password,notes"),
+                           ("bars", lambda i: f"s | {P} | {pad}\nservice | password | notes")):
+            obj = {f"k{i}": make(i) for i in range(30)}
+            with self.subTest(name):
+                self.assertLess(self.read(obj), 4 * sum(map(len, obj.values())))     # 8 times without it
+
+    def test_no_row_is_added_when_the_budget_is_spent(self):
+        from unittest import mock
+        from maisecrets.detection import export_cells
+        real = export_cells.Budget.__init__
+
+        def small(self, text):
+            real(self, text)
+            self.left = 300
+        for table in (WITH_URL, "| site | password |\n|---|---|\n| a | " + FIRST + " |"):
+            # each row its own value: a value found once is masked wherever it stands
+            rows = "\n".join((f"https://b{i}.example.net,u{i},{Q}{i:02d}" if "," in table else f"| b{i} | {Q}{i:02d} |")
+                              for i in range(40))
+            with self.subTest(table[:4]), mock.patch.object(export_cells.Budget, "__init__", small):
+                got = self.secrets({"a": table, "b": rows}, "b")
+                self.assertTrue(0 < len(got) < 20, len(got))
+
+    def test_nothing_is_read_past_the_budget(self):
+        from maisecrets.detection import export_cells
+        b = export_cells.Budget("")
+        self.assertFalse(b.read_before(5, ("x",)))
+        self.assertTrue(b.read_before(5, ("x",)))
+        self.assertFalse(b.read_before(5, ("y",)))
+        b.spend(100_000)
+        self.assertTrue(b.read_before(6, ("x",)))
+
+
+if __name__ == "__main__":
+    unittest.main()

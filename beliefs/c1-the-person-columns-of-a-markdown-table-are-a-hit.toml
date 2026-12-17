@@ -7,5 +7,5 @@ runner = ["tests/test_personal_after_its_label.py::MarkdownTableTests::test_the_
 
 [proof]
 file = "maisecrets/detection/personal.py"
-find = '''        out += _md_table_hits(text)'''
+find = '''        out += md_table_hits(text)'''
 replace = '''        pass'''

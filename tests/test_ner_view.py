@@ -262,7 +262,7 @@ class ViewTests(unittest.TestCase):
 class ArgumentTests(unittest.TestCase):
     def setUp(self):
         _reset()
-        servers = mock.patch("maisecrets.vault_refs.user_servers", return_value=dict(SERVERS))
+        servers = mock.patch("maisecrets.mcp_servers.user_servers", return_value=dict(SERVERS))
         servers.start()
         self.addCleanup(servers.stop)
 
@@ -309,7 +309,7 @@ class ArgumentTests(unittest.TestCase):
         self.assertFalse(_conf())
 
     def test_a_keyword_is_never_taken_as_a_server_name(self):
-        with mock.patch("maisecrets.vault_refs.user_servers", return_value={"gateway": GW, "all": GW, "url": GW}):
+        with mock.patch("maisecrets.mcp_servers.user_servers", return_value={"gateway": GW, "all": GW, "url": GW}):
             for text in ("/maisecrets:ner gateway", "/maisecrets:ner url"):
                 with self.subTest(text=text):
                     # a keyword without its value: the answer names what is missing (UX test, 2026-11-17)

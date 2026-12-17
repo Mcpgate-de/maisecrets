@@ -18,9 +18,9 @@ def run(payload) -> bool:
         done = False
     try:
         # a crashed session sends no SessionEnd: then the values go at their expiry, at the latest at the next start
-        from . import vault_refs
+        from . import released_values
         from .vault import Vault, load_config
-        vault_refs.end_session(Vault(load_config()).backend, session)
+        released_values.end_session(Vault(load_config()).backend, session)
     except Exception:  # noqa: BLE001 - the expiry and the next session start are the backstop
         return False
     return done

@@ -1,0 +1,16 @@
+# c31-a-released-value-is-recorded-after-the-stored-values: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c31-a-released-value-is-recorded-after-the-stored-values"
+control = "C31"
+serves = ["M3.3"]
+statement = '''In a file write the audit line and the limiter record of a gateway's value come after every stored value of the call passed; a call that a stored value fails leaves no audit line of the reference.'''
+runner = ["tests/test_sref_hooks.py::SrefBashTests::test_a_stored_value_that_fails_leaves_no_audit_line_of_the_reference"]
+
+[proof]
+file = "maisecrets/hooks.py"
+find = '''    got, why = _server_fetch(cfg, vault, server, session, ("local_file", paths[0] if len(paths) == 1 else path))
+    if why:
+        return _deny(why + " Nothing was written.")'''
+replace = '''    got, why = _server_fetch(cfg, vault, server, session, ("local_file", paths[0] if len(paths) == 1 else path))
+    _server_release(vault, got, session, tool, "early")
+    if why:
+        return _deny(why + " Nothing was written.")'''

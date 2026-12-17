@@ -148,7 +148,7 @@ _REAL = os.path.realpath(os.path.join(os.environ.get("MAISECRETS_TEST_REAL_HOME"
 if os.path.realpath(HOME) == _REAL or os.path.realpath(HOME).startswith(_REAL + os.sep):
     raise SystemExit(f"refusing to run tests against the real vault home {HOME}")
 
-# the person's home is never read: a fallback to it (codex_vault.codex_home without CODEX_HOME, the Claude Code global
+# the person's home is never read: a fallback to it (codex_servers.codex_home without CODEX_HOME, the Claude Code global
 # config without CLAUDE_CONFIG_DIR, an ssh config) reads a temp home of this run. A test of the Codex client printed a
 # server of the developer's own ~/.codex/config.toml (#212). git in a test needs a name: a synthetic one
 _FAKE_HOME = os.path.join(TMP, "home")
@@ -182,11 +182,11 @@ def _install_hook_window_reset() -> None:
         vault = sys.modules.get("maisecrets.vault")
         if vault is not None:
             vault.hook_deadline(None)
-        # the client of vault_refs is module state too: a Codex payload left "codex", and a later test that called
+        # the client of mcp_servers is module state too: a Codex payload left "codex", and a later test that called
         # the hooks past the dispatcher read Codex's server list (#205)
-        refs = sys.modules.get("maisecrets.vault_refs")
-        if refs is not None:
-            refs.use_client("claude")
+        servers = sys.modules.get("maisecrets.mcp_servers")
+        if servers is not None:
+            servers.use_client("claude")
         return run(self, result)
     run_outside_a_hook._resets_hook_window = True
     unittest.TestCase.run = run_outside_a_hook

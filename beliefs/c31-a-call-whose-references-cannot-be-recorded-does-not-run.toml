@@ -1,0 +1,11 @@
+# c31-a-call-whose-references-cannot-be-recorded-does-not-run: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c31-a-call-whose-references-cannot-be-recorded-does-not-run"
+control = "C31"
+serves = ["M3.3"]
+statement = '''The references of an MCP call are recorded before it runs, and a call whose references cannot be recorded does not run: else a gateway that shows a planted reference again would make it count as received.'''
+runner = ["tests/test_sref_hooks.py::SrefBashTests::test_a_call_whose_references_cannot_be_recorded_does_not_run"]
+
+[proof]
+file = "maisecrets/hooks.py"
+find = '''            _note_sent(payload)        # raises'''
+replace = '''            pass        # raises'''

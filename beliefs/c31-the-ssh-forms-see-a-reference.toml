@@ -1,0 +1,11 @@
+# c31-the-ssh-forms-see-a-reference: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c31-the-ssh-forms-see-a-reference"
+control = "C31"
+serves = ["M3.4"]
+statement = '''scp, rsync with a remote shell and GIT_SSH_COMMAND are refused for a gateway's reference as for a stored value.'''
+runner = ["tests/test_sref_hooks.py::SrefBashTests::test_a_form_that_hands_the_value_to_a_remote_shell_is_refused"]
+
+[proof]
+file = "maisecrets/shell_commands.py"
+find = '''    offsets = [m.start() for m in _REF_RE.finditer(command) if ctxs[m.start()] != "comment"]'''
+replace = '''    offsets = [a for _k, a, _b in find_refs(command) if ctxs[a] != "comment"]'''

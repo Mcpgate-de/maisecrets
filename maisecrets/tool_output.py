@@ -132,10 +132,10 @@ def _resolved_values(vault: Vault, session: str | None, prompt: bool = False) ->
         value = found.get(key)
         if value:
             out.append((value, Entry.from_meta(vault._index["entries"][key]).ref))
-    from . import vault_refs
+    from . import released_values
     # the values a server gave this session; a short one or a word would rewrite every output that holds it
     # ("true" inside "construed"), so those are not hunted (Fable review, round 3)
-    for v, t in vault_refs.released(vault.backend, session):
+    for v, t in released_values.released(vault.backend, session):
         if len(v) >= _EXACT_MIN_LEN and not detect.reads_as_word(v):
             out.append((v, t))
         elif v:

@@ -153,6 +153,34 @@ class NotASecretMentions(unittest.TestCase):
         self.assertEqual(_decision(f"gh issue comment 29 --body '{NAS} {KEY}'", tool="PowerShell"), "deny")
 
 
+class AVariableNameInAPattern(unittest.TestCase):
+    """#224: a variable name inside a quoted argument of a program that only reads sets nothing."""
+
+    def test_the_field_case_passes(self):
+        cmd = (r"""awk '{ if ($0 ~ /^[[:space:]]*(#|$)/) t="comment/empty"; else if ($0 ~ /^[[:space:]]*(export"""
+               r"""[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*=/) { v=$0; sub(/^[^=]*=/,"",v); t=(v ~ /\$\(|`|\$\{?"""
+               r"""[A-Za-z_]/) ? "assignment WITH expansion" : "plain assignment" } else t="OTHER"; c[t]++ } END """
+               r"""{ for (k in c) print c[k], k }' ~/.env.test; grep -oE '^[[:space:]]*(export[[:space:]]+)?(PATH"""
+               r"""|BASH_ENV|ENV|IFS|LD_[A-Z_]+|DYLD_[A-Z_]+|GIT_SSH[A-Z_]*|SSH_[A-Z_]+|PROMPT_COMMAND)=' """
+               r"""~/.env.test | sort -u""")
+        # the hook asked only with the ssh check on; a test without it proved nothing (#224)
+        for cfg in ({"ssh_consent": True}, {"ssh_consent": True, "ssh_autonomous_hosts": ["box1"]}):
+            self.assertEqual(_decision(cmd, **cfg), "pass", cfg)
+
+    def test_a_read_piped_into_a_data_command_is_data(self):
+        w = "GIT" + "_SSH"
+        for c in ("grep -oE '^(" + w + "[A-Z_]*|SSH_[A-Z_]+)=' f.txt | sort -u", "grep " + w + " f.txt | wc -l",
+                  "grep -E '" + w + "' f.txt | sort | uniq -c | head -5"):
+            with self.subTest(c):
+                self.assertEqual(_decision(c, ssh_consent=True), "pass")
+
+    def test_a_read_piped_into_a_program_or_a_file_still_asks(self):
+        w = "GIT" + "_SSH"
+        for c in ("echo " + w + "=x | bash", "grep " + w + " f.txt | sort | sh", "grep " + w + " f.txt | sort > x.sh",
+                  "grep " + w + " f.txt | xargs env", "printf '%s' " + w + "=x | sort | tee x.sh"):
+            with self.subTest(c):
+                self.assertEqual(_decision(c, ssh_consent=True), "ask")
+
 class EachRuleOfTheReader(unittest.TestCase):
     """only_mentions itself, one case per rule: another check of the hook can refuse the same command, so each rule
     gets a case that only it decides."""

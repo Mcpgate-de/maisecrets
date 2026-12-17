@@ -1,0 +1,13 @@
+# c31-a-value-a-gateway-gave-is-redacted-in-later-output: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c31-a-value-a-gateway-gave-is-redacted-in-later-output"
+control = "C31"
+serves = ["M1.2"]
+statement = '''A value a gateway gave this session is replaced by its reference in later tool output, also one that no detection rule knows.'''
+runner = ["tests/test_released_values.py::ReleasedValuesTests::test_a_value_echoed_by_a_command_is_redacted_to_the_reference"]
+
+[proof]
+file = "maisecrets/tool_output.py"
+find = '''    for v, t in released_values.released(vault.backend, session):
+'''
+replace = '''    for v, t in []:
+'''

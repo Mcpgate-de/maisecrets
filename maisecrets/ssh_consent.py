@@ -2383,14 +2383,23 @@ def classify(command: str, parse: Parser) -> Verdict:
         spans.append((sg["start"], sg["end"]))
     # every mention of ssh outside a call read above: a wrapper this hook does not know (sshpass,
     # setsid, flock …), a word built at run time ($(which ssh), S=ssh; $S), a nested shell, git's ssh
-    def piped_on(sg: dict) -> bool:
-        k = segs.index(sg)
-        return k + 1 < len(segs) and bool(segs[k + 1].get("piped"))
-
-    def data_only(sg: dict) -> bool:
+    def writes(sg: dict) -> bool:
         text = command[sg["start"]:sg["end"]]
         unq = "".join(ch if cx == "" else " " for ch, cx in zip(text, ctxs[sg["start"]:sg["end"]]))
-        return sg.get("cmd") in _DATA_CMDS and not piped_on(sg) and ">" not in _HARMLESS_REDIRECT.sub(" ", unq)
+        return ">" in _HARMLESS_REDIRECT.sub(" ", unq)
+
+    def piped_on(sg: dict) -> bool:
+        # the output reaches a program that may run it (echo … | bash); a data command that receives it and writes no
+        # file runs nothing (grep … | sort -u, #224)
+        k = segs.index(sg) + 1
+        while k < len(segs) and segs[k].get("piped"):
+            if segs[k].get("cmd") not in _DATA_CMDS or writes(segs[k]):
+                return True
+            k += 1
+        return False
+
+    def data_only(sg: dict) -> bool:
+        return sg.get("cmd") in _DATA_CMDS and not piped_on(sg) and not writes(sg)
 
     # the airbag: when a command names an ssh-family call, every part of it that is not plain data is checked,
     # quotes removed (`echo '… mkfs …'` alone is data; `echo … | bash` is not). A narrower scan of "remote fields"

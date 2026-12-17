@@ -1,0 +1,13 @@
+# c31-codex-a-project-with-servers-names-no-server: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c31-codex-a-project-with-servers-names-no-server"
+control = "C31"
+serves = ["M3.3"]
+statement = '''A project layer of the session folder that has MCP servers can give a user entry another URL, so a result there counts as one of no server: its references are not noted.'''
+runner = ["tests/test_codex_servers.py::ToolNames::test_a_project_layer_with_servers_names_nothing"]
+
+[proof]
+file = "maisecrets/codex_layers.py"
+find = '''        data = load(path)
+        if data is None or _mentions_servers(data):'''
+replace = '''        data = load(path)
+        if data is None:'''

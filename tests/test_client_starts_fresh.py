@@ -1,4 +1,4 @@
-"""Each test starts with the Claude Code client of vault_refs, whatever an earlier test left (#205).
+"""Each test starts with the Claude Code client of mcp_servers, whatever an earlier test left (#205).
 
 The hook dispatcher sets the client of each payload in a process global; a test that sent a Codex payload left
 "codex", and a later test that called the hooks past the dispatcher read Codex's server list. tests/_isolate.py
@@ -16,28 +16,28 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _isolate  # noqa: E402  first: a temp vault home, never the real one
 
-from maisecrets import vault_refs  # noqa: E402
+from maisecrets import mcp_servers  # noqa: E402
 
 
 class ClientStartsFreshTests(unittest.TestCase):
     def test_a_leaves_the_codex_client(self):
-        vault_refs.use_client("codex")
-        self.assertTrue(vault_refs.is_codex(), "premise: the client is Codex now")
+        mcp_servers.use_client("codex")
+        self.assertTrue(mcp_servers.is_codex(), "premise: the client is Codex now")
 
     def test_b_starts_with_the_claude_code_client(self):
-        self.assertFalse(vault_refs.is_codex(), "the test before left Codex; this one starts with Claude Code")
+        self.assertFalse(mcp_servers.is_codex(), "the test before left Codex; this one starts with Claude Code")
 
 
 class NoRealHomeTests(unittest.TestCase):
     @unittest.skipIf(os.name == "nt", "the exact HOME form is checked on POSIX; Windows uses USERPROFILE")
     def test_a_fallback_to_the_home_folder_reads_the_temp_home_of_the_run(self):
         # #212: with CODEX_HOME removed, codex_home() fell back to the person's ~/.codex
-        from maisecrets import codex_vault
+        from maisecrets import codex_servers
         from pathlib import Path
         self.assertNotIn("CODEX_HOME", os.environ)
         home = Path(_isolate.TMP, "home")
         self.assertEqual(Path(os.path.expanduser("~")), home)
-        self.assertEqual(codex_vault.codex_home(), home / ".codex")
+        self.assertEqual(codex_servers.codex_home(), home / ".codex")
 
     @unittest.skipIf(os.name == "nt", "the account home comes from the password database on POSIX")
     def test_the_vault_guard_also_knows_the_account_home(self):
