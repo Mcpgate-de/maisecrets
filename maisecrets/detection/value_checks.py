@@ -1345,8 +1345,14 @@ def _tokens_label(before: str, cut: bool, rx=_TOKEN_COUNT_LABEL_RE, parent=None)
     return "count" if all(w in counts for w in words) else "unknown"
 
 
-# a YAML key or a TOML table alone on the line above the label (access:, [access]): its parent
-_PARENT_LINE_RE = _LazyRx(r"[ \t]*(?:[\"'`]?([A-Za-z0-9_-]+)[\"'`]?[ \t]*:|\[([A-Za-z0-9_.-]+)\])[ \t]*\r?")
+# a YAML key or a TOML table alone on the line above the label (access:, [access]): its parent; also a YAML list item
+# (- access:), a TOML array table ([[access]]) and a quoted table name ([server."access"]) (#170)
+_TOML_PART = r"(?:\"[^\"\\]*\"|'[^']*'|[A-Za-z0-9_-]+)"    # a bare or a quoted part of a TOML table name
+_PARENT_LINE_RE = _LazyRx(r"[ \t]*(?:(-[ \t]+)?[\"'`]?([A-Za-z0-9_-]+)[\"'`]?[ \t]*:"
+                          r"|(\[\[?)[ \t]*((?:\.[ \t]*)?" + _TOML_PART + r"(?:[ \t]*\.[ \t]*" + _TOML_PART + r")*)"
+                          r"[ \t]*(\]\]?))"
+                          r"[ \t]*\r?")
+_TABLE_PART_RE = _LazyRx(_TOML_PART)
 _PARENT_ROW_MAX = 200         # the end of a line that _KEY_ABOVE_RE reads for a JSON key that opens an object
 
 
@@ -1361,7 +1367,19 @@ def _parent_key(text: str, line: int) -> str | None:
     prev = text.rfind("\n", 0, line - 1) + 1
     pm = _PARENT_LINE_RE.fullmatch(text, prev, line - 1)
     if pm:
-        return pm.group(1) or pm.group(2).rsplit(".", 1)[-1]
+        if pm.group(4):
+            if len(pm.group(3)) != len(pm.group(5)):
+                return None                      # [[access] or [access]]: no table header
+            parts = _TABLE_PART_RE.findall(pm.group(4))
+            return parts[-1].strip("\"'") if parts else None
+        if pm.group(1):
+            # a YAML list item: the label is its child only when it starts deeper than the item's key (its quote,
+            # when it has one), else a sibling
+            col = pm.end(1) - prev
+            label = text[line:line + 200]
+            if len(label) - len(label.lstrip(" \t")) <= col:
+                return None
+        return pm.group(2)
     row = text[max(prev, line - 1 - _PARENT_ROW_MAX):line - 1].rstrip("\r")
     if not row.rstrip(" \t\"'`").endswith("{"):
         return None
