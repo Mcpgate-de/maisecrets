@@ -113,7 +113,7 @@
 "maisecrets/exit_wrap.py" = { controls = ["C31"] }
 "maisecrets/file_reads.py" = { controls = ["C28"] }
 "maisecrets/forms.py" = { none = "rewrites the command forms and /clear in a text for the person (a hint, a command's output, the answer cowork.show_answer sends) to the form that works in each client (terminal, Cowork, Codex); it decides nothing, and the mask runs after it on the text it gives (cowork.py, C1)" }
-"maisecrets/guarded_paths.py" = { controls = ["I3"] }
+"maisecrets/guarded_paths.py" = { controls = ["C31", "I3"] }
 "maisecrets/hook_stages.py" = { controls = ["C13", "C24", "C25"] }
 "maisecrets/notification_pass.py" = { controls = ["C19"] }
 "maisecrets/not_typed.py" = { controls = ["C1", "C4", "C19", "C20", "C22"] }

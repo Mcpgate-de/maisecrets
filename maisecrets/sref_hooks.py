@@ -390,19 +390,23 @@ def precheck(cfg: dict, backend, keys: list[str], session: str | None) -> str | 
 
 
 def serve(key: str, session: str | None, program: str, command: str, cwd: str = "",
-          around: "list | None" = None) -> str:
+          around: "list | None" = None, client: str = "claude") -> str:
     """The value of one reference of a Bash command, for the child that serves it through a FIFO
     (hooks._serve_value_later): called only once the command opened the FIFO, so a command that never starts
     costs no resolve. The resolve (sink process), the audit line and the release for the echo replacement happen
     here. Raises Refused, also for a value that a server may not choose for a command (#217): the check before the
-    command saw the reference, not the value."""
-    from . import server_net
+    command saw the reference, not the value. `client`: the child is a new process, and the notes of a session belong
+    to the config of its client (in Codex each command with a reference ended without its value)."""
+    from . import mcp_servers, server_net
     from .guarded_paths import served_value_names_a_guarded_file
     from .server_values import _server_release
     from .vault import Vault, load_config
+    mcp_servers.use_client(client)
     cfg = load_config()
     vault = Vault(cfg)
     got = fetch(cfg, vault.backend, [key], session, ("process", program or "sh"))
+    if key not in got:
+        raise server_net.Refused("no result of this session shows it any more; call the MCP tool again")
     if "\0" in got[key][0]:
         raise server_net.Refused("it holds a NUL character, which a shell variable cannot carry; write it into a file "
                                  "with Write instead")

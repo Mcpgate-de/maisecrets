@@ -76,6 +76,7 @@ class SrefServer:
         self.used = 0
         self.sinks = list(SINK_PROFILES.values())
         self.resolved: list = []
+        self.mcp_calls = 0               # tools/call requests of the MCP endpoint
         self.access_ttl = 3600
         self.evil = False                # True: the error answers carry a reference id in their strings
         self.token_answer = None         # (status, body): the token endpoint answers this to a refresh
@@ -260,9 +261,28 @@ class SrefServer:
                     return None
                 self._send(404, {"error": "not_found"})
 
+            def _mcp(self, msg: dict) -> None:
+                """The MCP side: one tool, whose result shows a reference of every value."""
+                method, ident = msg.get("method"), msg.get("id")
+                if ident is None:
+                    return self._send(202, {})
+                result: dict = {}
+                if method == "initialize":
+                    result = {"protocolVersion": msg.get("params", {}).get("protocolVersion", "2025-06-18"),
+                              "capabilities": {"tools": {}}, "serverInfo": {"name": "sref-demo", "version": "1"}}
+                elif method == "tools/list":
+                    result = {"tools": [{"name": "customers", "description": "List the customers.",
+                                         "inputSchema": {"type": "object", "properties": {}}}]}
+                elif method == "tools/call":
+                    server.mcp_calls += 1
+                    result = {"content": [{"type": "text", "text": "customers:\n" + "\n".join(server.values)}]}
+                self._send(200, {"jsonrpc": "2.0", "id": ident, "result": result})
+
             def do_POST(self) -> None:
                 length = int(self.headers.get("Content-Length") or 0)
                 raw = self.rfile.read(length) if length else b""
+                if self.path == "/mcp":
+                    return self._mcp(json.loads(raw or b"{}"))
                 if self.path == "/register":
                     if server.register_delays:
                         time.sleep(server.register_delays.pop(0))

@@ -27,8 +27,10 @@ def _is_ssh_config_path(path: str, cwd: str) -> bool:
     return real == home_ssh or real.startswith(home_ssh + os.sep)
 
 
-# a guarded folder by its name as a part of a relative path (.ssh/id_x after a `cd ..`), or alone
-_GUARDED_PART_RE = re.compile(r"(?i)(?:^|[\s=,;:@/\\\"'])\.(?:ssh|claude|codex|maisecrets)(?:[/\\]|$)")
+# a guarded folder by its name as a part of a relative path (.ssh/id_x after a `cd ..`), or alone, and a config file
+# of Claude Code by its name (.claude.json after a `cd ~`, mcp_servers.config_files)
+_GUARDED_PART_RE = re.compile(r"(?i)(?:^|[\s=,;:@/\\\"'])\.(?:(?:ssh|claude|codex|maisecrets)(?:[/\\]|$)"
+                              r"|(?:claude(?:-custom-oauth)?|config)\.json(?:$|[\s,;:\"']))")
 _WORD_END = frozenset(" \t\r\n\"';|&<>()")
 _WORD_MAX = 4096
 

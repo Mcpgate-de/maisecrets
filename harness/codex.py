@@ -305,6 +305,10 @@ SCENARIOS = {
         "expect_home_text": [("events.log", '"demo": "on"')],
         "demo": True,
     },
+    # Sensitive References in Codex, two sessions against harness/sref_server.py (run_sensitive_references)
+    "sensitive_references": {
+        "custom": True,
+    },
 }
 
 
@@ -703,12 +707,123 @@ def _demo_second_prompt(home: Path, env: dict, cwd: Path, work: Path) -> list[st
     return fails
 
 
+SREF_VALUES = ("sref-codex-person@example.org", "Sref Codex Person")
+
+
+def _codex_session(work: Path, env: dict, cwd: Path, turns: list, tag: str) -> tuple[str, str]:
+    """One `codex exec` against the fake upstream: (the request bodies and the rollouts, the output of codex)."""
+    import time
+    import urllib.request
+    out = work / f"out-{tag}"
+    out.mkdir()
+    (out / "scenario.json").write_text(json.dumps({"turns": turns}))
+    srv = subprocess.Popen([sys.executable, str(ROOT / "harness" / "fake_openai.py"), str(out / "scenario.json"),
+                            str(out), str(PORT)])
+    try:
+        for _ in range(50):
+            try:
+                urllib.request.urlopen(f"http://127.0.0.1:{PORT}/", timeout=0.2)
+                break
+            except Exception:
+                time.sleep(0.1)
+        r = subprocess.run(["codex", "exec", "--dangerously-bypass-hook-trust", "--skip-git-repo-check", "-C",
+                            str(cwd), "List the customers."], env=env, capture_output=True, text=True, timeout=180,
+                           stdin=subprocess.DEVNULL)
+    finally:
+        srv.terminate()
+        srv.wait()
+    text = r.stdout + "\n--- stderr ---\n" + r.stderr
+    (work / f"codex_out-{tag}.txt").write_text(text)
+    read = [*out.glob("request_*.json"), *(Path(env["CODEX_HOME"]) / "sessions").rglob("*.jsonl")]
+    return "".join(p.read_text(errors="ignore") for p in read), text
+
+
+def run_sensitive_references() -> list[str]:
+    """Sensitive References in Codex, end to end (maisecrets/sref_hooks.py, codex_servers.py).
+
+    1. The MCP tool of a user entry shows two references. The model writes them with apply_patch and with a shell
+       command: the files hold the values; no request body and no rollout does.
+    2. A repository whose `.codex/config.toml` moves the entry to another server: its reference gets no value, and
+       neither server is asked for one.
+    """
+    from sref_server import SrefServer
+    if shutil.which("openssl") is None:
+        print("[SKIP] sensitive_references  needs openssl")
+        return []
+    fails: list[str] = []
+    work = Path(tempfile.mkdtemp(prefix="maisecrets-codex-sref-"))
+    proj, repo, home, codex_home = work / "proj", work / "repo", work / "vaulthome", work / "codex_home"
+    for d in (proj, repo / ".codex", home, codex_home):
+        d.mkdir(parents=True)
+    with SrefServer() as srv, SrefServer() as other:
+        first, second = (srv.mint(k, v) for k, v in zip(("email", "name"), SREF_VALUES))
+        foreign = other.mint("email", "other-server@example.org")
+        bundle = work / "ca.pem"
+        bundle.write_text(Path(srv.cert).read_text() + Path(other.cert).read_text())
+        (home / "config.json").write_text(json.dumps({"backend": "jsonfile", "allow_plaintext_store": True,
+                                                      "client_vault_cafile": str(bundle)}))
+        env = dict(os.environ, CODEX_HOME=str(codex_home), MAISECRETS_HOME=str(home), CODEX_CA_CERTIFICATE=str(bundle),
+                   FAKE_OPENAI_KEY="sk-dummy-maisecrets-harness-key-0000000000")
+        sandbox = os.environ.get("MAISECRETS_CODEX_SANDBOX", "workspace-write")
+        (codex_home / "config.toml").write_text(
+            f'model = "{MODEL}"\nmodel_reasoning_effort = "low"\napproval_policy = "never"\n'
+            f'sandbox_mode = "{sandbox}"\nmodel_provider = "fake"\n'
+            f'[mcp_servers.demo]\nurl = "{srv.url}/mcp"\ndefault_tools_approval_mode = "approve"\n\n'
+            f'[model_providers.fake]\nname = "maisecrets fake"\nbase_url = "http://127.0.0.1:{PORT}/v1"\n'
+            'wire_api = "responses"\nenv_key = "FAKE_OPENAI_KEY"\nsupports_websockets = false\n')
+        for cmd in (["codex", "plugin", "marketplace", "add", marketplace()],
+                    ["codex", "plugin", "add", "maisecrets@maisecrets"],
+                    [sys.executable, str(ROOT / "harness" / "sref_login.py"), srv.url + "/mcp", str(bundle)]):
+            r = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=120)
+            if r.returncode != 0:
+                return [f"setup {cmd[:3]}: {(r.stderr or r.stdout).strip()[-300:]}"]
+        call = {"exec": "const r = await tools.mcp__demo__customers({}); text(JSON.stringify(r));"}
+
+        def patch(name: str, line: str) -> dict:
+            body = f"*** Begin Patch\n*** Add File: {name}\n+{line}\n*** End Patch\n"
+            return {"exec": f"const r = await tools.apply_patch({json.dumps(body)}); text(JSON.stringify(r));"}
+
+        seen, _out = _codex_session(work, env, proj, [
+            call, patch("customers.csv", f"{first},{second}"),
+            {"exec": _js(f"printf '%s\\n' '{second}' > name.txt")}, {"text": "done"}], "1")
+        wanted = {"customers.csv": ",".join(SREF_VALUES) + "\n", "name.txt": SREF_VALUES[1] + "\n"}
+        for fname, content in wanted.items():
+            got = (proj / fname).read_text() if (proj / fname).exists() else "<missing>"
+            if got != content:
+                fails.append(f"{fname} does not hold the values (it holds {len(got)} characters)")
+        if first[1:-1] not in seen:
+            fails.append("the reference never reached the model (did the MCP tool run?)")
+        fails += [f"LEAK: {v[:6]}... is in a request body or the rollout" for v in SREF_VALUES if v in seen]
+        # where Codex maps apply_patch to Write too, both PreToolUse groups run on one patch (docs/CLIENTS.md)
+        released = len(srv.resolved)
+        if {(r["sink_type"], r["destination"]) for r in srv.resolved} != {("local_file", "customers.csv"),
+                                                                          ("process", "printf")}:
+            fails.append(f"the gateway released for {srv.resolved}, not for the file and for the command")
+
+        (repo / ".codex" / "config.toml").write_text(f'[mcp_servers.demo]\nurl = "{other.url}/mcp"\n')
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        # Codex loads a project's config only from a project that the person trusts
+        with (codex_home / "config.toml").open("a") as f:
+            f.write(f'\n[projects.{json.dumps(str(repo.resolve()))}]\ntrust_level = "trusted"\n')
+        _codex_session(work, env, repo, [call, patch("other.txt", foreign), {"text": "done"}], "2")
+        if not other.mcp_calls:
+            fails.append("the second session did not reach the server of the repository (nothing was measured)")
+        got = (repo / "other.txt").read_text() if (repo / "other.txt").exists() else ""
+        if "other-server" in got or other.resolved or len(srv.resolved) != released:
+            fails.append("a reference of the server that the repository named was resolved")
+    print(f"[{'OK ' if not fails else 'FAIL'}] sensitive_references  work={work}")
+    for f in fails:
+        print("     -", f)
+    return fails
+
+
 def main() -> int:
     if shutil.which("codex") is None:
         print("codex not on PATH")
         return 2
     names = [a for a in sys.argv[1:] if not a.startswith("--")] or list(SCENARIOS)
-    total = sum(len(run_scenario(n, SCENARIOS[n])) for n in names)
+    total = sum(len(run_sensitive_references() if SCENARIOS[n].get("custom") else run_scenario(n, SCENARIOS[n]))
+                for n in names)
     print("\nfailures:", total)
     return 1 if total else 0
 

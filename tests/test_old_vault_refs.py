@@ -302,6 +302,126 @@ class ClaudeCodeTests(Base):
             O.clean(self.backend)
         self.assertEqual(json.loads(O.KEYS.read_text())[mcp_servers.profile()][GW]["kid"], kid(b"m" * 32))
 
+    def ours(self) -> dict:
+        return {"gw": {"url": GW + "/mcp", "headers": {"Client-Vault": header(self.k)}}}
+
+    def test_a_config_with_half_an_emoji_is_cleaned_and_keeps_it(self):
+        self.write(self.ours())
+        text = self.config.read_text(encoding="utf-8").replace('"Ümlaut"', '"Ümlaut \\ud83d"')
+        self.config.write_text(text, encoding="utf-8")
+        self.used()
+        self.assertIsNotNone(O.clean(self.backend))
+        after = self.config.read_text(encoding="utf-8")
+        self.assertIn('"Ümlaut \\ud83d"', after)
+        self.assertNotIn("Client-Vault", after)
+
+    def test_a_write_that_fails_leaves_no_copy(self):
+        before = self.write(self.ours())
+        self.used()
+        for failure in (OSError("full"), ValueError("no form")):
+            with self.subTest(failure), mock.patch.object(O, "_replace", side_effect=failure):
+                self.assertIsNone(O.clean(self.backend))
+            self.assertFalse((self.profile / ".claude.json.maisecrets-backup").exists())
+            self.assertEqual(self.config.read_bytes(), before)
+        self.assertIsNotNone(O.clean(self.backend))
+
+    def test_a_config_with_a_byte_order_mark_is_cleaned_and_keeps_it(self):
+        self.config.write_bytes(b"\xef\xbb\xbf" + self.write(self.ours()))
+        self.used()
+        self.assertIsNotNone(O.clean(self.backend))
+        after = self.config.read_bytes()
+        self.assertTrue(after.startswith(b"\xef\xbb\xbf{"))
+        self.assertNotIn(b"Client-Vault", after)
+
+    def test_a_header_that_an_older_maisecrets_wrote_again_keeps_the_record(self):
+        before = self.write(self.ours())
+        self.used()
+        real = O._delete_files
+
+        def meanwhile():
+            self.config.write_bytes(before)
+            return real()
+        with mock.patch.object(O, "_delete_files", meanwhile):
+            O.clean(self.backend)
+        self.assertIn("keys.json", self.left())
+        self.assertIsNotNone(O.clean(self.backend))
+        self.assertNotIn("headers", self.servers()["gw"])
+
+    def test_an_old_temporary_config_goes_also_without_a_header(self):
+        self.write({"gw": {"url": GW + "/mcp"}})
+        for age, stays in ((60, False), (0, True)):
+            with self.subTest(age=age):
+                self.used()
+                tmp = self.profile / ".claude.json.maisecrets.tmp"
+                tmp.write_text("half")
+                os.utime(tmp, (time.time() - age,) * 2)
+                O.clean(self.backend)
+                self.assertEqual(tmp.exists(), stays, "a young one can belong to a start that runs now")
+
+    def test_a_config_that_changed_before_the_lock_is_not_written(self):
+        before = self.write(self.ours())
+        self.used()
+        fresh = self.profile / ".config.json"
+        real = O._FolderLock.__enter__
+
+        def enter(lock):
+            fresh.write_text(json.dumps({"mcpServers": {}}))        # the client takes this file from now on
+            return real(lock)
+        with mock.patch.object(O._FolderLock, "__enter__", enter):
+            self.assertIsNone(O.clean(self.backend))
+        self.assertEqual(self.config.read_bytes(), before)
+        self.assertIn("keys.json", self.left())
+
+    @unittest.skipIf(os.name == "nt", "a symbolic link needs a privilege on Windows")
+    def test_a_link_that_changed_before_the_lock_is_not_written(self):
+        before = self.write(self.ours())
+        one, two = self.tmp / "one.json", self.tmp / "two.json"
+        one.write_bytes(before)
+        two.write_bytes(before)
+        self.config.unlink()
+        self.config.symlink_to(one)
+        self.used()
+        real = O._FolderLock.__enter__
+
+        def enter(lock):
+            self.config.unlink()
+            self.config.symlink_to(two)
+            return real(lock)
+        with mock.patch.object(O._FolderLock, "__enter__", enter):
+            self.assertIsNone(O.clean(self.backend))
+        self.assertEqual((one.read_bytes(), two.read_bytes()), (before, before))
+
+    def test_a_copy_of_an_older_version_goes_too(self):
+        self.write({"gw": {"url": GW + "/mcp"}})
+        self.used()
+        copy = self.profile / ".claude.json.maisecrets-backup"
+        copy.write_text("{}")
+        O.clean(self.backend)
+        self.assertEqual(json.loads(O.COPIES.read_text()), {mcp_servers.profile(): str(copy)})
+        O.clean(self.backend)
+        self.assertFalse(copy.exists())
+        self.assertClean()
+
+    def test_the_copy_of_another_profile_stays_on_the_record(self):
+        self.write(self.ours())
+        self.used()
+        other = {"/another/profile/.claude.json": "/another/profile/.claude.json.maisecrets-backup"}
+        O.COPIES.write_text(json.dumps(other))
+        self.assertIsNotNone(O.clean(self.backend))
+        self.assertEqual(set(json.loads(O.COPIES.read_text())), {*other, mcp_servers.profile()})
+        O.clean(self.backend)
+        self.assertEqual(json.loads(O.COPIES.read_text()), other)
+
+    def test_a_lock_that_another_process_took_over_stays(self):
+        folder = self.tmp / "a.lock"
+        with O._FolderLock(folder, time.monotonic() + 1):
+            os.rename(folder, self.tmp / "mine")            # kept, so the new folder has another inode
+            folder.mkdir()
+        self.assertTrue(folder.is_dir())
+        with O._FolderLock(self.tmp / "b.lock", time.monotonic() + 1):
+            pass
+        self.assertFalse((self.tmp / "b.lock").exists())
+
     def test_damaged_records_go(self):
         self.write({})
         for text in ("{half", "[]", json.dumps({mcp_servers.profile(): 5})):
@@ -410,6 +530,28 @@ class CodexTests(Base):
                 self.assertIsNone(O.clean(self.backend))
                 self.assertEqual(self.toml.read_text(), before)
                 self.assertClean()
+
+    def test_a_config_of_a_repository_is_never_written(self):
+        # the link lies in a repository, or its target does: the repository carries the file
+        repo = self.tmp / "repo"
+        (repo / ".git").mkdir(parents=True)
+        for link_home, target in ((repo / "codex", self.tmp / "outside.toml"),
+                                  (self.tmp / "plain", repo / "inside.toml")):
+            link_home.mkdir()
+            (link_home / "config.toml").symlink_to(target)
+            with self.subTest(target.name), mock.patch.dict(os.environ, {"CODEX_HOME": str(link_home)}):
+                self.codex = link_home
+                before = self.with_line()
+                target.write_text(before)
+                self.used(who=mcp_servers.profile())
+                self.assertIn("could not take", O.clean(self.backend))
+                self.assertEqual(target.read_text(), before)
+
+    def test_the_helper_line_of_another_codex_home_is_not_ours(self):
+        self.assertTrue(O.is_ours(self.line()))
+        self.codex = self.tmp / "another"
+        self.codex.mkdir()
+        self.assertFalse(O.is_ours(self.line()))
 
     def test_a_line_that_cannot_go_alone_is_named_and_does_nothing(self):
         inline = f'mcp_servers = {{ demo = {{ url = "{GW}/mcp", http_headers_helper = {json.dumps(self.line())} }} }}\n'

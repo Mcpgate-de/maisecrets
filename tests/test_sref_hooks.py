@@ -132,10 +132,16 @@ class SrefBashTests(unittest.TestCase):
         self.plain.mkdir()
         (top / ".ssh").mkdir()
         (top / ".ssh" / "id_x").write_text("key-of-the-test")
+        for name in (".claude.json", ".claude-custom-oauth.json", ".config.json"):
+            (top / name).write_text("key-of-the-test")
+        (top / "sub").mkdir()
         with mock.patch.dict(os.environ, {"HOME": str(top)}):
             for command, value in (("cd .. && cat {}", ".ssh/id_x"), ("cat ../{}", ".ssh/id_x"),
                                    ("cat ../.s{}", "sh/id_x"), ("cat ../{}/id_x", ".ssh"),
-                                   ('cat "../{}"', ".ssh/id_x"), ("cat {}", "../.ssh/id_x")):
+                                   ('cat "../{}"', ".ssh/id_x"), ("cat {}", "../.ssh/id_x"),
+                                   ("cd .. && cat {}", ".claude.json"), ("cd .. && cat .{}", "claude.json"),
+                                   ("cd ../sub && cat {}", "../.claude-custom-oauth.json"),
+                                   ("cd .. && cat {}", ".config.json")):
                 with self.subTest(command=command, value=value):
                     got = self.served(value, command)
                     self.assertNotIn("key-of-the-test", got)

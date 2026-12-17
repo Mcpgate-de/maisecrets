@@ -60,6 +60,12 @@ def clean(backend) -> str | None:
             done = False
         done = _forget_keys(backend, known, time.monotonic() + BUDGET) and done     # a busy config takes none of it
     done = _delete_files() and done
+    if done and isinstance(mine, dict) and not mcp_servers.is_codex():
+        # an older maisecrets that started meanwhile may have written the header again, with the same key
+        try:
+            done = not _take_out(_json_config(mcp_servers.claude_json())[0], _kids(mine))
+        except (OSError, ValueError):
+            done = False
     if done:
         with contextlib.suppress(OSError, RuntimeError):
             _settle(who, mine, deadline)
@@ -147,9 +153,21 @@ def _clean_config(who: str, kids: set, deadline: float) -> str | None:
     return " ".join(parts) or None
 
 
-def _json_config(path: Path) -> dict:
-    data = json.loads(path.read_text(encoding="utf-8"))
-    return data if isinstance(data, dict) else {}
+_BOM = "\ufeff"
+
+
+def _json_config(path: Path) -> tuple[dict, str]:
+    """The config and the byte order mark it starts with, if any."""
+    text = path.read_bytes().decode("utf-8")
+    bom = _BOM if text.startswith(_BOM) else ""
+    data = json.loads(text[len(bom):])
+    return data if isinstance(data, dict) else {}, bom
+
+
+def _json_text(data: dict) -> str:
+    """`data` as the client writes it. Half of a surrogate pair (a text cut inside an emoji) has no UTF-8 form: it
+    stays the escape that it was."""
+    return re.sub("[\ud800-\udfff]", lambda m: f"\\u{ord(m[0]):04x}", json.dumps(data, indent=2, ensure_ascii=False))
 
 
 def _claude_headers(who: str, kids: set, deadline: float) -> tuple[list, list, Path, Path]:
@@ -160,17 +178,16 @@ def _claude_headers(who: str, kids: set, deadline: float) -> tuple[list, list, P
     real = path.resolve()           # a link stays a link: every step works on this one target
     if not real.is_file():
         raise OSError("the config is not there now")
-    if not _take_out(_json_config(real), kids):
+    _drop_temp(str(real))
+    if not _take_out(_json_config(real)[0], kids):
         return [], [], path, backup
     with _FolderLock(path.with_name(path.name + ".lock"), deadline):
         if mcp_servers.claude_json() != path or path.resolve() != real:
             raise OSError("the client uses another config file now")
-        data = _json_config(real)
+        data, bom = _json_config(real)
         removed = _take_out(data, kids)
         if removed:
-            _note_copy(who, backup, deadline)
-            mcp_servers._backup(real, backup)
-            _replace(str(real),json.dumps(data, indent=2, ensure_ascii=False))
+            _copy_and_replace(who, real, backup, bom + _json_text(data), deadline)
     return removed, [], path, backup
 
 
@@ -222,6 +239,35 @@ class _FolderLock:
                 os.rmdir(self.dir)
 
 
+def _copy_and_replace(who: str, real: Path, backup: Path, text: str, deadline: float, unchanged=lambda: True) -> bool:
+    """The copy, then the new text. A config that could not be replaced needs no copy: it goes at once, or each start
+    would make it again (Gate B of #215)."""
+    _note_copy(who, backup, deadline)
+    try:
+        mcp_servers._backup(real, backup)
+        if _replace(str(real), text, unchanged):
+            return True
+    except Exception:
+        _drop(backup)
+        raise
+    _drop(backup)
+    return False
+
+
+def _drop(path) -> None:
+    with contextlib.suppress(OSError):
+        os.unlink(path)
+
+
+def _drop_temp(real: str) -> None:
+    """The temporary file of a start that died before its rename goes, also when nothing is left to take out. One
+    younger than LOCK_STALE may belong to a start that runs now."""
+    tmp = f"{real}.maisecrets.tmp"
+    with contextlib.suppress(OSError):
+        if time.time() - os.lstat(tmp).st_mtime > LOCK_STALE:
+            os.unlink(tmp)
+
+
 def _replace(real: str, text: str, unchanged=lambda: True) -> bool:
     """A temporary file in the same folder, renamed over `real` with its mode; not when `unchanged` says no right
     before the rename. The name is fixed (each caller holds the config lock): a start that died before its rename left
@@ -258,6 +304,7 @@ def _codex_lines(who: str, deadline: float) -> tuple[list, list, Path, Path]:
     for _attempt in range(2):
         if not path.is_file():
             raise OSError("the config is not there now")
+        _drop_temp(str(path))
         raw = path.read_bytes()
         text = raw.decode("utf-8")
         data = _toml(text)
@@ -279,9 +326,7 @@ def _codex_lines(who: str, deadline: float) -> tuple[list, list, Path, Path]:
             return [], left, path, backup
         with _FolderLock(path.with_name(path.name + ".maisecrets.lock"), deadline):
             if path.read_bytes() == raw:
-                _note_copy(who, backup, deadline)
-                mcp_servers._backup(path, backup)
-                if _replace(str(path), new, lambda: path.read_bytes() == raw):
+                if _copy_and_replace(who, path, backup, new, deadline, lambda: path.read_bytes() == raw):
                     return removed, left, path, backup
     raise OSError("Codex writes its config now")
 
