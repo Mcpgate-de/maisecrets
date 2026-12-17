@@ -126,6 +126,7 @@ def value_starts(text: str) -> tuple:
     return fields[2]
 
 
+_SPACE_RE = _LazyRx(r"\s*")
 _SPANS: contextvars.ContextVar = contextvars.ContextVar("maisecrets_field_spans", default=None)
 
 
@@ -156,8 +157,24 @@ def line_starts_inside(text: str) -> list:
 def table_end(text: str, pos: int) -> int:
     """Where a table whose header is at `pos` must end: the start of the next field of a record scan, else the end of
     the text. A header in one field read the next field as
-    its rows, a finding that no field alone gives (Gate A of #208)."""
+    its rows, a finding that no field alone gives (Gate A of #208). A table that has a row already may go on there:
+    next_value()."""
     return field_end(text, pos) if in_record(text) else len(text)
+
+
+def at_field_end(text: str, pos: int, end: int) -> bool:
+    """Whether only white space stands between `pos` and `end`, the end of a field before another one."""
+    return end < len(text) and _SPACE_RE.match(text, pos).end() >= end
+
+
+def next_value(text: str, pos: int) -> int:
+    """The start of the string after the one that holds `pos` in a record scan, or len(text). A table with a row of its
+    own goes on there when that string starts with a row of the same shape: an export split over two fields (#220)."""
+    fields = _FIELDS.get()
+    if fields is None or fields[0] is not text or len(fields[1]) != len(fields[2]):
+        return len(text)
+    i = bisect.bisect_right(fields[1], pos)
+    return fields[2][i] if i < len(fields[2]) else len(text)
 
 
 @contextlib.contextmanager

@@ -70,7 +70,7 @@
 "maisecrets/detection/timing.py" = { none = "numbers on where the time of a scan went, for a library caller (a gateway); a hook of the plugin asks for none" }
 "maisecrets/detection/encoded_mail.py" = { controls = ["C1"] }
 "maisecrets/detection/presidio_regex.py" = { controls = ["C1"] }
-"maisecrets/detection/export_cells.py" = { none = "helpers of the password-export cells, moved from core.py; the C2 beliefs prove them through core._export_hits" }
+"maisecrets/detection/export_cells.py" = { controls = ["C2"] }
 "maisecrets/detection/fields.py" = { controls = ["C1"] }
 "maisecrets/detection/holder_line.py" = { controls = ["C1"] }
 "maisecrets/detection/id_labels.py" = { controls = ["C1"] }
@@ -96,7 +96,7 @@
 "maisecrets/detection/role_names.py" = { controls = ["C1"] }
 "maisecrets/detection/rule_filter.py" = { controls = ["C1"] }
 "maisecrets/detection/rulespec.py" = { none = "the data model of a rule's spec, loaded only for `maisecrets rules list`, the tests and the measurements; a hook reads registry.py alone" }
-"maisecrets/detection/secret_table.py" = { controls = ["C1"] }
+"maisecrets/detection/secret_table.py" = { controls = ["C1", "C2"] }
 "maisecrets/detection/street_forms.py" = { controls = ["C1"] }
 "maisecrets/detection/text_index.py" = { controls = ["C1"] }
 "maisecrets/detection/user_forms.py" = { controls = ["C1"] }
