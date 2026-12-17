@@ -2016,6 +2016,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if argv[0] == "hook":
         return hook_main(["hook"] + argv[1:])
+    if argv[0] == "sref":
+        # the server list of the client that runs this command: a hook sets it per payload, a program never did, so
+        # `sref status` in a Codex setup read Claude Code's list (#211)
+        from . import vault_refs
+        vault_refs.use_client("codex" if _client_now() == "codex" else "claude")
     # the route of an action that loosens a protection (events.record_weakening): a slash command passes its
     # arguments on stdin, a command line is the CLI. Any program can do either, so it is a name, not a proof
     _ROUTE["v"] = "slash command" if "--args-stdin" in argv[1:] else "cli"
