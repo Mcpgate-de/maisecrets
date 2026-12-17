@@ -148,6 +148,15 @@ class ContinuationTests(Base):
             with self.subTest(sep=sep):
                 self.assertIn(PW, self.secrets({"a": first, "b": second}, "b"))
 
+    def test_a_bar_or_tab_row_that_fits_does_not_take_the_place_of_the_next_header(self):
+        for sep in ("\t", " | "):
+            first = "| " + self.OWN.replace(",", sep).replace("\n", " |\n| ") + " |" if sep == " | " else \
+                self.OWN.replace(",", sep)
+            rows = (("db", "u2", "Cc3#bQz!z"), ("title", "password", "username"), ("web", PW, "root1x"))
+            second = "\n".join(("| " + sep.join(c) + " |") if sep == " | " else sep.join(c) for c in rows)
+            with self.subTest(sep=sep):
+                self.assertIn(PW, self.secrets({"a": first, "b": second}, "b"))
+
     def test_a_header_with_another_secret_column_is_no_row(self):
         for sep in (",", "\t", " | "):
             head = ("title", "password", "version" + "2")

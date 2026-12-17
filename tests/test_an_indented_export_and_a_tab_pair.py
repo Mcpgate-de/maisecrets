@@ -64,7 +64,9 @@ class TabPairTests(Base):
     def test_a_listing_is_no_secret(self):
         for value in ("varchar(255)", "character varying(60)", "char(60) not null", "numeric(10,2)", "text", "1234567",
                       "Opaque", "true", "string", "2026-12-01", "<redacted>", "********", "varchar2", "uint32",
-                      "int128", "String64", "utf8mb4", "int[]"):
+                      "int128", "String64", "utf8mb4", "int[]", "2026-11-20T08:12:44Z", "sha256", "argon2id",
+                      "SHA-256", "AES-256-GCM", "HMAC-SHA256", "OAuth2", "TLSv1.2", "Ed25519", "base64",
+                      "localhost:5432", "min=12,max=64", "min:12", "0xDEADBEEF", "a-z0-9"):
             with self.subTest(value):
                 self.assertEqual(self.found(f"username\tcolumn\npassword\t{value}\ntoken\t{value}\n"), [])
 

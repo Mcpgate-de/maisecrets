@@ -3,7 +3,9 @@ belief = "c2-a-table-of-its-own-in-the-next-field-keeps-its-header"
 control = "C2"
 serves = ["M1.2"]
 statement = "A table that goes on in the next string only adds findings: the search for the next header goes on at the end of the first string, so a table with a header of its own there is read by that header (Gate B of #220)."
-runner = ["tests/test_a_table_over_two_fields.py::ContinuationTests::test_a_row_that_fits_does_not_take_the_place_of_the_next_header"]
+kind = "invariant"
+runner = ["tests/test_a_table_over_two_fields.py::ContinuationTests::test_a_row_that_fits_does_not_take_the_place_of_the_next_header",
+          "tests/test_a_table_over_two_fields.py::ContinuationTests::test_a_bar_or_tab_row_that_fits_does_not_take_the_place_of_the_next_header"]
 
 [[proof]]
 path = "the search goes on after the rows of the next field, export"

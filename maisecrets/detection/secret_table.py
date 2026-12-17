@@ -20,6 +20,9 @@ _MD_SEP_RE = _LazyRx(r"[ \t]*(?:\|[ \t]*)?:?-{3,}:?(?:[ \t]*\|[ \t]*:?-{3,}:?)*[
 _LINE_END_RE = _LazyRx(r"\r{0,3}\n(?:\r(?!\n))?|\r")
 _MD_SEP_LOOSE_RE = _LazyRx(r"[ \t]*(?:\|[ \t]*)?(?::?-+:?[ \t]*\|[ \t]*)+(?::?-+:?[ \t]*)?")
 _IDENTIFIER_RE = _LazyRx(r"[A-Z][A-Z0-9_]*")
+# a tab pair holds a password only with a sign of one: a time stamp, an algorithm (sha256, AES-256-GCM), host:port,
+# min=12,max=64 and a color have none (Gate B of #222)
+_PAIR_SIGN_RE = _LazyRx(r"[!@$%^&*()+?~<>\[\]{}|;'\"\\]|(?<=.)#")
 
 
 # `secret<TAB>value`: one name and one value on a line, with no header (#222)
@@ -39,7 +42,7 @@ def _pair_hits(text: str) -> list:
         m = _TAB_PAIR_RE.fullmatch(line) if "\t" in line else None
         v = m[2].strip() if m else ""
         if v and _secret_column(_md_column(m[1])) == "password" and _cell_ok(v, "password") \
-                and not _COLUMN_TYPE_RE.fullmatch(v):
+                and not _COLUMN_TYPE_RE.fullmatch(v) and _PAIR_SIGN_RE.search(v):
             a = at + m.start(2) + m[2].index(v)
             out.append((a, a + len(v), "secret-under-password-column", "SECRET"))
     return out

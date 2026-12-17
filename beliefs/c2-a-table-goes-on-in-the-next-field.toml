@@ -3,7 +3,9 @@ belief = "c2-a-table-goes-on-in-the-next-field"
 control = "C2"
 serves = ["M1.2"]
 statement = "A password export or a secret table that is split over strings of one record that follow each other is masked in each of them, when one of the first 20 rows there has the table's width, its URL columns and a cell that reads as a password (#220)."
-runner = ["tests/test_a_table_over_two_fields.py::SplitTests::test_an_export_or_a_table_goes_on_in_the_next_field"]
+kind = "invariant"
+runner = ["tests/test_a_table_over_two_fields.py::SplitTests::test_an_export_or_a_table_goes_on_in_the_next_field",
+          "tests/test_rows_that_only_add.py::FirstRowTests::test_any_of_the_first_rows_shows_the_table"]
 
 [[proof]]
 path = "the export ends with its field"
