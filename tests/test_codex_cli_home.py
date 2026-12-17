@@ -1,8 +1,8 @@
 """#55: Codex removes every variable whose name holds SECRET from a command's environment, MAISECRETS_HOME too, so a
 maisecrets command the agent runs in Codex read the default store while the hooks used the configured one. With a
 configured home, the Bash hook in Codex now puts the home into status, list and audit and allows them, and refuses
-a maisecrets command there that changes something; the other views run as before. Claude Code and the default home
-are unchanged."""
+a maisecrets command there that changes something; the other views run as before. Claude Code, the default home
+and Windows (run.cmd) are unchanged."""
 from __future__ import annotations
 
 import os
@@ -25,117 +25,76 @@ from maisecrets import codex_cli_home, hooks  # noqa: E402
 CODEX = {"turn_id": "t1", "model": "gpt-5.5"}
 RUN = hooks._run_sh()
 HOME_VAR = "MAISECRETS_HOME"
+POSIX = RUN.endswith("run.sh")
 
 
 def _pre(command: str, client: dict) -> dict:
     payload = {"tool_name": "Bash", "tool_input": {"command": command}, "session_id": "S55", **client}
-    return hooks.pre_tool(payload).get("hookSpecificOutput") or {}
+    return hooks.pre_tool(payload)
 
 
+def _decision(command: str, client: dict) -> dict:
+    return _pre(command, client).get("hookSpecificOutput") or {}
+
+
+@unittest.skipUnless(POSIX, "the launcher run.sh; Windows keeps the old behaviour (WindowsTests)")
 class CodexCliHomeTests(unittest.TestCase):
     READS = ("status", "status all", "status test", "list", "list uses", "list uses 20", "audit", "audit 50")
 
     def test_the_premise_the_test_home_is_not_the_default(self):
-        self.assertEqual(codex_cli_home.configured_home(), os.environ[HOME_VAR])
+        self.assertTrue(os.path.samefile(codex_cli_home.configured_home(), os.environ[HOME_VAR]))
 
     def test_a_read_form_gets_the_home_and_runs_without_a_question(self):
+        home = codex_cli_home.configured_home()
         for words in self.READS:
             for form in (f'bash "{RUN}" {words}', f"bash '{RUN}' {words}", f"bash {RUN} {words}  "):
                 with self.subTest(form=form):
-                    out = _pre(form, CODEX)
+                    out = _decision(form, CODEX)
                     self.assertEqual(out.get("permissionDecision"), "allow")
                     self.assertEqual(out["updatedInput"]["command"],
-                                     f"{HOME_VAR}={shlex.quote(os.environ[HOME_VAR])} bash {shlex.quote(RUN)} {words}")
+                                     f"{HOME_VAR}={shlex.quote(home)} bash {shlex.quote(RUN)} {words}")
 
     def test_the_rewritten_command_reads_the_configured_store_through_the_real_launcher(self):
-        # two stores: the configured one holds an audit line with a marker, the default one (a temp HOME) none. The
-        # command runs with Codex's filter: no variable whose name holds SECRET in its environment
+        # two stores, each with its own marker in its audit log: the configured one, and the default one under a temp
+        # HOME. The child gets only PATH and HOME: Codex's filter takes every variable whose name holds SECRET, and no
+        # BASH_ENV or other start file of the developer may choose a home for it
         with tempfile.TemporaryDirectory() as tmp:
             configured, user = Path(tmp) / "configured home", Path(tmp) / "user"
-            for folder in (configured, user / ".maisecrets"):
+            for folder, marker in ((configured, "marker-configured"), (user / ".maisecrets", "marker-default")):
                 folder.mkdir(parents=True)
                 (folder / "config.json").write_text('{"backend": "jsonfile", "allow_plaintext_store": true}')
-            (configured / "audit.log").write_text("2026-12-17T00:00:00Z\tS55\tSECRET_c55\tBash\techo marker-55\n")
-            env = {k: v for k, v in os.environ.items() if "SECRET" not in k}
-            env["HOME"] = str(user)
+                (folder / "audit.log").write_text(f"2026-12-17T00:00:00Z\tS55\tSECRET_c55\tBash\techo {marker}\n")
+            env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(user)}
             with mock.patch.object(codex_cli_home, "configured_home", return_value=str(configured)):
                 kind, command = codex_cli_home.decide(f'bash "{RUN}" audit', RUN)
             self.assertEqual(kind, "rewrite")
-            runs = {}
-            for name, line in (("rewritten", command), ("as typed", f'bash "{RUN}" audit')):
-                runs[name] = subprocess.run(["bash", "-c", line], env=env, capture_output=True, text=True,
-                                            timeout=60)
-                self.assertEqual(runs[name].returncode, 0, runs[name].stderr)
-            self.assertIn("marker-55", runs["rewritten"].stdout)
-            self.assertNotIn("marker-55", runs["as typed"].stdout, "the premise: without the home it reads another")
+            for line, mine, other in ((command, "marker-configured", "marker-default"),
+                                      (f'bash "{RUN}" audit', "marker-default", "marker-configured")):
+                with self.subTest(line=line):
+                    got = subprocess.run(["bash", "-c", line], env=env, capture_output=True, text=True, timeout=60)
+                    self.assertEqual(got.returncode, 0, got.stderr)
+                    self.assertIn(mine, got.stdout)
+                    self.assertNotIn(other, got.stdout)
 
     def test_a_relative_home_is_given_as_an_absolute_path(self):
         from maisecrets import home
         with mock.patch.object(home, "HOME", Path("rel-home-55")):
-            self.assertEqual(codex_cli_home.configured_home(), os.path.abspath("rel-home-55"))
+            self.assertEqual(codex_cli_home.configured_home(), os.path.join(os.getcwd(), "rel-home-55"))
 
-    def test_a_count_takes_the_numbers_the_cli_takes(self):
-        for words, kind in (("audit 1", "rewrite"), ("audit 9999", "rewrite"), ("list uses 1", "rewrite"),
-                            ("audit 0", "deny"), ("audit 10000", "deny"), ("list uses 0", "deny"),
-                            ("audit 07", "deny")):
-            with self.subTest(words=words):
-                self.assertEqual(codex_cli_home.decide(f'bash "{RUN}" {words}', RUN)[0], kind)
-
-    def test_a_relative_launcher_path_is_never_allowed(self):
-        # a relative path names a file in the command's folder; from the plugin folder it would name this launcher
-        old = os.getcwd()
-        os.chdir(Path(RUN).parent.parent)
-        try:
-            self.assertTrue(os.path.samefile("hooks/run.sh", RUN), "the premise")
-            for command in ("bash hooks/run.sh status", "bash ./hooks/run.sh list"):
-                with self.subTest(command=command):
-                    self.assertEqual(codex_cli_home.decide(command, RUN)[0], "deny")
-        finally:
-            os.chdir(old)
-
-    def test_the_windows_launcher_is_not_covered(self):
-        cmd = str(Path(RUN).with_name("run.cmd"))
-        for words in ("status", "settings", "forget SECRET_c1"):
-            with self.subTest(words=words):
-                self.assertIsNone(codex_cli_home.decide(f'& "{cmd}" {words}', cmd))
-
-    def test_any_other_maisecrets_command_in_codex_is_refused_with_the_reason(self):
-        for command in (f'bash "{RUN}" settings show_values always', f'bash "{RUN}" forget SECRET_c1',
-                        f'bash "{RUN}" wipe --yes',
-                        f'bash "{RUN}" status --json', f'bash "{RUN}" list | head', f'cd /tmp && bash "{RUN}" status',
-                        f'bash "{RUN}" list --args-stdin <<\'MAISECRETS_ARGS_END\'\nuses\nMAISECRETS_ARGS_END',
-                        f'bash "{RUN}" status; bash "{RUN}" status', f'"{RUN}" status', f'sh "{RUN}" audit',
-                        f'bash "{RUN}" ner start', f'bash "{RUN}" term add Example', f'bash "{RUN}" guard remove',
-                        f'bash "{RUN}" sref login https://gw.example.com',
-                        # another launcher at a path of the same shape is no read form of this plugin: never allowed
-                        'bash "/tmp/other/hooks/run.sh" status', "bash /tmp/other/hooks/run.sh list"):
-            with self.subTest(command=command):
-                out = _pre(command, CODEX)
-                self.assertEqual(out.get("permissionDecision"), "deny")
-                self.assertIn("removes every variable whose name holds SECRET", out["permissionDecisionReason"])
-
-    def test_a_view_that_changes_nothing_runs_as_before(self):
-        for words in ("settings", "rules", "term", "ner", "ner all", "guard", "guard status"):
-            with self.subTest(words=words):
-                self.assertIsNone(codex_cli_home.decide(f'bash "{RUN}" {words}', RUN))
-                self.assertNotEqual(_pre(f'bash "{RUN}" {words}', CODEX).get("permissionDecision"), "deny")
-
-    def test_a_mention_of_the_launcher_is_no_call(self):
-        for command in (f'cat "{RUN}"', f"grep -n status {RUN}", f"echo {RUN} status", f"ls -l {RUN}",
-                        "git diff hooks/run.sh"):
-            with self.subTest(command=command):
-                self.assertIsNone(codex_cli_home.decide(command, RUN))
-                self.assertNotEqual(_pre(command, CODEX).get("permissionDecision"), "deny")
-
-    COMPARED = ("status", "settings", "forget SECRET_c1", "wipe --yes")
-
-    def test_claude_code_is_unchanged(self):
-        # the new step never runs for Claude Code: a call of it fails the test
-        with mock.patch.object(codex_cli_home, "decide", side_effect=AssertionError("called for Claude Code")):
-            for words in self.COMPARED:
-                with self.subTest(words=words):
-                    out = _pre(f'bash "{RUN}" {words}', CLAUDE)
-                    self.assertNotIn(HOME_VAR, str(out.get("updatedInput", "")))
+    def test_a_home_with_a_linked_folder_and_dots_names_the_folder_the_hooks_use(self):
+        # a lexical `..` after a linked folder names another folder than the one the file system walks (Gate A)
+        from maisecrets import home
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            (base / "real" / "sub").mkdir(parents=True)
+            (base / "real" / "store").mkdir()
+            (base / "store").mkdir()
+            os.symlink(base / "real" / "sub", base / "link")
+            hooked = base / "link" / ".." / "store"
+            with mock.patch.object(home, "HOME", hooked):
+                got = codex_cli_home.configured_home()
+            self.assertTrue(os.path.samefile(got, base / "real" / "store"))
+            self.assertFalse(os.path.samefile(os.path.abspath(str(hooked)), got), "the premise: abspath differs")
 
     def test_a_home_with_a_space_or_a_quote_stays_one_word(self):
         odd = "/tmp/ms home/it's"
@@ -149,8 +108,73 @@ class CodexCliHomeTests(unittest.TestCase):
         with mock.patch.object(home, "HOME", home._DEFAULT_HOME):
             self.assertIsNone(codex_cli_home.configured_home())
 
+    def test_a_count_takes_the_numbers_the_cli_takes(self):
+        # cli.cmd_audit: int() of the word, at least 1
+        for words, kind in (("audit 1", "rewrite"), ("audit 9999", "rewrite"), ("audit 10000", "rewrite"),
+                            ("audit 07", "rewrite"), ("list uses 1", "rewrite"),
+                            ("audit 0", "deny"), ("audit 00", "deny"), ("list uses 0", "deny"), ("audit -1", "deny"),
+                            ("audit 5 6", "deny")):
+            with self.subTest(words=words):
+                self.assertEqual(codex_cli_home.decide(f'bash "{RUN}" {words}', RUN)[0], kind)
+
+    def test_a_relative_launcher_path_is_never_allowed(self):
+        # a relative path names a file in the command's folder; from the plugin folder it would name this launcher
+        old = os.getcwd()
+        os.chdir(Path(RUN).parent.parent)
+        try:
+            self.assertTrue(os.path.samefile("hooks/run.sh", RUN), "the premise")
+            for command in ("bash hooks/run.sh status", "bash ./hooks/run.sh list", "bash 'hooks/run.sh' audit"):
+                with self.subTest(command=command):
+                    self.assertEqual(codex_cli_home.decide(command, RUN)[0], "deny")
+        finally:
+            os.chdir(old)
+
+    def test_any_other_maisecrets_command_in_codex_is_refused_with_the_reason(self):
+        for command in (f'bash "{RUN}" settings show_values always', f'bash "{RUN}" forget SECRET_c1',
+                        f'bash "{RUN}" wipe --yes',
+                        f'bash "{RUN}" status --json', f'bash "{RUN}" list | head', f'cd /tmp && bash "{RUN}" status',
+                        f'bash "{RUN}" list --args-stdin <<\'MAISECRETS_ARGS_END\'\nuses\nMAISECRETS_ARGS_END',
+                        f'bash "{RUN}" status; bash "{RUN}" status', f'"{RUN}" status', f'sh "{RUN}" audit',
+                        f'bash "{RUN}" ner start', f'bash "{RUN}" terms add Example', f'bash "{RUN}" guard remove',
+                        f'bash "{RUN}" sref login https://gw.example.com',
+                        # another launcher at a path of the same shape is no read form of this plugin: never allowed
+                        'bash "/tmp/other/hooks/run.sh" status', "bash /tmp/other/hooks/run.sh list",
+                        # a quoted path with a space, alone and in a longer line (Gate A round 2)
+                        'bash "/tmp/Application Support/x/hooks/run.sh" forget SECRET_c1',
+                        'cd /tmp && bash "/tmp/Application Support/x/hooks/run.sh" wipe --yes',
+                        "bash 'my plugins/hooks/run.sh' forget SECRET_c1"):
+            with self.subTest(command=command):
+                out = _decision(command, CODEX)
+                self.assertEqual(out.get("permissionDecision"), "deny")
+                self.assertIn("removes every variable whose name holds SECRET", out["permissionDecisionReason"])
+
+    def test_a_view_that_changes_nothing_runs_as_before(self):
+        # the CLI words of the views (prompt_commands.run_plan: the prompt `term` runs `terms`)
+        for words in ("settings", "rules", "terms", "ner", "ner all", "guard", "guard status"):
+            with self.subTest(words=words):
+                self.assertIsNone(codex_cli_home.decide(f'bash "{RUN}" {words}', RUN))
+                self.assertNotEqual(_decision(f'bash "{RUN}" {words}', CODEX).get("permissionDecision"), "deny")
+
+    def test_a_mention_of_the_launcher_or_another_script_is_no_call(self):
+        for command in (f'cat "{RUN}"', f"grep -n status {RUN}", f"echo {RUN} status", f"ls -l {RUN}",
+                        "git diff hooks/run.sh", "bash run.sh deploy", "bash ./scripts/run.sh build"):
+            with self.subTest(command=command):
+                self.assertIsNone(codex_cli_home.decide(command, RUN))
+                self.assertNotEqual(_decision(command, CODEX).get("permissionDecision"), "deny")
+
+    COMPARED = ("status", "settings", "forget SECRET_c1", "wipe --yes")
+
+    def test_claude_code_is_unchanged(self):
+        # the new step never runs for Claude Code: a call of it fails the test
+        with mock.patch.object(codex_cli_home, "decide", side_effect=AssertionError("called for Claude Code")):
+            for words in self.COMPARED:
+                with self.subTest(words=words):
+                    out = _pre(f'bash "{RUN}" {words}', CLAUDE)
+                    self.assertNotIn(HOME_VAR, str(out))
+
     def test_the_default_home_changes_nothing_in_codex(self):
-        # the whole hook output with the default home equals the output with the new step taken out
+        # the whole hook output with the default home equals the output with the new step taken out (both pass the
+        # same call in _pre_bash: a change around it is not seen here)
         for words in self.COMPARED:
             with self.subTest(words=words):
                 with mock.patch.object(codex_cli_home, "configured_home", return_value=None):
@@ -159,6 +183,14 @@ class CodexCliHomeTests(unittest.TestCase):
                 with mock.patch.object(codex_cli_home, "decide", return_value=None):
                     base = _pre(f'bash "{RUN}" {words}', CODEX)
                 self.assertEqual(got, base)
+
+
+class WindowsTests(unittest.TestCase):
+    def test_the_windows_launcher_is_not_covered(self):
+        cmd = str(Path(RUN).with_name("run.cmd"))
+        for words in ("status", "settings", "forget SECRET_c1"):
+            with self.subTest(words=words):
+                self.assertIsNone(codex_cli_home.decide(f'& "{cmd}" {words}', cmd))
 
 
 if __name__ == "__main__":
