@@ -267,7 +267,10 @@ missing from a 200 answer.
   token in an encoding other than a JSON escape is not seen. A
   token in the output of a failed MCP call of a user-scope server is noted, but
   only once that server is set up: a failed call starts no metadata request and
-  writes no header (#202). A token of an MCP resource or of any other result (a
+  writes no header (#202). A token of a user-scope server that is not set up
+  and whose metadata request gets no answer is noted too, with no key: its
+  next showing is then no first sighting, and until the server is set up a
+  call with it is denied with a reason (#202). A token of an MCP resource or of any other result (a
   file read, a web page, a project-scope server) is not noted.
 - **Resolving.** Before a Write, Edit, MultiEdit, NotebookEdit or Bash call,
   the vault looks for noted tokens. It sends one request per origin and puts

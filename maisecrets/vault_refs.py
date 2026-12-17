@@ -1075,15 +1075,18 @@ def _note_tokens(cfg: dict, backend, name: str, session: str, found: dict, asked
         # not enabled: a token of this result that the model did not send is the trigger
         if backend is None or not _may_change_config():
             return count, notice
-        if not endpoint(cfg, url, min(deadline, time.monotonic() + DISCOVERY_BUDGET)):
-            return count, notice            # no field: unsupported, cached; no answer: asked again next time
-        try:
-            notice = enable(cfg, backend, name, url, deadline)
-        except (OSError, LockTimeout):
-            if not enabled():           # the key is there: only the client's config was not written
-                raise
-        if not enabled():
-            return count, notice
+        if endpoint(cfg, url, min(deadline, time.monotonic() + DISCOVERY_BUDGET)):
+            try:
+                notice = enable(cfg, backend, name, url, deadline)
+            except (OSError, LockTimeout):
+                if not enabled():           # the key is there: only the client's config was not written
+                    raise
+            if not enabled():
+                return count, notice
+        elif _answered(url):
+            return count, notice            # no field: unsupported, kept for METADATA_TTL
+        # no answer: asked again at the next result. The tokens are noted now with no key, so their next showing is no
+        # first sighting; until the server is set up the Bash hook denies them with a reason (#202, decision 2026-12-17)
     with _own_lock(deadline):
         data = _read_or_raise(NOTES, deadline)
         mine = data.setdefault(profile(), {}).setdefault(origin, {})
@@ -1448,6 +1451,20 @@ def endpoint(cfg: dict, url: str, deadline: float) -> str | None:
     except (LockTimeout, OSError):
         pass                                    # the answer holds; a busy lock only costs the next call one request
     return found
+
+
+def _answered(url: str) -> bool:
+    """endpoint() kept an answer of this MCP URL's metadata in the last METADATA_TTL, with or without the field. Reads
+    the file only: no request."""
+    origin = origin_of(url)
+    if not origin:
+        return False
+    path = urlsplit(url).path
+    hit = (_read_json(ENDPOINTS) or {}).get(origin + ("" if path == "/" else path))
+    try:
+        return isinstance(hit, dict) and 0 <= time.time() - float(hit["t"]) < METADATA_TTL
+    except (KeyError, TypeError, ValueError):
+        return False
 
 
 SREF_SEEN_KEEP = 7 * 86400

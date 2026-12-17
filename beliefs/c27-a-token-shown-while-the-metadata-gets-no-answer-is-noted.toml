@@ -1,0 +1,13 @@
+# c27-a-token-shown-while-the-metadata-gets-no-answer-is-noted: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c27-a-token-shown-while-the-metadata-gets-no-answer-is-noted"
+control = "C27"
+serves = ["M3.3"]
+statement = "A token of a user-scope server that is not set up and whose metadata request gets no answer is noted with no key and its first sighting, so its showing after the server answered is no first one; until then a Write with it is denied with a reason."
+runner = ["tests/test_vault_refs.py::Online::test_trigger_a_token_shown_while_the_metadata_gets_no_answer_is_noted_with_its_first_sighting"]
+
+[proof]
+file = "maisecrets/vault_refs.py"
+find = '''        elif _answered(url):
+            return count, notice'''
+replace = '''        else:
+            return count, notice'''

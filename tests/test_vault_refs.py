@@ -449,6 +449,25 @@ class Online(OnlineBase):
         self.call("demo", tok("EMAIL_1"))
         self.assertIsNotNone(self.headers_of()["demo"])
 
+    def test_trigger_a_token_shown_while_the_metadata_gets_no_answer_is_noted_with_its_first_sighting(self):
+        # #202, decision of 2026-12-17: unnoted, the next showing after the server answered counted as the first, and
+        # its later time would pass the server's check for a key minted again in between for another person
+        self.srv.meta_status = 503
+        self.call("demo", tok("EMAIL_1"))
+        self.assertEqual(self.headers_of(), {"demo": None}, "no setup without an answer")
+        self.assertEqual(list(vault_refs.noted(["EMAIL_1"], "s1")), ["EMAIL_1"], "noted, with no request")
+        self.assertIn("no key", self.denied(self.write(tok("EMAIL_1"))), "denied with a reason, not text")
+        origin, url = self.srv.url, self.srv.url + "/mcp"
+        data = json.loads(vault_refs.NOTES.read_text())
+        first = vault_refs._now_iso(time.time() - 600)
+        data[vault_refs.profile()][origin]["EMAIL_1"]["seen"][url] = first
+        vault_refs.NOTES.write_text(json.dumps(data))
+        self.srv.meta_status = 200
+        self.call("demo", tok("EMAIL_1"))
+        self.assertIsNotNone(self.headers_of()["demo"], "the next showing sets the server up")
+        note = json.loads(vault_refs.NOTES.read_text())[vault_refs.profile()][origin]["EMAIL_1"]
+        self.assertEqual(note["seen"][url], first, "the first sighting stays")
+
     def test_trigger_the_header_goes_on_that_server_only(self):
         self.client_config({"demo": {"type": "http", "url": self.srv.url + "/mcp"},
                             "tenant": {"type": "http", "url": self.srv.url + "/tenant/mcp"},
