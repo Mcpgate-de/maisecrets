@@ -1444,6 +1444,22 @@ def _script_words(words: list[str]) -> list[str]:
     return [_STDIN]
 
 
+# the one-letter options that take a value, per program (rsync -t, -o, -g, -m, -S take none: times, owner, ...)
+_VALUE_FLAGS = {"install": ("-m", "-o", "-g", "-S", "-B"), "cp": ("-S",), "mv": ("-S",), "ln": ("-S",)}
+_WALK_MAX = 4096                     # the paths one run's walk of copies may visit
+_TOO_MANY = "\0too many copies"     # the walk ended there: the guard refuses, never passes unread (Gate B of #154)
+
+
+def _braces(word: str) -> list:
+    """The words of one brace form of a copy argument, as the shell expands it before cp runs: binds{,2}.py gives
+    binds.py and binds2.py. One level and at most 32 words; any other word as it is."""
+    m = re.fullmatch(r"([^{}]*)\{([^{}]*,[^{}]*)\}([^{}]*)", word)
+    if not m:
+        return [word]
+    parts = m.group(2).split(",")
+    return [m.group(1) + p + m.group(3) for p in parts][:32]
+
+
 def _scripts_run(command: str, cwd: str | None) -> list[str]:
     """The files a Python runner of the command runs (_script_words), as real paths: relative to the folder of a `cd`
     before it, with ~, a variable the line assigns and one of the environment put in; for code on Python's input, the
@@ -1453,6 +1469,55 @@ def _scripts_run(command: str, cwd: str | None) -> list[str]:
     here = cwd or os.getcwd()
     assigned: dict[str, str] = {}
     last_cat: list[str] = []
+    copied: dict[str, set] = {}          # a file this command copies, moves or links -> each source it had (#154)
+    folders: dict[str, set] = {}         # a folder this command copies -> each source folder
+    folder_times: dict = {}              # (target, source) of a folder copy -> how often the command makes it
+    budget = {"steps": 0}
+    listed: set = set()
+    closure: dict = {}                   # a path -> what it reads back to; cleared by each new copy
+
+    def sources(path: str) -> list:
+        """The path and every source it reads back to: a copy of a copy, a file in a copied folder. A copy never
+        replaces an earlier source (it may fail, or keep the file: cp -n, ln without -f; Gate B of #154). Breadth
+        first, the direct copies before the folder mappings, and each folder mapping once per chain: a folder copied
+        into a folder of its own (cp -r r/src r) or two contents copies into one folder grew the walk without end.
+        A walk past _WALK_MAX paths ends with _TOO_MANY, which the guard refuses (Gate B round 3)."""
+        if path in closure:
+            return closure[path]
+        from collections import deque
+        seen, listed_here, known, todo = [], set(), set(), deque([(path, ())])
+        while todo:
+            q, used = todo.popleft()
+            if (q, used) in known or len(q) > 4096:
+                continue
+            budget["steps"] += 1                  # one budget for the whole command, not per run (Gate B)
+            if budget["steps"] > _WALK_MAX:
+                seen.append(_TOO_MANY)
+                break
+            known.add((q, used))
+            if q not in listed_here:
+                listed_here.add(q)
+                seen.append(q)
+            todo.extend((c, used) for c in copied.get(q, ()))
+            dst = q
+            while folders and os.path.dirname(dst) != dst:        # each folder above the path: its depth, not all
+                dst = os.path.dirname(dst)
+                rest = q[len(dst):].lstrip(os.sep)
+                for src in folders.get(dst, ()):
+                    # each folder copy as often as the command made it, per chain (Gate B rounds 3 and 4)
+                    if used.count((dst, src)) >= folder_times.get((dst, src), 1):
+                        continue
+                    more = tuple(sorted(used + ((dst, src),)))
+                    todo.append((os.path.join(src, rest), more))
+                    first, _, tail = rest.partition(os.sep)
+                    if tail and first == os.path.basename(src):
+                        todo.append((os.path.join(src, tail), more))  # cp -r src into an existing dst
+        closure[path] = seen
+        return seen
+
+    def real(w: str) -> str:
+        p = expand(w)
+        return os.path.realpath(p if os.path.isabs(p) else os.path.join(here, p))
 
     def expand(w: str) -> str:
         w = re.sub(r"\$(?:\{(\w+)\}|(\w+))", lambda m: assigned.get(m.group(1) or m.group(2),
@@ -1479,6 +1544,91 @@ def _scripts_run(command: str, cwd: str | None) -> list[str]:
         if sg.get("cmd") == "cat":
             last_cat = [w for w in words[1:] if not w.startswith("-")]
             continue
+        cmd = sg.get("cmd")
+        moved_in = None
+        if cmd == "git":
+            rest = words[1:]
+            while rest and rest[0].startswith("-"):
+                if rest[0] in ("--no-pager", "-P", "-p", "--paginate", "--bare", "--no-replace-objects"):
+                    rest = rest[1:]                       # a global option of git with no value
+                    continue
+                if rest[0].startswith(("--git-dir=", "--work-tree=", "--namespace=")):
+                    rest = rest[1:]
+                    continue
+                if rest[0] not in ("-C", "-c", "--git-dir", "--work-tree", "--namespace") or len(rest) < 2:
+                    break
+                if rest[0] == "-C":                       # git -C DIR mv: the paths are relative to DIR; -C A -C B: A/B
+                    moved_in = os.path.join(moved_in, expand(rest[1])) if moved_in else expand(rest[1])
+                rest = rest[2:]
+            if rest[:1] == ["mv"]:
+                cmd, words = "mv", rest
+        if cmd in ("cp", "mv", "ln", "install", "rsync"):
+            # the copy does not exist when the guard decides, so a run of it read nothing: the guard reads its source
+            # (an agent copied a script and ran the copy in one command, #154)
+            args, into, it = [], None, iter(words[1:])
+            short = [w for w in words[1:] if w.startswith("-") and not w.startswith("--")]
+            deep = any(w in ("--recursive", "--archive") for w in words[1:]) or \
+                any(c in w for w in short for c in "rRa")
+            link = cmd == "ln" and (any("s" in w for w in short) or "--symbolic" in words[1:])
+            relative = link and (any("r" in w for w in short) or "--relative" in words[1:])
+            for w in it:
+                if re.fullmatch(r"\d*(?:[<>]|>>|&>>|&>|>&|<&|>\|)", w):
+                    next(it, None)                        # a redirection whose target is the next word
+                elif re.match(r"\d*(?:[<>]|>>|&>>|&>|>&|<&)", w):
+                    continue                              # 2>/dev/null, >log, 2>&1: the target in the same word
+                elif w in ("-t", "--target-directory") and cmd != "rsync":
+                    into = next(it, None)                 # the target folder comes first (rsync -t keeps times)
+                elif w.startswith("--target-directory="):
+                    into = w.split("=", 1)[1]
+                elif w in _VALUE_FLAGS.get(cmd, ()) or w in ("--mode", "--owner", "--group", "--suffix"):
+                    next(it, None)                        # an option with its value (install -m, cp -S, ...)
+                elif re.fullmatch(r"-[A-Za-z]+", w) and w[-1] in "".join(f[1] for f in _VALUE_FLAGS.get(cmd, ())):
+                    next(it, None)                        # flags with a value option last: install -Dm 755
+                elif re.fullmatch(r"-[A-Za-z]+t", w) and cmd != "rsync":
+                    into = next(it, None)                 # cp -rt DIR (rsync -t keeps times, it takes no value)
+                elif not w.startswith("-"):
+                    args.extend(_braces(w))
+            if into is not None:
+                args.append(into.rstrip("/") + "/")
+            outer = here
+            if moved_in:
+                here = os.path.join(here, moved_in)
+            if len(args) >= 2 and "$" not in "".join(args):
+                import glob as _glob
+                dest = real(args[-1])
+                srcs = []
+                for src in args[:-1]:
+                    found = _glob.glob(os.path.join(here, expand(src))) if any(c in src for c in "*?[") else []
+                    srcs += [os.path.realpath(f) for f in found] or [src]
+                many = os.path.isdir(dest) or args[-1].endswith("/") or len(srcs) > 1
+                for src in srcs:
+                    # pkg/ and pkg/. copy the contents of pkg into the target (rsync, cp -r pkg/. dst)
+                    inside = re.search(r"(?:^|/)\.?$", expand(src)) is not None and expand(src) not in ("", "/")
+                    if link and not relative and not os.path.isabs(expand(src)):
+                        origin = os.path.realpath(os.path.join(dest if many else os.path.dirname(dest), expand(src)))
+                    else:
+                        origin = real(src)
+                    if dest == origin:
+                        continue                          # a copy onto itself
+                    name = os.path.basename(origin)
+                    tree = deep or inside or os.path.isdir(origin)       # a folder: its files are copied too
+                    # a folder the same command makes is not there yet: the copy is the name or inside it; one folder
+                    # copied to a new name/ becomes that name (cp -r pkg pkg2/)
+                    targets = [dest] if inside else [os.path.join(dest, name)] if many else \
+                        [dest, os.path.join(dest, name)]
+                    one = len(srcs) == 1 or not os.path.isdir(origin)
+                    if not os.path.isdir(dest) and dest not in targets and one:
+                        # a target that is no folder yet may be the copy itself: an option value read as a source
+                        # (rsync --exclude tmp a b) must not hide it (Gate B)
+                        targets.append(dest)
+                    for target in targets:
+                        copied.setdefault(target, set()).add(origin)
+                        if tree:
+                            folders.setdefault(target, set()).add(origin)
+                            folder_times[(target, origin)] = folder_times.get((target, origin), 0) + 1
+                closure.clear()
+            here = outer
+            continue
         files = _script_words(words)
         if files == [_STDIN]:
             redirect = [raw[k + 1] for k, w in enumerate(raw[:-1]) if re.fullmatch(r"0?<", w)] + \
@@ -1487,7 +1637,12 @@ def _scripts_run(command: str, cwd: str | None) -> list[str]:
         for w in files:
             p = expand(w)
             if "$" not in p:
-                out.append(os.path.realpath(p if os.path.isabs(p) else os.path.join(here, p)))
+                for path in sources(real(w)):     # at each run: a later copy may add a source
+                    if path == _TOO_MANY:
+                        return out + [_TOO_MANY]  # the guard refuses: no more walks
+                    if path not in listed:
+                        listed.add(path)
+                        out.append(path)
     return out
 
 
@@ -1521,6 +1676,8 @@ def runs_maisecrets_code(command: str, cwd: str | None = None) -> str | None:
     if mods and not only_mentions(command, lambda t: bool(imported_modules(t))) and not _searched(command):
         return RUNS_CODE.format(what=", ".join(f"maisecrets.{n}" for n in mods))
     for path in _scripts_run(command, cwd):
+        if path == _TOO_MANY:
+            return RUNS_CODE.format(what="a script behind more copies in this command than the guard follows")
         try:
             if _a_checkout(path) or not os.path.isfile(path) or os.path.getsize(path) > SCRIPT_MAX_BYTES:
                 continue
