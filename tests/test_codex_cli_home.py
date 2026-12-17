@@ -91,6 +91,18 @@ class CodexCliHomeTests(unittest.TestCase):
                 self.assertNotIn("removes every variable", str(out))
                 self.assertNotIn(HOME_VAR, str(out.get("updatedInput", "")))
 
+    def test_a_home_with_a_space_or_a_quote_stays_one_word(self):
+        odd = "/tmp/ms home/it's"
+        with mock.patch.object(codex_cli_home, "configured_home", return_value=odd):
+            kind, command = codex_cli_home.decide(f'bash "{RUN}" status', RUN)
+        self.assertEqual(kind, "rewrite")
+        self.assertEqual(shlex.split(command), [f"{HOME_VAR}={odd}", "bash", RUN, "status"])
+
+    def test_the_default_home_is_no_configured_home(self):
+        from maisecrets import home
+        with mock.patch.object(home, "HOME", home._DEFAULT_HOME):
+            self.assertIsNone(codex_cli_home.configured_home())
+
     def test_the_default_home_changes_nothing_in_codex(self):
         with mock.patch.object(codex_cli_home, "configured_home", return_value=None):
             for command in (f'bash "{RUN}" status', f'bash "{RUN}" settings'):
