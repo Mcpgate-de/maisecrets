@@ -104,15 +104,18 @@ _READ: dict[str, tuple[set[str], str]] = {
     "du": ({"-s", "-h", "-sh", "-c"}, "paths"),
     "systemctl": ({"--no-pager"}, "systemctl"),
     # #141 (field data): the clock, a wait, a no-op, a program lookup and a line of fixed text
-    "date": ({"-u", "-R", "-I", "--utc"}, "date"),
+    "date": (set(), "date"),
     "sleep": (set(), "seconds"),
     "true": (set(), "none"),
     "which": ({"-a"}, "names"),
     "command": (set(), "lookup"),
-    "echo": ({"-n", "-e"}, "text"),
+    "echo": (set(), "text"),
 }
-_PROGRAM_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
-_DATE_FORMAT = re.compile(r"^\+[%A-Za-z0-9 :_./,-]*$")
+_PROGRAM_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*")
+_DATE_OPTS = re.compile(r"-[uR]+|-I(?:date|hours|minutes|seconds|ns)?|--utc|--universal|--rfc-email|"
+                        r"--iso-8601(?:=(?:date|hours|minutes|seconds|ns))?|--rfc-3339=(?:date|seconds|ns)")
+_DATE_FORMAT = re.compile(r"\+[%A-Za-z0-9 :_./,()=+-]*")
+_SLEEP_MAX = 300                             # a wait that ends: netstat -c, which never ends, stays off too
 _SYSTEMCTL_VERBS = {"is-active", "is-enabled", "is-failed", "list-units", "list-timers"}
 _UNIT_RE = re.compile(r"^[A-Za-z0-9@._:-]+$")
 _PATH_RE = re.compile(r"^/[A-Za-z0-9._/+@-]*$")
@@ -373,13 +376,30 @@ def _why_not_read(remote: str, parse: Parser, tty: bool = False, local_dollar: b
         if not words or cmd not in _READ_WORDS:
             return name
         if not _words_read(words, bool(sg.get("piped")), root=root, tty=tty):
-            return f"{name} with this option or path"
+            return _MODE_WHY.get(cmd, f"{name} with this option or path")
     return "the read list does not cover it"
+
+
+# #141: the reason of a new read form that is not a read, named by its cause
+_MODE_WHY = {"date": "date with a time operand or an option that can set the clock",
+             "sleep": f"sleep longer than {_SLEEP_MAX} s or not one number",
+             "true": "true with an operand", "which": "which with an option or a path",
+             "command": "command without -v NAME (it runs the program)"}
 
 
 def _args_ok(cmd: str, args: list[str], opts: set[str], mode: str) -> bool:
     if mode == "lookup":                     # command -v NAME only: `command NAME` runs NAME
-        return args[:1] == ["-v"] and len(args) > 1 and all(_PROGRAM_NAME_RE.match(a) for a in args[1:])
+        return args[:1] == ["-v"] and len(args) > 1 and all(_PROGRAM_NAME_RE.fullmatch(a) for a in args[1:])
+    if mode == "text":                       # leading -n -e -E, then text to stdout; a redirect or $ is judged before
+        return True
+    if mode == "date":                       # options, then at most a +FORMAT: a time operand sets the clock
+        k = 0
+        while k < len(args) and _DATE_OPTS.fullmatch(args[k]):
+            k += 1
+        return len(args) - k <= 1 and all(_DATE_FORMAT.fullmatch(a) for a in args[k:])
+    if mode == "seconds":
+        m = re.fullmatch(r"(\d*\.?\d+)([sm]?)", args[0]) if len(args) == 1 else None
+        return bool(m) and float(m.group(1)) * (60 if m.group(2) == "m" else 1) <= _SLEEP_MAX
     rest: list[str] = []
     for a in args:
         if a in opts:                        # a named option, also BSD style without a dash
@@ -393,14 +413,8 @@ def _args_ok(cmd: str, args: list[str], opts: set[str], mode: str) -> bool:
         return all(_path_ok(p) for p in rest)
     if mode == "systemctl":
         return bool(rest) and rest[0] in _SYSTEMCTL_VERBS and all(_UNIT_RE.match(u) for u in rest[1:])
-    if mode == "date":                       # no operand but a +FORMAT: a time operand sets the clock
-        return len(rest) <= 1 and all(_DATE_FORMAT.match(r) for r in rest)
-    if mode == "seconds":
-        return len(rest) == 1 and bool(re.fullmatch(r"\d+(?:\.\d+)?[smh]?", rest[0]))
     if mode == "names":
-        return bool(rest) and all(_PROGRAM_NAME_RE.match(r) for r in rest)
-    if mode == "text":                       # fixed text; a redirect or $ is judged before the words
-        return all("\\" not in r for r in rest) if "-e" in args else True
+        return bool(rest) and all(_PROGRAM_NAME_RE.fullmatch(r) for r in rest)
     return False
 
 
