@@ -628,7 +628,6 @@ def _csv_hits(text: str) -> list:
 # the CSV rule for a Markdown table: a header row of `|` cells, a row of dashes, then rows. Its column names hold
 # spaces (Date of Birth, Phone Number), so a name is folded to the CSV form (date_of_birth) and a few longer names map
 # to a column of the CSV rule. The same person check: a strong column, and a row that also names a person
-_MD_SEP_RE = _LazyRx(r"[ \t]*(?:\|[ \t]*)?:?-{3,}:?(?:[ \t]*\|[ \t]*:?-{3,}:?)*[ \t]*(?:\|[ \t]*)?")
 _MD_ALIASES = {"telephone_number": "telephone", "mobile_number": "mobile", "cell_phone": "cell",
                "contact_number": "phone", "phone_no": "phone", "social_security_number": "ssn",
                "national_id_number": "national_id", "tax_id_number": "tax_id", "medical_record_number": "mrn",
@@ -793,39 +792,6 @@ def _account_cell(v: str) -> bool:
     digits = sum(c.isdigit() for c in v)
     return bool(_ACCOUNT_CELL_RE.fullmatch(v)) and 8 <= digits <= 20 and not _placeholder_digits(v) \
         and not _DATE_CELL_RE.fullmatch(v)
-
-
-def _md_table_hits(text: str) -> list:
-    out = []
-    lines = text.split("\n")
-    pos = [0]
-    for ln in lines:
-        pos.append(pos[-1] + len(ln) + 1)
-    li = 0
-    while li < len(lines) - 2:
-        hdr = lines[li]
-        if "|" not in hdr or len(hdr) > 2000 or len(lines[li + 1]) > 2000 \
-                or not _MD_SEP_RE.fullmatch(lines[li + 1]):
-            li += 1
-            continue
-        names = [_md_column(hdr[a:b]) for a, b in _md_cells(hdr)]
-        hdr_line = li
-        li += 2
-        rows: list = []
-        while li < len(lines) and len(rows) < _CSV_ROWS and "|" in lines[li] and lines[li].strip():
-            rows.append([(pos[li] + a, pos[li] + b) for a, b in _md_cells(lines[li])])
-            li += 1
-        # a date alone names no person in a table of releases (| Name | Birthday | Version |): a name or an id
-        out += _grid_hits(text, names, rows, "md-table-personal-column", strip="*`")
-        # a table of fields and values (| Passenger Name | … |, one field per row) is one record: the first cell of
-        # each row is the field name, the second its value, judged by the same policy (the header row may be a field)
-        if len(names) == 2:
-            head = [(pos[hdr_line] + a, pos[hdr_line] + b) for a, b in _md_cells(hdr)]
-            kv = [r for r in [head] + rows if len(r) == 2]
-            fields = [_md_column(text[r[0][0]:r[0][1]].strip("*` ")) for r in kv]
-            if sum(f in _STRONG_COLS or f in _WEAK_COLS for f in fields) >= 2 or any(map(_password_column, fields)):
-                out += _grid_hits(text, fields, [[r[1] for r in kv]], "md-table-personal-column", strip="*`")
-    return out
 
 
 class _lazy:
@@ -2461,7 +2427,8 @@ def _form_hits(text: str, channel: str, regions: tuple, want, company=None) -> l
     if _deadline.passed():
         return out
     if "md-table-personal-column" in want and "|" in text and "---" in text:
-        out += _md_table_hits(text)
+        from .secret_table import md_table_hits
+        out += md_table_hits(text)
     if _deadline.passed():
         return out
     if "sql-insert-personal-column" in want and "(" in text and ("INSERT" in text or "insert" in text):

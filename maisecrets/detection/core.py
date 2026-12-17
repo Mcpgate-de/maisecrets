@@ -2567,6 +2567,9 @@ _NAME_RE = _LazyRx(r"\"?[A-Za-z][\w.-]*\"?")
 _EXPORT_HINT_RE = _LazyRx(r"pass|pwd|kennw|totp|otp|secret|apikey|api_key|private_?key|access_?token")
 
 
+_BLANK_RE = _LazyRx(r"\s*")
+
+
 def _export_hits(text: str, low: str, path: str = "") -> list:
     """The values in the password, TOTP and secret columns of a password export: a table whose header row names a
     secret column and an entry column (url, username, name, title, ...), or a secret column alone when the file name
@@ -2578,7 +2581,7 @@ def _export_hits(text: str, low: str, path: str = "") -> list:
     out = []
     pos = 0
     n = len(text)
-    from .text_index import line_starts_inside, table_end
+    from .text_index import line_starts_inside, next_value, table_end
     inside = line_starts_inside(text)   # a field that starts inside a line starts a line too (#208)
     while pos < n:
         end = text.find("\n", pos)
@@ -2612,13 +2615,30 @@ def _export_hits(text: str, low: str, path: str = "") -> list:
         secret_cols = [i for i, k in enumerate(kinds) if k == "SECRET"]
         width = len(cells)
         weak = width == 2 and not by_name
+        by_field = False
         limit = table_end(text, cells[0][0])   # the rows end with the field of the header (Gate A of #208)
-        while pos < limit:
+        rows, at = 0, cells[0][0]
+        while True:
+            if pos < limit < n and text[pos] in "\r\n":
+                pos = max(pos, min(_BLANK_RE.match(text, pos).end(), limit))    # line breaks at the end of the field
+                if pos < limit:
+                    break
+            if pos >= limit:
+                at = next_value(text, at)
+                if not rows or at >= n:
+                    break
+                # rows of this table in its own field: it may go on in the next one (#220). Prose with as many commas
+                # is no row: there a cell holds no space at its start, and a secret cell none at all
+                pos, limit, weak = at, table_end(text, at), True
+                by_field = True
             if text.startswith(("\n", "\r\n"), pos):
                 break   # an empty line ends the table
             row, nxt = _csv_cells(text, pos, delim)
             if len(row) != width:
                 break   # no longer a row of this table: an export's rows all have the header's width
+            if by_field and any(text[a:a + 1] in (" ", "\t") for a, _b in row):
+                break
+            rows += 1
             for i in secret_cols:
                 if i < len(row):
                     a, b = row[i]

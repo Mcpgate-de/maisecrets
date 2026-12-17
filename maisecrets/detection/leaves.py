@@ -245,6 +245,19 @@ def _segments(group: list, lab=None) -> list:
     return out
 
 
+_OWN_LABEL_RE = LazyRx(r"\s{0,20}[\"'*`]{0,3}([^\W\d_][\w .-]{0,40}?)[\"'*`]{0,3}[ \t]{0,3}[:=]")
+
+
+def _own_label(label: str, value: str) -> bool:
+    """Whether a string under a password label starts with a password label of its own (`password: password: ...`): the
+    rules read the second label as the value of the first, so the string is scanned alone too (#221)."""
+    from .personal import _md_column, _password_column
+    if not label or not _password_column(_md_column(label)):
+        return False
+    m = _OWN_LABEL_RE.match(value)
+    return bool(m) and _password_column(_md_column(m.group(1)))
+
+
 def _safe_label(label: str) -> bool:
     return _key_label(label) == label
 
@@ -312,6 +325,8 @@ def _lines(detector, obj, channel: str, prep, lab=None, **kwargs) -> list:
                     # large field does not take the normalisation from its neighbours (#196). The whole segment stays:
                     # a cut would lose the context of a neighbour (a key id before its secret, a first name)
                     extra += _under_limit(parts, placed)
+                extra += [(leaf.value, [(leaf, 0)], [0]) for leaf, _at in placed
+                          if _own_label(lab(leaf.path), leaf.value)]
     prep.check()
     order = _response_order(detector, [t for t, _p, _s in segments], {k: v for k, v in kwargs.items()
                                                                        if k != "deadline"})
