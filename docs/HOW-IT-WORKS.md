@@ -209,16 +209,19 @@ row one second after the first prompt of that id, also for a slash line or a
 prompt that is no person's.
 
 **older.** This line shows when an older maisecrets ran in the last day,
-after this version first started, and a gateway login was used on this
-computer. maisecrets cannot see whether that session is still open, so the
-line says it may be. A session keeps the version it
-started with until it restarts, and an old renewal logic can end the login (a
-version before 0.9.16 did). Each session start and each gateway renewal write
+after this version first started, with a gateway login or without one. A time
+more than a minute ahead of the clock does not count. maisecrets cannot see whether that session
+is still open, so the line says it may be. A session keeps the version it
+started with until it restarts: without the fixes of this version, and with a
+gateway login an old renewal logic can end the login (a version before 0.9.16
+did). Each session start and each gateway renewal write
 their version and a time to `versions.json`. A version up to 0.9.17 writes no
 such time, so its lines in `events.log` (one per detection, each with its
 version) show it. An old session that finds nothing and only renews a login is
-not seen. The session start says the same once a day. Restart the sessions
-that started before the time it names.
+not seen. The session start says the same once a day, but only where a
+gateway login was used. Restart each session that runs the old version: every
+session that started before the time the line names, and a later one that
+started from an older install.
 
 **The start of a Cowork task.** In Cowork a `task start` note says that
 maisecrets rewrote no message before the AI's first tool call in this task: it

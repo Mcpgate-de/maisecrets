@@ -80,8 +80,8 @@ class WarningTests(_Base):
                      "0.9.15": {"first": NOW - 9 * 86400, "start": NOW - 3 * 86400, "refresh": NOW - HOUR}})
         day = time.strftime("%Y-%m-%d %H:%M", time.localtime(NOW - 5 * HOUR))
         line = ("maisecrets: An older maisecrets (0.9.15) ran in the last day and may still be open in another "
-                "session. Its gateway renewals can end your login. Restart the sessions that started before "
-                f"{day}.")
+                "session. Its gateway renewals can end your login. Restart each session that runs it: every session "
+                f"that started before {day}, and a later one that started from an older install.")
         self.assertEqual(ov.start(NOW), line)
         self.assertIsNone(ov.start(NOW + HOUR), "once a day")
         self.assertEqual(ov.status(NOW + HOUR), ("0.9.15", line[len("maisecrets: "):]), "the status says it each time")
@@ -136,12 +136,57 @@ class WarningTests(_Base):
         self.marker({CUR: {"first": NOW - 5 * HOUR}, "0.9.15": {"start": NOW - HOUR, "refresh": NOW - 2 * HOUR}})
         self.assertIsNotNone(ov.start(NOW), "a renewal in the marker is a gateway login")
 
+    def test_without_a_gateway_login_the_status_still_names_an_older_copy(self):
+        # #121: an old copy ran for five days, and nothing said so without a gateway login
+        ov.INFLIGHT.unlink()
+        # 0.9.19 writes markers (releases up to 0.9.17 did not); it started after this version's first start
+        self.marker({CUR: {"first": NOW - 5 * HOUR}, "0.9.19": {"start": NOW - HOUR}})
+        found = ov.status(NOW)
+        self.assertIsNotNone(found)
+        self.assertEqual(found[0], "0.9.19")
+        self.assertIn("does not have the fixes of this version", found[1])
+        self.assertIn("Restart each session that runs it", found[1], "also a session that started after the update")
+        self.assertNotIn("gateway", found[1])
+        self.assertIsNone(ov.start(NOW), "the session start keeps its gateway-only line")
+
+    def test_without_a_gateway_login_an_events_line_of_an_old_release_is_named(self):
+        ov.INFLIGHT.unlink()
+        self.marker({CUR: {"first": NOW - 5 * HOUR}})
+        ts = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(NOW - HOUR))
+        ov.EVENTS.write_text(json.dumps({"ts": ts, "version": "0.9.15", "event": "redact"}) + "\n")
+        os.utime(ov.EVENTS, (NOW - HOUR, NOW - HOUR))
+        self.assertEqual(ov.status(NOW)[0], "0.9.15")
+
+    def test_a_time_in_the_future_is_no_run(self):
+        ov.INFLIGHT.unlink()
+        self.marker({CUR: {"first": NOW - 5 * HOUR}, "0.9.19": {"start": NOW + HOUR}})
+        self.assertIsNone(ov.status(NOW), "a marker time ahead of the clock")
+        self.marker({CUR: {"first": NOW - 5 * HOUR}})
+        ts = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(NOW + HOUR))
+        ov.EVENTS.write_text(json.dumps({"ts": ts, "version": "0.9.15", "event": "redact"}) + "\n")
+        os.utime(ov.EVENTS, (NOW, NOW))
+        self.assertIsNone(ov.status(NOW), "an events.log line ahead of the clock")
+        ov.EVENTS.unlink()
+        self.marker({CUR: {"first": NOW - 5 * HOUR}, "0.9.19": {"start": NOW + 30}})
+        self.assertIsNotNone(ov.status(NOW), "half a minute ahead: a clock that differs a little still counts")
+        self.marker({CUR: {"first": NOW - 5 * HOUR}, "0.9.19": {"start": NOW + 120}})
+        self.assertIsNone(ov.status(NOW), "two minutes ahead: no run")
+
+    def test_a_first_start_ahead_of_the_clock_hides_no_older_run(self):
+        ov.INFLIGHT.unlink()
+        self.marker({CUR: {"first": NOW + 3 * HOUR}, "0.9.19": {"start": NOW - HOUR}})
+        self.assertEqual(ov.status(NOW)[0], "0.9.19")
+
+    def test_with_a_gateway_login_the_status_keeps_the_gateway_sentence(self):
+        self.marker({CUR: {"first": NOW - 5 * HOUR}, "0.9.15": {"refresh": NOW - HOUR}})
+        self.assertIn("gateway renewals can end your login", ov.status(NOW)[1])
+
     def test_the_status_check_is_a_warn_with_the_sentence(self):
         self.marker({CUR: {"first": NOW - 5 * HOUR}, "0.9.15": {"refresh": NOW - HOUR}})
         with mock.patch.object(ov.time, "time", lambda: NOW):
             check = sv.older_verdict()
         self.assertEqual((check.state, check.name, check.fact), ("warn", "older", "0.9.15 ran in 24 h"))
-        self.assertIn("Restart the sessions that started before", check.detail)
+        self.assertIn("Restart each session that runs it", check.detail)
         self.assertLessEqual(len(check.fact), sv.FACT_COL)
         self.assertNotIn("told", json.loads(ov.MARKER.read_text()), "the status marks nothing")
 
