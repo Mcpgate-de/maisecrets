@@ -306,7 +306,8 @@ host, `sshfs`, `ssh-copy-id`, `mosh`, `autossh`), also behind `cd …&&`,
   (`-u`, `-R`, `-I`, `--iso-8601`, `--universal`) before at most a `+FORMAT`,
   `sleep` with one number up to 300 s (`2`, `.5`, `2s`, `5m`), `true` alone,
   `which` and `command -v` with program names, and `echo` of any text to
-  stdout), and since #117 the reads of content: `cat`,
+  stdout; since #126 `test` with one file test such as `-f` on a literal path;
+  a path in a name, `f=/opt/a; test -f $f`, still asks), and since #117 the reads of content: `cat`,
   `head`, `tail` (not `-f`), `grep` (not `-r`, `-d` or `-f`), `sha256sum`,
   `find` without an action, `sort`, `uniq`, `cut` and `tr` in a pipe, `cd`
   and `&&` between them, `docker ps`, `docker logs` (not `-f`; its options also after the name), `docker

@@ -110,7 +110,10 @@ _READ: dict[str, tuple[set[str], str]] = {
     "which": ({"-a"}, "names"),
     "command": (set(), "lookup"),
     "echo": (set(), "text"),
+    # #126 (field data): whether a file is there, `test -f PATH`
+    "test": (set(), "filetest"),
 }
+_FILE_TESTS = {"-e", "-f", "-d", "-r", "-s", "-x", "-L", "-h"}
 _PROGRAM_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*")
 _DATE_OPTS = re.compile(r"-[uR]+|-I(?:date|hours|minutes|seconds|ns)?|--utc|--universal|--rfc-email|"
                         r"--iso-8601(?:=(?:date|hours|minutes|seconds|ns))?|--rfc-3339=(?:date|seconds|ns)")
@@ -384,7 +387,8 @@ def _why_not_read(remote: str, parse: Parser, tty: bool = False, local_dollar: b
 _MODE_WHY = {"date": "date with an option or operand outside the display forms (one can set the clock or read a file)",
              "sleep": f"sleep longer than {_SLEEP_MAX} s or not one number",
              "true": "true with an operand or an option", "which": "which with an option, a path or no name",
-             "command": "command without -v NAME (it runs the program)"}
+             "command": "command without -v NAME (it runs the program)",
+             "test": "test with more than one file test, or a path that is not literal or is sensitive"}
 
 
 def _args_ok(cmd: str, args: list[str], opts: set[str], mode: str) -> bool:
@@ -397,6 +401,8 @@ def _args_ok(cmd: str, args: list[str], opts: set[str], mode: str) -> bool:
         while k < len(args) and _DATE_OPTS.fullmatch(args[k]):
             k += 1
         return len(args) - k <= 1 and all(_DATE_FORMAT.fullmatch(a) for a in args[k:])
+    if mode == "filetest":                   # one operator and one literal path
+        return len(args) == 2 and args[0] in _FILE_TESTS and _path_ok(args[1])
     if mode == "seconds":
         m = re.fullmatch(r"([0-9]*\.?[0-9]+)([sm]?)", args[0]) if len(args) == 1 else None
         return bool(m) and float(m.group(1)) * (60 if m.group(2) == "m" else 1) <= _SLEEP_MAX
