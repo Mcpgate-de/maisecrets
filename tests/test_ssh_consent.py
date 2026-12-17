@@ -922,6 +922,7 @@ def _asks(test: unittest.TestCase, remotes, why: str = "") -> None:
             v = ssh_consent.classify("ssh lb1 " + shlex_quote(remote), parse)
             test.assertEqual([(c.host, c.kind) for c in v.calls], [("lb1", "write")])
             test.assertIn(why, v.calls[0].why)
+            test.assertRegex(v.calls[0].why, r"not on the read list: \S")      # a reason, also when why is ""
 
 
 class ShellNoOpsOfIssue141Tests(unittest.TestCase):
@@ -967,7 +968,8 @@ class CdThenRelativePathOfIssue141Tests(unittest.TestCase):
                       "cd /var/log && tail -n 5 syslog && wc -l syslog", "cd /opt/app && test -f conf/a.xml && echo y",
                       "cd /opt/app && [ -f conf/a.xml ] && echo yes", "cd / && cat etc/hostname",
                       "cd /var/log/ && cat syslog", "uptime; cd /var/log && ls nginx", "cd /var/log && du -sh nginx",
-                      "cd /srv && sed -n 1,5p app.conf", "uptime && cd /var/log && cat syslog"))
+                      "cd /srv && sed -n 1,5p app.conf", "uptime && cd /var/log && cat syslog",
+                      "cd /var/log && uptime | wc -l syslog"))
 
     def test_another_cd_separator_or_path_keeps_the_ask(self):
         _asks(self, ("cd /var/log; tail syslog", "cd /var/log || tail syslog", "cd /var/log &&\ntail syslog",
@@ -977,7 +979,8 @@ class CdThenRelativePathOfIssue141Tests(unittest.TestCase):
                      "cd /var/log && tail ../../etc/shadow", "cd /var/log && tail .bash_history",
                      "cd /etc && cat shadow", "cd /var/log && cat ./syslog", "cd /var/log && cat -",
                      "cd /var/log && sudo -n tail syslog", "cd /var/log && find . -name x",
-                     "cd /var/log && docker exec web cat a", "cd /var/log && git -C repo log"))
+                     "cd /var/log && docker exec web cat a", "cd /var/log && git -C repo log",
+                     "cd /var/log && uptime; uptime | wc -l syslog"), "with this option or path")
         _asks(self, ("cd - && tail syslog", "cd var && cat a", "cd /root && cat notes", "cd -P /var/log && cat a",
                      "cd /var/log /tmp && cat a", "cd && cat a"), "cd with this option or path")
         _asks(self, ("cd /var/log && sudo tail syslog",))
@@ -991,7 +994,7 @@ class BracketFileTestOfIssue141Tests(unittest.TestCase):
     pass the mark check only in a part of exactly this form; `[[ … ]]` and a pattern keep the ask."""
 
     def test_the_bracket_file_test_reads(self):
-        _reads(self, ["[ %s /opt/app/a.xml ]" % op for op in sorted(ssh_consent._FILE_TESTS)])
+        _reads(self, ["[ %s /opt/app/a.xml ]" % op for op in ("-e", "-f", "-d", "-r", "-s", "-x", "-L", "-h")])
         _reads(self, ("[ -d /var/log ] || echo gone", "[ -s /opt/a ] && wc -l /opt/a", "'[' -e /opt/a ']'",
                       "[ -f /opt/a ] # there"))
 
