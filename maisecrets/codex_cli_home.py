@@ -73,8 +73,6 @@ def decide(command: str, launcher: str) -> "tuple[str, str] | None":
             return "rewrite", f"MAISECRETS_HOME={shlex.quote(home)} bash {shlex.quote(launcher)} {words}"
         if _VIEWS.fullmatch(words):
             return None
-        if path.endswith(("hooks/run.sh", "hooks/run.cmd")) and words:
-            return refused
     if _ANY_CALL.search(command):
         return refused
     return None
