@@ -106,6 +106,9 @@ def run() -> list[str]:
         up.terminate()
         srv.__exit__(None, None, None)
     bodies = [f.read_text(encoding="utf-8", errors="replace") for f in sorted(out.glob("request_*.json"))]
+    # Claude Code 2.1.352 asks a small model for the session title after the first prompt, also with
+    # CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC; that request is no model turn of a command
+    bodies = [b for b in bodies if "Write the title in the predominant language of the session" not in b]
     # the request of the second prompt is the only one (the tool list names every command, so a search for the text
     # of a command in the requests proves nothing)
     if len(bodies) != 1 or "SECOND-PROMPT" not in bodies[0]:
