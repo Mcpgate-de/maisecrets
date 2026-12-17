@@ -679,14 +679,22 @@ class DockerLogsOptionsAfterTheNameOfIssue141Tests(unittest.TestCase):
     def test_the_options_after_the_name_are_read_like_before_it(self):
         for remote in ("docker logs web --tail 50", "docker logs web -n 20 --timestamps", "docker logs web --tail=5",
                        "docker logs --since 10m web --tail 5", "docker logs web --since 2026-12-01 --until 1h",
-                       "docker compose logs api --tail 20", "sudo -n docker logs web --tail 50 2>&1"):
+                       "docker compose logs api --tail 20", "sudo -n docker logs web --tail 50 2>&1",
+                       "docker logs -- web", "docker logs --tail 5 -- web", "docker logs web --tail 5 --",
+                       "docker logs web -n50", "docker logs web -tn 50", "docker logs web -tn50",
+                       "docker logs web --timestamps=true", "docker compose logs api worker --tail 20",
+                       "docker compose logs api --tail 20 worker", "docker compose logs --tail 20"):
             with self.subTest(remote):
                 self.assertEqual(_calls("ssh lb1 " + shlex_quote(remote)), [("lb1", "read")])
 
     def test_a_follow_an_unknown_option_a_missing_value_or_a_second_name_keeps_the_ask(self):
         for remote in ("docker logs web -f", "docker logs web --tail 5 --follow", "docker logs web --details",
                        "docker logs web --tail", "docker logs web other --tail 5", "docker logs web --tail 5 -- -f",
-                       "docker logs web --tail 5 > /tmp/x", "docker exec web ls --tail 5 -- rm"):
+                       "docker logs web --tail 5 > /tmp/x", "docker exec web ls --tail 5 -- rm",
+                       "docker logs -- -f", "docker logs web -- --tail 5", "docker logs web -tf",
+                       "docker logs web -ft", "docker logs web -n", "docker logs web --timestamps=yes",
+                       "docker logs web --follow=true", "docker compose logs api worker --follow",
+                       "docker exec web -i ls"):
             with self.subTest(remote):
                 self.assertEqual(_calls("ssh lb1 " + shlex_quote(remote)), [("lb1", "write")])
 

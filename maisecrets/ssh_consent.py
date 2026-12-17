@@ -606,20 +606,44 @@ def _opts_then(args: list[str], spec: "tuple[set[str], set[str]]") -> "list[str]
 
 
 def _opts_anywhere(args: list[str], spec: "tuple[set[str], set[str]]") -> "list[str] | None":
-    """The same for a verb whose options may follow its free words (docker logs NAME --tail 50: cobra takes flags
-    anywhere until `--`); never for a verb whose free words run a program (exec, run)."""
+    """The same for a verb whose options may follow its free words (docker logs NAME --tail 50), read one word at a
+    time as docker's flag parser does: `--` ends the options at any place, short flags combine (-tn 50, -n50), a flag
+    takes =true or =false. Never for a verb whose free words run a program (exec, run)."""
+    flags, valued = spec
     free: list[str] = []
     k = 0
     while k < len(args):
-        if args[k] == "--":
+        a = args[k]
+        if a == "--":
             return free + args[k + 1:]
-        if args[k].startswith("-") and args[k] != "-":
-            got = _opts_then(args[k:], spec)
-            if got is None:
+        if a.startswith("--"):
+            name, eq, val = a.partition("=")
+            if name in flags and (not eq or val in ("true", "false")):
+                k += 1
+            elif name in valued:
+                if not eq and k + 1 >= len(args):
+                    return None
+                k += 1 if eq else 2
+            else:
                 return None
-            k = len(args) - len(got)
             continue
-        free.append(args[k])
+        if a.startswith("-") and a != "-":
+            letters, n = a[1:], 0
+            while n < len(letters):
+                flag = "-" + letters[n]
+                if flag in flags:
+                    n += 1
+                    continue
+                if flag not in valued:
+                    return None
+                if n + 1 == len(letters):        # the value is the next word
+                    if k + 1 >= len(args):
+                        return None
+                    k += 1
+                break                            # the rest of the word is the value
+            k += 1
+            continue
+        free.append(a)
         k += 1
     return free
 
