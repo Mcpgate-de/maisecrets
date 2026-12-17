@@ -257,7 +257,7 @@ def _pycache(home: Path) -> list[str]:
     """The byte code cache of a Python with a pycache prefix in the home folder (Apple's /usr/bin/python3 uses
     ~/Library/Caches/com.apple.python): in the sandbox it lies under the sandbox home."""
     prefix = sys.pycache_prefix or ""
-    real = os.path.expanduser("~")
+    real = _isolate.REAL_HOME          # the home the interpreter started with, not the temp home of the run (#212)
     if prefix and _under(prefix, [real]):
         return [str(home / os.path.relpath(prefix, real))]
     return [prefix] if prefix else []

@@ -142,9 +142,32 @@ import _platform_fakes  # noqa: E402
 _platform_fakes.install()
 
 HOME = os.environ["MAISECRETS_HOME"]
-_REAL = os.path.realpath(os.path.expanduser("~/.maisecrets"))
+# in a child of this run HOME is the temp home already: the home the run started with names the real vault
+_REAL = os.path.realpath(os.path.join(os.environ.get("MAISECRETS_TEST_REAL_HOME") or os.path.expanduser("~"),
+                                      ".maisecrets"))
 if os.path.realpath(HOME) == _REAL or os.path.realpath(HOME).startswith(_REAL + os.sep):
     raise SystemExit(f"refusing to run tests against the real vault home {HOME}")
+
+# the person's home is never read: a fallback to it (codex_vault.codex_home without CODEX_HOME, the Claude Code global
+# config without CLAUDE_CONFIG_DIR, an ssh config) reads a temp home of this run. A test of the Codex client printed a
+# server of the developer's own ~/.codex/config.toml (#212). git in a test needs a name: a synthetic one
+_FAKE_HOME = os.path.join(TMP, "home")
+# the person's home as a path only, for the tests that check a config there is never changed; nothing reads it. A child
+# of this run (the same temp folder) inherits it; any other start takes the home it was started with
+_inherited = os.environ.get("MAISECRETS_TEST_REAL_HOME") if os.environ.get("HOME") == _FAKE_HOME else None
+REAL_HOME = _inherited or os.path.expanduser("~")
+os.environ["MAISECRETS_TEST_REAL_HOME"] = REAL_HOME
+if os.environ.get("HOME") != _FAKE_HOME:
+    os.makedirs(_FAKE_HOME, exist_ok=True)
+    with open(os.path.join(_FAKE_HOME, ".gitconfig"), "w", encoding="utf-8") as _f:
+        _f.write("[user]\n\tname = maisecrets test\n\temail = test@example.com\n[init]\n\tdefaultBranch = main\n")
+    os.environ["HOME"] = _FAKE_HOME
+    if os.name == "nt":
+        os.environ["USERPROFILE"] = _FAKE_HOME           # Path.home() on Windows
+# git reads $XDG_CONFIG_HOME/git/config and GIT_CONFIG_GLOBAL beside ~/.gitconfig: neither may name the person's own
+os.environ["XDG_CONFIG_HOME"] = os.path.join(_FAKE_HOME, ".config")
+for _k in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"):
+    os.environ.pop(_k, None)
 
 
 def _install_hook_window_reset() -> None:

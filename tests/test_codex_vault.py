@@ -19,7 +19,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import _isolate  # noqa: E402,F401  first: a temp vault home, never the real one
+import _isolate  # noqa: E402  first: a temp vault home, never the real one
 
 from maisecrets import codex_helper, codex_vault  # noqa: E402
 from maisecrets.vault import HOME  # noqa: E402
@@ -556,7 +556,7 @@ class Helper(Base):
 
 class Guards(Base):
     def test_a_test_home_never_changes_a_real_config(self) -> None:
-        with mock.patch.dict(os.environ, {"CODEX_HOME": str(Path.home() / ".codex")}):
+        with mock.patch.dict(os.environ, {"CODEX_HOME": str(Path(_isolate.REAL_HOME) / ".codex")}):
             self.assertFalse(codex_vault.may_change_config())
         self.assertTrue(codex_vault.may_change_config())
 

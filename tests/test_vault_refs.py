@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "harness"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import _isolate  # noqa: E402,F401  first: a temp vault home, never the real one
+import _isolate  # noqa: E402  first: a temp vault home, never the real one
 
 from maisecrets import hooks, vault_refs  # noqa: E402
 from maisecrets.vault import HOME, Vault, load_config  # noqa: E402
@@ -196,13 +196,19 @@ class Offline(Base):
         self.assertFalse((HOME / "vault-refs" / "notes.json").exists())
 
     def test_a_test_home_never_changes_the_client_config_of_the_person(self):
-        self.client_config({"a": {"url": "https://one.example/mcp"}})
-        env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CONFIG_DIR"}
-        with mock.patch.dict(os.environ, env, clear=True):
+        # a config outside the temp folder of the run, with a server, stands in for the person's own (Gate A of #212)
+        outside = Path(tempfile.mkdtemp(dir=os.path.dirname(_isolate.TMP), prefix="person-profile-"))
+        self.addCleanup(shutil.rmtree, outside, True)
+        config = outside / ".claude.json"
+        config.write_text(json.dumps({"mcpServers": {"a": {"url": "https://one.example/mcp"}}}))
+        before = config.read_bytes()
+        with mock.patch.object(vault_refs, "claude_json", return_value=config):
+            self.assertIn("a", vault_refs.user_servers(), "premise: the server is found there")
             self.assertIsNone(self.start())
             self.assertIsNone(self.enable())
+        self.assertEqual(config.read_bytes(), before, "the config outside the run is unchanged")
         # an inherited CLAUDE_CONFIG_DIR outside the temp folder of the run is refused under the test suite
-        with mock.patch.object(vault_refs, "claude_json", return_value=Path.home() / ".claude.json"):
+        with mock.patch.object(vault_refs, "claude_json", return_value=Path(_isolate.REAL_HOME) / ".claude.json"):
             self.assertFalse(vault_refs._may_change_config())
         self.assertTrue(vault_refs._may_change_config())
 
