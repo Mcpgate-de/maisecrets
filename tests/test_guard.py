@@ -451,6 +451,75 @@ class HeartbeatTests(_Env):
         self.assertFalse(Path(HOME, "alive").exists() and any(Path(HOME, "alive").iterdir()),
                          "Codex: no heartbeat")
 
+    def test_a_placed_guard_gets_a_heartbeat_from_a_copy_with_another_home(self):
+        # #64: claude --plugin-dir with a temp home (no guard.json there) and an account with a synced copy: the
+        # guard expected maisecrets, the copy wrote no heartbeat, and every call was blocked
+        payload = PAYLOADS["PreToolUse"]
+        done = Path(HOME, "alive", guard.heartbeat_name("S1", "pre-tool", payload["tool_use_id"]))
+        with mock.patch.object(hooks, "_from_a_synced_folder", return_value=False):
+            self.account()
+            self.assertFalse(Path(HOME, "guard.json").exists(), "premise: this home has no guard.json")
+            hooks._heartbeat("pre-tool", payload, done=True)
+            self.assertFalse(done.exists(), "premise: no guard placed, no heartbeat")
+            (self.claude / "maisecrets-guard.py").write_text("# the guard a synced copy placed\n")
+            self.assertTrue(guard.expected(str(payload.get("cwd") or "")), "premise: the guard expects maisecrets")
+            hooks._heartbeat("pre-tool", payload, done=True)
+            self.assertTrue(done.exists())
+            self.assertEqual(guard.decide(payload, wait=0.2), {}, "the call passes")
+
+    def test_a_placed_guard_follows_the_guards_own_rule(self):
+        # Gate B of #64: a plain .bucket- file beside the account folders made the check fail; another account's copy,
+        # another plugin's folder and a folder without a manifest counted
+        payload = PAYLOADS["PreToolUse"]
+        done = Path(HOME, "alive", guard.heartbeat_name("S1", "pre-tool", payload["tool_use_id"]))
+        synced = self.claude / "plugins" / "synced"
+        with mock.patch.object(hooks, "_from_a_synced_folder", return_value=False):
+            self.account()
+            (self.claude / "maisecrets-guard.py").write_text("# the guard a synced copy placed\n")
+            (synced / ".bucket-org-1_acc-1").write_text("{}")             # as the real client keeps beside them
+            hooks._heartbeat("pre-tool", payload, done=True)
+            self.assertTrue(done.exists(), "a plain file beside the account folders changes nothing")
+            done.unlink()
+            for name in ("maisecrets", "maisecrets~g2"):
+                __import__("shutil").rmtree(synced / "org-1_acc-1" / name, ignore_errors=True)
+            for other in (synced / "org-9_acc-9" / "maisecrets" / ".claude-plugin",      # another account
+                          synced / "org-1_acc-1" / "maisecrets-helper" / ".claude-plugin",  # another plugin
+                          synced / "org-1_acc-1" / "maisecrets~g3"):                   # no manifest
+                other.mkdir(parents=True, exist_ok=True)
+                if other.name == ".claude-plugin":
+                    (other / "plugin.json").write_text("{}")
+            hooks._heartbeat("pre-tool", payload, done=True)
+            self.assertFalse(done.exists(), "none of these is a synced copy of this account")
+
+    def test_a_placed_guard_counts_a_later_generation_and_never_raises(self):
+        # Gate B round 2 of #64: after the first synced update the folder is maisecrets~g2; and an oauthAccount that is
+        # no object made the hook exit without an answer
+        payload = PAYLOADS["PreToolUse"]
+        done = Path(HOME, "alive", guard.heartbeat_name("S1", "pre-tool", payload["tool_use_id"]))
+        synced = self.claude / "plugins" / "synced" / "org-1_acc-1"
+        with mock.patch.object(hooks, "_from_a_synced_folder", return_value=False):
+            self.account()
+            (synced / "maisecrets").rename(synced / "maisecrets~g2")
+            (self.claude / "maisecrets-guard.py").write_text("# the guard a synced copy placed\n")
+            self.assertTrue(guard.expected(), "premise: the guard counts the later generation")
+            hooks._heartbeat("pre-tool", payload, done=True)
+            self.assertTrue(done.exists())
+            done.unlink()
+            for odd in ("x", ["x"], 7):
+                with self.subTest(odd=odd):
+                    (self.claude / ".claude.json").write_text(json.dumps({"oauthAccount": odd}))
+                    hooks._heartbeat("pre-tool", payload, done=True)       # no exception
+                    self.assertFalse(done.exists())
+
+    def test_a_placed_guard_without_a_synced_copy_gets_no_heartbeat(self):
+        # Gate A of #64: after an account switch the script stays, and the guard expects nothing for the new account
+        payload = PAYLOADS["PreToolUse"]
+        with mock.patch.object(hooks, "_from_a_synced_folder", return_value=False):
+            self.account(synced=False)
+            (self.claude / "maisecrets-guard.py").write_text("# the guard a synced copy placed\n")
+            hooks._heartbeat("pre-tool", payload, done=True)
+        self.assertFalse(Path(HOME, "alive").exists() and any(Path(HOME, "alive").iterdir()))
+
     def test_a_home_it_cannot_stat_does_not_raise(self):
         # Path.exists raises PermissionError before Python 3.12 when the home cannot be searched; the call
         # stood before the hook's try, so the process exited 1 without an answer, and exit 1 lets the prompt

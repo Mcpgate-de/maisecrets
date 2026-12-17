@@ -188,7 +188,7 @@ maintainer on 2026-10-20 (merge request !160):
 | `ScanIncomplete`, `deadline=`, `ScanTiming` and `scan_timing` | **provisional** (since 0.8.24, for the gateway's time budget): the names may change in a minor release, until the maintainer decides |
 | `LazyRegex` | **removed in 0.8** (deprecated in 0.7.0): give `user_rule` the pattern as a string |
 | The text of `scan` and `findings` | **a `str`**: anything else raises `TypeError` since 0.8, decided without a `DeprecationWarning` in 0.7. Before, `None`, `b""` and `0` gave no hits and other bytes or numbers raised whatever the first regex raised |
-| The offsets of a `Match` | **Unicode code points** of the scanned `str`, `text[start:end] == value`. A UTF-16 caller (JavaScript, Java, .NET) counts a character outside the BMP, such as an emoji, as two units and converts. In a tool result a value hidden by ANSI codes or zero-width characters has the span of its original text, those characters included |
+| The offsets of a `Match` | **Unicode code points** of the scanned `str`, `text[start:end] == value`. A UTF-16 caller (JavaScript, Java, .NET) counts a character outside the BMP, such as an emoji, as two units and converts. In a tool result a value hidden by ANSI codes or zero-width characters has the span of its original text, those characters included; a value that only the scan of a terminal window title on its own finds (OSC 0, 1 or 2, up to 512 characters, the first 64 distinct titles of a text: `detection/osc_titles.py`) has its own span in the title; a finding of the whole text keeps its span |
 | `maisecrets.detect` and the other old names | **not API**: plugin modules, not in the wheel |
 | The hits themselves | **not API**: a patch version may find more or fewer values; `docs/BENCHMARKS.md` and `scripts/compare_bench.py` report how |
 
@@ -364,7 +364,7 @@ for leaf, m in findings_by_leaf(detector, response):     # layout "lines", the d
   the constant is below 2; 4 since 0.9.61 (the scan of the cleaned copy, for a value in HTML entities or with a
   zero-width space, and the parent of an XML element keep the fields of the record, #198); 5 since the next release (a
   terminal OSC escape that opens in one field and closes in a later one no longer takes the fields between them out
-  of the cleaned copy, #199).
+  of the cleaned copy, #199); 6 since the next release (an unclosed vCard in one field ends with that field, #204).
   Some exclusions read past their field on purpose: record context that marks a value as no person's or as no
   secret. A scan of the field alone does not see that context and reports the value (#195, #198):
   - a Figma file, component or style key (22 to 24 letters and digits, or 40 hex) after `key` or `file_key` when a

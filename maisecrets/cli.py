@@ -656,12 +656,13 @@ def cmd_status(args: list[str]) -> int:
         print(line)
     if codex_vault.config_path().is_file():
         # the command does not know which client started it: the Codex profile gets its own lines when it exists
+        before = dict(vault_refs._CLIENT)
         vault_refs.use_client("codex")
         try:
             for line in vault_refs.grouped_lines(v.cfg, v.backend):
                 print(line)
         finally:
-            vault_refs.use_client("claude")
+            vault_refs._CLIENT.update(before)      # the client this run had, a hook's payload client too (#211)
     print(ner_setup.describe(conf))
     if probe:
         print("  " + probe[1])
@@ -1045,6 +1046,8 @@ def _active_account() -> str:
         acc = json.loads(path.read_text(encoding="utf-8")).get("oauthAccount") or {}
     except (OSError, ValueError, AttributeError):
         return ""
+    if not isinstance(acc, dict):
+        return ""                               # a config with another shape names no account (Gate B of #64)
     org, user = acc.get("organizationUuid"), acc.get("accountUuid")
     return f"{org}_{user}" if org and user else ""
 
@@ -1630,11 +1633,20 @@ def device_poller_main(ack=None) -> int:
     return 0
 
 
+def _sref_client() -> None:
+    """The server list of the client that runs this command: a hook sets it per payload, a program never did, so `sref
+    status` in a Codex setup read Claude Code's list (#211). A client a hook set from its payload stays."""
+    from . import vault_refs
+    if not vault_refs._CLIENT.get("from_payload"):
+        vault_refs.use_client("codex" if _client_now() == "codex" else "claude")
+
+
 def cmd_sref(args: list[str]) -> int:
     """Sensitive References (/maisecrets sref): `status` (the default) names each user-scope server whose gateway
     offers a resolver and whether maisecrets is logged in there; `login [NAME]` logs in in the browser (the person
     gives the consent there; nothing starts without this command); `logout [NAME]` forgets the login. No token, id or
     value is printed."""
+    _sref_client()
     import shlex
     from urllib.parse import urlsplit
 

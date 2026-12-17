@@ -47,6 +47,7 @@
 "maisecrets/codex_helper.py" = { controls = ["C27"] }
 "maisecrets/codex_trust.py" = { controls = ["C13"] }
 "maisecrets/codex_vault.py" = { controls = ["C27"] }
+"maisecrets/codex_cli_home.py" = { controls = ["C8"] }
 "maisecrets/consent_report.py" = { none = "a report the person runs over the ssh consent check (C21) of earlier sessions; it changes no setting, consent or decision" }
 "maisecrets/consent_store.py" = { controls = ["C21"] }
 "maisecrets/connector_proxy.py" = { controls = ["C14"] }
@@ -82,6 +83,7 @@
 "maisecrets/detection/lazy_regex.py" = { none = "compiles a regex at its first use; the patterns and their effect belong to the modules that use it" }
 "maisecrets/detection/leaves.py" = { controls = ["C1"] }
 "maisecrets/detection/normalise.py" = { controls = ["C1", "C2"] }
+"maisecrets/detection/osc_titles.py" = { controls = ["C2"] }
 "maisecrets/detection/own_rules.py" = { controls = ["C1"] }
 "maisecrets/detection/personal.py" = { controls = ["C1"] }
 "maisecrets/detection/phone_forms.py" = { controls = ["C1"] }
@@ -145,7 +147,7 @@
 "maisecrets/server_values.py" = { controls = ["C27", "C31"] }
 "maisecrets/session_end.py" = { controls = ["C27"] }
 "maisecrets/settings.py" = { controls = ["C22", "C25"] }
-"maisecrets/shell_commands.py" = { controls = ["C6", "C8", "C18", "C22", "C27", "C32", "I3"] }
+"maisecrets/shell_commands.py" = { controls = ["C6", "C8", "C18", "C21", "C22", "C27", "C32", "I3"] }
 "maisecrets/show_values.py" = { controls = ["C32"] }
 "maisecrets/star.py" = { none = "the line and the button to star maisecrets on GitHub (#163): one PUT with the person's own gh after their click, nothing before it" }
 "maisecrets/sources.py" = { controls = ["C26"] }

@@ -441,7 +441,9 @@ class DecisionSitesTests(unittest.TestCase):
             # session, the ask of confirm per command; and the ssh consent (#8): the ask for a command with no
             # value (its input unchanged: a yes allows that one command), and one ask for consent and value together
             # (a consent window never skips the value policy: the consent asks before the policy decides)
-            "_pre_bash": ["_ask", "_ask", "_ask", "_ask", "_updated"],
+            "_pre_bash": ["_ask", "_ask", "_ask", "_ask", "_updated", "_updated"],
+            # the second _updated of _pre_bash carries no value: in Codex it puts the configured home into a
+            # maisecrets view of this plugin's launcher (#55, codex_cli_home.decide; the maintainer's option a)
             # ssh consent outside Bash (PowerShell text, a file under ~/.ssh): asks with the input unchanged
             "_consent_gate": ["_ask"],
             # a message to another session: values out, placeholders in; no value goes into the call

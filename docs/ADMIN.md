@@ -295,22 +295,45 @@ when no secret is in the command. Claude Code's own `permissions.ask:
 a policy can set it; it is off by default),
 maisecrets reads every ssh-family call (`ssh`, `scp`, `sftp`, `rsync` to a
 host, `sshfs`, `ssh-copy-id`, `mosh`, `autossh`), also behind `cd …&&`,
-`timeout`, `nohup`, `env`, `sudo` and `perl -e 'alarm N; exec @ARGV'`:
+`timeout` (since #141 also `gtimeout`), `nohup`, `env`, `sudo` and `perl -e 'alarm N; exec @ARGV'`.
+`ssh -G HOST` (one host word, no `-F` or `-o`) and `ssh -V` alone connect nowhere and ask
+nothing (#141). A comment after the remote words (`ssh lb1 uptime # note`) is not sent. Each call:
 
 - **A read runs.** A remote command that only reads, from a list with named
   options and literal absolute paths, with no expansion and no redirect except
   `2>&1` and `>/dev/null` (any other redirect asks, also a local one: the hook
   cannot tell a quoted `">"` that ssh hands to the remote shell from a local
   one): host metadata (`uptime`, `df -h`, `free`, `uname`, `ls`, `du`, `wc`,
-  `stat`, `systemctl is-active`), and since #117 the reads of content: `cat`,
+  `stat`, `systemctl is-active`; since #141 also `date` with display options
+  (`-u`, `-R`, `-I`, `--iso-8601`, `--universal`) before at most a `+FORMAT`,
+  `sleep` with one number up to 300 s (`2`, `.5`, `2s`, `5m`), `true` alone,
+  `which` and `command -v` with program names, and `echo` of any text to
+  stdout; since #126 `test` with one file test such as `-f` on a literal path;
+  a path in a name, `f=/opt/a; test -f $f`, still asks; since #141 also `cat`
+  of `/proc/loadavg`, `/proc/meminfo`, `/proc/cpuinfo` and `/proc/uptime`
+  (no other `/proc` path), `dmesg -T` and other options that print (not `-c`,
+  `-C`, `-n`, `-D`, `-E`, `-w`; `-H` only with `-P` or `--nopager`), `docker
+  images`, `docker image ls`, `docker stats --no-stream` (the options before
+  the names, as exact strings), `find … -newermt DATE`, `printf` of text
+  with `%s` and `%%` only, `[ -f PATH ]` under the rule of `test`, `:` alone,
+  `set -e`, `set -eu`, `set -o pipefail` and `set -euo pipefail` (not `set -u`
+  alone: fish lists its variables with it), and a comment after a blank with
+  letters, digits and `. , : / = + @ -` only and no sensitive path: a shell
+  without comments, such as cmd.exe, would read its words; a `~/` path and a `\"` in the code of
+  `su -c` still ask: the hook cannot know the remote user, whose home can be `/root`, nor whether a
+  csh login shell reads the line), and since #117 the reads of content: `cat`,
   `head`, `tail` (not `-f`), `grep` (not `-r`, `-d` or `-f`), `sha256sum`,
   `find` without an action, `sort`, `uniq`, `cut` and `tr` in a pipe, `cd`
-  and `&&` between them, `docker ps`, `docker logs` (not `-f`), `docker
+  and `&&` between them (since #141, after the one `cd /ABS` of a line, a
+  relative path in a part joined by `&&` is checked as `/ABS/path`, as in
+  `cd /var/log && tail -n 20 syslog`; after `;`, `||` or a newline, or under
+  sudo, it asks), `docker ps`, `docker logs` (not `-f`; its options also after the name), `docker
   inspect -f '{{.State.Status}}'` with a template of named fields, `docker
   exec CONTAINER <one of these reads>`, the same through `docker compose`,
   and `git log` (no patch), `git rev-parse` and `git show REV:path` (with `-C
   PATH`, and the whole path must pass the check below; not `git diff` or `git
-  status`: they run programs the host's git configuration names). `sudo -n`
+  status`, also not with `--no-optional-locks`: they run programs the host's
+  git configuration names). `sudo -n`
   or `sudo` may stand before a read, with the same path rule (the
   maintainer's decision of 2026-11-29: reading is always fine, since
   maisecrets masks the output); plain `sudo` asks when the ssh command line
@@ -318,7 +341,7 @@ host, `sshfs`, `ssh-copy-id`, `mosh`, `autossh`), also behind `cd …&&`,
   wait for a password until the call times out, and git under sudo asks.
   maisecrets masks the output of these reads as it masks
   every output (C2), with or without a question. Paths like `/etc/shadow`,
-  `.env`, `id_*`, `*.pem`, `/proc`, `/root`, `/var/lib/docker`, a `shadow` file,
+  `.env`, `id_*`, `*.pem`, `/proc` (but the four files above for `cat`), `/root`, `/var/lib/docker`, a `shadow` file,
   NetworkManager and netplan files,
   `/etc/mysql`, a shell history, `~/.config`, `~/.local/share` or a name with `secret`, `password` or `token`
   are never a read; that check is a heuristic, not a guarantee.

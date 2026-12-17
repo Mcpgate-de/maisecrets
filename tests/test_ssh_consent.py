@@ -610,6 +610,461 @@ class LocalCodeOfIssue130Tests(unittest.TestCase):
                 self.assertEqual(_decision(_pre(command)), "ask")
 
 
+class MetadataReadsAndNoOpsOfIssue141Tests(unittest.TestCase):
+    """#141 proposals 3 to 5 (field data): the clock, a wait, a no-op, a program lookup and a line of fixed text are
+    reads; each form that sets the clock, runs a program, waits without end or writes a file keeps the ask, with the
+    reason of its own."""
+
+    def test_the_clock_a_wait_a_lookup_and_fixed_text_are_reads(self):
+        for remote in ("date; hostname; uname -a", "date -u +%F", "date '+%F %T'", "date -I", "date -Iseconds",
+                       "date --iso-8601=seconds", "date -uR", "date --universal", "date '+%F (%Z)'", "date +%s",
+                       "sleep 2; true; uptime", "sleep 0.5", "sleep .5", "sleep 2s", "sleep 1m", "sleep 300",
+                       "which docker", "which -a python3", "which git docker", "command -v nginx",
+                       "command -v git jq", "echo", "echo a b c", "echo == disk; df -h", "echo '--- disk ---'; df -h",
+                       "echo ---", "echo -n start; uptime", "echo -e done", "echo -ne x", "echo -E x",
+                       "echo -e '\\n=== mem ==='; free -h", "echo -e 'a\\tb'"):
+            with self.subTest(remote):
+                self.assertEqual(_calls("ssh lb1 " + shlex_quote(remote)), [("lb1", "read")])
+
+    def test_a_clock_change_a_program_start_or_a_file_write_keeps_the_ask_with_its_reason(self):
+        cases = {
+            "date with an option or operand outside the display forms": (
+                "date -s 2026-01-01", "date 010100002026", "date --set=now", "date +%F extra", "date +%F +%T",
+                "date -u 010100002026", "date +%F -u", "date -d tomorrow", "date @123",
+                "date -s '+1 hour'", "date -us '+1 hour'", "date -r /etc/passwd", "date -f /etc/passwd",
+                "date --file=/etc/shadow", "date --reference=/x", "date -v+1d", "date -j", "date --debug",
+                "date '+%F|%T'"),
+            "command without -v NAME (it runs the program)": (
+                "command nginx", "command -v", "command ls -v", "command -v ls -la", "command -v ./x", "command -v x/y",
+                "command -p ls"),
+            "which with an option, a path or no name": ("which", "which ../x", "which x/y", "which -s x", "which -i x"),
+            f"sleep longer than {ssh_consent._SLEEP_MAX} s or not one number": (
+                "sleep infinity", "sleep", "sleep 1 2", "sleep -1", "sleep 1d", "sleep 2h", "sleep 301", "sleep 6m",
+                "sleep \u0663", "sleep 1e2"),
+            "true with an operand": ("true x",),
+        }
+        for why, remotes in cases.items():
+            for remote in remotes:
+                with self.subTest(remote):
+                    v = ssh_consent.classify("ssh lb1 " + shlex_quote(remote), parse)
+                    self.assertEqual([(c.host, c.kind) for c in v.calls], [("lb1", "write")],
+                                     "an ssh call that is not a read asks (none would skip the ask too)")
+                    self.assertIn(why, v.calls[0].why)
+
+    def test_a_redirect_a_pipe_into_a_program_or_an_expansion_keeps_the_ask(self):
+        for remote in ("echo x > /etc/motd", "echo x >> ~/.bashrc", "echo x 2>/tmp/a", "echo x | sh",
+                       "echo x | tee /etc/motd", "echo x | xargs rm", "echo $HOME", "echo `id`", "which $(id -un)",
+                       "sleep 1; rm -f /tmp/x", "true && reboot"):
+            with self.subTest(remote):
+                self.assertEqual(_calls("ssh lb1 " + shlex_quote(remote)), [("lb1", "write")])
+
+    def test_the_new_reads_behind_sudo_n_docker_exec_su_c_and_in_a_fixed_host_loop(self):
+        for command, want in (("ssh lb1 'sudo -n date'", [("lb1", "read")]),
+                              ("ssh lb1 'sudo -n date -s now'", [("lb1", "write")]),
+                              ("ssh lb1 'docker exec web date'", [("lb1", "read")]),
+                              ("ssh lb1 'docker exec web command nginx'", [("lb1", "write")]),
+                              ("ssh lb1 'sudo -n su - root -c \"date; uptime\"'", [("lb1", "read")]),
+                              ("ssh lb1 'sudo -n su - root -c \"date -s now\"'", [("lb1", "write")]),
+                              ("for h in lb1 lb2; do ssh $h 'date; uptime'; done", [("lb1", "read"), ("lb2", "read")]),
+                              ("for h in lb1 lb2; do ssh $h 'date -s now'; done",
+                               [("lb1", "write"), ("lb2", "write")])):
+            with self.subTest(command):
+                self.assertEqual(_calls(command), want)
+
+
+class DockerLogsOptionsAfterTheNameOfIssue141Tests(unittest.TestCase):
+    """#141 proposal 6 (field data): docker takes the options of `logs` after the container name too; the same
+    options in that place give the same verdict, and a follow, an unknown option or a second name keeps the ask."""
+
+    def test_the_options_after_the_name_are_read_like_before_it(self):
+        for remote in ("docker logs web --tail 50", "docker logs web -n 20 --timestamps", "docker logs web --tail=5",
+                       "docker logs --since 10m web --tail 5", "docker logs web --since 2026-12-01 --until 1h",
+                       "docker compose logs api --tail 20", "sudo -n docker logs web --tail 50 2>&1",
+                       "docker logs -- web", "docker logs --tail 5 -- web", "docker logs web --tail 5 --",
+                       "docker logs web -n50", "docker logs web -tn 50", "docker logs web -tn50",
+                       "docker logs web --timestamps=true", "docker compose logs api worker --tail 20",
+                       "docker compose logs api --tail 20 worker", "docker compose logs --tail 20",
+                       "docker compose logs -- api", "docker logs web --", "docker exec web ls -t"):
+            with self.subTest(remote):
+                self.assertEqual(_calls("ssh lb1 " + shlex_quote(remote)), [("lb1", "read")])
+
+    def test_a_follow_an_unknown_option_a_missing_value_or_a_second_name_keeps_the_ask(self):
+        for remote in ("docker logs web -f", "docker logs web --tail 5 --follow", "docker logs web --details",
+                       "docker logs web --tail", "docker logs web other --tail 5", "docker logs web --tail 5 -- -f",
+                       "docker logs web --tail 5 > /tmp/x", "docker exec web ls --tail 5 -- rm",
+                       "docker logs -- -f", "docker logs web -- --tail 5", "docker logs web -tf",
+                       "docker logs web -ft", "docker logs web -n", "docker logs web --timestamps=yes",
+                       "docker logs web --follow=true", "docker compose logs api worker --follow",
+                       "docker exec web -i ls",
+                       # exec keeps its options before the program: -i here is an option of cat (Gate B)
+                       "docker exec web cat /etc/hostname -i", "docker compose logs api -- -f"):
+            with self.subTest(remote):
+                self.assertEqual(_calls("ssh lb1 " + shlex_quote(remote)), [("lb1", "write")])
+
+
+class HostStateReadsOfIssue141Tests(unittest.TestCase):
+    """#141 group A (field data): four /proc files, the kernel log, the image list and one sample of container stats,
+    find by a modification date, and printf of fixed text are reads. Each near form that clears or follows the log,
+    streams, runs an action, evaluates a number or names another /proc path keeps the ask. git status keeps it too:
+    also with --no-optional-locks it runs core.fsmonitor and a clean filter of the repository's configuration."""
+
+    def _all(self, remotes, want):
+        for remote in remotes:
+            with self.subTest(remote):
+                self.assertEqual(_calls("ssh lb1 " + shlex_quote(remote)), [("lb1", want)])
+
+    def test_the_four_proc_files_are_reads_with_cat(self):
+        self._all(("cat /proc/loadavg", "cat /proc/meminfo", "cat /proc/cpuinfo", "cat /proc/uptime",
+                   "cat /proc/loadavg /proc/uptime; free -h", "sudo -n cat /proc/meminfo",
+                   "cat /proc/cpuinfo | grep -c processor", "docker exec web cat /proc/loadavg"), "read")
+
+    def test_another_proc_path_or_spelling_keeps_the_ask(self):
+        self._all(("cat /proc/self/environ", "cat /proc/1/environ", "cat /proc/self/status", "cat /proc/loadavg/..",
+                   "cat //proc/loadavg", "cat /proc/./loadavg", "cat /proc/meminfo/", "cat /PROC/loadavg",
+                   "cat /proc/kcore", "cat /proc/loadavg /proc/1/environ", "cat proc/loadavg",
+                   # the field form is cat: another reader of the same file waits for field data
+                   "head /proc/meminfo", "ls /proc/loadavg", "test -f /proc/loadavg"), "write")
+
+    def test_the_kernel_log_with_options_that_print_is_a_read(self):
+        self._all(("dmesg", "dmesg -T", "dmesg -T | tail -50", "dmesg -T | grep -i oom", "dmesg -H --nopager",
+                   "dmesg -HP", "dmesg --human -P", "dmesg -Tx", "dmesg -l err,warn", "dmesg --level=err -T",
+                   "dmesg -lerr", "sudo -n dmesg -T | tail -n 20", "dmesg --ctime --kernel", "dmesg -t -k"), "read")
+
+    def test_a_dmesg_that_clears_sets_the_console_follows_or_pages_keeps_the_ask_with_its_reason(self):
+        for remote in ("dmesg -c", "dmesg -C", "dmesg --clear", "dmesg --read-clear", "dmesg -n 1", "dmesg -n1",
+                       "dmesg -D", "dmesg -E", "dmesg --console-off", "dmesg --console-on", "dmesg --console-level=1",
+                       "dmesg -w", "dmesg --follow", "dmesg -W", "dmesg --follow-new", "dmesg -Tw", "dmesg -Tc",
+                       "dmesg -H", "dmesg --human", "dmesg -HT", "dmesg -F /var/log/dmesg", "dmesg -S", "dmesg -l",
+                       "dmesg -l -c", "dmesg --level", "dmesg --level=", "dmesg -l ERR", "dmesg -s 1000",
+                       "dmesg --nopage -H", "dmesg x", "dmesg -T > /tmp/k"):
+            with self.subTest(remote):
+                v = ssh_consent.classify("ssh lb1 " + shlex_quote(remote), parse)
+                self.assertEqual([(c.host, c.kind) for c in v.calls], [("lb1", "write")])
+                if ">" not in remote:
+                    self.assertIn("an option that clears", v.calls[0].why)
+
+    def test_the_image_list_and_one_sample_of_stats_are_reads(self):
+        self._all(("docker images", "docker images -a", "docker image ls", "docker images nginx",
+                   "docker images --format '{{.Repository}}:{{.Tag}} {{.Size}}'",
+                   "docker images --format 'table {{.Repository}}\\t{{.Tag}}\\t{{.CreatedSince}}'",
+                   "docker images -q --no-trunc", "docker images --digests registry.example.internal/app:1.2",
+                   "docker images -f dangling=true", "docker image ls --filter reference=app",
+                   "docker stats --no-stream", "docker stats --no-stream web db",
+                   "docker stats --no-stream --format '{{.Name}} {{.CPUPerc}} {{.MemUsage}}'",
+                   "docker stats -a --no-stream --no-trunc", "sudo -n docker stats --no-stream"), "read")
+
+    def test_stats_that_stream_a_wide_template_or_another_verb_keeps_the_ask(self):
+        self._all(("docker stats", "docker stats web", "docker stats --no-stream=false", "docker stats -a",
+                   "docker stats --format --no-stream", "docker stats web --no-stream",
+                   "docker stats --no-stream -- web", "docker stats --no-stream web ../x",
+                   "docker stats --no-stream --format '{{json .}}'",
+                   "docker stats --no-stream --format '{{.Repository}}'", "docker stats --no-stream --format json",
+                   "docker images --format '{{json .}}'", "docker images --format json",
+                   "docker images --format '{{.Name}}'", "docker images --format '{{printf \"%v\" .}}'",
+                   "docker images a b", "docker images ../x", "docker images --tree", "docker image rm nginx",
+                   "docker image prune -f", "docker image ls -x", "docker image inspect nginx",
+                   "docker compose images", "docker compose stats --no-stream", "docker images > /tmp/x",
+                   "docker images -f"), "write")
+
+    def test_each_listed_spelling_is_a_read(self):
+        # Gate A: one positive case per option and field, kept apart from the sets in the code
+        self._all(("dmesg --show-delta", "dmesg --userspace", "dmesg --decode", "dmesg --notime", "dmesg --reltime",
+                   "dmesg --raw", "dmesg -u", "dmesg -e", "dmesg -d", "dmesg -r",
+                   "docker image ls --quiet", "docker images --all", "docker images --filter=dangling=true",
+                   "docker images -f=dangling=true", "docker images --format='{{.ID}} {{.Digest}} {{.CreatedAt}}'",
+                   "docker images --format '{{.SharedSize}} {{.UniqueSize}} {{.VirtualSize}} {{.Containers}}'",
+                   "docker stats --no-stream --format='{{.PIDs}}'", "docker stats --all --no-stream",
+                   "docker stats --no-stream --format '{{.Container}} {{.ID}} {{.MemPerc}} {{.NetIO}} {{.BlockIO}}'"),
+                  "read")
+
+    def test_a_consumed_option_value_is_no_flag(self):
+        # Gate A: the value of --format is never taken as the flag --no-stream, and -f=x gives the value x
+        seen = []
+        self.assertEqual(ssh_consent._opts_then(["--format", "--no-stream", "web"], ssh_consent._DOCKER_STATS, seen),
+                         ["web"])
+        self.assertEqual(seen, [("--format", "--no-stream")])
+        seen = []
+        self.assertEqual(ssh_consent._opts_then(["-f=dangling=true", "--no-trunc"], ssh_consent._DOCKER_IMAGES, seen),
+                         [])
+        self.assertEqual(seen, [("-f", "dangling=true"), ("--no-trunc", None)])
+        # Gate A round 2: only the attached -f=, never a separate value or the workdir of exec
+        self.assertEqual(ssh_consent._opts_then(["-f", "=x"], ssh_consent._DOCKER_IMAGES, seen), [])
+        self.assertEqual(seen[-1], ("-f", "=x"))
+        for remote in ("docker exec -w =/app web ls", "docker exec -w=/app web ls"):
+            with self.subTest(remote):
+                self.assertEqual(_calls("ssh lb1 " + shlex_quote(remote)), [("lb1", "write")])
+        self.assertEqual(_calls("ssh lb1 " + shlex_quote("docker stats --format '{{.Name}}' --no-stream=x")),
+                         [("lb1", "write")])
+
+    def test_find_by_a_modification_date_is_a_read_in_any_order(self):
+        self._all(("find /var/log -newermt '2026-12-01'", "find /var/log -type f -newermt '2026-12-01 10:00' -name x",
+                   "find /srv -newermt '1 hour ago' -print", "find /opt/app -maxdepth 2 -newermt 2026-12-01 -type f",
+                   "find /var/log -newermt 2026-12-01 ! -newermt 2026-12-02", "find /var/log -newermt yesterday -ls"),
+                  "read")
+
+    def test_find_with_an_action_or_another_time_source_keeps_the_ask(self):
+        self._all(("find /var/log -newermt 2026-12-01 -delete", "find /var/log -newermt 2026-12-01 -fprint /tmp/x",
+                   "find /var/log -newermt 2026-12-01 -ok rm", "find /var/log -newermt 2026-12-01 -exec rm",
+                   "find /var/log -newermt 2026-12-01 -fls /tmp/x", "find /var/log -newermt",
+                   "find /var/log -newermt 'TZ=\"UTC\" 2026-12-01'", "find /var/log -newermt @1700000000",
+                   "find /var/log -newermt '-1 day'", "find /var/log -newerct 2026-12-01",
+                   "find /var/log -newermm /etc/shadow", "find /proc -newermt 2026-12-01"), "write")
+
+    def test_printf_of_text_is_a_read(self):
+        self._all(("printf 'hello\\n'", "printf '%s\\n' a b", "printf '=== %s ===\\n' disk; df -h",
+                   "printf 'done 100%%\\n'", "printf x", "printf '%s %s\\n' -v --"), "read")
+
+    def test_printf_with_an_option_or_a_numeric_conversion_keeps_the_ask_with_its_reason(self):
+        for remote in ("printf -v x '%s' a", "printf -- '%s' a", "printf '%d\\n' x=5", "printf '%5s' a",
+                       "printf '%*s' 5 a", "printf '%b' a", "printf '%(%F)T'", "printf", "printf '%n'",
+                       "printf '%q' a", "printf '%i' PATH=0", "printf '%-s' a"):
+            with self.subTest(remote):
+                v = ssh_consent.classify("ssh lb1 " + shlex_quote(remote), parse)
+                self.assertEqual([(c.host, c.kind) for c in v.calls], [("lb1", "write")])
+                self.assertIn("printf with an option or a conversion other than %s", v.calls[0].why)
+
+    def test_printf_with_a_redirect_a_pipe_into_a_program_or_an_expansion_keeps_the_ask(self):
+        self._all(("printf '%s' a > /tmp/x", "printf '%s' a >> ~/.bashrc", "printf 'rm -rf /srv' | sh",
+                   "printf '%s' a | tee /etc/motd", "printf $HOME", "printf '%s' `id`", "printf \"$(id)\""), "write")
+
+    def test_git_status_keeps_the_ask_also_without_optional_locks(self):
+        # measured with git 2.54: `git --no-optional-locks status` runs core.fsmonitor and a filter.*.clean program
+        self._all(("git -C /srv/app --no-optional-locks status", "git --no-optional-locks -C /srv/app status --short",
+                   "git -C /srv/app --no-optional-locks status -s", "git -C /srv/app --no-optional-locks status -b",
+                   "git -C /srv/app --no-optional-locks status --porcelain", "git -C /srv/app status",
+                   "git status"), "write")
+
+
+class FileTestOfIssue126Tests(unittest.TestCase):
+    """#126 (field data, remote command 2 of 2026-11-30): `test -f PATH` with a literal path reads. The field command
+    itself set the path in a name first (`f=…; test -f $f`); a name keeps the ask, so that command still asks."""
+
+    FIELD_2 = ('command -v ss >/dev/null && ss -lnt | grep -cE "8161|61616" || netstat -lnt 2>/dev/null | grep -cE '
+               '"8161|61616"; test -f /opt/app/conf/jolokia-access.xml && echo present; grep -c "api/jolokia" '
+               '/opt/app/conf/jetty.xml 2>/dev/null')
+
+    def test_the_field_command_with_the_path_written_out_reads_on_each_host_of_the_loop(self):
+        loop = FieldReadsOfIssue126Tests.LOOP.format(remote=self.FIELD_2)
+        self.assertEqual(_calls(loop), [(h, "read") for h in FieldReadsOfIssue126Tests.HOSTS])
+
+    def test_the_field_command_with_its_name_still_asks(self):
+        remote = self.FIELD_2.replace("test -f /opt/app/conf/jolokia-access.xml",
+                                      "f=/opt/app/conf/jolokia-access.xml; test -f $f")
+        loop = FieldReadsOfIssue126Tests.LOOP.format(remote=remote)
+        self.assertEqual(_calls(loop), [(h, "write") for h in FieldReadsOfIssue126Tests.HOSTS])
+
+    def test_each_file_test_of_the_list_reads(self):
+        for op in sorted(ssh_consent._FILE_TESTS):
+            with self.subTest(op):
+                self.assertEqual(_calls("ssh lb1 " + shlex_quote(f"test {op} /opt/app/a.xml")), [("lb1", "read")])
+
+    def test_a_file_test_reads_in_a_line(self):
+        for remote in ("test -d /var/log", "test -e /opt/app/a.xml || echo gone",
+                       "test -s /opt/app/a.xml && wc -l /opt/app/a.xml"):
+            with self.subTest(remote):
+                self.assertEqual(_calls("ssh lb1 " + shlex_quote(remote)), [("lb1", "read")])
+
+    def test_a_name_and_any_other_test_keep_the_ask(self):
+        # a name stays a `$`: three Gate B rounds found a shell in which its value differs from the assignment
+        for remote in ("test -f $f && echo present",                         # never set
+                       "f=/opt/a; f=/etc/b; cat $f",                         # set twice
+                       "f=/opt/a; f+=/b; cat $f",
+                       "cat $f; f=/opt/a",                                   # used before it is set
+                       "ls /opt || f=/opt/a; cat $f",                        # set only when ls fails
+                       "f=/opt/a | cat $f",                                  # set in a pipeline part
+                       "f=/opt/a & cat $f",                                  # set in a background job
+                       "f=/opt/a; for f in /etc/shadow; do cat $f; done",    # bound again by a loop
+                       "f=/opt/a; read f; cat $f",
+                       "f=/root/.ssh/id_rsa; cat $f",                        # a sensitive path stays one
+                       "f=/opt/a; cat '$f'",                                 # no expansion in single quotes
+                       "f=/opt/a; $f",                                       # the path run as a program
+                       "f=/opt/a; cat $fx",                                  # another name
+                       "f=opt/a; cat $f", "f=\"/opt/a\"; cat $f", "f=/opt/a*; cat $f",
+                       "f=/opt/a; export f; cat $f",
+                       "test -f /etc/shadow", "test -f /opt/a -a -f /opt/b", "test /opt/a", "test -w", "test -w /opt/a",
+                       "test -f opt/a", "[ -f /etc/shadow ]", "[[ -f /opt/a ]]",
+                       # Gate B (Opus): names the shell or the environment uses, an assignment with no use
+                       "PATH=/tmp/x; ls $PATH", "f=/opt/a; PATH=/tmp/x; ls $f", "f=/opt; path=/tmp/x; ls $f",
+                       "_=/o; ls /etc; cat $_/environment", "PWD=/opt; cd /etc; cat $PWD/environment",
+                       "OLDPWD=/opt; cd /etc; cat $OLDPWD/environment", "cd /etc; IFS=/; f=/z/environment; cat $f",
+                       "HOME=/opt; cat $HOME/notes", "TZ=/etc/mysql/debian.cnf; date; echo $TZ",
+                       "LC_ALL=/tmp/x; f=/opt/a; cat $f", "f=/opt/a; g=/tmp/x; cat $f",
+                       "path=/tmp/x; ls $path",
+                       # Gate B round 2: an assignment inside quoted code, and the names csh gives its own value
+                       "sudo -n su - root -c 'uptime\nf=/opt/a\nuptime'; sudo -n cat $f/proc/1/environ",
+                       "echo 'a\nf=/opt/a\nb'; cat $f/etc/mysql/debian.cnf",
+                       "cwd=/opt/a; cd /etc; cat $cwd/mysql/debian.cnf", "home=/opt/a; cat $home/notes",
+                       "owd=/opt/a; cd /etc; cd /opt; cat $owd/mysql/debian.cnf", "conf=/opt/a; cat $conf",
+                       # round 3: dash and ksh run `&>` as `&` and `>`, so f is set in a background job
+                       "f=/opt/a &>/dev/null; cat $f/proc/1/environ", "f=/opt/a; cat $f/proc/1/environ",
+                       "f=/opt/a; test -f $f && echo present"):
+            with self.subTest(remote):
+                self.assertEqual(_calls("ssh lb1 " + shlex_quote(remote)), [("lb1", "write")])
+
+    def test_the_other_two_field_commands_keep_the_ask(self):
+        for remote in ('readlink -f /opt/app; for p in $(pgrep -f "app.jar"); do tr "\\0" " " < /proc/$p/cmdline; '
+                       'done; ss -lnt',
+                       'echo "== $(hostname)"; sudo -n /bin/su - root -c "ss -lnt | grep 8161; nft list ruleset"'):
+            with self.subTest(remote[:30]):
+                loop = FieldReadsOfIssue126Tests.LOOP.format(remote=remote)
+                self.assertEqual(_calls(loop), [(h, "write") for h in FieldReadsOfIssue126Tests.HOSTS])
+
+
+def _reads(test: unittest.TestCase, remotes) -> None:
+    for remote in remotes:
+        with test.subTest(remote):
+            test.assertEqual(_calls("ssh lb1 " + shlex_quote(remote)), [("lb1", "read")])
+
+
+def _asks(test: unittest.TestCase, remotes, why: str = "") -> None:
+    for remote in remotes:
+        with test.subTest(remote):
+            v = ssh_consent.classify("ssh lb1 " + shlex_quote(remote), parse)
+            test.assertEqual([(c.host, c.kind) for c in v.calls], [("lb1", "write")])
+            test.assertIn(why, v.calls[0].why)
+            test.assertRegex(v.calls[0].why, r"not on the read list: \S")      # a reason, also when why is ""
+
+
+class ShellNoOpsOfIssue141Tests(unittest.TestCase):
+    """#141 group B (field data): `:` alone and the error options of a script (`set -euo pipefail`) are reads. csh
+    refuses `set -e` (no variable name starts with -), fish refuses each of these forms with an error; fish lists its
+    variables, $history too, with `set -u` alone, so that form keeps the ask (measured in fish 3.6 and 4.8)."""
+
+    def test_the_no_op_and_the_error_options_are_reads(self):
+        _reads(self, (":", "uptime; :", ": && uptime", "set -e", "set -eu", "set -o pipefail", "set -euo pipefail",
+                      "set -euo pipefail; uptime; df -h", "set -e\nuptime"))
+
+    def test_an_operand_another_option_or_set_u_alone_keeps_the_ask(self):
+        _asks(self, (": x", ": --", ": -e"), "an operand")
+        _asks(self, ("set -u", "set", "set -x", "set -- a", "set +o pipefail", "set -o vi", "set f=/x", "set -e PATH",
+                     "set -ue", "set -o", "set -euo pipefail extra", "set -e -u", "set -o errexit"), "set with another")
+        _asks(self, (": $(id)", ": > /tmp/x", ": `id`", "set -e; rm -f /tmp/x"))
+
+
+class RemoteCommentOfIssue141Tests(unittest.TestCase):
+    """#141 group B (field data): a comment after a blank, or a line that is only a comment, is no part of the
+    command; each shell reads it alike when it follows a blank and holds no quote, backslash or `!` (csh ends a word
+    at `#` and runs history before it, measured with csh and tcsh -c; zsh -c reads it without interactive_comments)."""
+
+    def test_a_comment_after_a_blank_and_a_comment_line_are_no_part(self):
+        _reads(self, ("uptime # note", "uptime\t# note", "# disk\ndf -h", "df -h\n# a note: disk, mem = 1/2",
+                      "uptime # 50 load, see /var/log", "# one\n# two\nuptime"))
+
+    def test_a_comment_the_shells_may_read_in_other_ways_keeps_the_ask(self):
+        _asks(self, ("uptime;# note", "uptime # it's", "uptime # a!b", 'uptime # "x"', "uptime # a(b)"),
+              "a comment that does not follow a blank")
+        # Gate B (Opus) on !927: cmd.exe, the default shell of the Windows OpenSSH server, has no `#` comment, so the
+        # words would be arguments: no sensitive path, and no `%` (it expands %VAR%)
+        _asks(self, ("cat /etc/hostname # /c/Users/u/.ssh/id_rsa",
+                     "grep -c x /etc/hostname # /c/Users/u/.aws/credentials",
+                     "uptime # 50% load", "uptime # %USERPROFILE%"))
+        _asks(self, ("# only", "# one\n# two"), "no command")
+        _asks(self, ("uptime # $(id)", "uptime # `id`", "uptime # a\\\nrm -rf /srv", "uptime # x\nrm -f /tmp/x"))
+
+
+class CdThenRelativePathOfIssue141Tests(unittest.TestCase):
+    """#141 group B (field data): after the one `cd /ABS` of a line, a relative path in a part joined by `&&` (and
+    the pipes after it) is read as ABS/path and judged like an absolute path. A failed cd stops the `&&` chain in
+    every shell (measured in bash, sh, dash, ksh, zsh, csh, tcsh, busybox ash, fish); after `;`, `||`, `&` or a
+    newline the next part runs in the old directory, so its path keeps the ask."""
+
+    def test_a_relative_path_after_cd_and_is_read_below_the_target(self):
+        _reads(self, ("cd /var/log && tail -n 20 syslog", "cd /var/log && grep -c error syslog | head -n 3",
+                      "cd /var/log && tail -n 5 syslog && wc -l syslog", "cd /opt/app && test -f conf/a.xml && echo y",
+                      "cd /opt/app && [ -f conf/a.xml ] && echo yes", "cd / && cat etc/hostname",
+                      "cd /var/log/ && cat syslog", "uptime; cd /var/log && ls nginx", "cd /var/log && du -sh nginx",
+                      "cd /srv && sed -n 1,5p app.conf", "uptime && cd /var/log && cat syslog",
+                      "cd /var/log && uptime | wc -l syslog"))
+
+    def test_another_cd_separator_or_path_keeps_the_ask(self):
+        _asks(self, ("cd /var/log; tail syslog", "cd /var/log || tail syslog", "cd /var/log &&\ntail syslog",
+                     "cd /var/log | tail syslog", "tail syslog; cd /var/log", "cd /var/log && cd /etc && cat hostname",
+                     "cd /var/log && tail a; tail b", "cd /var/log && tail a || tail b",
+                     "uptime || cd /var/log && cat syslog", "uptime | cd /var/log && cat syslog",
+                     "cd /var/log && tail ../../etc/shadow", "cd /var/log && tail .bash_history",
+                     "cd /etc && cat shadow", "cd /var/log && cat ./syslog", "cd /var/log && cat -",
+                     "cd /var/log && sudo -n tail syslog", "cd /var/log && find . -name x",
+                     "cd /var/log && docker exec web cat a", "cd /var/log && git -C repo log",
+                     "cd /var/log && uptime; uptime | wc -l syslog"), "with this option or path")
+        _asks(self, ("cd - && tail syslog", "cd var && cat a", "cd /root && cat notes", "cd -P /var/log && cat a",
+                     "cd /var/log /tmp && cat a", "cd && cat a"), "cd with this option or path")
+        _asks(self, ("cd /var/log && sudo tail syslog",))
+        _asks(self, ("cd /var/log && tail syslog && cat /etc/shadow",), "cat with this option or path")
+        _asks(self, ("cd ~ && cat notes", "cd $HOME && cat notes", "cd /var/log & tail syslog",
+                     "(cd /var/log && cat a)", "cd /var/log && tail a & tail b"))
+
+
+class BracketFileTestOfIssue141Tests(unittest.TestCase):
+    """#141 group B (field data): `[ -f PATH ]` is the file test of `test`, with `]` as its last word. The brackets
+    pass the mark check only in a part of exactly this form; `[[ … ]]` and a pattern keep the ask."""
+
+    def test_the_bracket_file_test_reads(self):
+        _reads(self, ["[ %s /opt/app/a.xml ]" % op for op in ("-e", "-f", "-d", "-r", "-s", "-x", "-L", "-h")])
+        _reads(self, ("[ -d /var/log ] || echo gone", "[ -s /opt/a ] && wc -l /opt/a", "'[' -e /opt/a ']'",
+                      "[ -f /opt/a ] # there"))
+
+    def test_any_other_bracket_keeps_the_ask(self):
+        _asks(self, ("[ -f /etc/shadow ]", "[ -f opt/a ]", "cd /etc && [ -f shadow ]"),
+              "[ with more than one file test")
+        _asks(self, ("uptime # __awk_print_fields__",), "the hook's own stand-in")
+        _asks(self, ("[[ -f /opt/a ]]", "[ -f /opt/a", "[ -f /opt/a ] ]", "[ -w /opt/a ]", "[ /opt/a ]",
+                     "[ -f /opt/a -a -f /opt/b ]", "[ -f /opt/* ]", "echo [x]", "ls [ab]", "sudo -n [ -f /opt/a ]",
+                     "[ -f /opt/a ];# x", "[ -f /opt/a ] > /tmp/x", "[ -f /opt/a ]| sh"))
+        _asks(self, ("[ -w /opt/a ]", "[ ! -f /opt/a ]"), "outside quotes")      # no other part takes the brackets
+        _asks(self, ("'[' -e /opt/a x", "'[' -e /opt/a ']' ']'", "'[' -e /opt/a"), "[ with more than one file test")
+class LocalSideOfIssue141Tests(unittest.TestCase):
+    """#141 (field data): `ssh -G HOST` and `ssh -V` connect nowhere; a comment the local shell drops is no remote
+    text; gtimeout (GNU timeout on macOS) is read like timeout."""
+
+    def test_ssh_g_and_ssh_v_are_no_call(self):
+        for command in ("ssh -G lb1", "ssh -V", "ssh -G user@lb1", "ssh -G lb1 2>&1", "ssh -G lb1 | grep -i hostname",
+                        "ssh -G lb1 # the config", "/usr/bin/ssh -V", "gtimeout 10s ssh -V"):
+            with self.subTest(command):
+                self.assertEqual(kind(command), "none")
+
+    def test_another_config_another_word_or_a_changed_program_keeps_the_ask(self):
+        for command, want in (("ssh -G -F /x lb1", "unknown"), ("ssh -G -o ProxyCommand=x lb1", "unknown"),
+                              ("ssh -G lb1 -F /x", "unknown"), ("ssh -G 'lb1;x'", "unknown"),
+                              ("ssh -G lb1 uptime", "read"), ("ssh -G -p 22 lb1", "write"), ("ssh -G -- lb1", "write"),
+                              ("ssh -Gv lb1", "write"), ("ssh -T -G lb1", "write"), ("ssh -V lb1", "write"),
+                              ("ssh -GV lb1", "write"), ("echo x | ssh -G lb1", "write"),
+                              ("PATH=/tmp/x; ssh -V", "unknown"), ("env LD_PRELOAD=/x ssh -V", "unknown"),
+                              ("./ssh -V", "unknown"), ("ssh -G lb1; ssh lb2 'rm x'", "write"),
+                              ("ssh -G 'a;b@lb1'", "unknown"),
+                              # another user's or root's ssh config runs its Match exec lines (Gate B)
+                              ("sudo -u bob ssh -G lb1", "unknown"), ("doas -u bob ssh -G lb1", "unknown")):
+            with self.subTest(command):
+                self.assertEqual(kind(command), want)
+        for command in ("sudo ssh -G lb1", "sudo -n ssh -V", "doas ssh -G lb1"):
+            with self.subTest(command):
+                self.assertNotEqual(kind(command), "none", "root's ssh config: not a print of this user's")
+
+    def test_a_local_comment_is_no_remote_text(self):
+        for command, want in (("ssh lb1 uptime # note", [("lb1", "read")]),
+                              ("ssh lb1 df -h #disk; reboot", [("lb1", "read")]),
+                              ("echo x; ssh lb1 uptime # it's late", [("lb1", "read")]),
+                              ("ssh lb1 uptime # note\nssh lb2 'rm x'", [("lb1", "read"), ("lb2", "write")]),
+                              # a quoted # goes to the host; a comment the parser is not sure of keeps the words. The
+                              # remote rule of group B reads a plain comment there too, so these comments hold a `!`,
+                              # which the remote rule refuses: only the local cut makes them read
+                              ("ssh lb1 uptime '#' 'a!b'", [("lb1", "write")]),
+                              ("ssh lb1 'uptime # a!b'", [("lb1", "write")]),
+                              ('ssh lb1 "a(b)" uptime # x', [("lb1", "write")]),
+                              ("echo [x]; ssh lb1 uptime # a!b", [("lb1", "write")]),
+                              ("ssh lb1 uptime # a!b", [("lb1", "read")])):
+            with self.subTest(command):
+                self.assertEqual(_calls(command), want)
+
+    def test_gtimeout_is_read_like_timeout(self):
+        for command, want in (("gtimeout 10 ssh lb1 uptime", [("lb1", "read")]),
+                              ("gtimeout -s KILL 10 ssh lb1 uptime", [("lb1", "read")]),
+                              ("gtimeout 5 ssh lb1 'rm x'", [("lb1", "write")]),
+                              # -s takes the next word: the program is the second ssh, with LD_PRELOAD set
+                              ("gtimeout -s ssh 10 env LD_PRELOAD=/x ssh lb1 uptime", [("", "unknown")])):
+            with self.subTest(command):
+                self.assertEqual(_calls(command), want)
+
+
 class FieldMentionsOfIssue141Tests(unittest.TestCase):
     """#141: two asks of 2026-12-02 where the line starts no ssh. The word sat in a sed and a grep pattern of a line
     whose loop runs $s over shell names, and in a path in PYTHONPATH before a command."""
@@ -1297,7 +1752,7 @@ class VisibleIntentTests(unittest.TestCase):
         ("ssh web1 uptime", "read-only remote"), ("sshpass -p x ssh web1 uptime", "started as a program"),
         ("xargs -I{} ssh {} reboot < hosts", "started by xargs"), ("find . -exec ssh web1 {} \\;", "started by find"),
         ("docker exec c1 ssh web2 uptime", "in a container"), ("git rebase --exec 'ssh web1' HEAD~1", "of an option"),
-        ("gtimeout 10 ssh web1 touch x", "started by gtimeout"),
+        ("gtimeout 10 ssh web1 touch x", "not on the read list"),     # #141: read like timeout
         # 1. a command substitution, also in double quotes and in a -v array subscript
         ('echo "$(ssh web1 reboot)"', "command substitution"), ("printf -v 'a[$(ssh web1 reboot)]' x", "substitution"),
         ("echo \"$(sh -c 'ssh web1 reboot')\"", "command substitution"),

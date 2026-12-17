@@ -1,0 +1,11 @@
+# c21-a-remote-comment-is-no-part-only-where-the-shells-read-it-alike: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-a-remote-comment-is-no-part-only-where-the-shells-read-it-alike"
+control = "C21"
+serves = ["M3.4"]
+statement = "With ssh_consent on, a comment in the remote command is no part of it only when it follows a blank and holds letters, digits, blanks and . , : / = + @ % - alone; a comment after `;` or with a quote, a backslash, `!`, `$` or a parenthesis keeps the ask (csh ends a word at `#` and runs history before the comment), and a command of comments only has no command (#141)."
+runner = ["tests/test_ssh_consent.py::RemoteCommentOfIssue141Tests::test_a_comment_the_shells_may_read_in_other_ways_keeps_the_ask"]
+
+[proof]
+file = "maisecrets/ssh_consent.py"
+find = "remote[end - 1] in \" \\t\\n\") and _COMMENT_TEXT.fullmatch(note)"
+replace = "remote[end - 1] in \" \\t\\n\")"

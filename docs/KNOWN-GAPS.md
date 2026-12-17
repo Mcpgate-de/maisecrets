@@ -9,6 +9,15 @@ each client protects per data flow, with the proof, is in [PROTECTION-MATRIX.md]
 What the plugin does not protect. Each item is a limit of the mechanism, not
 a to-do.
 
+- **Terminal escapes in a tool result (#213).** The text of a window title (OSC 0,
+  1 or 2) is scanned on its own, up to 512 characters and the first 64 distinct
+  titles of a text; a value found there is masked at its place in the title. The text of other terminal commands (a link target of OSC 8, OSC 7, 9, 777, 1337,
+  633) and a longer title are removed from the cleaned copy without a scan of
+  their own, so a value only that copy could read stays unfound there. A prompt
+  gets no title scan. A value found in the text of any terminal command ends
+  with that text: a secret that a title cuts in two (its head in the title, its
+  tail after the terminator) is masked in the title only, and its tail shows.
+
 - **Code that the agent runs as the person can call maisecrets (#98).** A shell
   command that imports a module of maisecrets is refused, in its own text and in the
   file that Python runs (a script, a module of the folder by `-m`, code on its input).
@@ -190,11 +199,20 @@ a to-do.
   only where the file holds its bytes uncompressed at an offset that is a
   multiple of 3 (no OCR, no decompression, by design). The same holds for a
   Bash output that Claude Code sends as an image.
-- **Many small gzip runs in one tool result cost the hook seconds (#119).** The
-  hook decodes each string of a tool result with its own budget, so 100 strings
-  of base64 gzip runs can cost about 16 s of CPU. The watchdog then withholds the
-  whole result: slow, but nothing passes. A budget shared by the strings would
-  let one ordinary gzip string hide a compressed key in a later string.
+- **A tool result with much gzip output loses its later gzip strings (#119).**
+  The strings of one result share one gzip pool of 1 MB above each run's own
+  4 bytes per encoded character. A string whose gzip a limit cuts short or
+  never lets start (the spent pool, the rest of the text's 64 KB, no candidate
+  left), or with bytes after its first gzip member (#214), is withheld with a
+  note. So is a gzip run that is not read in full for another reason: over
+  16,384 characters, after 64 other runs or a spent budget, or cut into lines
+  (wrapped base64); a stray byte after the member counts too. Not covered, as
+  before: gzip inside a decoded run or inside gzip output is not inflated a
+  second time (a Helm release secret is base64 of base64 gzip), a text over
+  1 MB is not decoded, a zlib stream without the gzip header is not inflated,
+  and a run glued to other run characters is no run; their bytes reach the
+  model as base64 or hex. In 584,426 tool results measured locally, the largest gzip
+  output of one result was 26 bytes.
 - **After the gzip budget of a record scan is spent, highly compressed text is
   read only in part (#116).** The library's record scan (`findings_by_leaf`)
   shares 64 KB of gzip output across the records of one call. After that, each

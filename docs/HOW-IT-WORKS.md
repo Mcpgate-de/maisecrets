@@ -209,16 +209,19 @@ row one second after the first prompt of that id, also for a slash line or a
 prompt that is no person's.
 
 **older.** This line shows when an older maisecrets ran in the last day,
-after this version first started, and a gateway login was used on this
-computer. maisecrets cannot see whether that session is still open, so the
-line says it may be. A session keeps the version it
-started with until it restarts, and an old renewal logic can end the login (a
-version before 0.9.16 did). Each session start and each gateway renewal write
+after this version first started, with a gateway login or without one. A time
+more than a minute ahead of the clock does not count. maisecrets cannot see whether that session
+is still open, so the line says it may be. A session keeps the version it
+started with until it restarts: without the fixes of this version, and with a
+gateway login an old renewal logic can end the login (a version before 0.9.16
+did). Each session start and each gateway renewal write
 their version and a time to `versions.json`. A version up to 0.9.17 writes no
 such time, so its lines in `events.log` (one per detection, each with its
 version) show it. An old session that finds nothing and only renews a login is
-not seen. The session start says the same once a day. Restart the sessions
-that started before the time it names.
+not seen. The session start says the same once a day, but only where a
+gateway login was used. Restart each session that runs the old version: every
+session that started before the time the line names, and a later one that
+started from an older install.
 
 **The start of a Cowork task.** In Cowork a `task start` note says that
 maisecrets rewrote no message before the AI's first tool call in this task: it
@@ -359,7 +362,11 @@ MB is not cleaned, a run over 16,384 characters (an image) is not decoded, and a
 record (`findings_by_leaf`) share one pool of 64 KB for their gzip output; each gzip run may also
 inflate 4 bytes per character of its own encoding. A key file inflates to about 1 byte per
 character, so records that spend the pool do not hide it; text that compresses more than 4:1 is
-read only to that point then. The hooks scan each string with its own budget. The bounds count work, not time, so a busy machine decodes the
+read only to that point then. The result hook scans the strings of one tool result inside one gzip pool of
+1 MB above each run's own 4 bytes per character (#119): a string whose gzip a limit cuts short or never lets start (the spent pool, the rest of the text's 64 KB, no
+candidate left), with bytes after its first gzip member, or with a gzip run it cannot read in full for another
+reason (over 16,384 characters, cut into lines) (#214), is withheld with a note; gzip inside a decoded run is not
+inflated a second time, and goes to a name service as filler only. The bounds count work, not time, so a busy machine decodes the
 same. A text whose every line changes (a log in colour) is scanned twice, which about doubles its
 time. The typed prompt is scanned as it is, so a block there needs the value in the clear.
 

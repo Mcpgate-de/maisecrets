@@ -66,6 +66,24 @@ NO_SCOPE = ("the login lacks the name scope: a login of maisecrets 0.9.24 or old
 LAST = {"cause": ""}
 
 
+def _enter(step: str) -> None:
+    """The setup goes on to `step`: the step before it gets its time in LAST["ms"] (#207)."""
+    now = time.monotonic()
+    if LAST.get("step") and LAST.get("began") is not None:
+        LAST.setdefault("ms", {})[LAST["step"]] = (now - LAST["began"]) * 1000
+    LAST["step"], LAST["began"] = step, now
+
+
+def slowest() -> str:
+    """The step of the last setup that took the most time, the running one counted to now; "" without one. A step
+    that ended the setup at once is not the one that used the time (Gate B of #207)."""
+    times = dict(LAST.get("ms") or {})
+    if LAST.get("step") and LAST.get("began") is not None:
+        times[LAST["step"]] = (time.monotonic() - LAST["began"]) * 1000
+    times.pop("ready", None)
+    return max(times, key=times.get) if times else ""
+
+
 def origin_of(conf) -> str:
     """The gateway origin the setting names, or ""."""
     return str(conf.get("gateway") or "") if isinstance(conf, dict) else ""
@@ -206,7 +224,8 @@ def detector(cfg: dict, conf: dict, make, deadline: float | None = None) -> tupl
     from . import sref_client
     from .vault import make_backend
     origin = origin_of(conf)
-    LAST["cause"] = ""
+    LAST.update(cause="", step="", began=None, ms={})
+    _enter("discovery")             # the time of each step; a check that ran out of time names the slowest (#207)
     if deadline is None:
         deadline = time.monotonic() + 2.0
     found = found_for(cfg, origin, str(conf.get("gateway_url") or origin), deadline)
@@ -225,6 +244,7 @@ def detector(cfg: dict, conf: dict, make, deadline: float | None = None) -> tupl
         LAST["cause"] = "no_ner"
         return None, f"{origin} names no name detection (the gateway's admin switch may be off)"
     backend = make_backend(cfg)
+    _enter("login")
     try:
         rec = sref_client._load_or_refuse(backend, origin, deadline)
     except sref_client.StoreUnreadable as exc:
@@ -239,6 +259,7 @@ def detector(cfg: dict, conf: dict, make, deadline: float | None = None) -> tupl
     if found["ner"]["scope"] not in str(rec.get("scope") or "").split():
         LAST["cause"] = "no_scope"
         return None, NO_SCOPE
+    _enter("token")
     try:
         token = sref_client._access(cfg, backend, found, deadline)
     except sref_client.Refused as exc:
@@ -253,5 +274,6 @@ def detector(cfg: dict, conf: dict, make, deadline: float | None = None) -> tupl
         return None, str(exc)
     # the cached record is checked again: a file of an older version has no such field, one edited by hand no other
     ner = found["ner"]
+    _enter("ready")
     return make(ner["endpoint"], token, int(ner.get("max_chars") or 20000), pieces=takes_pieces(ner.get("pieces")),
                 deadline_ms=deadline_ms_of(ner.get("deadline_ms")), parallel=parallel_of(ner.get("parallel"))), ""

@@ -1,0 +1,11 @@
+# c21-a-relative-path-after-cd-and-is-read-below-the-cd-target: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-a-relative-path-after-cd-and-is-read-below-the-cd-target"
+control = "C21"
+serves = ["M3.4"]
+statement = "With ssh_consent on, after the one `cd /ABS` of a remote line a relative path in a part joined by `&&` (and the pipes after it) is judged as ABS/path, like an absolute path (sensitive names and `..` ask); after `;`, `||`, `&` or a newline, under sudo, in a part before the cd, with two cds, a cd in a pipeline or after `||`, and with `cd -`, `~`, `$` or a relative target, the relative path keeps the ask (#141)."
+runner = ["tests/test_ssh_consent.py::CdThenRelativePathOfIssue141Tests::test_another_cd_separator_or_path_keeps_the_ask"]
+
+[proof]
+file = "maisecrets/ssh_consent.py"
+find = "        if sep != \"&&\" and (sep != \"|\" or j == k + 1):\n            break"
+replace = "        if False:\n            break"

@@ -265,8 +265,17 @@ missing from a 200 answer.
   call does not run. The result does not change, but a result with a token that
   cannot be noted (a locked or unreadable file) is withheld. A
   token in an encoding other than a JSON escape is not seen. A
-  token in the output of a failed call, of an MCP resource or in any other result (a file read, a web page, a project-scope server)
-  is not noted.
+  token in the output of a failed MCP call of a user-scope server is noted, but
+  only once that server is set up: a failed call starts no metadata request and
+  writes no header (#202). Before a server is set up, each of its tokens
+  (also from a failed call) keeps its first sighting, sessions and display in
+  a separate record for 24 hours, written before the metadata request. That
+  record never resolves and never denies; the token stays text. When the
+  server is set up and shows the key again, the note takes the earlier time
+  and the display check; a record written after a parallel result noted the
+  key lowers that note at once. A later showing is then no first one (#202).
+  The record of an origin keeps at most 5,000 keys. A token of an MCP resource or of any other result (a
+  file read, a web page, a project-scope server) is not noted.
 - **Resolving.** Before a Write, Edit, MultiEdit, NotebookEdit or Bash call,
   the vault looks for noted tokens. It sends one request per origin and puts
   the values in only when every request succeeds; otherwise it denies the call

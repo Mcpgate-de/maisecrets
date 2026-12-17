@@ -315,10 +315,14 @@ def _cell(text: str) -> str:
     return str(text).replace("|", "\\|").replace("\n", " ")
 
 
-def _row(key: str, cfg: dict) -> str:
+def _row(key: str, cfg: dict, codex: bool = False) -> str:
     value = cfg.get(key)
     shown = _shown(value, key)
-    if len(shown) > 30:
+    if len(shown) > 30 and key == "ssh_autonomous_hosts" and isinstance(value, list):
+        # a cut list hid which hosts it holds, and consent asks came again (#209): the count, and where all show
+        where = f"maisecrets: settings {key}" if codex else f"/maisecrets settings {key}"
+        shown = (f"{len(value)} entries: " if len(value) != 1 else "1 entry: ") + where
+    elif len(shown) > 30:
         shown = shown[:29] + "…"
     mark = _mark(key, cfg)
     now = f"**{_cell(shown)}**" + (f" {mark}" if mark else "")
@@ -353,7 +357,7 @@ def render_table(show_all: bool = False, cfg: dict | None = None, codex: bool = 
     lines = ["| Setting | Now | Other choices | Key |", "|---|---|---|---|"]
     for title, keys in MAIN_GROUPS + (MORE_GROUPS if show_all else ()):
         lines.append(f"| **{title}** | | | |")
-        lines += [_row(k, cfg) for k in keys]
+        lines += [_row(k, cfg, codex) for k in keys]
     lines.append("")
     cmd = "maisecrets: set" if codex else "/maisecrets settings"
     tail = (f"Undo: `{cmd} KEY default`" if show_all
@@ -386,10 +390,23 @@ def _shown(value, key: str = "") -> str:
 def _card(key: str, cfg: dict) -> list[str]:
     value = cfg.get(key)
     st = state(key, cfg)
-    lines = [f"  {TITLE[key]} ({key}) · {_shown(value, key)} · {'(default)' if st == 'default' else st}",
+    hosts = key == "ssh_autonomous_hosts" and isinstance(value, list) and value
+    head = (f"{len(value)} entries" if len(value) != 1 else "1 entry") if hosts else _shown(value, key)
+    lines = [f"  {TITLE[key]} ({key}) · {head} · {'(default)' if st == 'default' else st}",
              f"    {MEANING[key]}"]
     for mode, text in CHOICE_TEXT.get(key, ()):
         lines.append(f"    {mode:<12}{text}")
+    if hosts:
+        # each entry whole, one per line, also where a policy sets the list (#209); an alias of the ssh config and the
+        # real host name are two entries unless a host group holds both
+        groups = cfg.get("ssh_host_groups") if isinstance(cfg.get("ssh_host_groups"), dict) else {}
+        for h in value:
+            members = groups.get(h) if isinstance(h, str) else None
+            lines.append(f"      {h}" + (f"   (host group: {', '.join(map(str, members))})"
+                                         if isinstance(members, list) else ""))
+        lines.append("    An entry holds for the host as the ssh call writes it (user@host:port): an alias of your "
+                     "ssh config and the real host name are two entries, unless the entry is the name of a host "
+                     "group that holds both.")
     if key in (cfg.get("policy_keys") or []):
         lines.append("    An administrator's policy sets it; it cannot be changed here.")
     elif key == "secret_destinations":

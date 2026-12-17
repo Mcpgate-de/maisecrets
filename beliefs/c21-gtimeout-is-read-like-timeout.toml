@@ -1,0 +1,11 @@
+# c21-gtimeout-is-read-like-timeout: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-gtimeout-is-read-like-timeout"
+control = "C21"
+serves = ["M3.4"]
+statement = "With ssh_consent on, `gtimeout` (GNU timeout as Homebrew installs it) before an ssh call is read like `timeout`: the call gets the verdict of its remote command (#141)."
+runner = ["tests/test_ssh_consent.py::LocalSideOfIssue141Tests::test_gtimeout_is_read_like_timeout"]
+
+[proof]
+file = "maisecrets/shell_commands.py"
+find = "            \"caffeinate\", \"ionice\", \"chronic\", \"gtimeout\"}"
+replace = "            \"caffeinate\", \"ionice\", \"chronic\"}"
