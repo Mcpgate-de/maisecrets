@@ -1656,6 +1656,17 @@ class CoworkDeviceLoginTests(unittest.TestCase):
         self.assertIn("logged in", text)
         self.assertNotIn("waits for your consent", text)
 
+    def test_the_status_names_a_login_of_another_server_of_the_host(self):
+        from maisecrets import sref_client
+        self.sref("login", self.url)
+        self.srv.approve()
+        self.due()
+        self.sref("login", self.url)
+        with mock.patch.object(sref_client, "serves", return_value=False):
+            code, text = self.sref("status", self.url)
+        self.assertIn("belongs to another MCP server", text)
+        self.assertNotIn("logged in;", text)
+
     def test_the_status_names_a_login_that_waits_for_the_consent(self):
         self.sref("login", self.url)
         code, text = self.sref("status", self.url)

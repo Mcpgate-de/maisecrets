@@ -169,6 +169,11 @@ class DeviceBindingTests(unittest.TestCase):
         self.assertEqual(self.srv.device_polls, 0)
         self.assertTrue(S._code_waits(self.backend, self.found, time.time()))
 
+    def test_a_code_still_waits_when_the_own_server_moves_its_endpoints(self):
+        S.device_start(self.cfg, self.backend, self.found, self.deadline())
+        moved = {**self.found, "token": self.origin + "/v2/token"}
+        self.assertTrue(S._code_waits(self.backend, moved, time.time()))
+
     def test_a_code_of_an_older_version_is_not_asked_for(self):
         S.device_start(self.cfg, self.backend, self.found, self.deadline())
         rec = S.device_pending(self.backend, self.origin)
@@ -197,10 +202,18 @@ class ServedTests(Base):
         import inspect
 
         from maisecrets import hooks
-        # each Refused of the client says why (the login of another server too), never the text of another error
-        child = inspect.getsource(hooks._serve_value_later)
-        self.assertIn("SREF_REFUSED + why", child)
-        self.assertIn("isinstance(e, Refused)", child)
+        # each Refused of the client says why (the login of another server too), never the text of another error;
+        # the child runs: a key that no result of the session shows is refused with its reason
+        import tempfile
+        d = tempfile.mkdtemp()
+        fifo = os.path.join(d, "f")
+        sref = {"key": "SREF_x1", "session": "s-probe", "program": "cat", "command": "cat x", "cwd": d,
+                "around": [], "client": "codex"}
+        self.assertTrue(hooks._serve_value_later(fifo, "", seconds=10, sref=sref))
+        with open(fifo, encoding="utf-8") as fh:
+            got = fh.read()
+        self.assertTrue(got.startswith(hooks.SREF_REFUSED) and len(got) > len(hooks.SREF_REFUSED), got[:80])
+        self.assertIn("isinstance(e, Refused)", inspect.getsource(hooks._serve_value_later))
 
     def test_a_discovery_cached_before_the_server_binding_is_asked_again(self):
         from maisecrets import ner_gateway
