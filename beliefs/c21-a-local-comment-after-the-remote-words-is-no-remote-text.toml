@@ -1,0 +1,11 @@
+# c21-a-local-comment-after-the-remote-words-is-no-remote-text: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-a-local-comment-after-the-remote-words-is-no-remote-text"
+control = "C21"
+serves = ["M3.4"]
+statement = "With ssh_consent on, a comment the parser is sure of after the words of an ssh call (`ssh lb1 uptime # note`) is not part of the remote command, since the local shell drops it; a quoted # stays remote text (#141)."
+runner = ["tests/test_ssh_consent.py::LocalSideOfIssue141Tests::test_a_local_comment_is_no_remote_text"]
+
+[proof]
+file = "maisecrets/ssh_consent.py"
+find = "    cut = next((k for k in range(sg[\"start\"], sg[\"end\"]) if ctxs[k] == \"comment\"), None)"
+replace = "    cut = None"

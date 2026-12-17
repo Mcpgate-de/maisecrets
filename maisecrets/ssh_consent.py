@@ -1165,6 +1165,28 @@ def _ssh_call(words: list[str], fed: bool, parse: Parser, unquoted: str = "", lo
     return Call("ssh", host, "write", f"not on the read list: {_why_not_read(remote, parse, tty, local_dollar)}")
 
 
+def _before_comment(command: str, ctxs: list[str], sg: dict, parse: Parser) -> "list[str] | None":
+    """#141 (field data, `ssh lb1 uptime # note`): the words of a part before a comment the local shell drops, where
+    the parser is sure of the comment; None when the part has none."""
+    cut = next((k for k in range(sg["start"], sg["end"]) if ctxs[k] == "comment"), None)
+    if cut is None or not _hooks().comment_is_sure(command, ctxs, cut):
+        return None
+    parts = parse(command[sg["start"]:cut])[0]
+    return parts[0].get("words") or None if len(parts) == 1 else None
+
+
+def _prints_only(words: list[str], unquoted: str) -> bool:
+    """#141 (field data): `ssh -G HOST` prints the configuration ssh would use, and `ssh -V` its version; neither
+    connects. Not with -F, -o or any other word: another configuration file or option is read."""
+    words = _strip_harmless(words, unquoted)
+    if words[1:] == ["-V"]:
+        return True
+    if len(words) != 3 or words[1] != "-G":
+        return False
+    user, _, host = words[2].rpartition("@")
+    return bool(_HOST_RE.match(host)) and (not user or bool(_USER_RE.match(user)))
+
+
 # options that take an argument, per copy tool; the ones that send the connection elsewhere or run a program
 _COPY_ARG = {"scp": set("cDFiJloPSX"), "sftp": set("BbcDFiJloPRSs"), "sshfs": set("opF"), "ssh-copy-id": set("iFJop"),
              "rsync": set()}
@@ -1902,8 +1924,8 @@ def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match",
     if opener >= 0 and command.find(")", opener) > pos and any(
             _base(sg.get("cmd", "")) in _SHELLS | _RUN_TEXT for sg in segs if sg["start"] < opener):
         return f"'{raw}' in a process substitution that a shell runs"
-    # an unknown program that gets the word as an argument of its own: a launcher not on the list (gtimeout 10 ssh, uv
-    # run ssh, op run -- ssh) or a subcommand (gcloud compute ssh, vagrant ssh). Not after an option, whose value it
+    # an unknown program that gets the word as an argument of its own: a launcher not on the list (uv run ssh, op run --
+    # ssh) or a subcommand (gcloud compute ssh, vagrant ssh). Not after an option, whose value it
     # can be (pytest -k ssh), and not for a command that searches, shows or looks up (Opus, review of #15)
     q = 1 if ctx in ("sq", "dq") else 0      # 'ssh' as a word of its own is the same argument (codex, review of #15)
     left = pos - q
@@ -2036,7 +2058,8 @@ _EXPANSION_SET = re.compile(r"\$\{(\w+):?[=]|\(\([^)]*?\b([A-Za-z_]\w*)\s*[-+*/%
 # a launcher option whose value is the next word: env -u ssh, exec -a ssh, timeout -s ssh (Gates A and B)
 _LAUNCHER_VALUED = {"env": {"-u", "--unset", "-C", "--chdir"}, "exec": {"-a"},
                     "sudo": {"-u", "-g", "-C", "-h", "-p", "-r", "-t", "-T", "-D", "-R", "-U"},
-                    "doas": {"-u", "-C"}, "timeout": {"-s", "-k", "--signal", "--kill-after"}, "nice": {"-n"}}
+                    "doas": {"-u", "-C"}, "timeout": {"-s", "-k", "--signal", "--kill-after"}, "nice": {"-n"},
+                    "gtimeout": {"-s", "-k", "--signal", "--kill-after"}}
 # a trap on these runs only when the shell ends or gets a signal from outside; any other (DEBUG, RETURN, ERR, USR1 that
 # the line sends itself) can run before a call
 _LATE_SIGNALS = {"EXIT", "0", "INT", "TERM", "HUP", "QUIT"}
@@ -2262,6 +2285,7 @@ def classify(command: str, parse: Parser) -> Verdict:
     segs, ctxs = parse(command)
     calls: list[Call] = []
     spans: list[tuple[int, int]] = []
+    quiet: list[tuple[int, int]] = []        # ssh -G HOST and ssh -V: they print and connect nowhere
     for sg in segs:
         if sg.get("joined") and _PLAIN_CALL_WORD.search(sg.get("text", "") + " ") \
                 and not _shlex_reads(command[sg["start"]:sg["end"]]):
@@ -2270,7 +2294,7 @@ def classify(command: str, parse: Parser) -> Verdict:
             calls.append(Call("ssh", "", "unknown", "an ssh-family call whose quotes this hook cannot read"))
             spans.append((sg["start"], sg["end"]))
             continue
-        words = sg.get("words") or []
+        words = _before_comment(command, ctxs, sg, parse) or sg.get("words") or []
         cmd = sg.get("cmd", "").lower()      # SSH, Scp: the same program on a case-insensitive file system
         cmd = cmd[1:] if cmd.startswith("=") else cmd     # zsh =ssh is the path of ssh (Gate B of #130)
         if cmd == "perl" and len(words) > 3 and words[1] == "-e" and _PERL_ALARM.match(words[2].strip()):
@@ -2299,6 +2323,11 @@ def classify(command: str, parse: Parser) -> Verdict:
             calls.append(Call(cmd, "", "unknown", "ssh as another local user, with that user's ssh config"))
             spans.append((sg["start"], sg["end"]))
             continue
+        if cmd == "ssh" and not fed and _prints_only(words, masked) \
+                and not re.match(r"\s*(?:\S+=\S*\s+)*(?:sudo|doas)\b", masked):     # root's config (Gate B)
+            spans.append((sg["start"], sg["end"]))
+            quiet.append((sg["start"], sg["end"]))
+            continue                         # ssh -G HOST, ssh -V: no connection (#141); after the other-user rule
         if cmd == "autossh":
             # -M is autossh's monitor port, not ssh's -M (Gate B: `autossh -M 0` asked every time)
             words = [w for k, w in enumerate(words) if not (w.startswith("-M") or (k and words[k - 1] == "-M"))]
@@ -2412,6 +2441,10 @@ def classify(command: str, parse: Parser) -> Verdict:
                 calls.extend(inner.calls)
                 spans.append((sg["start"], sg["end"]))
     # #130: after the trap calls, which the same line can change too (PATH=/x; trap 'ssh …' EXIT; Gate B)
+    if quiet:
+        changed = _line_change(command, segs, ctxs, spans)
+        if changed:                          # PATH=/x; ssh -V starts another program
+            calls.append(Call("ssh", "", "unknown", changed))
     if any(c.kind in ("read", "write") for c in calls):
         changed = _line_change(command, segs, ctxs, spans)
         for c in calls:

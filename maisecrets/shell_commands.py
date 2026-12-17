@@ -166,6 +166,7 @@ WRAPPER_ARG_OPTIONS = {
     "sudo": ("-u", "-g", "-h", "-p", "-C", "-U", "-T", "-r", "-t", "-D", "--user", "--group", "--host"),
     "doas": ("-u", "-C"),
     "timeout": ("-s", "--signal", "-k", "--kill-after"),
+    "gtimeout": ("-s", "--signal", "-k", "--kill-after"),       # GNU timeout as Homebrew installs it (#141)
     "nice": ("-n", "--adjustment"),
     "ionice": ("-c", "-n", "-p", "--class", "--classdata"),
     "stdbuf": ("-i", "-o", "-e"),
@@ -175,7 +176,7 @@ WRAPPER_ARG_OPTIONS = {
     "command": (),
 }
 WRAPPERS = {"env", "genv", "command", "exec", "nice", "time", "nohup", "sudo", "doas", "builtin", "timeout", "stdbuf",
-            "caffeinate", "ionice", "chronic"}
+            "caffeinate", "ionice", "chronic", "gtimeout"}
 _SLICE_RE = _LazyRx(r"\$\{[A-Za-z_][A-Za-z_0-9]*(?::\s*\d|:\s+-\d|\^|,|//|/|#|%)")
 
 
@@ -507,7 +508,7 @@ def _segments(command: str, ctxs: list[str]) -> list[dict]:
             while words and words[0].startswith("-") and words[0] != "-":
                 opt = words[0]
                 words = words[2:] if opt in takes else words[1:]
-            if w == "timeout" and words and re.fullmatch(r"[0-9.]+[smhd]?", words[0]):
+            if w in ("timeout", "gtimeout") and words and re.fullmatch(r"[0-9.]+[smhd]?", words[0]):
                 words = words[1:]
         seg["words"] = words
         seg["cmd"] = os.path.basename(words[0]) if words else ""
