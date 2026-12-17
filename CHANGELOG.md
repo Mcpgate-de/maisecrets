@@ -2,6 +2,59 @@
 
 ## Unreleased
 
+## [0.9.64] - 2026-12-17
+
+### Features
+
+- ssh -G and ssh -V, a local comment after a call, and gtimeout run without a question on a host (3f92601)
+- set -euo pipefail, a comment, [ -f PATH ] and cd /dir && tail file run without a question on a host (e73878a)
+- load, memory, kernel log, image list and dated find on a host run without a question (5fbd6a6)
+- a check whether a file is there runs without a question on a host (35ef88a)
+- docker logs with its options after the container name runs without a question on a host (d3501ab)
+- the clock, a wait, a no-op, a program lookup and a line of fixed text on a host run without a question (3d5eb6c)
+
+### Fixes
+
+- a remote comment with a sensitive path or a % sign keeps the ask (15a2b60)
+- a compressed run with a second member is withheld from the AI, not passed in part (fa71c04)
+- the reason of a dmesg that asks names an operand too (0166b45)
+- only the attached docker -f=VALUE loses its equals sign; exec keeps its old verdict (8bf7b8c)
+- docker reads -f=VALUE as docker does, and the docs name the exact dmesg, printf and /proc forms (b1c0ff1)
+- the first-sighting record runs once per result, holds its bound, and each clock sweep runs on its own (7676122)
+- a first sighting kept after a parallel setup lowers the note at once, and the bound never drops the current keys (e70f3c7)
+- the first sighting is kept before any request, the earliest time wins, and its display joins the check (7fcc012)
+- a sighting before the setup is kept apart and never resolves, and the discovery names its own outcome (77569fa)
+- the #55 refusal reads only a maisecrets launcher outside quotes, and the key file and locale go with the home (9b4f6ac)
+- the home of #55 keeps the folders the hooks walk, a launcher path with a space is refused too, and the terms view runs (Gate A round 2) (0376b47)
+- the home of #55 is absolute, counts follow the CLI, and Windows keeps its old behaviour (Gate A) (05d46ce)
+- status, list and audit in Codex read the store the hooks use, also with a home of its own (9e82e15)
+- a tool result full of compressed data is checked about five times faster, and a text past the limit is withheld (c968c31)
+- docker logs reads its options one word at a time, with -- anywhere and combined short flags (ba53f8c)
+- a token count under a YAML list item, a TOML array table or a quoted table name that names a credential is masked (be0d555)
+- a client config of another shape never stops the hook, and a later synced generation counts (b5f85b4)
+- a test copy with its own home (claude --plugin-dir) is no longer blocked by the guard of a synced copy (0203d16)
+- a value inside a terminal window title of a tool result is found and masked at its place (be7805b)
+- a script that the same command copies, moves or links is checked before it runs (59c056f)
+- the shell patch pattern reads a long escaped folder at once, and `status` keeps a hook's client (12e3bb1)
+- the shell patch pattern of #180 compiles on its first use, not at the import of the hooks (ece5e9b)
+- Gate B on #202, #211 and #180: a failed call sets up no server, the slash command's route reads the right list, applypatch (78d6a7d)
+- a name check that ran out of time before the service was asked records how long it took and where (fac976b)
+- the settings view shows every host ssh may change freely, and a consent ask names the alias rule (34f89f4)
+- a {{name}} marker or ms:(value) in a note of the desktop app is no longer taken (37024ab)
+- an unclosed vCard in one field of a record ends with that field, so an address in a later field keeps its whole span (0e07689)
+- a patch with a placeholder sent through the shell is refused with the apply_patch tool named, instead of failing on Linux (317691d)
+- `maisecrets sref` run as a program reads the server list of the client that runs it (36c73d8)
+- /maisecrets status names an older maisecrets that still runs, also without a gateway login (c2f1ab9)
+- a field is scanned for a table or an export without the file's name, like each other field rule (cd09228)
+- a table that starts a fields= span is read from the span alone, never by cutting the whole text (8e35888)
+- a table that starts a field ends with that field, and the field starts are walked once (0a5c536)
+- a password export or a secret table that starts a field is found behind its label (30c338c)
+
+### Security
+
+- a server token shown while the server's metadata gets no answer is noted, so its next showing is no first sighting (db7b6a7)
+- the server tokens in the output of a failed MCP call are noted, so a later sighting is no first one (e70a65a)
+
 ## [0.9.63] - 2026-12-16
 
 ### Fixes
