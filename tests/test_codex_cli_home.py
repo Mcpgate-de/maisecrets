@@ -183,6 +183,15 @@ class CodexCliHomeTests(unittest.TestCase):
                 self.assertEqual(out.get("permissionDecision"), "deny")
                 self.assertIn("removes every variable whose name holds SECRET", out["permissionDecisionReason"])
 
+    def test_a_relative_path_to_this_launcher_is_refused_too(self):
+        # from the plugin's own folder, hooks/run.sh is this launcher (the case CI met)
+        here = os.getcwd()
+        os.chdir(os.path.dirname(os.path.dirname(RUN)))
+        self.addCleanup(os.chdir, here)
+        for command in ("bash hooks/run.sh forget SECRET_c1", "./hooks/run.sh wipe --yes"):
+            with self.subTest(command=command):
+                self.assertEqual(_decision(command, CODEX).get("permissionDecision"), "deny")
+
     def test_a_view_that_changes_nothing_runs_as_before(self):
         # the CLI words of the views (prompt_commands.run_plan: the prompt `term` runs `terms`)
         for words in ("settings", "rules", "terms", "ner", "ner all", "guard", "guard status"):
@@ -191,6 +200,11 @@ class CodexCliHomeTests(unittest.TestCase):
                 self.assertNotEqual(_decision(f'bash "{RUN}" {words}', CODEX).get("permissionDecision"), "deny")
 
     def test_a_mention_of_the_launcher_or_another_script_is_no_call(self):
+        # a relative hooks/run.sh names the file in the folder the command runs in: here another project's folder
+        # (from this repository's root it is this plugin's launcher, which the refusal test covers)
+        here = os.getcwd()
+        os.chdir(os.path.dirname(os.path.dirname(FOREIGN)))
+        self.addCleanup(os.chdir, here)
         for command in (f'cat "{RUN}"', f"grep -n status {RUN}", f"echo {RUN} status", f"ls -l {RUN}",
                         "git diff hooks/run.sh", "bash run.sh deploy", "bash ./scripts/run.sh build",
                         # another project's hooks/run.sh, and the launcher as text in quotes (Gate B)
