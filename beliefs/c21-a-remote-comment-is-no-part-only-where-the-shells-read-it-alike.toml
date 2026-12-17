@@ -7,5 +7,5 @@ runner = ["tests/test_ssh_consent.py::RemoteCommentOfIssue141Tests::test_a_comme
 
 [proof]
 file = "maisecrets/ssh_consent.py"
-find = "                                and _COMMENT_TEXT.fullmatch(remote[end + 1:sg[\"end\"]])):"
-replace = "                                ):"
+find = "remote[end - 1] in \" \\t\\n\") and _COMMENT_TEXT.fullmatch(note)"
+replace = "remote[end - 1] in \" \\t\\n\")"
