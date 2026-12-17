@@ -69,6 +69,10 @@ DISCOVERY_BUDGET = 4.0                # the one metadata request of the post-too
 NOTE_BUDGET = 8.0
 SENT_BUDGET = 2.0       # the tokens of a call, before it runs (note_sent): the pre-tool watchdog ends at 7 s
 ENDPOINTS = DIR / "endpoints.json"    # origin + path -> {"endpoint", "t"}
+# profile -> origin -> MCP URL -> key -> {"seen", "sessions", "display", "conflict"}: the first sightings of an entry
+# that is not set up, kept only to give the note its first time when the entry is set up later (#202). Never resolved,
+# never a reason to deny
+PENDING = DIR / "pending.json"
 
 
 def _net_errors() -> tuple:
@@ -101,10 +105,12 @@ def _now_iso(t: float | None = None) -> str:
 _CLIENT = {"name": "claude"}
 
 
-def use_client(client: str) -> None:
+def use_client(client: str, from_payload: bool = False) -> None:
     """The client of this hook run: "codex" takes the client config of Codex (codex_vault.py), any other value the one
-    of Claude Code. One hook process serves one payload, so this is set once at its start."""
+    of Claude Code. One hook process serves one payload, so this is set once at its start. `from_payload`: the hook
+    dispatcher set it from the payload, which a command run inside that hook keeps (#211)."""
     _CLIENT["name"] = "codex" if client == "codex" else "claude"
+    _CLIENT["from_payload"] = from_payload
 
 
 def is_codex() -> bool:
@@ -1062,7 +1068,8 @@ def _note_tokens(cfg: dict, backend, name: str, session: str, found: dict, asked
         # later: a server that stores text and shows it again ("notes: ⟦EMAIL_9⟧") would give a planted key a new
         # sighting (Gate B review, round 2). Recorded for every user-scope entry, also one that is not enabled yet:
         # local state only, no request (Gate B review of the trigger). A key noted before stays noted
-        sent = _mark_sent(origin, asked, now, deadline)
+        _mark_sent(origin, asked, now, deadline)
+        sent = _sent_now(origin, now, deadline)
         for k in [k for k in found if k in sent]:
             found.pop(k)
     if not found:
@@ -1071,8 +1078,16 @@ def _note_tokens(cfg: dict, backend, name: str, session: str, found: dict, asked
         return (name, url) in _enabled(_known_keys_or_raise(deadline)).get(origin, [])
     if not enabled():
         # not enabled: a token of this result that the model did not send is the trigger
-        if backend is None or not _may_change_config():
+        if not _may_change_config():
             return count, notice
+        # the first sighting is kept before any request: a metadata request with no answer, a failed call (no request
+        # at all) or a parallel result that sets the server up must not leave a later time as the first one (#202,
+        # decision 2026-12-17). Kept apart from the notes, it never resolves and never denies: the token stays text
+        kept = _note_pending(origin, url, session, found, seen, now, deadline)     # once (Gate A round 4)
+        for k in [k for k in found if k not in kept]:
+            found.pop(k)                    # sent meanwhile: no sighting and no trigger (Gate A round 3)
+        if not found or backend is None:
+            return count, notice            # a failed call sets up no server
         if not endpoint(cfg, url, min(deadline, time.monotonic() + DISCOVERY_BUDGET)):
             return count, notice            # no field: unsupported, cached; no answer: asked again next time
         try:
@@ -1086,6 +1101,13 @@ def _note_tokens(cfg: dict, backend, name: str, session: str, found: dict, asked
         data = _read_or_raise(NOTES, deadline)
         mine = data.setdefault(profile(), {}).setdefault(origin, {})
         _drop_ahead(mine, now)
+        pending_all = _read_or_raise(PENDING, deadline)
+        early = _part(_part(_part(pending_all, profile()), origin), url)
+        took = False
+        # a key that a parallel call sent while this result waited for its request is no sighting either (Gate A)
+        sent_now = _sent_now(origin, now, deadline)
+        for k in [k for k in found if k in sent_now]:
+            found.pop(k)
         for key, (type_, displays) in found.items():
             old = mine.pop(key, None)           # re-inserted last: the oldest notes are first
             old = old if isinstance(old, dict) else {}
@@ -1109,8 +1131,27 @@ def _note_tokens(cfg: dict, backend, name: str, session: str, found: dict, asked
             # peer review H1). The sessions are per URL too: a session that saw the key from one URL must not get
             # the value of another URL on the same origin (Gate A review)
             named = sorted(d for d in displays if d)
+            first = early.pop(key, None)
+            took = took or first is not None
+            first = first if isinstance(first, dict) and _fresh_sighting(first.get("seen"), now) else {}
             if url not in where:
                 where[url], shown[url] = seen, (named[0] if named else "")
+            elif where[url] and seen < where[url]:
+                where[url] = seen           # a parallel result noted a later time first (Gate A round 3)
+            if first:
+                # a first sighting kept while the entry was not set up: the earliest time counts, also when a parallel
+                # result noted the key first; its sessions saw the key from this URL; its display joins the check below
+                # (#202, Gate A round 2)
+                if first["seen"] < where[url]:
+                    where[url] = first["seen"]
+                sessions[url] = list(dict.fromkeys(
+                    [x for x in (first.get("sessions") or []) if isinstance(x, str)] + sessions.get(url, [])))
+                kept = first.get("display")
+                if isinstance(kept, str) and kept:
+                    named = sorted(set(named) | {kept})
+                    shown[url] = shown.get(url) or kept
+                if first.get("conflict") is True and url not in conflict:
+                    conflict.append(url)
             if url not in conflict and (len(named) > 1 or (named and shown.get(url) and named[0] != shown[url])):
                 conflict.append(url)            # the same key with another display: the server's mapping changed
             if not shown.get(url) and named:
@@ -1121,7 +1162,134 @@ def _note_tokens(cfg: dict, backend, name: str, session: str, found: dict, asked
         while len(mine) > MAX_NOTES_PER_ORIGIN:
             del mine[next(iter(mine))]
         atomic_write(NOTES, json.dumps(data, indent=1))
+        if took:
+            atomic_write(PENDING, json.dumps(pending_all, indent=1))
     return len(found), notice
+
+
+def _sent_now(origin: str, now: float, deadline: float | None) -> dict:
+    """The keys the model sent to this origin in the last NOTE_TTL, read again under the lock. No write."""
+    sent = ((_read_or_raise(SENT, deadline).get(profile()) or {}).get(origin)) or {}
+    if not isinstance(sent, dict):
+        return {}
+    return {k: t for k, t in sent.items() if isinstance(t, (int, float)) and t > now - NOTE_TTL}
+
+
+def _note_pending(origin: str, url: str, session: str, found: dict, seen: str, now: float, deadline: float) -> set:
+    """Keeps the first sighting of each key of an entry that is not set up, per URL (#202): the earliest fresh time,
+    the sessions, the first display and whether a second display came. Returns the keys it kept; a key the model sent
+    is none. A key that a parallel result already noted for this URL goes into that note instead (the earlier time,
+    the sessions, a display conflict), so no earlier time stays behind (Gate A round 3). All URLs of the origin hold
+    at most MAX_NOTES_PER_ORIGIN keys; the keys of this result are never the ones that go. Stale keys and empty
+    buckets of the profile go. Raises when it cannot write: a tool result is then withheld; a failed call's output is
+    not (PostToolUseFailure cannot replace it), and its first sighting is lost."""
+    import heapq
+    with _own_lock(deadline):
+        sent = _sent_now(origin, now, deadline)
+        keys = {k: v for k, v in found.items() if k not in sent}
+        if not keys:
+            return set()
+        data = _read_or_raise(PENDING, deadline)
+        notes_all = _read_or_raise(NOTES, deadline)
+        noted_here = (notes_all.get(profile()) or {}).get(origin)
+        noted_here = noted_here if isinstance(noted_here, dict) else {}
+        pro = _part(data, profile())
+        for o in list(pro):
+            urls = pro[o] if isinstance(pro[o], dict) else {}
+            for u in list(urls):
+                fresh = {k: v for k, v in urls[u].items() if isinstance(v, dict)
+                         and _fresh_sighting(v.get("seen"), now)} if isinstance(urls[u], dict) else {}
+                if fresh:
+                    urls[u] = fresh
+                else:
+                    del urls[u]
+            if urls:
+                pro[o] = urls
+            else:
+                del pro[o]
+        mine = _part(pro, origin)
+        early = _part(mine, url)
+        notes_changed = False
+        for key, (_type, displays) in keys.items():
+            old = early.pop(key, None)          # re-inserted last: the oldest are first
+            old = old if isinstance(old, dict) else {}
+            here = [x for x in (old.get("sessions") or []) if isinstance(x, str) and x != session]
+            named = sorted(d for d in displays if d)
+            kept = old.get("display") if isinstance(old.get("display"), str) else ""
+            two = old.get("conflict") is True or len(named) > 1 or bool(named and kept and named[0] != kept)
+            rec = {"seen": min(old.get("seen") or seen, seen), "display": kept or (named[0] if named else ""),
+                   "conflict": two, "sessions": (here + [session])[-MAX_SESSIONS_PER_NOTE:]}
+            note = noted_here.get(key)
+            at = note.get("seen") if isinstance(note, dict) and isinstance(note.get("seen"), dict) else {}
+            if url in at and _fresh_sighting(at[url], now):
+                _merge_into_note(note, url, rec)
+                notes_changed = True
+                continue
+            early[key] = rec
+        excess = sum(len(v) for v in mine.values()) - MAX_NOTES_PER_ORIGIN
+        if excess > 0:
+            others = ((v["seen"], u, k) for u, ks in mine.items() for k, v in ks.items()
+                      if not (u == url and k in keys))
+            gone = heapq.nsmallest(excess, others)
+            for _t, u, k in gone:
+                del mine[u][k]
+            # a result with more keys than the bound keeps its first MAX_NOTES_PER_ORIGIN (Gate A round 4): once the
+            # other keys are gone, `early` holds this result's keys in their order, and the last ones go
+            drop = excess - len(gone)
+            for k in list(early)[len(early) - drop:] if drop > 0 else []:
+                del early[k]
+            for u in [u for u, ks in mine.items() if not ks]:
+                del mine[u]
+        if not early:
+            mine.pop(url, None)
+        if not mine:
+            pro.pop(origin, None)
+        if notes_changed:
+            atomic_write(NOTES, json.dumps(notes_all, indent=1))
+        atomic_write(PENDING, json.dumps(data, indent=1))
+    return set(keys)
+
+
+def _merge_into_note(note: dict, url: str, rec: dict) -> None:
+    """A kept first sighting joins the note of its URL: the earlier time, its sessions, its display check."""
+    if note["seen"][url] and rec["seen"] < note["seen"][url]:
+        note["seen"][url] = rec["seen"]
+    by_url = note.get("sessions") if isinstance(note.get("sessions"), dict) else {}
+    have = [x for x in (by_url.get(url) or []) if isinstance(x, str)]
+    by_url[url] = list(dict.fromkeys(have + rec["sessions"]))[-MAX_SESSIONS_PER_NOTE:]
+    note["sessions"] = by_url
+    shown = note.get("display") if isinstance(note.get("display"), dict) else {}
+    conflict = [u for u in (note.get("conflict") or []) if isinstance(u, str)]
+    if url not in conflict and (rec["conflict"] or (rec["display"] and shown.get(url)
+                                                     and rec["display"] != shown[url])):
+        conflict.append(url)
+    if rec["display"] and not shown.get(url):
+        shown[url] = rec["display"]
+    note["display"], note["conflict"] = shown, conflict
+
+
+def _drop_ahead_pending(now: float, deadline: float | None) -> bool:
+    """Every kept first sighting more than CLOCK_STEP in the future goes, with its sessions (Gate A round 2 of #202):
+    kept, it would count again once the clock reaches its time."""
+    def ahead_in(pro) -> bool:
+        return isinstance(pro, dict) and any(
+            isinstance(v, dict) and _ahead(v.get("seen"), now)
+            for urls in pro.values() if isinstance(urls, dict)
+            for ks in urls.values() if isinstance(ks, dict) for v in ks.values())
+    if not ahead_in((_read_json(PENDING) or {}).get(profile())):
+        return False
+    with _own_lock(deadline):
+        data = _read_or_raise(PENDING, deadline)
+        pro = data.get(profile())
+        if not ahead_in(pro):
+            return False
+        for urls in pro.values():
+            for ks in (urls.values() if isinstance(urls, dict) else []):
+                if isinstance(ks, dict):
+                    for k in [k for k, v in ks.items() if isinstance(v, dict) and _ahead(v.get("seen"), now)]:
+                        del ks[k]
+        atomic_write(PENDING, json.dumps(data, indent=1))
+    return True
 
 
 def _seen_time(value: object) -> float | None:
@@ -1161,8 +1329,25 @@ def _drop_ahead(notes: dict, now: float) -> bool:
 
 
 def drop_ahead(deadline: float | None = None) -> bool:
-    """_drop_ahead for every origin of this profile, under the lock; a write only when a sighting goes."""
+    """_drop_ahead for every origin of this profile and the kept first sightings, under the lock; a write only when a
+    sighting goes."""
     now = time.time()
+    failed: BaseException | None = None
+    notes = pending = False
+    try:                                              # each sweep whatever the other does (Gate A rounds 3 and 4)
+        notes = _drop_ahead_notes(now, deadline)
+    except (LockTimeout, OSError) as exc:
+        failed = exc
+    try:
+        pending = _drop_ahead_pending(now, deadline)
+    except (LockTimeout, OSError, ValueError):
+        pass
+    if failed is not None:
+        raise failed
+    return notes or pending
+
+
+def _drop_ahead_notes(now: float, deadline: float | None) -> bool:
     mine = (_read_json(NOTES) or {}).get(profile())
     if not isinstance(mine, dict) or not any(
             isinstance(n, dict) and isinstance(n.get("seen"), dict) and any(_ahead(t, now) for t in n["seen"].values())
@@ -1887,7 +2072,8 @@ def _expired(item: object, now: float) -> bool:
     try:
         given = float(item.get("t"))
         used = float(item.get("u", given))
-        return not (0 <= now - used < RELEASE_WINDOW and 0 <= now - given < RELEASE_CAP)
+        # a clock that steps back a little (a sync) keeps the record: with no margin the value was no longer replaced
+        return not (-60 <= now - used < RELEASE_WINDOW and -60 <= now - given < RELEASE_CAP)
     except (TypeError, ValueError, AttributeError):
         return True
 

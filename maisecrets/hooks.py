@@ -750,7 +750,21 @@ def user_prompt(payload: dict) -> dict:
     dm = None if grant else demo.gate(payload, cfg, typed)     # demo.py: {} lets the mod's demo prompt enter
     if dm is not None:
         return dm
+    # #157: in Cowork the prompt holds the app's notes too (a note's text can come from a model): markers and inline
+    # values come only from the person's text that split_added cuts. When the cut fails, the whole prompt counts as
+    # before: a note's marker may add a term, but the person's own ms:(value) and {{name}} never pass (Gate B of #157)
+    lead, tail = "", ""
     if typed and not payload.get("agent_id"):
+        from . import cowork
+        if cowork.active():
+            cut = cowork.split_added(prompt)
+            typed_text = True
+            lead, prompt, tail = cut if cut else ("", prompt, "")
+        else:
+            typed_text = True
+    else:
+        typed_text = False
+    if typed_text:
         # {{Jan Kowalski}} in a prompt the person typed: the name is masked from now on (terms.take_markers)
         try:
             prompt, _marked = term_files.take_markers(prompt, _name_ttl(cfg))
@@ -763,8 +777,9 @@ def user_prompt(payload: dict) -> dict:
     # ms:(value) inside a prompt the person typed: stored, and the prompt is blocked with its placeholder in its place
     # (/maisecrets:send sends that text)
     inline, inline_values = [], []
-    if typed and not payload.get("agent_id") and not grant:
+    if typed_text and not grant:
         prompt, inline, inline_values = _pc().take_inline(prompt, cfg, session)
+    prompt = lead + prompt + tail
     if grant:
         from . import consent_store
         if grant.group(2):
@@ -1340,7 +1355,7 @@ def _consent_codex_refusal(payload: dict, c: dict) -> str:
                 "not run. Write the call directly, as ssh HOST 'remote command', so maisecrets can read its host.")
     code = consent_store.new_code(payload.get("session_id") or "", payload.get("agent_id"), c["hosts"])
     return (f"maisecrets: this command writes over ssh to {', '.join(c['named'])} ({c['why']}), and ssh consent is "
-            f"on. The command did not run. To allow writes to {', '.join(c['hosts'])} for "
+            f"on. The command did not run. {consent_store._AS_WRITTEN}To allow writes to {', '.join(c['hosts'])} for "
             f"{consent_store.APPROVAL_SECONDS // 3600} hours in this session, the user types exactly this, alone, as "
             f"the next prompt (valid for {consent_store.CODE_SECONDS // 60} minutes): "
             f"maisecrets: allow ssh {c['named'][0]} {code}")
@@ -1398,6 +1413,10 @@ def _windows_file_route(payload: dict, cfg: dict, keys: str) -> str:
             "takes the placeholder. Do not ask the user to type the value in.")
 
 
+# an apply_patch heredoc as the whole command, also after `cd DIR &&` (a quoted or escaped folder too; #180)
+_SHELL_PATCH_RE = _LazyRx(r"\s*(?:cd\s+(?:--\s+)?(?:'[^']*'|\"[^\"]*\"|(?:\\.|[^\\\s])+)\s*&&\s*)?apply_?patch\s*<<")
+
+
 def _pre_bash(payload: dict, cfg: dict, tool_input: dict) -> dict:
     """Bash: every value is read into a shell variable in the MAIN shell before the command
     runs, and the placeholder becomes that variable in its quoting context. The read fails
@@ -1430,6 +1449,14 @@ def _pre_bash(payload: dict, cfg: dict, tool_input: dict) -> dict:
     if _calls_a_hook_entry(command, broad=bool(cfg.get("ssh_consent"))):
         return _deny("maisecrets: this command calls a maisecrets hook directly; only the client calls the hooks. "
                      "The command did not run.")
+    if client_of(payload) == "codex":
+        # #55: Codex drops the home variable from a command's environment (codex_cli_home.py)
+        from . import codex_cli_home
+        home_call = codex_cli_home.decide(command, _run_sh())
+        if home_call and home_call[0] == "deny":
+            return _deny(home_call[1])
+        if home_call:
+            return _updated(payload, {**tool_input, "command": home_call[1]})
     ctxs = _shell_contexts(command)
     refs = [(k, a, b) for k, a, b in find_refs(command) if ctxs[a] != "comment"]
     from . import vault_refs
@@ -1477,6 +1504,12 @@ def _pre_bash(payload: dict, cfg: dict, tool_input: dict) -> dict:
     needs_yes = bool(consent) and not consent["covered"]
     if needs_yes and client_of(payload) == "codex":
         return _deny(_consent_codex_refusal(payload, consent))
+    if refs and client_of(payload) == "codex" and _SHELL_PATCH_RE.match(command):
+        # the rewrite hides the heredoc from Codex, which then runs apply_patch as a shell command: on Linux there is
+        # none (exit 127). The apply_patch tool takes the placeholder on every platform (#180)
+        return _deny("maisecrets: this command sends a patch with a placeholder through the shell; Codex then runs "
+                     "apply_patch as a program, which is missing on some systems. The command did not run. Call the "
+                     "apply_patch tool with the same patch: maisecrets puts the value into the file.")
     if not refs:
         if not needs_yes:
             return {}
@@ -2286,16 +2319,25 @@ def _pre_send_message(payload: dict, cfg: dict, tool_input: dict) -> dict:
 
 
 # -------------------------------------------------------------- PostToolUse --
-def _remote_layer(cfg: dict, response, binary, strip: bool, scan_tool, session: str | None = None):
+def _remote_layer(cfg: dict, response, binary, strip: bool, scan_tool, session: str | None = None,
+                  starved: "set | None" = None):
     """The remote detector's findings for the strings of this tool result (remote_layer.for_tool_result), or None
-    when none is set. A failure here leaves the rules alone: it never stops the redaction."""
+    when none is set. A failure here leaves the rules alone: it never stops the redaction. A text in `starved` (its
+    gzip the result's pool cut short, #119) goes to the service as filler, whole: the rules could not read it."""
     conf = cfg.get("remote_detector")
     if not (isinstance(conf, dict) and conf.get("url")):
         return None
+
+    def protect_of():
+        known = _protect(cfg, session)
+        if starved is None:
+            return known
+        # asked per string after its scan (remote_layer._prepare), so the set is filled by then
+        return lambda t: [(0, len(t))] if t in starved else (known(t) if known is not None else None)
     try:
         from . import remote_layer
         return remote_layer.for_tool_result(cfg, response, binary, (lambda x: strip_hidden(x)[0]) if strip else None,
-                                            scan_tool, lambda: _protect(cfg, session), session)
+                                            scan_tool, protect_of, session)
     except Exception as exc:  # noqa: BLE001 - the rules' redaction runs as without the layer
         _debug(f"remote layer: {type(exc).__name__}")
         return None
@@ -2311,6 +2353,24 @@ def _images_as_notes(resp, paths: set, at: tuple = ()):
     if isinstance(resp, list):
         return [_images_as_notes(v, paths, at + (i,)) for i, v in enumerate(resp)]
     return resp
+
+
+# #119: the gzip output that one tool result may inflate in all its strings above each run's own part (GZIP_OWN
+# bytes per encoded character). Field data (584,426 local tool results): 2 held gzip, the largest inflated to 26 bytes
+GZIP_POOL = 1_048_576
+GZIP_HELD = ("[maisecrets withheld this text: it holds compressed data that the masking could not unpack in full (too "
+             "much for one tool result, or a second compressed part), so it could not check all of it.]")
+
+
+HELD_LINE_MIN = 20   # a shorter line of a withheld text stays in a transcript: it is likely to stand elsewhere too
+
+
+def held_forms(texts: list) -> list:
+    """What a transcript scrub masks of a text withheld for its gzip (#119): each line of HELD_LINE_MIN characters or
+    more, as the tool gave it. The rules read the text only in part, so a plain value in it and a gzip run split by a
+    disguise (an entity, a zero-width space) are not known one by one (Gate B)."""
+    lines = (ln.strip() for t in texts for ln in t.splitlines())
+    return list(dict.fromkeys(ln for ln in lines if len(ln) >= HELD_LINE_MIN))
 
 
 def post_tool(payload: dict) -> dict:
@@ -2351,17 +2411,25 @@ def post_tool(payload: dict) -> dict:
     hidden = {"n": 0}
     hidden_runs: list[str] = []
 
+    # one gzip pool for the whole result (#119): a text with gzip it could not read in full is withheld (#214)
+    from .detection import normalise as _norm
+    starved: set = set()
+    gz_held = {"n": 0}
+    held_texts: list[str] = []   # the texts as the tool gave them, for the Codex rollout scrub
+
     def scan_tool(s: str) -> list:
-        return detect.scan(s, channel="tool", path=scan_path)
+        before = _norm.pool_cuts()
+        found = detect.scan(s, channel="tool", path=scan_path)
+        if _norm.pool_cuts() != before:
+            starved.add(s)
+        return found
 
     binary, kept = _binary_paths(payload), _kept_paths(payload)
-    layer = _remote_layer(cfg, response, binary, strip, scan_tool, payload.get("session_id"))
-    _rl.note_result(layer)
-
-    net = _sn.key_forms()
+    layer = net = None   # set inside the result's gzip pool below, before the walk calls redact
 
     def redact(s: str, rest: bool = False) -> str:
         nonlocal vault, resolved, short_server
+        raw = s
         if net:
             s = _sn.hide_counted(s, net, hit, values)
         if strip:
@@ -2370,6 +2438,10 @@ def post_tool(payload: dict) -> dict:
             hidden["n"] += gone
             hidden_runs.extend(runs)
         found = layer.matches(s, scan_tool) if layer is not None else scan_tool(s)
+        if s in starved:
+            gz_held["n"] += 1
+            held_texts.append(raw)
+            return GZIP_HELD
         s, found, tail = _tw.cut(layer, s, found) if rest else (s, found, "")
         matches = _whole_refs(s, [m for m in found if swap or not detect.is_fixture(m, s, path)])
         if not matches and not _has_live(cfg):
@@ -2452,16 +2524,26 @@ def post_tool(payload: dict) -> dict:
             return out
         return node
 
-    new_response = walk(response)
+    with _norm.one_gzip_pool(GZIP_POOL):
+        layer = _remote_layer(cfg, response, binary, strip, scan_tool, payload.get("session_id"), starved)
+        _rl.note_result(layer)
+        net = _sn.key_forms()
+        new_response = walk(response)
     if images:
         file_reads.put_back_images(new_response, images)
+    held_lines = held_forms(held_texts) if client_of(payload) == "codex" and cfg.get("scrub_transcript", True) else []
+    if held_lines:
+        # Codex wrote the raw output into its rollout before this hook: a withheld text goes from it too
+        _scrub_transcript_later(payload.get("transcript_path", ""), held_lines, [])
+        _scrub_transcript(payload.get("transcript_path", ""), held_lines, [])
     if swap and not hit["n"] and not hidden["n"]:
         if client_of(payload) == "codex":
             return {"decision": "block", "reason": f"[maisecrets: {swap[2]}]\n\n{file_reads.as_text(new_response)}"}
-        return {"systemMessage": swap[2],
+        return {"systemMessage": swap[2] + (f" It withheld {gz_held['n']} text(s) whose compressed data it could not "
+                                            "unpack in full." if gz_held["n"] else ""),
                 "hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedToolOutput": new_response}}
     if not hit["n"] and not hidden["n"]:
-        return _tw.rest_only(payload, new_response)
+        return _tw.rest_only(payload, new_response, held=bool(gz_held["n"]))
     from . import events
     tool = payload.get("tool_name") or "tool"
     note = ""
@@ -2492,7 +2574,9 @@ def post_tool(payload: dict) -> dict:
             return {"decision": "block",
                     "reason": f"[maisecrets: the tool ran and finished; this is not an error. {note}]\n\n{cleaned}"}
         return {
-            "systemMessage": f"maisecrets removed {hidden['n']} invisible character(s) from this {tool} result. "
+            "systemMessage": (f"maisecrets withheld {gz_held['n']} text(s) whose compressed data it could not unpack "
+                              "in full. " if gz_held["n"] else "") +
+                             f"maisecrets removed {hidden['n']} invisible character(s) from this {tool} result. "
                              "They can hide instructions; the text around them stays.",
             "hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedToolOutput": new_response,
                                    "additionalContext": note},
@@ -2534,6 +2618,8 @@ def post_tool(payload: dict) -> dict:
         "systemMessage": f"maisecrets masked {hit['n']} value(s) in this {tool} "
                          f"result before the AI saw it: {shown}."
                          + (f" It also removed {hidden['n']} invisible character(s)." if hidden["n"] else "")
+                         + (f" It withheld {gz_held['n']} text(s) whose compressed data it could not unpack in full."
+                            if gz_held["n"] else "")
                          + (f" {swap[2]}" if swap else "")
                          + not_a_secret.hint(entries),
         "hookSpecificOutput": {
@@ -2677,8 +2763,10 @@ def _post_tool_guarded(payload: dict) -> dict:
     return result
 
 
-def _note_shown(payload: dict) -> str | None:
-    """The server tokens of this MCP result go into the notes; returns a notice for the person, or None."""
+def _note_shown(payload: dict, enable: bool = True) -> str | None:
+    """The server tokens of this MCP result go into the notes; returns a notice for the person, or None. Without
+    `enable` (a failed call) the tokens are noted only for a server already set up: no metadata request and no change
+    to the client config, whose notice a failed call could not give (Gate B of #202)."""
     from . import vault_refs
     if not vault_refs._tokens([payload.get("tool_response"), payload.get("tool_input")], {}):
         return None
@@ -2689,7 +2777,7 @@ def _note_shown(payload: dict) -> str | None:
         from . import codex_vault
         payload = {**payload, "mcp_server": codex_vault.mcp_server_of(payload) or {}}
     # before the redaction, from the result as the server sent it; the result itself does not change
-    return vault_refs.note_result(payload, cfg, Vault(cfg).backend)[1]
+    return vault_refs.note_result(payload, cfg, Vault(cfg).backend if enable else None)[1]
 
 
 def _selftest():
@@ -2739,6 +2827,12 @@ def post_tool_failure(payload: dict) -> dict:
     error = payload.get("error")
     if not isinstance(error, str) or not error or client_of(payload) == "codex":
         return {}
+    if str(payload.get("tool_name") or "").startswith("mcp__"):
+        # the model saw the server's tokens of a failed call too: noted, so a later sighting is no first one (#202)
+        try:
+            _note_shown({**payload, "tool_response": error}, enable=False)
+        except Exception as exc:  # noqa: BLE001 - a note that fails leaves the token unnoted, as before
+            _debug(f"failed call notes: {type(exc).__name__}")
     if line := deposit_line(payload):
         return line
     cfg = load_config()
@@ -2944,6 +3038,28 @@ def _from_a_synced_folder() -> bool:
     return f"{os.sep}plugins{os.sep}synced{os.sep}" in root
 
 
+def _guard_placed() -> bool:
+    """The guard script lies in the client's folder (a synced copy placed it): the guard may expect maisecrets also for
+    a copy that is no synced one, run with another home that has no guard.json (claude --plugin-dir with a temp home:
+    every call was blocked before, #64)."""
+    base = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
+    try:
+        if not os.path.isfile(os.path.join(base, "maisecrets-guard.py")):
+            return False
+        # the guard's own rule (hooks/guard.py _synced_copies): a synced copy of the account this client runs as, by its
+        # folder name and its manifest. Another account's folder, another plugin or a plain file count not (Gate A, B)
+        from .cli import _active_account
+        account = _active_account()
+        if not account:
+            return False
+        folder = os.path.join(base, "plugins", "synced", account)
+        return any(re.fullmatch(r"maisecrets(~g\d+)?", n)
+                   and os.path.isfile(os.path.join(folder, n, ".claude-plugin", "plugin.json"))
+                   for n in os.listdir(folder))
+    except Exception:  # noqa: BLE001 - _heartbeat never raises: a heartbeat that is not written makes the guard refuse
+        return False
+
+
 def _heartbeat(event: str, payload: dict, done: bool = False) -> None:
     """Tell the guard (hooks/guard.py, installed outside the plugin folder) that maisecrets runs for
     this call: an empty file named by session, event and the call's id. Only when the guard is
@@ -2959,7 +3075,7 @@ def _heartbeat(event: str, payload: dict, done: bool = False) -> None:
         installed = (HOME / "guard.json").exists()
     except OSError:
         installed = False
-    if not (installed or _from_a_synced_folder()):
+    if not (installed or _from_a_synced_folder() or _guard_placed()):
         return
     ident = payload.get("prompt_id") if event == "user-prompt" else payload.get("tool_use_id")
     session = payload.get("session_id")
@@ -3100,7 +3216,7 @@ def main(argv: list[str]) -> int:
     try:
         from . import vault_refs
         # vault references read the client config of this payload's client (Claude Code or Codex)
-        vault_refs.use_client(client_of(payload))
+        vault_refs.use_client(client_of(payload), from_payload=True)
     except Exception as exc:  # noqa: BLE001 - without it a server token stays text
         _debug(f"vault-refs client: {type(exc).__name__}")
     started = time.time()

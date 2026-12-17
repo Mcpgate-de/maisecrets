@@ -126,6 +126,40 @@ def value_starts(text: str) -> tuple:
     return fields[2]
 
 
+_SPANS: contextvars.ContextVar = contextvars.ContextVar("maisecrets_field_spans", default=None)
+
+
+@contextlib.contextmanager
+def field_spans(text: str, spans: list):
+    """In this block, spans_of(text) names the `fields=` spans of `text`, (start, end) pairs."""
+    token = _SPANS.set((text, tuple(sorted(spans))))
+    try:
+        yield
+    finally:
+        _SPANS.reset(token)
+
+
+def spans_of(text: str) -> tuple:
+    """The `fields=` spans of `text`, or (). A rule that reads a table from a line start reads each span's text alone
+    too, as a scan of that string alone would: a table that starts a field behind its label (#208, ai-gateway
+    #2624). Cutting the whole text at span starts and ends broke tables a span did not own (Gate B of #208)."""
+    spans = _SPANS.get()
+    return spans[1] if spans is not None and spans[0] is text else ()
+
+
+def line_starts_inside(text: str) -> list:
+    """The value starts of a record scan that no line break comes just before, ascending. A table or an export that
+    starts a field starts its line there, as a scan of the string alone sees it (#208, ai-gateway #2624)."""
+    return sorted(s for s in set(value_starts(text)) if 0 < s < len(text) and text[s - 1] != "\n")
+
+
+def table_end(text: str, pos: int) -> int:
+    """Where a table whose header is at `pos` must end: the start of the next field of a record scan, else the end of
+    the text. A header in one field read the next field as
+    its rows, a finding that no field alone gives (Gate A of #208)."""
+    return field_end(text, pos) if in_record(text) else len(text)
+
+
 @contextlib.contextmanager
 def record_fields(text: str, starts: list, values: list = ()):
     """In this block, field_start() knows the fields of `text` (the line start of each one, ascending) and
