@@ -1233,8 +1233,10 @@ def _note_pending(origin: str, url: str, session: str, found: dict, seen: str, n
             gone = heapq.nsmallest(excess, others)
             for _t, u, k in gone:
                 del mine[u][k]
-            # a result with more keys than the bound keeps its first MAX_NOTES_PER_ORIGIN (Gate A round 4)
-            for k in list(early)[:excess - len(gone)]:
+            # a result with more keys than the bound keeps its first MAX_NOTES_PER_ORIGIN (Gate A round 4): once the
+            # other keys are gone, `early` holds this result's keys in their order, and the last ones go
+            drop = excess - len(gone)
+            for k in list(early)[len(early) - drop:] if drop > 0 else []:
                 del early[k]
             for u in [u for u, ks in mine.items() if not ks]:
                 del mine[u]

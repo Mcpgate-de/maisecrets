@@ -665,7 +665,69 @@ class Online(OnlineBase):
                 mock.patch.object(vault_refs, "_note_pending", counted):
             self.call("demo", f"{tok('EMAIL_1')} {tok('NAME_2')} {tok('PHONE_3')}")
         self.assertEqual(len(calls), 1)
-        self.assertEqual(len(self.pending()), 2)
+        self.assertEqual(sorted(self.pending()), ["EMAIL_1", "NAME_2"], "the first keys of the result stay")
+
+    def test_trigger_a_stale_record_gives_way_to_a_new_sighting_before_the_setup(self):
+        # Gate B (Opus) m02: a record older than a day is swept before the merge, so a new showing without a
+        # metadata answer keeps its own time, not the stale one; the note then carries the time of that showing
+        self.srv.meta_status = 503
+        vault_refs.DIR.mkdir(parents=True, exist_ok=True)
+        old = vault_refs._now_iso(time.time() - vault_refs.NOTE_TTL - 600)
+        vault_refs.PENDING.write_text(json.dumps({vault_refs.profile(): {self.srv.url: {
+            self.srv.url + "/mcp": {"EMAIL_1": {"seen": old, "sessions": ["s9"]}}}}}))
+        began = time.time()
+        self.call("demo", tok("EMAIL_1"))
+        self.assertGreaterEqual(vault_refs._seen_time(self.pending()["EMAIL_1"]["seen"]), began - 1)
+        self.assertEqual(self.pending()["EMAIL_1"]["sessions"], ["s1"])
+
+    def test_trigger_a_record_never_joins_a_stale_note(self):
+        # Gate B (Opus) m03: a note whose time at this URL is older than a day takes no record; the record stays
+        self.srv.meta_status = 503
+        vault_refs.DIR.mkdir(parents=True, exist_ok=True)
+        old = vault_refs._now_iso(time.time() - vault_refs.NOTE_TTL - 600)
+        url = self.srv.url + "/mcp"
+        vault_refs.NOTES.write_text(json.dumps({vault_refs.profile(): {self.srv.url: {
+            "EMAIL_1": {"seen": {url: old}, "sessions": {url: ["s9"]}}}}}))
+        self.call("demo", tok("EMAIL_1"))
+        self.assertIn("EMAIL_1", self.pending())
+
+    def _parallel(self, a_text: str, b_text: str) -> None:
+        """Result B sets the server up and notes before result A writes its record; A's metadata request gets no
+        answer, so A's record joins B's note (_merge_into_note), not the other way round."""
+        real = vault_refs._note_pending
+        merged = []
+
+        def b_first(*a, **k):
+            if not merged:
+                merged.append(1)
+                self.srv.meta_status = 200
+                self.call("demo", b_text, session="s2")     # B: set up, noted
+                self.srv.meta_status = 503
+            return real(*a, **k)
+        self.srv.meta_status = 503
+        spy = mock.patch.object(vault_refs, "_merge_into_note", wraps=vault_refs._merge_into_note)
+        with mock.patch.object(vault_refs, "_note_pending", b_first), spy as joined:
+            # A is a failed call: it sets up no server and takes no note path afterwards, so the merge alone decides
+            hooks.post_tool_failure({"tool_name": "mcp__demo__customers", "session_id": "s1", **CLAUDE,
+                                     "mcp_server": {"name": "demo", "source": "user"}, "tool_input": {},
+                                     "error": f"no such row near {a_text}"})
+        self.assertIsNotNone(self.headers_of()["demo"], "premise: B set the server up")
+        self.assertTrue(joined.called, "premise: A's record joined B's note")
+        self.srv.meta_status = 200
+
+    def test_trigger_a_record_with_another_display_than_a_parallel_note_is_a_conflict(self):
+        # Gate B (Opus) m16: the merge compares the record's display with the note's
+        self._parallel(tok("EMAIL_1", "va•••"), tok("EMAIL_1", "zz•••"))
+        self.assertIn(self.srv.url + "/mcp", self.own_note("EMAIL_1").get("conflict") or [], "the merge marks it")
+        self.login()
+        self.assertIn("two different values", self.denied(self.write(tok("EMAIL_1"))))
+
+    def test_trigger_a_record_with_two_displays_makes_a_parallel_note_a_conflict(self):
+        # Gate B (Opus) m09: a record that saw two displays itself carries its conflict into the note
+        self._parallel(f"{tok('EMAIL_1', 'va•••')} {tok('EMAIL_1', 'zz•••')}", tok("EMAIL_1", "va•••"))
+        self.assertIn(self.srv.url + "/mcp", self.own_note("EMAIL_1").get("conflict") or [], "the merge marks it")
+        self.login()
+        self.assertIn("two different values", self.denied(self.write(tok("EMAIL_1"))))
 
     def test_trigger_a_kept_sighting_older_than_a_day_is_none(self):
         # a record nobody swept for 24 h tells nothing: the note starts at its own time (the mutant that dropped the
