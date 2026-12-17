@@ -115,8 +115,19 @@ _READ: dict[str, tuple[set[str], str]] = {
     "printf": (set(), "printf"),
     # #126 (field data): whether a file is there, `test -f PATH`
     "test": (set(), "filetest"),
+    # #141 (field data): the no-op, the error options of a script, `[ -f PATH ]`
+    ":": (set(), "none"),
+    "set": (set(), "shellopts"),
+    "[": (set(), "bracket"),
 }
 _FILE_TESTS = {"-e", "-f", "-d", "-r", "-s", "-x", "-L", "-h"}
+# not `set -u` alone: fish lists its variables with it, $history too
+_SET_FORMS = (["-e"], ["-eu"], ["-o", "pipefail"], ["-euo", "pipefail"])
+# `[ -f PATH ]` with its two brackets as words of their own; the brackets pass the mark check only in this part
+_BRACKET_TEST = re.compile(r"\[[ \t]+-[efdrsxLh][ \t]+[A-Za-z0-9._/+@-]+[ \t]+\]")
+# a comment the shells read alike: after a blank, without a quote, a backslash or a `!` (csh history)
+# no `%`: cmd.exe, where `#` is no comment, expands %VAR% (Gate B of !927)
+_COMMENT_TEXT = re.compile(r"[A-Za-z0-9 \t._,:/=+@-]*")
 _PROGRAM_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*")
 _DATE_OPTS = re.compile(r"-[uR]+|-I(?:date|hours|minutes|seconds|ns)?|--utc|--universal|--rfc-email|"
                         r"--iso-8601(?:=(?:date|hours|minutes|seconds|ns))?|--rfc-3339=(?:date|seconds|ns)")
@@ -195,6 +206,54 @@ def _path_ok(p: str) -> bool:
 def _unquoted(remote: str, ctxs: list[str]) -> str:
     """The text outside quotes; `&&` is a separator like `;` (each part is checked), a lone `&` is not."""
     return "".join(ch if ctx == "" else " " for ch, ctx in zip(remote, ctxs)).replace("&&", "  ")
+
+
+def _part_text(remote: str, sg: dict, ctxs: list[str]) -> "str | None":
+    """#141: the text of one part without the comment at its end; None for a comment that does not follow a blank or
+    that holds another mark (csh ends a word at `#`, and its history reads `!` before the comment)."""
+    end = next((k for k in range(sg["start"], sg["end"]) if ctxs[k] == "comment"), sg["end"])
+    note = remote[end + 1:sg["end"]]
+    if end < sg["end"] and not ((end == 0 or remote[end - 1] in " \t\n") and _COMMENT_TEXT.fullmatch(note)
+                                and not any(_SENSITIVE.search(w) for w in note.split())):
+        return None             # a shell with no comments (cmd.exe) would read its words as arguments (Gate B)
+    return remote[sg["start"]:end]
+
+
+def _marks(remote: str, segs: list[dict], ctxs: list[str]) -> str:
+    """The text outside quotes, the brackets of a part `[ -f PATH ]` blanked: there they are words, no pattern."""
+    chars = list(_unquoted(remote, ctxs))
+    for sg in segs:
+        if _BRACKET_TEST.fullmatch((_part_text(remote, sg, ctxs) or "").strip(" \t")):
+            for k in range(sg["start"], sg["end"]):
+                if chars[k] in "[]":
+                    chars[k] = " "
+    return "".join(chars)
+
+
+def _cd_dirs(remote: str, segs: list[dict], words_of: list[list[str]]) -> "list[str | None]":
+    """#141: the directory of each part after the one `cd /ABS` of the line, for the parts joined to it by `&&` (and
+    the pipes after them): they run only when the cd worked. After `;`, `||`, `&` or a newline a failed cd leaves the
+    old directory, so the chain ends there. None: a relative path keeps the ask."""
+    dirs: "list[str | None]" = [None] * len(segs)
+    cds = [k for k, w in enumerate(words_of) if w[:1] == ["cd"]]
+    if len(cds) != 1:
+        return dirs
+    k = cds[0]
+    before = remote[segs[k - 1]["end"]:segs[k]["start"]].strip(" \t") if k else ""
+    # `a || cd /x && b` runs b in the old directory when a works; the cd part itself passes the rule of cd or asks
+    if len(words_of[k]) != 2 or before not in ("", ";", "\n", "&&"):
+        return dirs
+    for j in range(k + 1, len(segs)):
+        sep = remote[segs[j - 1]["end"]:segs[j]["start"]].strip(" \t")
+        if sep != "&&" and (sep != "|" or j == k + 1):
+            break
+        dirs[j] = words_of[k][1]
+    return dirs
+
+
+def _at(p: str, cwd: "str | None") -> str:
+    """A relative path as the shell finds it below cwd; any other word as it is."""
+    return cwd.rstrip("/") + "/" + p if cwd and not p.startswith(("/", "-")) else p
 
 
 def _awk_fields(remote: str, parse: Parser, local_dollar: bool) -> str:
@@ -321,24 +380,29 @@ def _read_only(remote: str, parse: Parser, tty: bool = False, local_dollar: bool
         return False                         # a backslash-newline leaves a newline in a word: refused below
     remote = _awk_fields(_HARMLESS_REDIRECT.sub("", remote), parse, local_dollar)
     segs, ctxs = _quoted_newlines_kept(parse, calls_only=False)(remote)
-    unquoted = _unquoted(remote, ctxs)
+    unquoted = _marks(remote, segs, ctxs)
     if any(c in unquoted for c in "><()&`$*?[]{}~") or "`" in remote or "$" in remote:
         return False
-    if not segs:
+    texts = [_part_text(remote, sg, ctxs) for sg in segs]
+    if None in texts:
+        return False                         # a comment the shells may read in different ways
+    try:
+        words_of = [shlex.split(t or "") for t in texts]
+    except ValueError:
         return False
-    for sg in segs:
-        try:
-            words = shlex.split(remote[sg["start"]:sg["end"]])
-        except ValueError:
-            return False
+    if not any(words_of):
+        return False
+    for sg, text, words, cwd in zip(segs, texts, words_of, _cd_dirs(remote, segs, words_of)):
+        if not words:
+            continue                         # a line that is only a comment
         code = None if root else _su_code(words, tty)      # one level: no su inside the code of su
         if code is None and any("\n" in w for w in words):
             return False                     # csh and tcsh end a quote at the newline and run the next line (Gate B)
         if code is not None:
-            if "\\" in remote[sg["start"]:sg["end"]] or not _read_only(code, parse, False, local_dollar, root=True):
+            if "\\" in (text or "") or not _read_only(code, parse, False, local_dollar, root=True):
                 return False                 # a backslash: the two shells unquote it in different ways (Gate B)
             continue
-        if not _words_read(words, bool(sg.get("piped")), root=root, tty=tty):
+        if not _words_read(words, bool(sg.get("piped")), root=root, tty=tty, cwd=cwd):
             return False             # a path, an assignment, a wrapper or another command
     return True
 
@@ -350,13 +414,15 @@ def _why_not_read(remote: str, parse: Parser, tty: bool = False, local_dollar: b
                   root: bool = False) -> str:
     """The first reason _read_only gives no: for the person who approves, so the question names what to look at. The
     same checks in the same order; a command word that is no plain name is not shown."""
+    if _AWK_WORD in remote:
+        return f"the word {_AWK_WORD} (the hook's own stand-in for awk print)"
     if "\r" in remote:
         return "a carriage return (a CRLF line end; the remote shell keeps it in the word)"
     if _LINE_JOINED.search(remote):
         return "a backslash at the end of a line (the remote shell joins the two lines into one command)"
     remote = _awk_fields(_HARMLESS_REDIRECT.sub("", remote), parse, local_dollar)
     segs, ctxs = _quoted_newlines_kept(parse, calls_only=False)(remote)
-    unquoted = _unquoted(remote, ctxs)
+    unquoted = _marks(remote, segs, ctxs)
     if "$" in remote or "`" in remote:
         return "it uses $ or a backtick (a variable, or a command inside it)"
     if "<<" in unquoted:
@@ -364,15 +430,20 @@ def _why_not_read(remote: str, parse: Parser, tty: bool = False, local_dollar: b
     marks = [c for c in "><()&*?[]{}~" if c in unquoted]
     if marks:
         return f"{' '.join(marks)} outside quotes (a redirect, a subshell, a pattern or a home path)"
-    if not segs:
+    texts = [_part_text(remote, sg, ctxs) for sg in segs]
+    if None in texts:
+        return "a comment that does not follow a blank or holds a mark (csh and bash may read it in different ways)"
+    try:
+        words_of = [shlex.split(t or "") for t in texts]
+    except ValueError:
+        return "its quotes cannot be read"
+    if not any(words_of):
         return "it has no command the hook can read"
-    for sg in segs:
-        try:
-            words = shlex.split(remote[sg["start"]:sg["end"]])
-        except ValueError:
-            return "its quotes cannot be read"
+    for sg, text, words, cwd in zip(segs, texts, words_of, _cd_dirs(remote, segs, words_of)):
+        if not words:
+            continue
         code = None if root else _su_code(words, tty)
-        if code is not None and "\\" in remote[sg["start"]:sg["end"]]:
+        if code is not None and "\\" in (text or ""):
             return "a backslash in the call of su -c"
         if code is None and any("\n" in w for w in words):
             return "a newline inside a quoted word (a csh or tcsh login shell runs the next line as a command)"
@@ -391,7 +462,7 @@ def _why_not_read(remote: str, parse: Parser, tty: bool = False, local_dollar: b
             return "sudo with an option other than -n, or sudo twice"
         if not words or cmd not in _READ_WORDS:
             return name
-        if not _words_read(words, bool(sg.get("piped")), root=root, tty=tty):
+        if not _words_read(words, bool(sg.get("piped")), root=root, tty=tty, cwd=cwd):
             return _MODE_WHY.get(cmd, f"{name} with this option or path")
     return "the read list does not cover it"
 
@@ -404,10 +475,13 @@ _MODE_WHY = {"date": "date with an option or operand outside the display forms (
              "test": "test with more than one file test, or a path that is not literal or is sensitive",
              "dmesg": "dmesg with an operand, or an option that clears, sets the console, follows or reads a file, or "
                       "-H without -P",
-             "printf": "printf with an option or a conversion other than %s (a number is evaluated, -v sets a name)"}
+             "printf": "printf with an option or a conversion other than %s (a number is evaluated, -v sets a name)",
+             ":": ": with an operand (the shell expands it)",
+             "set": "set with another option or an operand (fish lists or erases variables with it)",
+             "[": "[ with more than one file test, a path that is not literal or is sensitive, or ] not last"}
 
 
-def _args_ok(cmd: str, args: list[str], opts: set[str], mode: str) -> bool:
+def _args_ok(cmd: str, args: list[str], opts: set[str], mode: str, cwd: "str | None" = None) -> bool:
     if mode == "lookup":                     # command -v NAME only: `command NAME` runs NAME
         return args[:1] == ["-v"] and len(args) > 1 and all(_PROGRAM_NAME_RE.fullmatch(a) for a in args[1:])
     if mode == "text":                       # any text to stdout; a redirect, a pipe, $ or a backtick is judged before
@@ -421,8 +495,12 @@ def _args_ok(cmd: str, args: list[str], opts: set[str], mode: str) -> bool:
         while k < len(args) and _DATE_OPTS.fullmatch(args[k]):
             k += 1
         return len(args) - k <= 1 and all(_DATE_FORMAT.fullmatch(a) for a in args[k:])
+    if mode == "bracket":                    # `[ -f PATH ]`: the file test, then `]` as the last word
+        return len(args) == 3 and args[2] == "]" and _args_ok("test", args[:2], opts, "filetest", cwd)
+    if mode == "shellopts":                  # the error options of a script: they only end the line earlier
+        return args in _SET_FORMS
     if mode == "filetest":                   # one operator and one literal path
-        return len(args) == 2 and args[0] in _FILE_TESTS and _path_ok(args[1])
+        return len(args) == 2 and args[0] in _FILE_TESTS and _path_ok(_at(args[1], cwd))
     if mode == "seconds":
         m = re.fullmatch(r"([0-9]*\.?[0-9]+)([sm]?)", args[0]) if len(args) == 1 else None
         return bool(m) and float(m.group(1)) * (60 if m.group(2) == "m" else 1) <= _SLEEP_MAX
@@ -436,7 +514,7 @@ def _args_ok(cmd: str, args: list[str], opts: set[str], mode: str) -> bool:
     if mode == "none":
         return not rest
     if mode == "paths":
-        return all(_path_ok(p) for p in rest)
+        return all(_path_ok(_at(p, cwd)) for p in rest)
     if mode == "systemctl":
         return bool(rest) and rest[0] in _SYSTEMCTL_VERBS and all(_UNIT_RE.match(u) for u in rest[1:])
     if mode == "names":
@@ -551,7 +629,7 @@ def _file_ok(p: str, root: bool) -> bool:
     return _path_ok(p)
 
 
-def _file_reader_ok(cmd: str, args: list[str], piped: bool, root: bool = False) -> bool:
+def _file_reader_ok(cmd: str, args: list[str], piped: bool, root: bool = False, cwd: "str | None" = None) -> bool:
     """cat, head, tail, a checksum, stat: named options, then literal non-sensitive absolute paths. With no path the
     command reads the pipe before it, and only then is it a read (not the local stdin that ssh forwards)."""
     flags, valued = _FILE_FLAGS[cmd], _FILE_VALUED.get(cmd, {})
@@ -578,10 +656,11 @@ def _file_reader_ok(cmd: str, args: list[str], piped: bool, root: bool = False) 
     if cmd == "stat" and not files:
         return False
     content = cmd in ("cat", "head", "tail")
-    return all(_file_ok(p, root and content) or cmd == "cat" and p in _PROC_READS for p in files) if files else piped
+    return all(_file_ok(_at(p, cwd), root and content) or cmd == "cat" and p in _PROC_READS for p in files) \
+        if files else piped
 
 
-def _grep_ok(args: list[str], piped: bool, root: bool = False) -> bool:
+def _grep_ok(args: list[str], piped: bool, root: bool = False, cwd: "str | None" = None) -> bool:
     """grep with named options and a pattern: the files are literal non-sensitive absolute paths; never -r, -R, -d or
     -f (a recursive read reaches files below a path the sensitive rule saw only by name)."""
     pattern_given, free, k = False, [], 0
@@ -615,7 +694,7 @@ def _grep_ok(args: list[str], piped: bool, root: bool = False) -> bool:
     files = free if pattern_given else free[1:]
     if not pattern_given and not free:
         return False
-    return all(_file_ok(p, root) for p in files) if files else piped
+    return all(_file_ok(_at(p, cwd), root) for p in files) if files else piped
 
 
 def _find_ok(args: list[str]) -> bool:
@@ -867,32 +946,33 @@ def _readlink_ok(args: list[str]) -> bool:
     return bool(files) and all(_file_ok(p, False) for p in files)
 
 
-def _sed_ok(args: list[str], piped: bool) -> bool:
+def _sed_ok(args: list[str], piped: bool, cwd: "str | None" = None) -> bool:
     if len(args) < 2 or args[0] != "-n" or not _SED_PRINT.fullmatch(args[1]):
         return False
     files = args[2:]
-    return all(_file_ok(p, False) for p in files) if files else piped
+    return all(_file_ok(_at(p, cwd), False) for p in files) if files else piped
 
 
-def _words_read(words: list[str], piped: bool, root: bool = False, tty: bool = False) -> bool:
+def _words_read(words: list[str], piped: bool, root: bool = False, tty: bool = False,
+                cwd: "str | None" = None) -> bool:
     """Whether one simple remote command only reads: a command of the read list, behind `sudo -n` or `sudo` at most.
     Plain sudo is a read only when ssh gets no terminal (-t, -tt, RequestTTY): with one it can wait for a password
     until the call times out; without one it fails at once. Under sudo git asks; the other reads take it as they are
     (the maintainer's decision of 2026-11-29, #117)."""
     if words[:2] == ["sudo", "-n"]:
-        root, words = True, words[2:]
+        root, words, cwd = True, words[2:], None     # sudoers can set the directory of the command (runcwd)
     elif words[:1] == ["sudo"] and not tty:
-        root, words = True, words[1:]
+        root, words, cwd = True, words[1:], None
     if not words or words[0] == "sudo":
         return False
     cmd, args = words[0], words[1:]
     if cmd in _READ:
         opts, mode = _READ[cmd]
-        return _args_ok(cmd, args, opts, mode)
+        return _args_ok(cmd, args, opts, mode, cwd)
     if cmd in _FILE_FLAGS:
-        return _file_reader_ok(cmd, args, piped, root)
+        return _file_reader_ok(cmd, args, piped, root, cwd)
     if cmd in ("grep", "egrep", "fgrep"):
-        return _grep_ok(args, piped, root)
+        return _grep_ok(args, piped, root, cwd)
     if cmd in _FILTERS:
         return piped and all(_FILTERS[cmd].fullmatch(a) for a in args)
     if cmd == "cd":
@@ -912,7 +992,7 @@ def _words_read(words: list[str], piped: bool, root: bool = False, tty: bool = F
     if cmd == "readlink":
         return _readlink_ok(args)
     if cmd == "sed":
-        return _sed_ok(args, piped)
+        return _sed_ok(args, piped, cwd)
     if cmd == _AWK_WORD:
         return piped and not args
     return False

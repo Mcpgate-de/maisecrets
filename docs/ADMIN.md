@@ -312,11 +312,18 @@ host, `sshfs`, `ssh-copy-id`, `mosh`, `autossh`), also behind `cd …&&`,
   (no other `/proc` path), `dmesg -T` and other options that print (not `-c`,
   `-C`, `-n`, `-D`, `-E`, `-w`; `-H` only with `-P` or `--nopager`), `docker
   images`, `docker image ls`, `docker stats --no-stream` (the options before
-  the names, as exact strings), `find … -newermt DATE` and `printf` of text
-  with `%s` and `%%` only), and since #117 the reads of content: `cat`,
+  the names, as exact strings), `find … -newermt DATE`, `printf` of text
+  with `%s` and `%%` only, `[ -f PATH ]` under the rule of `test`, `:` alone,
+  `set -e`, `set -eu`, `set -o pipefail` and `set -euo pipefail` (not `set -u`
+  alone: fish lists its variables with it), and a comment after a blank with
+  letters, digits and `. , : / = + @ -` only and no sensitive path: a shell
+  without comments, such as cmd.exe, would read its words), and since #117 the reads of content: `cat`,
   `head`, `tail` (not `-f`), `grep` (not `-r`, `-d` or `-f`), `sha256sum`,
   `find` without an action, `sort`, `uniq`, `cut` and `tr` in a pipe, `cd`
-  and `&&` between them, `docker ps`, `docker logs` (not `-f`; its options also after the name), `docker
+  and `&&` between them (since #141, after the one `cd /ABS` of a line, a
+  relative path in a part joined by `&&` is checked as `/ABS/path`, as in
+  `cd /var/log && tail -n 20 syslog`; after `;`, `||` or a newline, or under
+  sudo, it asks), `docker ps`, `docker logs` (not `-f`; its options also after the name), `docker
   inspect -f '{{.State.Status}}'` with a template of named fields, `docker
   exec CONTAINER <one of these reads>`, the same through `docker compose`,
   and `git log` (no patch), `git rev-parse` and `git show REV:path` (with `-C

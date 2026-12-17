@@ -7,5 +7,5 @@ runner = ["tests/test_ssh_consent.py::HostStateReadsOfIssue141Tests::test_anothe
 
 [proof]
 file = "maisecrets/ssh_consent.py"
-find = "    return all(_file_ok(p, root and content) or cmd == \"cat\" and p in _PROC_READS for p in files) if files else piped"
-replace = "    return all(_file_ok(p, root and content) or cmd == \"cat\" and p.startswith(\"/proc/\") for p in files) if files else piped"
+find = "or cmd == \"cat\" and p in _PROC_READS for p in files)"
+replace = "or cmd == \"cat\" and p.startswith(\"/proc/\") for p in files)"
