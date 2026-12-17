@@ -168,6 +168,8 @@ class SrefClientTests(unittest.TestCase):
                 ("the right issuer first, the real one after it", lambda p: [("iss", self.srv.url)] + swap(p)),
                 ("the real one first, the right issuer after it", lambda p: swap(p) + [("iss", self.srv.url)]),
                 ("two codes", lambda p: p + [("code", "x")]),
+                ("the state twice", lambda p: p + [("state", "x")]),
+                ("any other name twice", lambda p: p + [("x", "1"), ("x", "2")]),
                 ("a refusal of another issuer", lambda p: [("error", "access_denied")]
                  + [x for x in swap(p) if x[0] != "code"])):
             with self.subTest(name):
@@ -191,29 +193,52 @@ class SrefClientTests(unittest.TestCase):
                 self.assertIn("did not come from this gateway",
                               self._answer(lambda p: [(k, other if k == "iss" else v) for k, v in p])[0])
 
-    def test_metadata_of_another_issuer_or_without_s256_names_no_resolver(self):
+    def _metadata(self, change: dict):
+        """discover() with `change` laid over the login metadata; None drops the field."""
         real = S._get_json
+
+        def get(cfg, where, *a, **k):
+            data = real(cfg, where, *a, **k)
+            if not where.endswith("oauth-authorization-server"):
+                return data
+            return {k: v for k, v in {**data, **change}.items() if v is not None}
+        with mock.patch.object(S, "_get_json", get):
+            return S.discover(self.cfg, self.srv.url + "/mcp")
+
+    def test_metadata_of_another_issuer_names_no_resolver(self):
         url = self.srv.url
-        for change in ({"issuer": "https://honest.example"}, {"issuer": None}, {"issuer": url + "/tenant"},
-                       {"issuer": url + "?x=1"}, {"issuer": url.replace("https://", "https://u@")},
-                       {"code_challenge_methods_supported": None}, {"code_challenge_methods_supported": "S256"},
-                       {"code_challenge_methods_supported": ["plain"]}):
-            def get(cfg, where, *a, **k):
-                data = real(cfg, where, *a, **k)
-                return {**data, **change} if where.endswith("oauth-authorization-server") else data
-            with self.subTest(change), mock.patch.object(S, "_get_json", get):
-                self.assertIsNone(S.discover(self.cfg, url + "/mcp"))
+        for issuer in ("https://honest.example", None, url + "/tenant", url + "?x=1", 7):
+            with self.subTest(issuer):
+                self.assertIsNone(self._metadata({"issuer": issuer}))
                 self.assertTrue(S.discovery_failed(), "said as a failure, not as a server without references")
-                self.assertIn("names another server as its issuer", S.no_resolver("gw"))
-        self.assertEqual((self.found["issuer"], self.found["iss_always"]), (url, True), "premise")
+                self.assertIn("does not name this server as its issuer", S.no_resolver("gw"))
+        self.assertEqual((self.found["issuer"], self.found["iss_always"], self.found["s256"]), (url, True, True))
+        # a slash at the end is the same server; the browser's answer must then repeat it
+        slash = self._metadata({"issuer": url + "/"})
+        self.assertTrue(S._answer_ok({"iss": [url + "/"]}, slash))
+        self.assertFalse(S._answer_ok({"iss": [url]}, slash))
+
+    def test_metadata_without_s256_stops_the_login_in_the_browser_only(self):
+        self.srv.device = True
+        for methods in (None, "S256", ["plain"]):
+            with self.subTest(methods):
+                self.found = self._metadata({"code_challenge_methods_supported": methods})
+                self.assertEqual(self.found["device"], self.srv.url + "/auth/device", "the device login needs no PKCE")
+                opened = []
+                with self.assertRaisesRegex(S.Refused, "does not list S256"):
+                    S.login(self.cfg, self.backend, self.found, opened.append, wait=5)
+                self.assertEqual(opened, [])
+
+    def test_metadata_that_announces_no_issuer_parameter_is_kept_so(self):
+        self.assertIs(self._metadata({"authorization_response_iss_parameter_supported": None})["iss_always"], False)
 
     def test_a_kept_discovery_without_an_issuer_is_not_used(self):
-        # a record of a version before #216 names no issuer: a login with it could not check the answer
+        # a record of a version before #216 has no such field: a login with it could not check the answer
         origin = self.found["origin"]
+        old = {k: v for k, v in self.found.items() if k not in ("issuer", "iss_always", "s256")}
         self.assertTrue(S._same_origin(self.found, origin), "premise")
-        for issuer in (None, "https://honest.example"):
-            with self.subTest(issuer):
-                self.assertFalse(S._same_origin({**self.found, "issuer": issuer}, origin))
+        for found in (old, {**self.found, "issuer": "https://honest.example"}):
+            self.assertFalse(S._same_origin(found, origin))
 
     def test_a_forged_state_ends_the_login_without_a_token(self):
         with self.assertRaises(S.Refused):

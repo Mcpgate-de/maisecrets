@@ -59,7 +59,7 @@ from .tool_output import (  # noqa: F401
 )
 from .guarded_paths import (  # noqa: F401
     _is_ssh_config_path, _names_a_guarded_file, _holds_a_guarded_folder, _a_guarded_path, _identity, _abs,
-    _touches_store, _hardlinked_into, _in_the_home, _uri_path,
+    _touches_store, _hardlinked_into, _in_the_home, _uri_path, words_around,
 )
 from .clipboard import _CLIPBOARD_TIMEOUT, _clipboard, _clipboard_read  # noqa: F401
 from .transcript_scrub import (  # noqa: F401
@@ -1657,7 +1657,8 @@ def _pre_bash(payload: dict, cfg: dict, tool_input: dict) -> dict:
                 # the first use: its FIFO sits where nobody can list it, so reading it proves the yes
                 fifo = os.path.join(_sealed_dir(), os.path.basename(fifo))
             sref = {"key": key, "session": session, "program": _program_of(command), "command": command[:2000],
-                    "cwd": str(payload.get("cwd") or "")} if key in srefs else None
+                    "cwd": str(payload.get("cwd") or ""), "around": words_around(command, key)} \
+                if key in srefs else None
             if not _serve_value_later(fifo, value or "", approve=approve, sref=sref):
                 _unserve(served)
                 return _deny(f"maisecrets: the value for ⟦{key}⟧ could not be prepared for delivery "

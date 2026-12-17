@@ -40,33 +40,57 @@ def _names_a_guarded_file(value: str, cwd: str) -> bool:
 
 # a guarded folder by its name as a part of a relative path (.ssh/id_x after a `cd ..`), or alone
 _GUARDED_PART_RE = re.compile(r"(?i)(?:^|[\s=,;:@/\\\"'])\.(?:ssh|claude|codex|maisecrets)(?:[/\\]|$)")
-_WORD_END = r"\s\"';|&<>()"
+_WORD_END = frozenset(" \t\r\n\"';|&<>()")
+_WORD_MAX = 4096
 
 
-def served_value_names_a_guarded_file(value: str, key: str, command: str, cwd: str) -> bool:
+def words_around(command: str, key: str) -> list:
+    """[before, after] of each place of the reference `key` in the command: the rest of the shell word it stands in.
+    From the whole command, before anything cuts it (codex review of #217)."""
+    out, at, lead = [], 0, f"\u27e6{key}"
+    while (at := command.find(lead, at)) >= 0:
+        end = command.find("\u27e7", at)
+        if end < 0:
+            break
+        a, b = at, end + 1
+        if command[a - 1:a] in ('"', "'"):
+            a -= 1
+        if command[b:b + 1] in ('"', "'"):
+            b += 1
+        i, j = a, b
+        while i > 0 and a - i < _WORD_MAX and command[i - 1] not in _WORD_END:
+            i -= 1
+        while j < len(command) and j - b < _WORD_MAX and command[j] not in _WORD_END:
+            j += 1
+        if [command[i:a], command[b:j]] not in out:
+            out.append([command[i:a], command[b:j]])
+        at = end + 1
+    return out
+
+
+def served_value_names_a_guarded_file(value: str, around: list, cwd: str) -> bool:
     """Whether a value that a server chose names a guarded file in this command (#217): the value alone, or the word of
-    the command it stands in (a path before the reference, or a name after it). A text is no path: one over 4096
-    characters, which no system opens, is refused only when it spells a guarded folder, and in a session inside a
-    config folder (a worktree of Codex) a plain word counts only when a file of that name is there."""
-    words = {value}
-    for m in re.finditer(rf"([^{_WORD_END}]*)[\"']?\u27e6{re.escape(key)}[^\u27e7]*\u27e7[\"']?([^{_WORD_END}]*)",
-                         command):
-        words.add(m.group(1) + value + m.group(2))
-    for word in words:
+    the command it stands in (words_around). A value over 4096 characters is taken as text: it is refused only when it
+    spells a guarded folder. In a session inside a config folder (a worktree of Codex) a relative name counts only when
+    a file of that name is there, and the words of a sentence never do."""
+    for word in {value} | {before + value + after for before, after in around}:
         if _holds_a_guarded_folder(word) or _GUARDED_PART_RE.search(word.strip()):
             return True
-        if len(word) <= 4096 and any(_a_guarded_path(v, cwd) and not _plain_word(v, cwd) for v in _pieces(word)):
+        if len(word) > 4096:
+            continue
+        text = len(word.split()) > 1
+        if any(_a_guarded_path(v, cwd) and not _plain_word(v, cwd, text and v != word.strip()) for v in _pieces(word)):
             return True
     return False
 
 
-def _plain_word(v: str, cwd: str) -> bool:
+def _plain_word(v: str, cwd: str, of_a_text: bool) -> bool:
     """`v` counts as guarded only because the session's own folder lies in a config folder: a relative name of no
-    file. Never in the maisecrets home."""
+    file, or a word of a text. Never in the maisecrets home."""
     if os.path.isabs(os.path.expanduser(v)) or ".." in re.split(r"[/\\]", v) or _store_read_match(v) \
             or _in_the_home(v, cwd):
         return False
-    return not os.path.lexists(os.path.join(cwd or os.getcwd(), v))
+    return of_a_text or not os.path.lexists(os.path.join(cwd or os.getcwd(), v))
 
 
 def _pieces(value: str) -> set:

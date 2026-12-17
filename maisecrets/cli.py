@@ -1728,7 +1728,9 @@ def cmd_sref(args: list[str]) -> int:
                 live.add(server)           # this login's own discovery, not the cache of an earlier one
             if note:
                 print(f"maisecrets: {server}: {note}.")
-        elif action == "logout" and sref_client.logged_in(backend, sref_client.origin_of(url) or ""):
+        elif action == "logout" and sref_client.origin_of(url) and (
+                sref_client.logged_in(backend, sref_client.origin_of(url))
+                or sref_client.device_pending(backend, sref_client.origin_of(url))):
             found[server] = {"origin": sref_client.origin_of(url)}    # a logout needs no answer of the gateway
         elif note or sref_client.discovery_failed():
             failed.append(f"{server} ({note or sref_client.DISCOVERY.get('why')})")

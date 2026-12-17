@@ -71,7 +71,7 @@ def find(text: str) -> list:
 
 # why the last discover() of this process found no resolver: "timeout", "network" (no connection), "http" (an
 # answer other than 200 JSON), "json" (a body that is no JSON object), "absent" (a document that was read and names
-# none), "issuer" (login metadata of another issuer, or without S256), or "" when it found one;
+# none), "issuer" (login metadata that names another issuer or none), or "" when it found one;
 # "status": the HTTP status of the last answer read (None before one came), "named": the
 # gateway's document named a resolver, so a later failure is a failed discovery and no server without references
 DISCOVERY: dict = {"why": "", "status": None, "named": False}
@@ -192,9 +192,9 @@ def discover(cfg: dict, mcp_url: str, deadline: float | None = None, patient: bo
     if any(origin_of(v) != origin for v in ends.values()):
         DISCOVERY["why"] = "absent"
         return None
-    # RFC 8414 section 3.3 and the resolver profile 9.1 (#216): metadata of another issuer, or without S256, is not used
+    # RFC 8414 section 3.3 and the resolver profile 9.1 (#216): metadata of another issuer is not used
     issuer, methods = auth.get("issuer"), auth.get("code_challenge_methods_supported")
-    if not _issuer_of(issuer, origin) or not isinstance(methods, list) or "S256" not in methods:
+    if not _issuer_of(issuer, origin):
         DISCOVERY["why"] = "issuer"
         return None
     # #134: the device login (RFC 8628) for a client without a browser or a loopback, such as the Cowork VM: only an
@@ -262,11 +262,14 @@ def discover(cfg: dict, mcp_url: str, deadline: float | None = None, patient: bo
             "authorize": ends["authorization"], "token": ends["token"], "register": ends["registration"],
             "device": device,
             # the issuer the login answer must name (RFC 9207), and whether the gateway announces that it always does
-            "issuer": issuer, "iss_always": auth.get("authorization_response_iss_parameter_supported") is True}
+            "issuer": issuer, "iss_always": auth.get("authorization_response_iss_parameter_supported") is True,
+            "s256": isinstance(methods, list) and "S256" in methods}
 
 
 def _issuer_of(issuer: object, origin: str) -> bool:
-    """Whether `issuer` is this origin as an issuer identifier: no path, query or fragment."""
+    """Whether `issuer` is this origin as an issuer identifier: no path, query or fragment. Another spelling of the
+    same origin (a slash at its end, which some server libraries write) is the same server; the answer of the browser
+    must then repeat it character by character (_answer_ok)."""
     if not isinstance(issuer, str) or origin_of(issuer) != origin:
         return False
     parts = urlsplit(issuer)
@@ -405,7 +408,7 @@ def pairing_seen(origin: str) -> bool:
     return isinstance(data, dict) and origin in data
 
 
-WRONG_ISSUER = "names another server as its issuer or no S256, so it is not used; tell the team that runs it"
+WRONG_ISSUER = "does not name this server as its issuer, so it is not used; tell the team that runs it"
 
 
 def no_resolver(host: "str | None") -> str:
@@ -1509,6 +1512,9 @@ def _login_once(cfg: dict, backend, found: dict, open_browser, wait: float = 300
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from urllib.parse import parse_qs
 
+    if not found.get("s256"):
+        raise Refused("the gateway's login metadata does not list S256 (PKCE), which a login in the browser needs; "
+                      "tell the team that runs it")
     box: dict = {}
     state = secrets.token_urlsafe(16)
 

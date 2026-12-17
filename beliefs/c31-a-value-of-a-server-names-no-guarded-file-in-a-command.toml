@@ -8,7 +8,7 @@ runner = ["tests/test_sref_hooks.py::SrefBashTests::test_a_value_that_names_a_gu
 [[proof]]
 path = "the served value is not judged"
 file = "maisecrets/sref_hooks.py"
-find = "    if served_value_names_a_guarded_file(got[key][0], key, command, cwd):"
+find = "    if served_value_names_a_guarded_file(got[key][0], around or [], cwd):"
 replace = "    if False:"
 
 [[proof]]
@@ -20,5 +20,5 @@ replace = "    if False:"
 [[proof]]
 path = "only the value counts, not its word"
 file = "maisecrets/guarded_paths.py"
-find = "        words.add(m.group(1) + value + m.group(2))"
-replace = "        pass"
+find = "    for word in {value} | {before + value + after for before, after in around}:"
+replace = "    for word in {value}:"

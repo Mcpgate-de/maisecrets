@@ -390,7 +390,8 @@ def precheck(cfg: dict, backend, keys: list[str], session: str | None) -> str | 
     return None
 
 
-def serve(key: str, session: str | None, program: str, command: str, cwd: str = "") -> str:
+def serve(key: str, session: str | None, program: str, command: str, cwd: str = "",
+          around: "list | None" = None) -> str:
     """The value of one reference of a Bash command, for the child that serves it through a FIFO
     (hooks._serve_value_later): called only once the command opened the FIFO, so a command that never starts
     costs no resolve. The resolve (sink process), the audit line and the release for the echo replacement happen
@@ -406,7 +407,7 @@ def serve(key: str, session: str | None, program: str, command: str, cwd: str = 
     if "\0" in got[key][0]:
         raise vault_refs.Refused("it holds a NUL character, which a shell variable cannot carry; write it into a file "
                                  "with Write instead")
-    if served_value_names_a_guarded_file(got[key][0], key, command, cwd):
+    if served_value_names_a_guarded_file(got[key][0], around or [], cwd):
         raise vault_refs.Refused("it names a file or folder of maisecrets, of ssh or of the client configuration, "
                                  "which a value from a server may not choose for a command; as text, write it into "
                                  "a file with Write instead")

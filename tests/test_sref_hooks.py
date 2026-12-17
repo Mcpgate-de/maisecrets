@@ -140,6 +140,18 @@ class SrefBashTests(unittest.TestCase):
                     got = self.served(value, command)
                     self.assertNotIn("key-of-the-test", got)
                     self.assertIn("of maisecrets, of ssh", got)
+            # the word is taken from the whole command, not from the part that goes into the audit (codex review)
+            long = "true " + "a" * 2500 + " && cat ../.s{}"
+            self.assertIn("of maisecrets, of ssh", self.served("sh/id_x", long))
+
+    def test_the_words_around_a_reference_cost_time_in_line_with_the_command(self):
+        import time
+        self.assertEqual(hooks.words_around('a x/\u27e6k:v\u27e7.txt; b "y/\u27e6k\u27e7" \u27e6k\u27e7', "k"),
+                         [["x/", ".txt"], ["y/", ""], ["", ""]])
+        began = time.process_time()
+        for key in ("other", "k"):
+            hooks.words_around("w" * 400000 + "\u27e6k\u27e7" + "w" * 400000, key)
+        self.assertLess(time.process_time() - began, 0.5)
 
     def test_a_plain_value_is_served_also_in_a_session_inside_a_config_folder(self):
         # Gate B of #217: each word of a value became a path below the config folder, and every value was refused
@@ -147,9 +159,10 @@ class SrefBashTests(unittest.TestCase):
         self.plain = self.profile / "worktrees" / "a"
         self.plain.mkdir(parents=True)
         (self.plain / "there.txt").write_text("x")
-        for value in (VALUE, "a plain sentence, with words", "x" * 5000, "a line of text\n" * 400):
+        for value in (VALUE, "a plain sentence, with words", "see there.txt, please", "x" * 5000,
+                      "a line of text\n" * 400 + "end"):
             with self.subTest(value=value[:12]):
-                self.assertTrue(self.served(value).startswith("got:" + value[:60]))
+                self.assertEqual(self.served(value), "got:" + value)
         for value in ("there.txt", "../../settings.json", "x " * 2500 + str(self.profile / "settings.json")):
             with self.subTest(refused=value[-20:]):
                 self.assertIn("with Write instead", self.served(value))
@@ -166,8 +179,9 @@ class SrefBashTests(unittest.TestCase):
                 out = hooks.pre_tool({"tool_name": "Bash", "session_id": "s1", **CLAUDE, "cwd": cwd,
                                       "tool_input": {"command": f"printf '%s' {self.shown}"}})
                 run = subprocess.run([BASH, "-c", out["hookSpecificOutput"]["updatedInput"]["command"]],
-                                     capture_output=True, text=True, timeout=60)
+                                     capture_output=True, text=True, timeout=60, cwd=cwd)
                 self.assertEqual("names a file or folder of maisecrets" in run.stdout + run.stderr, refused)
+                self.assertEqual(run.stdout == "config.json", not refused)
 
     def test_a_command_that_prints_the_value_and_fails_ends_with_0_so_its_output_is_masked(self):
         # Claude Code answers a non-zero exit with PostToolUseFailure, which cannot replace the output
@@ -948,7 +962,7 @@ class SrefBashTests(unittest.TestCase):
                 if why == "issuer":
                     code, text = run("login")
                     self.assertEqual(code, 1)
-                    self.assertIn("its login metadata names another server as its issuer", text)
+                    self.assertIn("its login metadata does not name this server as its issuer", text)
                 self.assertEqual(run("logout")[0], 0)
                 self.assertFalse(S.logged_in(self.backend, self.found["origin"]))
 
