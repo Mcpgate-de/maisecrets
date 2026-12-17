@@ -8,5 +8,5 @@ runner = ["tests/test_vault_refs.py::Online::test_a_token_the_model_planted_is_n
 
 [proof]
 file = "maisecrets/vault_refs.py"
-find = '''        for k in [k for k in found if k in sent]:'''
-replace = '''        for k in []:'''
+find = '''    return {k: t for k, t in sent.items() if isinstance(t, (int, float)) and t > now - NOTE_TTL}'''
+replace = '''    return {}'''

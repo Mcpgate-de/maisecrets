@@ -272,8 +272,9 @@ missing from a 200 answer.
   a separate record for 24 hours, written before the metadata request. That
   record never resolves and never denies; the token stays text. When the
   server is set up and shows the key again, the note takes the earlier time
-  and the display check, so a later showing is no first one (#202). A token of
-  an MCP resource or of any other result (a
+  and the display check; a record written after a parallel result noted the
+  key lowers that note at once. A later showing is then no first one (#202).
+  The record of an origin keeps at most 5,000 keys. A token of an MCP resource or of any other result (a
   file read, a web page, a project-scope server) is not noted.
 - **Resolving.** Before a Write, Edit, MultiEdit, NotebookEdit or Bash call,
   the vault looks for noted tokens. It sends one request per origin and puts

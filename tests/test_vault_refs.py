@@ -512,6 +512,7 @@ class Online(OnlineBase):
         self.srv.meta_status = 200
         self.srv.metadata = {}
         self.call("demo", tok("EMAIL_1"))
+        self.assertEqual(self.metadata_requests(), 2, "premise: the server answered, without the field")
         self.assertEqual(self.write(tok("EMAIL_1")), {})
         other = hooks.pre_tool({"tool_name": "Write", "session_id": "s2", **CLAUDE, "cwd": str(self.work),
                                 "tool_input": {"file_path": str(self.work / "o.csv"), "content": tok("EMAIL_1")}})
@@ -554,6 +555,7 @@ class Online(OnlineBase):
         note = json.loads(vault_refs.NOTES.read_text())[vault_refs.profile()][self.srv.url]["EMAIL_1"]
         when = vault_refs._seen_time(note["seen"][self.srv.url + "/mcp"])
         self.assertLess(when, began + 1, "A's time, not B's (at least 1.1 s later)")
+        self.assertGreaterEqual(when, began - 1)
         self.assertEqual(sorted(note["sessions"][self.srv.url + "/mcp"]), ["s1", "s2"])
 
     def test_trigger_a_key_sent_while_the_request_waits_is_never_noted(self):
@@ -591,6 +593,121 @@ class Online(OnlineBase):
         vault_refs.PENDING.write_text(json.dumps(data))
         self.assertTrue(vault_refs.drop_ahead())
         self.assertNotIn("EMAIL_1", self.pending())
+
+    def own_note(self, key: str) -> dict:
+        return json.loads(vault_refs.NOTES.read_text())[vault_refs.profile()][self.srv.url][key]
+
+    def test_trigger_a_failed_call_whose_record_comes_after_a_parallel_setup_lowers_the_note(self):
+        # Gate A round 3 (H1, ordering 1): B set the server up and noted its later time before A's record was written;
+        # A's earlier time must reach the note, not stay behind in the record
+        real = vault_refs._note_pending
+        calls = []
+
+        def b_first(*a, **k):
+            calls.append(1)
+            if len(calls) == 1:
+                time.sleep(1.1)
+                self.call("demo", tok("EMAIL_1"), session="s2")             # B: set up, noted
+            return real(*a, **k)
+        began = time.time()
+        with mock.patch.object(vault_refs, "_note_pending", b_first):
+            hooks.post_tool_failure({"tool_name": "mcp__demo__customers", "session_id": "s1", **CLAUDE,
+                                     "mcp_server": {"name": "demo", "source": "user"}, "tool_input": {},
+                                     "error": f"no such row near {tok('EMAIL_1')}"})   # A
+        self.assertIsNotNone(self.headers_of()["demo"], "premise: B set the server up")
+        note = self.own_note("EMAIL_1")
+        when = vault_refs._seen_time(note["seen"][self.srv.url + "/mcp"])
+        self.assertLess(when, began + 1, "A's time")
+        self.assertGreaterEqual(when, began - 1)
+        self.assertEqual(sorted(note["sessions"][self.srv.url + "/mcp"]), ["s1", "s2"])
+        self.assertEqual(self.pending(), {}, "nothing stays behind")
+
+    def test_trigger_a_result_that_finds_a_parallel_note_lowers_it_to_its_own_time(self):
+        # Gate A round 3 (H1, ordering 2): B noted its later time before A looked whether the server is set up
+        real = vault_refs._known_keys_or_raise
+        calls = []
+
+        def b_first(*a, **k):
+            calls.append(1)
+            if len(calls) == 1:
+                time.sleep(1.1)
+                self.call("demo", tok("EMAIL_1"), session="s2")             # B: set up, noted
+            return real(*a, **k)
+        began = time.time()
+        with mock.patch.object(vault_refs, "_known_keys_or_raise", b_first):
+            self.call("demo", tok("EMAIL_1"))                               # A
+        when = vault_refs._seen_time(self.own_note("EMAIL_1")["seen"][self.srv.url + "/mcp"])
+        self.assertLess(when, began + 1, "A's time")
+        self.assertGreaterEqual(when, began - 1)
+
+    def test_trigger_the_bound_never_drops_a_key_of_the_result_that_brings_it(self):
+        # Gate A round 3 (H2): at the bound the earliest key went, though the same result showed it again
+        self.srv.meta_status = 503
+        with mock.patch.object(vault_refs, "MAX_NOTES_PER_ORIGIN", 2):
+            self.call("demo", tok("EMAIL_1"))
+            first = self.pending()["EMAIL_1"]["seen"]
+            time.sleep(1.1)
+            self.call("demo", tok("NAME_2"))
+            self.call("demo", f"{tok('EMAIL_1')} {tok('PHONE_3')}")
+        kept = self.pending()
+        self.assertEqual(sorted(kept), ["EMAIL_1", "PHONE_3"], "the other key went")
+        self.assertEqual(kept["EMAIL_1"]["seen"], first)
+
+    def test_trigger_a_key_sent_before_its_record_is_no_trigger(self):
+        # Gate A round 3 (M3): the only key was sent between the first filter and the record; no request, no header
+        real = vault_refs._note_pending
+
+        def send_first(*a, **k):
+            vault_refs.note_sent({"tool_name": "mcp__demo__customers", "session_id": "s1", **CLAUDE,
+                                  "mcp_server": {"name": "demo", "source": "user"},
+                                  "tool_input": {"query": tok("EMAIL_1")}}, load_config())
+            return real(*a, **k)
+        with mock.patch.object(vault_refs, "_note_pending", send_first):
+            self.call("demo", tok("EMAIL_1"))
+        self.assertEqual(self.metadata_requests(), 0)
+        self.assertEqual(self.headers_of(), {"demo": None})
+        self.assertEqual(self.pending(), {})
+
+    def test_trigger_a_record_that_cannot_be_swept_never_stops_the_sweep_of_the_notes(self):
+        # Gate A round 3 (H3): a failed write of the record kept a note ahead of the clock
+        self.ready()
+        ahead = vault_refs._now_iso(time.time() + 3600)
+        data = json.loads(vault_refs.NOTES.read_text())
+        data[vault_refs.profile()][self.srv.url]["EMAIL_1"]["seen"][self.srv.url + "/mcp"] = ahead
+        vault_refs.NOTES.write_text(json.dumps(data))
+        vault_refs.PENDING.write_text(json.dumps({vault_refs.profile(): {self.srv.url: {
+            self.srv.url + "/other": {"PHONE_3": {"seen": ahead, "sessions": ["s1"]}}}}}))
+        real = vault_refs.atomic_write
+
+        def no_pending(path, text):
+            if Path(path) == vault_refs.PENDING:
+                raise OSError("read-only")
+            return real(path, text)
+        with mock.patch.object(vault_refs, "atomic_write", no_pending):
+            self.assertTrue(vault_refs.drop_ahead())
+        self.assertEqual(self.own_note("EMAIL_1")["seen"][self.srv.url + "/mcp"], "")
+
+    def test_trigger_a_kept_display_alone_makes_the_conflict(self):
+        # the setup came through another key; the kept display of EMAIL_1 and the later one differ
+        self.srv.meta_status = 503
+        self.call("demo", tok("EMAIL_1", "va•••"))
+        self.srv.meta_status = 200
+        self.call("demo", tok("NAME_2"))                  # sets the server up
+        self.call("demo", tok("EMAIL_1", "zz•••"))
+        self.login()
+        self.assertIn("two different values", self.denied(self.write(tok("EMAIL_1"))))
+
+    def test_trigger_a_kept_conflict_alone_makes_the_conflict(self):
+        # two displays before the setup; the setup result shows the first one again
+        self.srv.meta_status = 503
+        self.call("demo", tok("EMAIL_1", "va•••"))
+        self.call("demo", tok("EMAIL_1", "zz•••"))
+        self.srv.meta_status = 200
+        self.call("demo", tok("NAME_2"))                  # sets the server up
+        self.call("demo", tok("EMAIL_1", "va•••"))
+        self.login()
+        self.assertIn("two different values", self.denied(self.write(tok("EMAIL_1"))))
+
 
     def test_trigger_a_failed_call_keeps_its_first_sighting_for_a_later_setup(self):
         # #202: a failed call sets up no server, but its tokens were seen
