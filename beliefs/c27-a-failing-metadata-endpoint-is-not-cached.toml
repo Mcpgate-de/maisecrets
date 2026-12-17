@@ -7,5 +7,5 @@ runner = ["tests/test_vault_refs.py::Online::test_a_failing_metadata_endpoint_is
 
 [proof]
 file = "maisecrets/vault_refs.py"
-find = '''            return None                         # a 404 or 5xx in a deploy is no answer: not cached (peer review M2)'''
+find = '''            return None, not (status >= 500 or status in (408, 429))'''
 replace = '''            pass'''

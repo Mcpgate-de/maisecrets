@@ -69,6 +69,9 @@ DISCOVERY_BUDGET = 4.0                # the one metadata request of the post-too
 NOTE_BUDGET = 8.0
 SENT_BUDGET = 2.0       # the tokens of a call, before it runs (note_sent): the pre-tool watchdog ends at 7 s
 ENDPOINTS = DIR / "endpoints.json"    # origin + path -> {"endpoint", "t"}
+# profile -> origin -> MCP URL -> key -> {"seen", "sessions"}: the first sightings of an entry that is not set up, kept
+# only to give the note its first time when the entry is set up later (#202). Never resolved, never a reason to deny
+PENDING = DIR / "pending.json"
 
 
 def _net_errors() -> tuple:
@@ -1073,24 +1076,33 @@ def _note_tokens(cfg: dict, backend, name: str, session: str, found: dict, asked
         return (name, url) in _enabled(_known_keys_or_raise(deadline)).get(origin, [])
     if not enabled():
         # not enabled: a token of this result that the model did not send is the trigger
-        if backend is None or not _may_change_config():
+        if not _may_change_config():
             return count, notice
-        if endpoint(cfg, url, min(deadline, time.monotonic() + DISCOVERY_BUDGET)):
-            try:
-                notice = enable(cfg, backend, name, url, deadline)
-            except (OSError, LockTimeout):
-                if not enabled():           # the key is there: only the client's config was not written
-                    raise
-            if not enabled():
-                return count, notice
-        elif _answered(url):
+        if backend is None:
+            # a failed call sets up no server; its tokens keep their first sighting for a later setup (#202)
+            _note_pending(origin, url, session, found, seen, now, deadline)
+            return count, notice
+        where, answered = _discover(cfg, url, min(deadline, time.monotonic() + DISCOVERY_BUDGET))
+        if not where:
+            if not answered:
+                # no answer: asked again at the next result. The first sightings are kept for the setup, so the next
+                # showing is no first one (#202, decision 2026-12-17); the tokens stay text until then
+                _note_pending(origin, url, session, found, seen, now, deadline)
             return count, notice            # no field: unsupported, kept for METADATA_TTL
-        # no answer: asked again at the next result. The tokens are noted now with no key, so their next showing is no
-        # first sighting; until the server is set up the Bash hook denies them with a reason (#202, decision 2026-12-17)
+        try:
+            notice = enable(cfg, backend, name, url, deadline)
+        except (OSError, LockTimeout):
+            if not enabled():           # the key is there: only the client's config was not written
+                raise
+        if not enabled():
+            return count, notice
     with _own_lock(deadline):
         data = _read_or_raise(NOTES, deadline)
         mine = data.setdefault(profile(), {}).setdefault(origin, {})
         _drop_ahead(mine, now)
+        pending_all = _read_or_raise(PENDING, deadline)
+        early = _part(_part(_part(pending_all, profile()), origin), url)
+        took = False
         for key, (type_, displays) in found.items():
             old = mine.pop(key, None)           # re-inserted last: the oldest notes are first
             old = old if isinstance(old, dict) else {}
@@ -1114,8 +1126,14 @@ def _note_tokens(cfg: dict, backend, name: str, session: str, found: dict, asked
             # peer review H1). The sessions are per URL too: a session that saw the key from one URL must not get
             # the value of another URL on the same origin (Gate A review)
             named = sorted(d for d in displays if d)
+            first = early.pop(key, None)
+            took = took or first is not None
+            first = first if isinstance(first, dict) and _fresh_sighting(first.get("seen"), now) else {}
             if url not in where:
-                where[url], shown[url] = seen, (named[0] if named else "")
+                # a first sighting kept while the entry was not set up is the first one (#202)
+                where[url] = first.get("seen") if first and first["seen"] < seen else seen
+                shown[url] = named[0] if named else ""
+                sessions[url] = [x for x in (first.get("sessions") or []) if isinstance(x, str)]
             if url not in conflict and (len(named) > 1 or (named and shown.get(url) and named[0] != shown[url])):
                 conflict.append(url)            # the same key with another display: the server's mapping changed
             if not shown.get(url) and named:
@@ -1126,7 +1144,28 @@ def _note_tokens(cfg: dict, backend, name: str, session: str, found: dict, asked
         while len(mine) > MAX_NOTES_PER_ORIGIN:
             del mine[next(iter(mine))]
         atomic_write(NOTES, json.dumps(data, indent=1))
+        if took:
+            atomic_write(PENDING, json.dumps(pending_all, indent=1))
     return len(found), notice
+
+
+def _note_pending(origin: str, url: str, session: str, found: dict, seen: str, now: float, deadline: float) -> None:
+    """Keeps the first sighting of each key of an entry that is not set up, per URL, for NOTE_TTL (#202). A key kept
+    before keeps its time while it is fresh; a time in the future is none. Raises when it cannot write: the hook then
+    withholds the result, as for a note."""
+    with _own_lock(deadline):
+        data = _read_or_raise(PENDING, deadline)
+        early = _part(_part(_part(data, profile()), origin), url)
+        for k in [k for k, v in early.items() if not (isinstance(v, dict) and _fresh_sighting(v.get("seen"), now))]:
+            del early[k]
+        for key in found:
+            old = early.pop(key, None)          # re-inserted last: the oldest are first
+            old = old if isinstance(old, dict) else {}
+            here = [x for x in (old.get("sessions") or []) if isinstance(x, str) and x != session]
+            early[key] = {"seen": old.get("seen") or seen, "sessions": (here + [session])[-MAX_SESSIONS_PER_NOTE:]}
+        while len(early) > MAX_NOTES_PER_ORIGIN:
+            del early[next(iter(early))]
+        atomic_write(PENDING, json.dumps(data, indent=1))
 
 
 def _seen_time(value: object) -> float | None:
@@ -1407,9 +1446,16 @@ def _is_json(headers: dict) -> bool:
 def endpoint(cfg: dict, url: str, deadline: float) -> str | None:
     """The resolve endpoint that the server of this MCP URL names (RFC 9728 metadata, `client_vault_endpoint`): an
     https URL of the same origin, or None. Kept per origin and path for METADATA_TTL, either way."""
+    return _discover(cfg, url, deadline)[0]
+
+
+def _discover(cfg: dict, url: str, deadline: float) -> tuple[str | None, bool]:
+    """endpoint(), and whether the server answered: False for a network error, a 5xx, 408 or 429 (asked again next
+    time), True for a kept answer and for any other answer, with the field or not. From the request itself, never from
+    a second read of the cache, which another process can write in between (Gate A of #202)."""
     origin = origin_of(url)
     if not origin:
-        return None
+        return None, True
     path = urlsplit(url).path
     path = "" if path == "/" else path          # RFC 9728: the resource path as it is, a trailing slash included
     cache_key = origin + path
@@ -1422,27 +1468,31 @@ def endpoint(cfg: dict, url: str, deadline: float) -> str | None:
     if 0 <= age < METADATA_TTL:
         cached = hit.get("endpoint")
         if cached is None:
-            return None
+            return None, True
         if isinstance(cached, str) and origin_of(cached) == origin:
-            return cached
+            return cached, True
     found = None
     sref = False
     try:
         status, headers, body = _request(cfg, "GET", f"{origin}/.well-known/oauth-protected-resource{path}",
                                          {"Accept": "application/json"}, None, deadline)
         if status != 200 or not _is_json(headers) or len(body) > MAX_ANSWER_BYTES:
-            return None                         # a 404 or 5xx in a deploy is no answer: not cached (peer review M2)
+            # a 404 or 5xx in a deploy is no answer: not cached (peer review M2). For the first sightings a 5xx, 408 or
+            # 429 is none, any other status an answer without the field: a server with no metadata answers 404 always
+            return None, not (status >= 500 or status in (408, 429))
         meta = json.loads(body.decode("utf-8"))
         if not isinstance(meta, dict):
-            return None
+            return None, True
         candidate = meta.get("client_vault_endpoint")
         if origin_of(candidate) == origin:
             found = candidate
         # the same answer names Sensitive References: the session start then names the login (#109)
         block = meta.get("sensitive_references")
         sref = isinstance(block, dict) and origin_of(block.get("resolve_endpoint")) == origin
-    except (ValueError, RecursionError) + _net_errors():
-        return None                             # not cached: the next call asks again (deep JSON: RecursionError)
+    except (ValueError, RecursionError):
+        return None, True                       # not cached: the next call asks again (deep JSON: RecursionError)
+    except _net_errors():
+        return None, False
     try:
         with _own_lock(deadline):
             cache = _read_json(ENDPOINTS) or {}
@@ -1450,21 +1500,7 @@ def endpoint(cfg: dict, url: str, deadline: float) -> str | None:
             atomic_write(ENDPOINTS, json.dumps(cache, indent=1))
     except (LockTimeout, OSError):
         pass                                    # the answer holds; a busy lock only costs the next call one request
-    return found
-
-
-def _answered(url: str) -> bool:
-    """endpoint() kept an answer of this MCP URL's metadata in the last METADATA_TTL, with or without the field. Reads
-    the file only: no request."""
-    origin = origin_of(url)
-    if not origin:
-        return False
-    path = urlsplit(url).path
-    hit = (_read_json(ENDPOINTS) or {}).get(origin + ("" if path == "/" else path))
-    try:
-        return isinstance(hit, dict) and 0 <= time.time() - float(hit["t"]) < METADATA_TTL
-    except (KeyError, TypeError, ValueError):
-        return False
+    return found, True
 
 
 SREF_SEEN_KEEP = 7 * 86400

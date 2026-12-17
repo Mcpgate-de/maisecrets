@@ -333,7 +333,7 @@ class Offline(Base):
         before = config.read_bytes()
         asked = []
         with mock.patch.object(vault_refs, "enable", lambda *a, **k: asked.append(a) or "notice"), \
-                mock.patch.object(vault_refs, "endpoint", lambda *a, **k: True):     # the server names the field
+                mock.patch.object(vault_refs, "_discover", lambda *a, **k: ("https://one.example/r", True)):
             out = hooks.post_tool_failure({"tool_name": "mcp__a__customers", "session_id": "s1", **CLAUDE,
                                            "mcp_server": {"name": "a", "source": "user"}, "tool_input": {},
                                            "error": f"no such row near {tok('EMAIL_7')}"})
@@ -449,24 +449,111 @@ class Online(OnlineBase):
         self.call("demo", tok("EMAIL_1"))
         self.assertIsNotNone(self.headers_of()["demo"])
 
-    def test_trigger_a_token_shown_while_the_metadata_gets_no_answer_is_noted_with_its_first_sighting(self):
-        # #202, decision of 2026-12-17: unnoted, the next showing after the server answered counted as the first, and
-        # its later time would pass the server's check for a key minted again in between for another person
+    def pending(self, url: str | None = None) -> dict:
+        data = json.loads(vault_refs.PENDING.read_text()) if vault_refs.PENDING.exists() else {}
+        return ((data.get(vault_refs.profile()) or {}).get(self.srv.url) or {}).get(url or self.srv.url + "/mcp") or {}
+
+    def test_trigger_a_sighting_while_the_metadata_gets_no_answer_is_the_first_one_after_the_setup(self):
+        # #202, decision of 2026-12-17: unnoted, the next showing after the server answered counted as the first. The
+        # server minted EMAIL_1 again in between for another person, and the later time passed its check
         self.srv.meta_status = 503
+        began = time.time()
         self.call("demo", tok("EMAIL_1"))
         self.assertEqual(self.headers_of(), {"demo": None}, "no setup without an answer")
-        self.assertEqual(list(vault_refs.noted(["EMAIL_1"], "s1")), ["EMAIL_1"], "noted, with no request")
-        self.assertIn("no key", self.denied(self.write(tok("EMAIL_1"))), "denied with a reason, not text")
-        origin, url = self.srv.url, self.srv.url + "/mcp"
-        data = json.loads(vault_refs.NOTES.read_text())
-        first = vault_refs._now_iso(time.time() - 600)
-        data[vault_refs.profile()][origin]["EMAIL_1"]["seen"][url] = first
-        vault_refs.NOTES.write_text(json.dumps(data))
+        kept = self.pending().get("EMAIL_1") or {}
+        self.assertLessEqual(began - 1, vault_refs._seen_time(kept.get("seen")) or 0)
+        self.assertLessEqual(vault_refs._seen_time(kept.get("seen")) or 0, time.time() + 1)
+        self.assertEqual(kept.get("sessions"), ["s1"])
+        self.assertEqual(vault_refs.noted(["EMAIL_1"], "s1"), {}, "no note to resolve before the setup")
+        self.assertEqual(self.write(tok("EMAIL_1")), {}, "the token stays text before the setup")
+        time.sleep(1.1)
+        self.srv.mint("EMAIL_1", "another-person@example.org", minted_at=time.time())
+        time.sleep(1.1)
         self.srv.meta_status = 200
+        self.call("demo", tok("EMAIL_1"))             # the next showing sets the server up
+        self.assertIsNotNone(self.headers_of()["demo"])
+        self.assertEqual(self.pending(), {}, "the first sighting went into the note")
+        self.login()
+        self.assertIn("no longer accepts the sighting", self.denied(self.write(tok("EMAIL_1"))),
+                      "the time sent is the first sighting, before the new mint")
+        self.assertEqual(len([e for e in self.srv.log if e["path"] == "/vault/resolve"]), 1)
+
+    def test_trigger_a_sighting_kept_before_the_setup_resolves_in_its_session(self):
+        # the session that saw the token while the server gave no answer may use it once the server is set up
+        self.srv.meta_status = 503
         self.call("demo", tok("EMAIL_1"))
-        self.assertIsNotNone(self.headers_of()["demo"], "the next showing sets the server up")
-        note = json.loads(vault_refs.NOTES.read_text())[vault_refs.profile()][origin]["EMAIL_1"]
-        self.assertEqual(note["seen"][url], first, "the first sighting stays")
+        self.srv.meta_status = 200
+        self.call("demo", tok("NAME_2"), session="s2")    # another session's token sets the server up
+        self.login()
+        self.call("demo", tok("EMAIL_1"), session="s2")   # shown again, in the other session
+        self.assertEqual(sorted(vault_refs.noted(["EMAIL_1"], "s1")), ["EMAIL_1"], "s1 saw it first")
+        self.assertEqual(self.write(tok("EMAIL_1"))["hookSpecificOutput"]["updatedInput"]["content"], VALUES[0])
+
+    def test_trigger_a_sighting_before_the_setup_never_resolves_through_a_sibling_entry(self):
+        # Gate A of #202 (H1): an enabled entry of the same origin had a key; a kept sighting of the other entry must
+        # not be resolved with it, nor asked for
+        self.client_config({"demo": {"type": "http", "url": self.srv.url + "/mcp"},
+                            "tenant": {"type": "http", "url": self.srv.url + "/tenant/mcp"}})
+        self.enable("demo")
+        self.login()
+        self.call("demo", tok("EMAIL_1"))
+        self.assertEqual(self.headers_of()["tenant"], None, "premise: tenant is not set up")
+        with mock.patch.object(vault_refs, "_discover", lambda *a, **k: (None, False)):    # no answer for tenant
+            self.call("tenant", tok("PHONE_7"))
+        self.assertIn("PHONE_7", self.pending(self.srv.url + "/tenant/mcp"))
+        resolves = len([e for e in self.srv.log if e["path"] == "/vault/resolve"])
+        self.assertEqual(self.write(tok("PHONE_7")), {}, "text, not a value")
+        self.assertEqual(len([e for e in self.srv.log if e["path"] == "/vault/resolve"]), resolves, "no request")
+
+    def test_trigger_an_answer_without_the_field_after_no_answer_brings_no_deny(self):
+        # Gate A of #202 (M1): a server with no vault field must never make its tokens denied
+        self.srv.meta_status = 503
+        self.call("demo", tok("EMAIL_1"))
+        self.srv.meta_status = 200
+        self.srv.metadata = {}
+        self.call("demo", tok("EMAIL_1"))
+        self.assertEqual(self.write(tok("EMAIL_1")), {})
+        other = hooks.pre_tool({"tool_name": "Write", "session_id": "s2", **CLAUDE, "cwd": str(self.work),
+                                "tool_input": {"file_path": str(self.work / "o.csv"), "content": tok("EMAIL_1")}})
+        self.assertEqual(other, {}, "another session: text too")
+
+    def test_trigger_a_404_is_an_answer_and_keeps_nothing(self):
+        # a server with no metadata answers 404 every time: its tokens are no vault tokens
+        self.srv.meta_status = 404
+        self.call("demo", tok("EMAIL_1"))
+        self.assertEqual(self.pending(), {})
+
+    def test_trigger_a_foreign_endpoint_in_the_cache_and_no_answer_keeps_the_sighting(self):
+        # Gate A of #202 (H2): a fresh cache entry whose endpoint is refused made a failed request look answered
+        origin = self.srv.url
+        vault_refs.DIR.mkdir(parents=True, exist_ok=True)
+        vault_refs.ENDPOINTS.write_text(json.dumps({origin + "/mcp": {"endpoint": "https://elsewhere.example/r",
+                                                                      "t": time.time()}}))
+        self.srv.meta_status = 503
+        self.call("demo", tok("EMAIL_1"))
+        self.assertIn("EMAIL_1", self.pending())
+
+    def test_trigger_the_outcome_comes_from_the_request_not_from_the_cache(self):
+        # Gate A of #202 (H2): another process wrote a fresh answer into the cache while this request failed
+        real = vault_refs._request
+
+        def failing(*a, **k):
+            vault_refs.DIR.mkdir(parents=True, exist_ok=True)
+            vault_refs.ENDPOINTS.write_text(json.dumps({self.srv.url + "/mcp": {"endpoint": None, "t": time.time()}}))
+            raise ConnectionResetError("reset")
+        with mock.patch.object(vault_refs, "_request", failing):
+            self.call("demo", tok("EMAIL_1"))
+        self.assertIn("EMAIL_1", self.pending())
+        self.assertIs(vault_refs._request, real)
+
+    def test_trigger_a_failed_call_keeps_its_first_sighting_for_a_later_setup(self):
+        # #202: a failed call sets up no server, but its tokens were seen
+        hooks.post_tool_failure({"tool_name": "mcp__demo__customers", "mcp_server": {"name": "demo", "source": "user"},
+                                 "session_id": "s1", **CLAUDE, "tool_input": {},
+                                 "error": f"no such row near {tok('EMAIL_1')}"})
+        self.assertEqual(self.metadata_requests(), 0, "no request from a failed call")
+        self.assertIn("EMAIL_1", self.pending())
+        self.assertEqual(self.headers_of(), {"demo": None})
 
     def test_trigger_the_header_goes_on_that_server_only(self):
         self.client_config({"demo": {"type": "http", "url": self.srv.url + "/mcp"},
