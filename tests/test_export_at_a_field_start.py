@@ -117,25 +117,46 @@ class GateBTests(unittest.TestCase):
                     want = sorted((text.index(v), text.index(v) + len(v)) for v in SECRETS)
                     self.assertEqual(got, want)
 
-    def test_many_fields_cost_about_as_much_as_none(self):
+    def test_the_cost_of_the_spans_grows_with_their_number_not_with_its_square(self):
+        # Gate B of #208: a fixed bound at 2000 spans passed the quadratic round-1 code too (one loop over all spans
+        # for each header). Four times the spans cost about four times as much here (measured 3.8), the round-1 code
+        # 8.1; below 16000 spans its square part was too small to see
         import time
         d = Detector()
-        rows = [f"service{i}\tpassword\nsvc\t{pw()}" for i in range(2000)]
-        text = "\n".join(rows)
-        spans, at = [], 0
-        for r in rows:
-            spans.append((at, at + len(r), ("f",)))
-            at += len(r) + 1
-        t = time.process_time()
-        d.findings(text, "tool")
-        plain = time.process_time() - t
-        t = time.process_time()
-        d.findings(text, "tool", fields=spans)
-        with_spans = time.process_time() - t
-        self.assertLess(with_spans, 5 * plain + 2.0, f"{with_spans:.2f} s with spans, {plain:.2f} s without")
+
+        def cost(n: int) -> float:
+            # one field per line, a header behind a label and no row: round 1 read each such table to the text's end
+            parts, spans, at = [], [], 0
+            for i in range(n):
+                lab, val = f"k{i}: ", "service\tpassword"
+                spans.append((at + len(lab), at + len(lab) + len(val), (f"k{i}",)))
+                parts.append(lab + val + "\n")
+                at += len(parts[-1])
+            text = "".join(parts)
+            t = time.process_time()
+            d.findings(text, "tool", fields=spans)
+            return time.process_time() - t
+
+        cost(200)                       # the first scan compiles the rules: not part of either measure
+        small, large = cost(4000), cost(16000)
+        self.assertLess(large, 5.5 * small, f"{large:.2f} s for 16000 spans, {small:.2f} s for 4000")
 
 
 class NoNewHitsTests(unittest.TestCase):
+    def test_the_file_name_does_not_make_a_field_an_export(self):
+        # Gate B of #208: the span pass gave the file's path to the export rule; a field is no file (_fields.added)
+        d = Detector()
+        text = "notes: password,comment\n" + "Zq9release" + "2084xQ!7,fine\n"
+        start = text.index("password")
+        spans = [(start, len(text), ("note",))]
+        def spans_of(ms):
+            return {(m.start, m.end) for m in ms}
+        plain = spans_of(d.findings(text, "tool", fields=spans))
+        named = spans_of(d.findings(text, "tool", fields=spans, path="dump/passwords.csv"))
+        self.assertEqual(plain, set(), "premise: no finding without a path")
+        whole = spans_of(d.findings(text, "tool", path="dump/passwords.csv"))
+        self.assertEqual(named, whole, "the span adds nothing for a file name")
+
     def test_a_header_inside_a_sentence_is_still_no_header(self):
         # only a field start counts, not any position: prose that names columns is no export
         d = Detector()
