@@ -78,8 +78,6 @@ _PH_KNOWN = "⟦" + "SECRET_" + "c1" + "⟧"
 _PH_UNKNOWN = "⟦" + "SECRET_" + "c999" + "⟧"
 
 
-_SHELL_PATCH_KNOWN = f"{MARK}\n" if sys.platform == "darwin" else "<missing>"
-
 
 def _heredoc_patch(line: str, fname: str) -> str:
     """An apply_patch heredoc for exec_command; Codex intercepts it and applies the patch itself."""
@@ -212,22 +210,21 @@ SCENARIOS = {
     # an apply_patch heredoc sent through exec_command: Codex intercepts it and applies the patch itself, and from
     # codex-cli 0.175.0 (openai/codex#65077) the apply_patch hooks run after the shell hooks on that path. Measured on
     # 0.175.0: a plain heredoc gets Bash pass, then apply_patch pre-tool and post-tool. With a placeholder the Bash
-    # hook rewrites the command (the value comes from a file into a variable), Codex no longer sees a bare heredoc and
-    # runs it as a shell command: only the Bash hooks run. On macOS the shell finds Codex's apply_patch and the value
-    # reaches the file; on Linux (the CI container, codex-cli 0.155.1) the shell has no apply_patch, the command exits
-    # 127 and no file is written (no value leaks either). An unknown one is refused
+    # hook refuses it and names the apply_patch tool (#180): its rewrite hid the heredoc from Codex, which ran
+    # apply_patch as a shell command, missing on Linux (exit 127). An unknown one is refused too
     "shell_apply_patch_known": {
         "prompt": "Write the file notes.txt with " + _PH_KNOWN,
         "preload": True,
         "turns": [{"exec": _js(_heredoc_patch(_PH_KNOWN, "notes.txt"))}, {"text": "done"}],
-        "expect_file": ("notes.txt", _SHELL_PATCH_KNOWN),
+        "expect_file": ("notes.txt", "<missing>"),
+        "expect_hook": ("pre-tool", "Bash", "deny"),
     },
     "shell_apply_patch_known_direct": {
         "prompt": "Write the file notes.txt with " + _PH_KNOWN,
         "preload": True,
         "turns": [{"tool": "exec_command", "args": {"cmd": _heredoc_patch(_PH_KNOWN, "notes.txt")}}, {"text": "done"}],
-        "expect_file": ("notes.txt", _SHELL_PATCH_KNOWN),
-        "expect_hook": ("pre-tool", "Bash", "rewrite"),
+        "expect_file": ("notes.txt", "<missing>"),
+        "expect_hook": ("pre-tool", "Bash", "deny"),
     },
     "shell_apply_patch_plain": {
         "prompt": "write the file",

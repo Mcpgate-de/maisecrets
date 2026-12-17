@@ -1477,6 +1477,12 @@ def _pre_bash(payload: dict, cfg: dict, tool_input: dict) -> dict:
     needs_yes = bool(consent) and not consent["covered"]
     if needs_yes and client_of(payload) == "codex":
         return _deny(_consent_codex_refusal(payload, consent))
+    if refs and client_of(payload) == "codex" and re.match(r"\s*(?:cd\s+\S+\s*&&\s*)?apply_patch\s*<<", command):
+        # the rewrite hides the heredoc from Codex, which then runs apply_patch as a shell command: on Linux there is
+        # none (exit 127). The apply_patch tool takes the placeholder on every platform (#180)
+        return _deny("maisecrets: this command sends a patch with a placeholder through the shell; Codex then runs "
+                     "apply_patch as a program, which is missing on some systems. The command did not run. Call the "
+                     "apply_patch tool with the same patch: maisecrets puts the value into the file.")
     if not refs:
         if not needs_yes:
             return {}
