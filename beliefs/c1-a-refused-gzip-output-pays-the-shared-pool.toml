@@ -7,17 +7,21 @@ runner = ["tests/test_tool_channel_normaliser.py::RecordGzipPoolTests::test_a_ru
 
 [proof]
 file = "maisecrets/detection/normalise.py"
-find = '''    if raw[:2] != b"\x1f\x8b" or budget.candidates <= 0:
-        return None   # no candidate left: the take after the inflate would refuse its output
+find = '''    if raw[:2] != b"\x1f\x8b":
+        return None
     pool = _POOL.get()
     cap = budget.decoded if pool is None else min(budget.decoded, own + pool[0])
-    if cap <= 0:
-        return None
-    out, n, done = _inflate(raw, cap)
+    if budget.candidates <= 0 or cap <= 0:
+        if pool is not None:
+            pool[1] += 1   # a gzip run no limit lets inflate is a text read in part too (Gate B of #214)
+        return None   # no candidate left: the take after the inflate would refuse its output
+    out, n, done, more = _inflate(raw, cap)
     if pool is not None:   # the work, also of a broken stream (its trailer fails after the inflate)
         pool[0] -= max(0, n - own)
-        if out is not None and not done and len(out) >= cap and cap < budget.decoded:
-            pool[1] += 1   # the pool, not the text's own limit, ended this inflate
+        if out is not None and not done:
+            pool[1] += 1   # the stream did not end: a limit ended it, or it is cut (base64 wrapped into lines, #214)
+        elif out is not None and more:
+            pool[1] += 1   # a further gzip member (cat a.gz b.gz) is not read: the text is read in part (#214)
     if out is None or not budget.take(len(out)):
         return None
     return out'''
@@ -26,12 +30,16 @@ replace = '''    if raw[:2] != b"\x1f\x8b":
     pool = _POOL.get()
     cap = budget.decoded if pool is None else min(budget.decoded, own + pool[0])
     if cap <= 0:
+        if pool is not None:
+            pool[1] += 1
         return None
-    out, n, done = _inflate(raw, cap)
+    out, n, done, more = _inflate(raw, cap)
     if out is None or not budget.take(len(out)):
         return None
     if pool is not None:
         pool[0] -= max(0, n - own)
-        if not done and len(out) >= cap and cap < budget.decoded:
+        if not done:
+            pool[1] += 1
+        elif more:
             pool[1] += 1
     return out'''
