@@ -667,6 +667,20 @@ class Online(OnlineBase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(len(self.pending()), 2)
 
+    def test_trigger_a_kept_sighting_older_than_a_day_is_none(self):
+        # a record nobody swept for 24 h tells nothing: the note starts at its own time (the mutant that dropped the
+        # freshness check survived)
+        self.enable("demo")
+        vault_refs.DIR.mkdir(parents=True, exist_ok=True)
+        old = vault_refs._now_iso(time.time() - vault_refs.NOTE_TTL - 600)
+        vault_refs.PENDING.write_text(json.dumps({vault_refs.profile(): {self.srv.url: {
+            self.srv.url + "/mcp": {"EMAIL_1": {"seen": old, "sessions": ["s9"]}}}}}))
+        began = time.time()
+        self.call("demo", tok("EMAIL_1"))
+        note = self.own_note("EMAIL_1")
+        self.assertGreaterEqual(vault_refs._seen_time(note["seen"][self.srv.url + "/mcp"]), began - 1)
+        self.assertEqual(note["sessions"][self.srv.url + "/mcp"], ["s1"])
+
     def test_trigger_a_key_sent_before_its_record_is_no_trigger(self):
         # Gate A round 3 (M3): the only key was sent between the first filter and the record; no request, no header
         real = vault_refs._note_pending
