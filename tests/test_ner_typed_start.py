@@ -119,7 +119,11 @@ class TypedStartTests(unittest.TestCase):
     def test_off_with_no_start_says_nothing_about_a_start(self):
         _prompt("/maisecrets:ner local")
         Path(self.dir, "die").write_text("", encoding="utf-8")
-        self.assertTrue(self.wait_for(lambda: not ner_setup.start_running()))
+        # the start has ended, not only "the lock is free": before the spawned start takes the lock it is free too,
+        # and the start then ran during `off` (#197)
+        self.assertTrue(self.spawned, "premise: the typed local spawned a start")
+        self.assertTrue(self.wait_for(lambda: all(p.poll() is not None for p in self.spawned)
+                                      and not ner_setup.start_running()))
         out = _prompt("/maisecrets:ner off")
         self.assertNotIn("still runs", json.dumps(out))
 

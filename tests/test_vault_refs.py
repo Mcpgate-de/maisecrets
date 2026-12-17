@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "harness"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import _isolate  # noqa: E402,F401  first: a temp vault home, never the real one
+import _isolate  # noqa: E402  first: a temp vault home, never the real one
 
 from maisecrets import hooks, vault_refs  # noqa: E402
 from maisecrets.vault import HOME, Vault, load_config  # noqa: E402
@@ -196,13 +196,19 @@ class Offline(Base):
         self.assertFalse((HOME / "vault-refs" / "notes.json").exists())
 
     def test_a_test_home_never_changes_the_client_config_of_the_person(self):
-        self.client_config({"a": {"url": "https://one.example/mcp"}})
-        env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CONFIG_DIR"}
-        with mock.patch.dict(os.environ, env, clear=True):
+        # a config outside the temp folder of the run, with a server, stands in for the person's own (Gate A of #212)
+        outside = Path(tempfile.mkdtemp(dir=os.path.dirname(_isolate.TMP), prefix="person-profile-"))
+        self.addCleanup(shutil.rmtree, outside, True)
+        config = outside / ".claude.json"
+        config.write_text(json.dumps({"mcpServers": {"a": {"url": "https://one.example/mcp"}}}))
+        before = config.read_bytes()
+        with mock.patch.object(vault_refs, "claude_json", return_value=config):
+            self.assertIn("a", vault_refs.user_servers(), "premise: the server is found there")
             self.assertIsNone(self.start())
             self.assertIsNone(self.enable())
+        self.assertEqual(config.read_bytes(), before, "the config outside the run is unchanged")
         # an inherited CLAUDE_CONFIG_DIR outside the temp folder of the run is refused under the test suite
-        with mock.patch.object(vault_refs, "claude_json", return_value=Path.home() / ".claude.json"):
+        with mock.patch.object(vault_refs, "claude_json", return_value=Path(_isolate.REAL_HOME) / ".claude.json"):
             self.assertFalse(vault_refs._may_change_config())
         self.assertTrue(vault_refs._may_change_config())
 
@@ -320,10 +326,44 @@ class Offline(Base):
         self.assertEqual(sorted(os.listdir(HOME / "vault-refs")), [])
         self.assertIsNone(vault_refs._key(Vault().backend, "https://one.example", create=False))
 
+    def test_a_failed_call_never_sets_up_a_server(self):
+        # Gate B of #202: a failed call started the metadata request and wrote the header into the client config,
+        # and its answer could not carry the one-time notice; it now notes only for a server already set up
+        config = self.client_config({"a": {"url": "https://one.example/mcp"}})
+        before = config.read_bytes()
+        asked = []
+        with mock.patch.object(vault_refs, "enable", lambda *a, **k: asked.append(a) or "notice"), \
+                mock.patch.object(vault_refs, "endpoint", lambda *a, **k: True):     # the server names the field
+            out = hooks.post_tool_failure({"tool_name": "mcp__a__customers", "session_id": "s1", **CLAUDE,
+                                           "mcp_server": {"name": "a", "source": "user"}, "tool_input": {},
+                                           "error": f"no such row near {tok('EMAIL_7')}"})
+        self.assertEqual(asked, [], "no setup from a failed call")
+        self.assertEqual(config.read_bytes(), before)
+        self.assertNotIn("notice", str(out))
+
+    def test_a_clock_that_steps_back_a_little_keeps_a_released_value(self):
+        # #202: with no margin a step back of one second after a release ended the record, and the value was no longer
+        # replaced in later output
+        now = time.time()
+        self.assertFalse(vault_refs._expired({"t": now, "u": now}, now - 30))
+        self.assertTrue(vault_refs._expired({"t": now, "u": now}, now - 120), "two minutes back: a clock to distrust")
+
     def test_a_token_never_noted_stays_text(self):
         self.client_config({"a": {"url": "https://one.example/mcp"}})
         self.enable()
         self.assertEqual(self.write(f"name,{tok('EMAIL_9')}\n"), {})
+
+    def test_the_output_of_a_failed_mcp_call_notes_its_tokens(self):
+        # #202: the model saw the tokens of a failed call; unnoted, a later sighting counted as the first one
+        self.client_config({"a": {"url": "https://one.example/mcp"}})
+        self.enable()
+        hooks.post_tool_failure({"tool_name": "mcp__a__customers", "mcp_server": {"name": "a", "source": "user"},
+                                 "session_id": "s1", **CLAUDE, "tool_input": {},
+                                 "error": f"no such row near {tok('EMAIL_5')}"})
+        self.assertEqual(vault_refs.noted(["EMAIL_5"], "s1"), {"EMAIL_5": ["https://one.example"]})
+        hooks.post_tool_failure({"tool_name": "Bash", "session_id": "s1", **CLAUDE, "tool_input": {},
+                                 "error": f"exit 1 {tok('EMAIL_6')}"})
+        self.assertEqual(vault_refs.noted(["EMAIL_6"], "s1"), {}, "only an MCP server's output is noted")
 
 
 @unittest.skipUnless(HAS_OPENSSL, "the fake server needs the openssl command for its certificate")
@@ -814,6 +854,12 @@ class Online(OnlineBase):
         # peer review H1: the server mints EMAIL_1 again for another person; a later result shows the new one. The
         # old token in the model's context must not resolve to the new person's value
         self.ready()
+        # the premise: the first sighting was noted. On Windows a file another process holds for a moment (#201) makes
+        # maisecrets withhold that result without a note, and then the later sighting is the first one (#197, twice
+        # on windows-latest): show it once more, and say so if it still has no note
+        if os.name == "nt" and not vault_refs.noted(["EMAIL_1"], "s1"):     # only there (Gate B of #208)
+            self.result("demo", f"customers: {tok('EMAIL_1', 'va•••')} {tok('NAME_2')}")   # the same result again
+        self.assertTrue(vault_refs.noted(["EMAIL_1"], "s1"), "premise: the first sighting has a note")
         time.sleep(1.1)
         self.srv.mint("EMAIL_1", "another-person@example.org", minted_at=time.time())
         time.sleep(1.1)

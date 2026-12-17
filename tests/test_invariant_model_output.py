@@ -55,6 +55,7 @@ KNOWN_FIELDS = MODEL_TEXT | DELIVERY | FLAGS
 SEEN_FIELDS: set[str] = set()
 
 
+
 def ph(key: str) -> str:
     """A placeholder, spelled with escapes so no hook resolves it in this file."""
     return chr(0x27E6) + key + chr(0x27E7)

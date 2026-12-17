@@ -364,7 +364,7 @@ for leaf, m in findings_by_leaf(detector, response):     # layout "lines", the d
   the constant is below 2; 4 since 0.9.61 (the scan of the cleaned copy, for a value in HTML entities or with a
   zero-width space, and the parent of an XML element keep the fields of the record, #198); 5 since the next release (a
   terminal OSC escape that opens in one field and closes in a later one no longer takes the fields between them out
-  of the cleaned copy, #199).
+  of the cleaned copy, #199); 6 since the next release (an unclosed vCard in one field ends with that field, #204).
   Some exclusions read past their field on purpose: record context that marks a value as no person's or as no
   secret. A scan of the field alone does not see that context and reports the value (#195, #198):
   - a Figma file, component or style key (22 to 24 letters and digits, or 40 hex) after `key` or `file_key` when a

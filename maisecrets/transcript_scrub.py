@@ -36,7 +36,7 @@ def _scrub_transcript_later(path: str, values: list[str], refs: list[str], secon
         "import glob,json,os,sys,time\n"
         "sys.path.insert(0, sys.argv[1])\n"
         "from maisecrets.hooks import _mask_hidden_in_transcript, _debug\n"
-        "from maisecrets.transcript_scrub import _resume_at, _scrub_pass, _wait_for_line_end\n"
+        "from maisecrets.transcript_scrub import _last_pass, _resume_at, _scrub_pass\n"
         "spec = json.load(sys.stdin)\n"
         "def paths():\n"
         "    if spec['path']: return [spec['path']]\n"
@@ -86,8 +86,7 @@ def _scrub_transcript_later(path: str, values: list[str], refs: list[str], secon
         "                seen, hits, done = now, hits + n, (now[0], now[1], _resume_at(spec['path'], now[1]))\n"
         "        time.sleep(0.2)\n"
         "    # the whole window: the record may come after an older hit; at its end an open last line is masked too\n"
-        "    hits += _scrub_pass(spec['path'], spec['values'], spec['refs'], False,\n"
-        "                        upto=_wait_for_line_end(spec['path'])) or 0\n"
+        "    hits += _last_pass(spec['path'], spec['values'], spec['refs']) or 0\n"
         "    _debug('scrub-later: done' if hits else 'scrub-later: gave up')\n"
         "else:\n"
         "    # by session id (the mod): an older record of the value may come first, and the client may write\n"
@@ -112,7 +111,7 @@ def _scrub_transcript_later(path: str, values: list[str], refs: list[str], secon
         "                seen[p], done[p] = sig, (sig[0], sig[1], _resume_at(p, sig[1]))\n"
         "        time.sleep(0.2)\n"
         "    for p in paths():\n"
-        "        _scrub_pass(p, spec['values'], spec['refs'], False, upto=_wait_for_line_end(p))\n"
+        "        _last_pass(p, spec['values'], spec['refs'])\n"
         "    _debug('scrub-later: window closed')\n"
     )
     try:
@@ -177,6 +176,12 @@ def _wait_for_line_end(path: str, seconds: float = 5.0) -> int | None:
             return None
         time.sleep(0.2)
     return None
+
+
+def _last_pass(path: str, values: list[str], refs: list[str]) -> int | None:
+    """The watcher's last pass: an open last line is masked as plain bytes, but only up to the size at which the file
+    last ended a line; a record the client starts after that is not masked half written (#187, #189)."""
+    return _scrub_pass(path, values, refs, False, upto=_wait_for_line_end(path))
 
 
 def _lock_by(fd: int, until: float) -> bool:

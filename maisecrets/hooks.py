@@ -750,7 +750,21 @@ def user_prompt(payload: dict) -> dict:
     dm = None if grant else demo.gate(payload, cfg, typed)     # demo.py: {} lets the mod's demo prompt enter
     if dm is not None:
         return dm
+    # #157: in Cowork the prompt holds the app's notes too (a note's text can come from a model): markers and inline
+    # values come only from the person's text that split_added cuts. When the cut fails, the whole prompt counts as
+    # before: a note's marker may add a term, but the person's own ms:(value) and {{name}} never pass (Gate B of #157)
+    lead, tail = "", ""
     if typed and not payload.get("agent_id"):
+        from . import cowork
+        if cowork.active():
+            cut = cowork.split_added(prompt)
+            typed_text = True
+            lead, prompt, tail = cut if cut else ("", prompt, "")
+        else:
+            typed_text = True
+    else:
+        typed_text = False
+    if typed_text:
         # {{Jan Kowalski}} in a prompt the person typed: the name is masked from now on (terms.take_markers)
         try:
             prompt, _marked = term_files.take_markers(prompt, _name_ttl(cfg))
@@ -763,8 +777,9 @@ def user_prompt(payload: dict) -> dict:
     # ms:(value) inside a prompt the person typed: stored, and the prompt is blocked with its placeholder in its place
     # (/maisecrets:send sends that text)
     inline, inline_values = [], []
-    if typed and not payload.get("agent_id") and not grant:
+    if typed_text and not grant:
         prompt, inline, inline_values = _pc().take_inline(prompt, cfg, session)
+    prompt = lead + prompt + tail
     if grant:
         from . import consent_store
         if grant.group(2):
@@ -1340,7 +1355,7 @@ def _consent_codex_refusal(payload: dict, c: dict) -> str:
                 "not run. Write the call directly, as ssh HOST 'remote command', so maisecrets can read its host.")
     code = consent_store.new_code(payload.get("session_id") or "", payload.get("agent_id"), c["hosts"])
     return (f"maisecrets: this command writes over ssh to {', '.join(c['named'])} ({c['why']}), and ssh consent is "
-            f"on. The command did not run. To allow writes to {', '.join(c['hosts'])} for "
+            f"on. The command did not run. {consent_store._AS_WRITTEN}To allow writes to {', '.join(c['hosts'])} for "
             f"{consent_store.APPROVAL_SECONDS // 3600} hours in this session, the user types exactly this, alone, as "
             f"the next prompt (valid for {consent_store.CODE_SECONDS // 60} minutes): "
             f"maisecrets: allow ssh {c['named'][0]} {code}")
@@ -1396,6 +1411,10 @@ def _windows_file_route(payload: dict, cfg: dict, keys: str) -> str:
             "the command, for example python make_doc.py. A placeholder as an argument of a PowerShell command, "
             "or of any shell command of Codex on Windows, does not work. For a call to a service, an MCP tool "
             "takes the placeholder. Do not ask the user to type the value in.")
+
+
+# an apply_patch heredoc as the whole command, also after `cd DIR &&` (a quoted or escaped folder too; #180)
+_SHELL_PATCH_RE = _LazyRx(r"\s*(?:cd\s+(?:--\s+)?(?:'[^']*'|\"[^\"]*\"|(?:\\.|[^\\\s])+)\s*&&\s*)?apply_?patch\s*<<")
 
 
 def _pre_bash(payload: dict, cfg: dict, tool_input: dict) -> dict:
@@ -1477,6 +1496,12 @@ def _pre_bash(payload: dict, cfg: dict, tool_input: dict) -> dict:
     needs_yes = bool(consent) and not consent["covered"]
     if needs_yes and client_of(payload) == "codex":
         return _deny(_consent_codex_refusal(payload, consent))
+    if refs and client_of(payload) == "codex" and _SHELL_PATCH_RE.match(command):
+        # the rewrite hides the heredoc from Codex, which then runs apply_patch as a shell command: on Linux there is
+        # none (exit 127). The apply_patch tool takes the placeholder on every platform (#180)
+        return _deny("maisecrets: this command sends a patch with a placeholder through the shell; Codex then runs "
+                     "apply_patch as a program, which is missing on some systems. The command did not run. Call the "
+                     "apply_patch tool with the same patch: maisecrets puts the value into the file.")
     if not refs:
         if not needs_yes:
             return {}
@@ -2677,8 +2702,10 @@ def _post_tool_guarded(payload: dict) -> dict:
     return result
 
 
-def _note_shown(payload: dict) -> str | None:
-    """The server tokens of this MCP result go into the notes; returns a notice for the person, or None."""
+def _note_shown(payload: dict, enable: bool = True) -> str | None:
+    """The server tokens of this MCP result go into the notes; returns a notice for the person, or None. Without
+    `enable` (a failed call) the tokens are noted only for a server already set up: no metadata request and no change
+    to the client config, whose notice a failed call could not give (Gate B of #202)."""
     from . import vault_refs
     if not vault_refs._tokens([payload.get("tool_response"), payload.get("tool_input")], {}):
         return None
@@ -2689,7 +2716,7 @@ def _note_shown(payload: dict) -> str | None:
         from . import codex_vault
         payload = {**payload, "mcp_server": codex_vault.mcp_server_of(payload) or {}}
     # before the redaction, from the result as the server sent it; the result itself does not change
-    return vault_refs.note_result(payload, cfg, Vault(cfg).backend)[1]
+    return vault_refs.note_result(payload, cfg, Vault(cfg).backend if enable else None)[1]
 
 
 def _selftest():
@@ -2739,6 +2766,12 @@ def post_tool_failure(payload: dict) -> dict:
     error = payload.get("error")
     if not isinstance(error, str) or not error or client_of(payload) == "codex":
         return {}
+    if str(payload.get("tool_name") or "").startswith("mcp__"):
+        # the model saw the server's tokens of a failed call too: noted, so a later sighting is no first one (#202)
+        try:
+            _note_shown({**payload, "tool_response": error}, enable=False)
+        except Exception as exc:  # noqa: BLE001 - a note that fails leaves the token unnoted, as before
+            _debug(f"failed call notes: {type(exc).__name__}")
     if line := deposit_line(payload):
         return line
     cfg = load_config()
@@ -3100,7 +3133,7 @@ def main(argv: list[str]) -> int:
     try:
         from . import vault_refs
         # vault references read the client config of this payload's client (Claude Code or Codex)
-        vault_refs.use_client(client_of(payload))
+        vault_refs.use_client(client_of(payload), from_payload=True)
     except Exception as exc:  # noqa: BLE001 - without it a server token stays text
         _debug(f"vault-refs client: {type(exc).__name__}")
     started = time.time()

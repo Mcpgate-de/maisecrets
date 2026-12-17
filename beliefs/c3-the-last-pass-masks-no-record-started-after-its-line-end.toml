@@ -1,0 +1,11 @@
+# c3-the-last-pass-masks-no-record-started-after-its-line-end: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c3-the-last-pass-masks-no-record-started-after-its-line-end"
+control = "C3"
+serves = ["M2.1"]
+statement = "The transcript watcher's last pass masks an open last line as plain bytes only up to the size at which the file last ended a line, so a record the client starts after that check (a tool list written in parts) keeps its tool names (#187, #189)."
+runner = ["tests/test_scrub_keeps_structure.py::ScrubKeepsTheStructureTests::test_the_watchers_last_pass_stops_at_the_line_end_it_measured"]
+
+[proof]
+file = "maisecrets/transcript_scrub.py"
+find = "    return _scrub_pass(path, values, refs, False, upto=_wait_for_line_end(path))\n"
+replace = "    _wait_for_line_end(path)\n    return _scrub_pass(path, values, refs, False)\n"

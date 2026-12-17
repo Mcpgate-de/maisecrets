@@ -29,7 +29,7 @@ import html
 import re
 import zlib
 
-from .text_index import field_start, in_record
+from .text_index import field_end, field_start, in_record
 
 # entities first: `&#8203;` and `&#27;[1m` written as entities become a zero-width character and an ANSI code that the
 # next stages remove (`&#27;` by _ESCAPE_ENTITIES: html.unescape drops it)
@@ -175,8 +175,11 @@ def _unfold(text: str):
         indent = b.group(1)
         k = len(indent)
         # the END:VCARD at the indent of its BEGIN: a folded line that starts with END:VCARD continues a value
-        e = next((x for x in _VCARD_END_RE.finditer(text, b.end()) if x.group(1) == indent), None)
-        done = e.start() if e else len(text)
+        # a card opened in one field of a record ends with that field: an unclosed one folded the indented lines of
+        # every later field into it (Gate B of #199, #204)
+        limit = field_end(text, b.start()) if in_record(text) else len(text)
+        e = next((x for x in _VCARD_END_RE.finditer(text, b.end(), limit) if x.group(1) == indent), None)
+        done = e.start() if e else limit
         binary = False
         nl = text.find("\n", b.end(), done)
         while nl >= 0:
