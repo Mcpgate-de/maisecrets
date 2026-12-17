@@ -350,7 +350,7 @@ class CodexTests(Base):
     def test_a_helper_line_of_someone_else_stays(self):
         wrapper = "my-filter $(" + self.line() + ")"
         piped = self.line().replace(" 2>/dev/null", " | my-filter 2>/dev/null")
-        expanded = self.line("NAME").replace(" NAME ", ' "$(my-filter)" ')     # the same seven words, but a shell runs one
+        expanded = self.line("NAME").replace(" NAME ", ' "$(my-filter)" ')  # seven words, but a shell runs one
         self.assertIn("my-filter", expanded)
         for value in (wrapper, piped, expanded, "my-auth headers"):
             with self.subTest(value):
