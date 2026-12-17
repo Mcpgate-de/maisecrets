@@ -2515,7 +2515,11 @@ def scan(text: str, enabled: set[str] | None = None, channel: str = "prompt", pa
         raise ValueError(f"unknown channel {channel!r}; the known ones: prompt, tool")
     spans = _fields.checked(text, fields, _containers_are_no_label(rule_list)) if fields is not None else ()
     # the channel and the path travel as arguments: a nested scan (is_fixture) or a scan in another thread has its own
-    hits = _scan(text, enabled, rule_list=rule_list, channel="tool" if channel == "tool" else "prompt", path=path or "")
+    from .text_index import field_spans
+    # an export that starts a field starts a line (#208); without fields of its own the caller's spans hold
+    with field_spans(text, [(s, e) for s, e, _n in spans]) if spans else contextlib.nullcontext():
+        hits = _scan(text, enabled, rule_list=rule_list, channel="tool" if channel == "tool" else "prompt",
+                     path=path or "")
     try:
         hits = _fields.added(text, hits, spans, lambda t: scan(t, enabled, channel, "", rule_list)) if spans else hits
         if channel == "tool" and rule_list is None and "|" in text:
@@ -2571,9 +2575,15 @@ def _export_hits(text: str, low: str, path: str = "") -> list:
     out = []
     pos = 0
     n = len(text)
+    from .text_index import line_starts_inside, table_end
+    inside = line_starts_inside(text)   # a field that starts inside a line starts a line too (#208)
     while pos < n:
         end = text.find("\n", pos)
         end = n if end < 0 else end
+        k = bisect.bisect_right(inside, pos)
+        cut = k < len(inside) and inside[k] < end
+        if cut:
+            end = inside[k]
         line = text[pos:end].lower()   # not low: a lowered text can be longer than the original (Turkish I)
         header = None
         if _EXPORT_HINT_RE.search(line) and _HEADER_LINE_RE.match(line):
@@ -2593,13 +2603,14 @@ def _export_hits(text: str, low: str, path: str = "") -> list:
                     best = (delim, cells, kinds, nxt)
             header = best
         if header is None:
-            pos = end + 1
+            pos = end if cut else end + 1
             continue
         delim, cells, kinds, pos = header
         secret_cols = [i for i, k in enumerate(kinds) if k == "SECRET"]
         width = len(cells)
         weak = width == 2 and not by_name
-        while pos < n:
+        limit = table_end(text, cells[0][0])   # the rows end with the field of the header (Gate A of #208)
+        while pos < limit:
             if text.startswith(("\n", "\r\n"), pos):
                 break   # an empty line ends the table
             row, nxt = _csv_cells(text, pos, delim)
@@ -2669,6 +2680,12 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
             lap("export", time.monotonic())
         for m in _export_hits(text, low, path):
             take(m)
+        from .text_index import spans_of
+        for a, b in spans_of(text):        # each fields= span alone, as a scan of its string (#208)
+            seg = text[a:b]
+            for m in _export_hits(seg, seg.lower(), ""):    # a field is no file: no path, as _fields.added
+                if not overlaps(m.start + a, m.end + a):
+                    take(_replace(m, start=m.start + a, end=m.end + a))
         if lap:
             lap(None, time.monotonic())
     until = _deadline.current()
@@ -3340,7 +3357,9 @@ def findings(text: str, channel: str = "prompt", path: str = "", *, fields=None,
     token = _deadline.set_for(deadline)
     cut = None
     try:
-        hits = scan(text, channel=channel, path=path)   # the call of before: a caller may wrap detect.scan
+        from .text_index import field_spans
+        with field_spans(text, [(sp[0], sp[1]) for sp in spans]):   # an export that starts a field starts a line (#208)
+            hits = scan(text, channel=channel, path=path)   # the call of before: a caller may wrap detect.scan
         if spans:
             hits = _fields.added(text, hits, spans, lambda t: scan(t, channel=channel, path=""), same_scan=not path)
     except ScanIncomplete as e:
