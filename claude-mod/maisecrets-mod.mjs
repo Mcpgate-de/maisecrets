@@ -1474,7 +1474,9 @@ function drawSettings($, e) {
       } else if (it.list) {
         // a list: its entries, and the prompt box for a change (the person types the folder, host or file)
         cells.push(h(Box, { marginRight: 1, flexShrink: 1, key: 'v' },
-          h(Text, { bold: true, wrap: 'truncate-end' }, it.value + (it.mark ? ` ${it.mark}` : ''))))
+          // the hosts ssh may change freely show whole: a cut list hid whether an alias is in it (#209)
+          h(Text, { bold: true, wrap: it.key === 'ssh_autonomous_hosts' ? 'wrap' : 'truncate-end' },
+            it.value + (it.mark ? ` ${it.mark}` : ''))))
         cells.push(h(Box, { marginRight: 1, flexShrink: 0, key: 'add' }, h(Button, { key: `add:${it.key}`,
           label: 'add…', onPress: () => fillPrompt($, `maisecrets: set ${it.key} add `) })))
         if (it.count > 0) {

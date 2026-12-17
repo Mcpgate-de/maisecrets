@@ -463,9 +463,11 @@ def _scrub_later(texts: list, new: list, session: str | None, agent) -> None:
         keys = set().union(*(_keys(t) for t in new)) - set().union(*(_keys(t) for t in texts))
         vault = Vault(cfg)
         values = [v for v in (vault.backend.get(k) for k in sorted(keys)) if v]
+        from .hooks import GZIP_HELD, _SESSION_ID_RE, _scrub_transcript_later, held_forms
+        # a text withheld for its gzip (#119): its lines, as the tool gave them
+        values += held_forms([t for t, n in zip(texts, new) if n == GZIP_HELD and t != GZIP_HELD])
         if not values:
             return
-        from .hooks import _SESSION_ID_RE, _scrub_transcript_later
         _scrub_transcript_later("", values, [], session=session)
         if isinstance(agent, str) and _AGENT.fullmatch(agent) and session and _SESSION_ID_RE.fullmatch(session):
             from pathlib import Path

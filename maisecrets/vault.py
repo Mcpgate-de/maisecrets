@@ -1833,7 +1833,6 @@ class Vault:
         return n
 
     @_mutating
-    @_mutating
     def quiet_code_words(self) -> list[str]:
         """Mark weak the statement keywords a keyword rule stored before 0.5.15. `if not token: <keyword>` stored the
         keyword, and maisecrets redacted it in every later text until the entry expired; the detector stores none

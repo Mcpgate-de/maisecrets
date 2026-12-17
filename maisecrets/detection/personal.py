@@ -2849,7 +2849,16 @@ def _hits(text: str, channel: str, regions: tuple, company: list | None = None) 
         return out
     if "secret-under-password-column" in want and "\n" in text and ("|" in text or "\t" in text):
         from .secret_table import secret_table_hits
+        from .text_index import spans_of
         out += secret_table_hits(text)
+        have = {h[:2] for h in out}
+        for a, b in spans_of(text):        # each fields= span alone, as a scan of its string (#208)
+            seg = text[a:b]
+            if "\n" in seg and ("|" in seg or "\t" in seg):
+                for s, e, kind, typ in secret_table_hits(seg):
+                    if (s + a, e + a) not in have:
+                        have.add((s + a, e + a))
+                        out.append((s + a, e + a, kind, typ))
     if _deadline.passed():
         return out
     if "address-street-postcode-city" in want and "," in text:

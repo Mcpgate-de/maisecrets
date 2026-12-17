@@ -116,9 +116,9 @@ def mark_run(kind: str, now: float | None = None) -> None:
         pass
 
 
-def _from_events(since: float) -> dict:
-    """{version: the time of its last line} in events.log, for lines after `since`; read only when the file changed
-    after `since` (one stat)."""
+def _from_events(since: float, until: float = float("inf")) -> dict:
+    """{version: the time of its last line} in events.log, for lines after `since` and not after `until`; read only
+    when the file changed after `since` (one stat)."""
     try:
         if EVENTS.stat().st_mtime <= since:
             return {}
@@ -133,27 +133,31 @@ def _from_events(since: float) -> dict:
         except (ValueError, KeyError, TypeError, OverflowError):
             continue
         v = e.get("version") if isinstance(e, dict) else None
-        if isinstance(v, str) and _tuple(v) is not None and t > since:
+        if isinstance(v, str) and _tuple(v) is not None and since < t <= until:
             out[v] = max(out.get(v, 0.0), t)
     return out
 
 
-def finding(data: dict, now: float) -> tuple | None:
+def finding(data: dict, now: float, any_login: bool = False) -> tuple | None:
     """(the oldest version that ran recently, the first start of this version) or None. An older version counts when it
     started a session, renewed a login or wrote an events.log line after this version's first start, within WINDOW;
-    and only where a gateway login was used."""
+    only where a gateway login was used, unless any_login (/maisecrets status names it also without one, #121)."""
     cur = _current()
     mine = _tuple(cur)
     if mine is None:
         return None
     first = data["versions"].get(cur, {}).get("first", now)
+    if not isinstance(first, (int, float)) or first > now + 60:
+        first = now - WINDOW            # a first start ahead of the clock is unknown: the whole window counts
     since = max(first, now - WINDOW)
     seen: dict = {}
+    until = now + 60                    # a time in the future is no run: a clock that went back, or a forged note
     for v, times in data["versions"].items():
-        t = max((times.get(k, 0.0) for k in KINDS), default=0.0)
+        t = max((x for x in (times.get(k, 0.0) for k in KINDS) if isinstance(x, (int, float)) and x <= until),
+                default=0.0)
         if t > since:
             seen[v] = t
-    for v, t in _from_events(since).items():
+    for v, t in _from_events(since, until).items():
         seen[v] = max(seen.get(v, 0.0), t)
     older = sorted((v for v in seen if (_tuple(v) or mine) < mine), key=_tuple)
     if not older:
@@ -163,13 +167,18 @@ def finding(data: dict, now: float) -> tuple | None:
         gateway = renewals or INFLIGHT.exists()
     except OSError:
         gateway = renewals
+    if any_login:
+        return older[0], first, gateway
     return (older[0], first) if gateway else None
 
 
-def text(version: str, first: float) -> str:
+def text(version: str, first: float, gateway: bool = True) -> str:
     day = time.strftime("%Y-%m-%d %H:%M", time.localtime(first))
-    return (f"An older maisecrets ({version}) ran in the last day and may still be open in another session. Its "
-            f"gateway renewals can end your login. Restart the sessions that started before {day}.")
+    why = ("Its gateway renewals can end your login." if gateway else
+           "It does not have the fixes of this version.")
+    return (f"An older maisecrets ({version}) ran in the last day and may still be open in another session. {why} "
+            f"Restart each session that runs it: every session that started before {day}, and a later one that "
+            f"started from an older install.")
 
 
 def start(now: float | None = None) -> str | None:
@@ -200,10 +209,12 @@ def start(now: float | None = None) -> str | None:
 
 
 def status(now: float | None = None) -> tuple | None:
-    """For /maisecrets status: (version, the warning) whenever it holds; it marks nothing."""
+    """For /maisecrets status: (version, the warning) when an older version ran after this version's first start and
+    in the last day, with a gateway login or without one (#121: an old copy ran for days, and nothing said so without
+    a login); it marks nothing."""
     try:
         now = time.time() if now is None else now
-        found = finding(_read(), now)
+        found = finding(_read(), now, any_login=True)
     except Exception:  # noqa: BLE001 - a note that cannot be read is no check
         return None
     return (found[0], text(*found)) if found else None

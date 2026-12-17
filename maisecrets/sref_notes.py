@@ -24,6 +24,12 @@ HINTS = DIR / "hints.json"            # profile -> origin -> [session ids]: the 
 # "sender:<origin>" -> {session id: server name} that sent the references (first_hint)
 
 
+
+def _fresh(t, now: float) -> bool:
+    """A note time within NOTE_TTL, and not more than a minute ahead of the clock: a time ahead would count again once
+    the clock reaches it (#202, as vault_refs does for server tokens)."""
+    return isinstance(t, (int, float)) and now - NOTE_TTL < t <= now + 60
+
 def _lock(deadline: float | None):
     return _bounded(_lock_for(DIR / ".lock"), deadline)
 
@@ -97,7 +103,7 @@ def displays(refs: list, session: str | None) -> dict:
         k = ref[5:] if isinstance(ref, str) and ref.startswith("sref:") else None
         for notes in mine.values():
             note = notes.get(k) if isinstance(notes, dict) and k else None
-            if isinstance(note, dict) and isinstance(note.get("display"), str) and note.get("t", 0) > now - NOTE_TTL \
+            if isinstance(note, dict) and isinstance(note.get("display"), str) and _fresh(note.get("t"), now) \
                     and session in (note.get("sessions") or []):
                 out[ref] = note["display"]
     return out
@@ -170,8 +176,7 @@ def note_result(payload: dict, deadline: float | None = None) -> int:
             mine[k] = {"t": now, "sessions": (sessions + [session])[-MAX_SESSIONS_PER_NOTE:], "url": url}
             if k in shown or isinstance(note.get("display"), str):
                 mine[k]["display"] = shown.get(k) or note["display"]
-        for k in [k for k, n in mine.items() if not (isinstance(n, dict) and isinstance(n.get("t"), (int, float))
-                                                     and n["t"] > now - NOTE_TTL)]:
+        for k in [k for k, n in mine.items() if not (isinstance(n, dict) and _fresh(n.get("t"), now))]:
             del mine[k]
         while len(mine) > MAX_NOTES_PER_ORIGIN:
             del mine[next(iter(mine))]
@@ -247,7 +252,7 @@ def noted(refs: list, session: str | None) -> dict:
         # known (review of the connector source)
         for origin, notes in mine.items():
             note = notes.get(k) if isinstance(notes, dict) and k else None
-            if isinstance(note, dict) and isinstance(note.get("t"), (int, float)) and note["t"] > now - NOTE_TTL \
+            if isinstance(note, dict) and _fresh(note.get("t"), now) \
                     and session in (note.get("sessions") or []):
                 seen.append((origin, note.get("url") if isinstance(note.get("url"), str) else ""))
         if len(seen) == 1:

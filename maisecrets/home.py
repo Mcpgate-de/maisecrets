@@ -26,18 +26,33 @@ def _within_default_home(path: Path) -> bool:
     """The user's own home or a path inside it, also through `..` or a symbolic link, and the same directory by
     device and inode: a bind mount, or another case of the name on a case-insensitive disk (codex Gate A of the
     registry, rounds 1 and 2). Runs only under a test run's marker."""
-    real, home = path.resolve(), _DEFAULT_HOME.resolve()
-    if real == home or home in real.parents:
-        return True
-    if not home.exists():
-        return False
-    for p in (real, *real.parents):
-        try:
-            if p.exists() and os.path.samefile(p, home):
-                return True
-        except OSError:
+    real = path.resolve()
+    for home in _default_homes():
+        if real == home or home in real.parents:
+            return True
+        if not home.exists():
             continue
+        for p in (real, *real.parents):
+            try:
+                if p.exists() and os.path.samefile(p, home):
+                    return True
+            except OSError:
+                continue
     return False
+
+
+def _default_homes() -> list:
+    """The user's own vault home by HOME and by the account: a test run points HOME at a temp folder (#212)."""
+    homes = [_DEFAULT_HOME.resolve()]
+    start = os.environ.get("MAISECRETS_TEST_REAL_HOME")      # the HOME the test run started with (tests/_isolate.py)
+    if start:
+        homes.append((Path(start) / _DEFAULT_HOME.name).resolve())
+    try:
+        import pwd
+        homes.append((Path(pwd.getpwuid(os.getuid()).pw_dir) / _DEFAULT_HOME.name).resolve())
+    except (ImportError, KeyError, OSError):
+        pass                            # Windows: USERPROFILE is the only home
+    return homes
 
 
 def _check_home() -> None:

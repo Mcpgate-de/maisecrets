@@ -49,10 +49,21 @@ def secret_table_hits(text: str) -> list:
     only; each row has the header's number of cells, and an empty line or another shape ends the table."""
     from .personal import _CSV_ROWS, _md_column, _password_cell
     out = []
-    lines = text.split("\n")
-    pos = [0]
-    for ln in lines:
-        pos.append(pos[-1] + len(ln) + 1)
+    from .text_index import line_starts_inside, table_end
+    # the lines, also cut where a field starts inside a line: a table that starts a field starts its line (#208);
+    # one cursor over the sorted starts (a scan of every start per line was quadratic, Gate A of #208)
+    lines, pos, at, k = [], [0], 0, 0
+    inside = line_starts_inside(text)
+    for ln in text.split("\n"):
+        cuts = []
+        while k < len(inside) and inside[k] < at + len(ln):
+            if inside[k] > at:
+                cuts.append(inside[k] - at)
+            k += 1
+        for a, b in zip([0] + cuts, cuts + [len(ln)]):
+            lines.append(ln[a:b])
+            pos.append(at + b + (1 if b == len(ln) else 0))
+        at += len(ln) + 1
     li = 0
     while li < len(lines) - 1:
         hdr = lines[li]
@@ -67,7 +78,8 @@ def secret_table_hits(text: str) -> list:
         if sep == "|" and _MD_SEP_LOOSE_RE.fullmatch(lines[li]):
             li += 1
         rows = 0
-        while li < len(lines) and rows < _CSV_ROWS:
+        limit = table_end(text, pos[li - 1])   # the rows end with the field of the header (Gate A of #208)
+        while li < len(lines) and rows < _CSV_ROWS and pos[li] < limit:
             line = lines[li]
             cells = _row_cells(line, sep) if line.strip() and sep in line else []
             if len(cells) != len(head):
