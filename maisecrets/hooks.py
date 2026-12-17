@@ -750,7 +750,21 @@ def user_prompt(payload: dict) -> dict:
     dm = None if grant else demo.gate(payload, cfg, typed)     # demo.py: {} lets the mod's demo prompt enter
     if dm is not None:
         return dm
+    # #157: in Cowork the prompt holds the app's notes too (a note's text can come from a model): markers and inline
+    # values come only from the person's text that split_added cuts. When the cut fails, the whole prompt counts as
+    # before: a note's marker may add a term, but the person's own ms:(value) and {{name}} never pass (Gate B of #157)
+    lead, tail = "", ""
     if typed and not payload.get("agent_id"):
+        from . import cowork
+        if cowork.active():
+            cut = cowork.split_added(prompt)
+            typed_text = True
+            lead, prompt, tail = cut if cut else ("", prompt, "")
+        else:
+            typed_text = True
+    else:
+        typed_text = False
+    if typed_text:
         # {{Jan Kowalski}} in a prompt the person typed: the name is masked from now on (terms.take_markers)
         try:
             prompt, _marked = term_files.take_markers(prompt, _name_ttl(cfg))
@@ -763,8 +777,9 @@ def user_prompt(payload: dict) -> dict:
     # ms:(value) inside a prompt the person typed: stored, and the prompt is blocked with its placeholder in its place
     # (/maisecrets:send sends that text)
     inline, inline_values = [], []
-    if typed and not payload.get("agent_id") and not grant:
+    if typed_text and not grant:
         prompt, inline, inline_values = _pc().take_inline(prompt, cfg, session)
+    prompt = lead + prompt + tail
     if grant:
         from . import consent_store
         if grant.group(2):
