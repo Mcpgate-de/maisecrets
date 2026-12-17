@@ -165,49 +165,33 @@ there, status says "trust unknown", never "trusted". A Codex that is not on PATH
 is not asked. Every prompt `Blocked` without a reason after a Codex update
 means the trust no longer matches: start `codex` in a terminal and trust the hooks again in `/hooks` (#145).
 
-## Codex: vault references
+## Codex: which MCP server a tool call goes to
 
-Measured on codex-cli 0.162.0, and the helper also on 0.155.1 (2026-10-16), with a temp `CODEX_HOME`, a local
-https MCP server with its own CA, and the fake upstream. The harness scenario `vault_refs` of `harness/codex.py`
-repeats it on each pipeline.
+Measured on codex-cli 0.162.0 (2026-10-16), with a temp `CODEX_HOME`, a local https MCP server with its own CA, and the
+fake upstream. maisecrets notes a Sensitive Reference only from a result of a server the person added
+(`maisecrets/codex_servers.py`, `maisecrets/codex_layers.py`).
 
-- **Config.** `$CODEX_HOME/config.toml` (default `~/.codex`), `[mcp_servers.<name>] url = …`. A streamable-HTTP
-  entry takes `http_headers`, `env_http_headers` and `http_headers_helper` (a command that prints a JSON object of
-  headers). The headers of an entry go to every request to the origin of its URL: initialize, tools/list,
-  tools/call, the OAuth metadata, the client registration and the `authorization_code` token request. The browser
-  leg of the login gets none (the browser makes it), and another origin gets none.
+- **Config.** `$CODEX_HOME/config.toml` (default `~/.codex`), `[mcp_servers.<name>] url = …`.
 - **A project moves a user entry.** Codex merges `<dir>/.codex/config.toml` of each folder from the project root
   down to the session folder over the user's file, deeply. A project file with only `[mcp_servers.demo] url = B`
-  sent the user's `demo` entry, its static header included, to B. "Untrusted" would stop it, but the app server
-  trusts a project on its own when the sandbox may write the folder (the default `workspace-write`) and writes the
-  trust into the user's file. So maisecrets writes no static header in Codex.
-- **The helper.** Codex runs `http_headers_helper` once per connection, in the session folder, with a cleared
-  environment (`HOME`, `PATH`, `USER`, `TMPDIR` and a few more; no `CODEX_HOME`). `{}` gives no header and the
-  server works; a helper that exits with an error stops the connection. maisecrets writes one helper line on the
-  entry; the helper (`maisecrets/codex_helper.py`, copied to `~/.maisecrets/bin/`) prints the header only when no
-  project layer of the folder has `mcp_servers`, and the command ends in `|| echo '{}'`.
-- **When Codex reads the file.** At its start: a header written during a `codex exec` run did not reach the later
-  requests of that run. In the app server (the terminal UI and the desktop app) a new thread loads the config again
-  (`thread/start`); not measured.
+  sent the user's `demo` entry to B. "Untrusted" would stop it, but the app server trusts a project on its own when the
+  sandbox may write the folder (the default `workspace-write`) and writes the trust into the user's file. So a session
+  whose folder has a project layer with `mcp_servers` (or `features.non_prefixed_mcp_tool_names`) names no server.
+- **The folder of the start counts.** Codex keeps the server URLs of the folder a session began in
+  (`core/src/session/turn_context.rs`). SessionStart records that folder and whether a project layer or a profile file
+  had servers then. A layer deleted later does not move the server back, and a resume can only make the answer stricter.
 - **The PostToolUse payload** of an MCP call: `session_id, turn_id, cwd, model, permission_mode, tool_name,
   tool_input, tool_response, tool_use_id, transcript_path`. `tool_name` is `mcp__<server>__<tool>`, with every
   character outside `[A-Za-z0-9_]` as `_`; there is no server name, URL or scope. maisecrets maps the name to a user
-  entry and notes nothing when two entries could make it.
+  entry and notes nothing when two entries could make it. The plugin servers are read from every place codex-rs 0.162.0
+  reads them (four manifest places, `mcpServers` inline or as a path, `.mcp.json`, `mcp.json`).
 - **A hook's `systemMessage`** becomes a warning of the hook run. `codex exec` prints neither it nor the start line
   of maisecrets, in its text or its `--json` output. The terminal UI shows it under the hook run
   (`tui/src/history_cell/hook_cell.rs`), and Codex does not send it to the model: `core/src/hook_runtime.rs` sends
   it as a warning event, and only `additionalContext` goes to the model (read on `openai/codex` main on 2026-11-17,
   not measured; the ChatGPT app is not measured). The PostToolUse output schema allows it next to `decision` and
   `reason`. The one-time hints of maisecrets go there.
-- **One answer per process.** Codex keeps the server URLs of the folder a session began in and runs the helper
-  again after a change of the folder or a 401 or 403 (`core/src/session/turn_context.rs`,
-  `rmcp-client/src/http_headers.rs`). So the first run of a Codex process decides for each entry, and only within
-  two minutes of the process start; later runs elsewhere print `{}`. The desktop app runs one app server for all its
-  chats, so a later chat in another folder sends no header until the app restarts (not measured). The plugin servers
-  are read from every place codex-rs 0.162.0 reads them (four manifest places, `mcpServers` inline or as a path,
-  `.mcp.json`, `mcp.json`).
-- **Windows** (not measured): the file is `%USERPROFILE%\.codex\config.toml`, and the helper would run under
-  `cmd.exe /C`. Codex vault references are off on Windows in this version.
+- It needs Python 3.11 or later (`tomllib`), and it is off on Windows (not measured there).
 
 ## Claude Code: which MCP server a tool call goes to
 

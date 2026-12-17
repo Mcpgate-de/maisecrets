@@ -1,13 +1,12 @@
 """Whether a path names what the hooks guard: the maisecrets home and the value run directory (by any spelling, link
-or file identity), an ssh config, and the config of a client. hooks.py imports every name again, so hooks.<name> is
+or file identity) and an ssh config. hooks.py imports every name again, so hooks.<name> is
 the same object."""
 from __future__ import annotations
 
 import os
 import platform
-import re
 
-from .shell_commands import _protected_dirs, _store_read_match
+from .shell_commands import _protected_dirs
 
 
 def _is_ssh_config_path(path: str, cwd: str) -> bool:
@@ -25,57 +24,6 @@ def _is_ssh_config_path(path: str, cwd: str) -> bool:
         # a case-insensitive file system: ~/.SSH/config is ~/.ssh/config (opus round 3)
         real, home_ssh = os.path.normcase(real).casefold(), os.path.normcase(home_ssh).casefold()
     return real == home_ssh or real.startswith(home_ssh + os.sep)
-
-
-def _names_a_guarded_file(value: str, cwd: str) -> bool:
-    """A value that, used as a path, names the maisecrets home, a store file, an ssh config, the client config or a
-    file in the client's config folder (its settings hold the hooks). Each piece is a path too: `--config=PATH`,
-    `@PATH`, `file://PATH` (Gate A review)."""
-    if "\0" in value:
-        return False                            # refused on its own below, with its own reason
-    if len(value) > 4096 or _holds_a_guarded_folder(value):
-        return True                             # too long to judge, or a guarded folder anywhere (a path with a space)
-    pieces = {value.strip()}
-    for part in re.split(r"[\s=,;]+", value):
-        part = part.strip("'\"")
-        for lead in ("file://", "@"):
-            if part.startswith(lead):
-                part = part[len(lead):]
-        if part:
-            pieces.add(part)
-    return any(_a_guarded_path(v, cwd) for v in pieces if v)
-
-
-def _holds_a_guarded_folder(value: str) -> bool:
-    """The value holds the spelling of a guarded folder anywhere: a path with a space splits into pieces that each
-    look harmless (Gate A review, round 2)."""
-    from . import mcp_servers
-    from .vault import HOME
-    home = os.path.expanduser("~")
-    config_dir = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(home, ".claude")
-    spellings = {str(HOME), os.path.realpath(str(HOME)), config_dir, os.path.realpath(config_dir),
-                 *mcp_servers.config_files(), os.path.join(home, ".ssh"), "~/.ssh", "~/.claude", "~/.maisecrets",
-                 "$HOME/.ssh", "${HOME}/.ssh", "$HOME/.claude", "${HOME}/.claude"}
-    # the Codex config and its folder: the helper line and the hooks of Codex live there
-    codex_home = os.environ.get("CODEX_HOME") or os.path.join(home, ".codex")
-    spellings |= {codex_home, os.path.realpath(codex_home), "~/.codex", "$HOME/.codex", "${HOME}/.codex"}
-    return any(sp and sp in value for sp in spellings)
-
-
-def _a_guarded_path(v: str, cwd: str) -> bool:
-    from . import mcp_servers
-    try:
-        if _store_read_match(v) or _in_the_home(v, cwd) or _is_ssh_config_path(v, cwd):
-            return True
-        full = v if os.path.isabs(os.path.expanduser(v)) else os.path.join(cwd or os.getcwd(), v)
-        real = os.path.realpath(os.path.expanduser(full))
-        config_dir = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
-        folder = os.path.realpath(config_dir)
-        codex = os.path.realpath(os.environ.get("CODEX_HOME") or os.path.join(os.path.expanduser("~"), ".codex"))
-        return real in {os.path.realpath(f) for f in mcp_servers.config_files()} or real == folder \
-            or real.startswith(folder + os.sep) or real == codex or real.startswith(codex + os.sep)
-    except (OSError, ValueError):
-        return True                             # a path we cannot judge is refused, not served
 
 
 def _identity(path: str) -> tuple[int, int] | None:

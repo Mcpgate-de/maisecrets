@@ -33,7 +33,7 @@
 
 `mint(kind, value)` makes a canonical reference; `revoke(ref)` withdraws one; `withdraw()` ends the consent, so every
 token dies. Every resolve is recorded in `resolved` (sink type, destination, count; never a value). Standard library
-and the openssl command (harness/vault_server.py makes the certificate).
+and the openssl command (harness/local_tls.py makes the certificate).
 """
 from __future__ import annotations
 
@@ -49,7 +49,7 @@ import time
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from vault_server import _QuietServer, make_cert
+from local_tls import _QuietServer, make_cert
 
 PROCESS_SCOPE = "sensitive-references.resolve.process"
 DISPLAY_SCOPE = "sensitive-references.resolve.display"

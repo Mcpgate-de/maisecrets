@@ -1,0 +1,11 @@
+# c27-the-copy-of-the-config-goes-at-the-next-start: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c27-the-copy-of-the-config-goes-at-the-next-start"
+control = "C27"
+serves = ["M4.3"]
+statement = '''The copy of the client's config that the cleanup makes holds each server's credentials, so the next session start deletes it.'''
+runner = ["tests/test_old_vault_refs.py::ClaudeCodeTests::test_one_start_takes_everything_back_and_the_next_one_the_copy"]
+
+[proof]
+file = "maisecrets/old_vault_refs.py"
+find = '''            done = _drop_backup(mine["backup"])'''
+replace = '''            done = True'''

@@ -63,7 +63,6 @@ MAY_CONNECT = {
 # function that makes one), and what they start. A new place is red until it is counted here, with a reason.
 MAY_START = {
     "hooks/guard.py": (6, "the clipboard tool, with the restart command"),
-    "maisecrets/codex_helper.py": (5, "ps, for the parent process"),
     "maisecrets/codex_trust.py": (2, "codex --version, for the hash form the status checks (#145)"),
     "maisecrets/file_reads.py": (27, "a text extractor for a PDF, ps and ldd"),
     "maisecrets/clipboard.py": (2, "the clipboard tool (read, write)"),

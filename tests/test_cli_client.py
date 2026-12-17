@@ -1,6 +1,6 @@
 """`maisecrets sref` run as a program reads the server list of the client that runs it (#211).
 
-The hook dispatcher sets the client of vault_refs per payload; the CLI never did, so `sref status` in a Codex setup
+The hook dispatcher sets the client of mcp_servers per payload; the CLI never did, so `sref status` in a Codex setup
 read Claude Code's server list and named none of the Codex servers. The real command runs against two synthetic
 client configs; the discovery is replaced and records the server it would ask. No network.
 

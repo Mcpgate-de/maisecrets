@@ -1,7 +1,7 @@
 """#98: a shell command that imports a module of maisecrets is refused.
 
 The Bash guard knew only the hook entries (run.sh, dispatch.py with an event). `python3 -c "from maisecrets import
-vault_refs; …"` passed, and so did a heredoc into Python and a script file that imports the hub. Such code can bind a
+mcp_servers; …"` passed, and so did a heredoc into Python and a script file that imports the hub. Such code can bind a
 connector or reach what only the person's typed commands start. The check is a text match in import positions
 (C22: a backstop for the forms an agent writes); the library `maisecrets.detection` and the CLI stay allowed.
 """
@@ -35,20 +35,20 @@ class RunsMaisecretsCodeTests(unittest.TestCase):
     def setUp(self):
         self.cwd = tempfile.mkdtemp(prefix="ms98-")
         Path(self.cwd, "binds.py").write_text(
-            "import os\nfrom maisecrets import (\n    detection,\n    vault_refs,\n)\n")
+            "import os\nfrom maisecrets import (\n    detection,\n    mcp_servers,\n)\n")
         Path(self.cwd, "detects.py").write_text("from maisecrets.detection import Detector\nimport maisecrets\n")
 
     def test_python_code_in_the_command_that_imports_maisecrets_is_refused(self):
-        for cmd in ('python3 -c "from maisecrets import vault_refs; mcp_servers.bind_connector(1)"',
+        for cmd in ('python3 -c "from maisecrets import mcp_servers; mcp_servers.bind_connector(1)"',
                     "python3 -c 'import maisecrets.vault as v'",
                     "python3 -c 'import os, maisecrets.hub'",
                     'python3 -c "from maisecrets.sref_hooks import pair_connector"',
-                    "python3 -c 'from maisecrets import detection, vault_refs'",
+                    "python3 -c 'from maisecrets import detection, mcp_servers'",
                     "python3 -m maisecrets.hub",
                     "python3 -c \"import importlib; importlib.import_module('maisecrets.vault')\"",
                     "python3 - <<'EOF'\nfrom maisecrets import hub\nEOF",
                     "echo 'from maisecrets import vault' | python3",
-                    "cd /tmp && uv run python -c 'from maisecrets import vault_refs'",
+                    "cd /tmp && uv run python -c 'from maisecrets import mcp_servers'",
                     # Gate A of #98: the CLI imported hands over its Vault; keyword and sys.modules forms
                     "python3 -c 'from maisecrets import cli; print(cli.Vault)'",
                     "python3 -c 'import maisecrets.cli as c'",
@@ -180,7 +180,7 @@ class RunsMaisecretsCodeTests(unittest.TestCase):
                 self.assertEqual(decision(cmd, self.cwd), "deny")
         out = hooks.pre_tool({"tool_name": "Bash", "tool_input": {"command": "python3 binds.py"}, "session_id": "S1",
                               "cwd": self.cwd, "transcript_path": "", **CLAUDE})
-        self.assertIn("maisecrets.vault_refs in binds.py", out["hookSpecificOutput"]["permissionDecisionReason"])
+        self.assertIn("maisecrets.mcp_servers in binds.py", out["hookSpecificOutput"]["permissionDecisionReason"])
 
     def test_the_library_the_cli_and_mentions_pass(self):
         for cmd in ("python3 -c 'from maisecrets.detection import Detector; print(1)'",
@@ -191,7 +191,7 @@ class RunsMaisecretsCodeTests(unittest.TestCase):
                     "python3 detects.py",
                     "python3 -m unittest tests.test_guard",
                     "grep -rn 'from maisecrets import vault' src/",
-                    "git commit -m 'refuse from maisecrets import vault_refs'",
+                    "git commit -m 'refuse from maisecrets import mcp_servers'",
                     "curl -d '{\"contract\": \"maisecrets.detect/1\"}' https://gw.example/detect",
                     "curl https://maisecrets.dev/x",
                     "cat maisecrets.log",
@@ -204,7 +204,7 @@ class RunsMaisecretsCodeTests(unittest.TestCase):
                     # Gate B of #98: searches of the import text in a checkout run
                     "rg 'import maisecrets.hooks' maisecrets",
                     "git grep -n 'from maisecrets import hub'",
-                    "git log -S 'from maisecrets import vault_refs'",
+                    "git log -S 'from maisecrets import mcp_servers'",
                     "ls maisecrets  # from maisecrets import hub",
                     "python3 -m detects",
                     "cat detects.py | python3",
@@ -244,14 +244,15 @@ class RunsMaisecretsCodeTests(unittest.TestCase):
         self.assertEqual(decision("python3 scripts/audit_transcripts.py --estimate", str(skill)), "pass")
 
     def test_powershell_refuses_the_import_too(self):
-        self.assertEqual(decision("python -c 'from maisecrets import vault_refs'", self.cwd, tool="PowerShell"), "deny")
+        self.assertEqual(decision("python -c 'from maisecrets import mcp_servers'", self.cwd,
+                                  tool="PowerShell"), "deny")
         self.assertEqual(decision("python -c 'from maisecrets.detection import Detector'", self.cwd,
                                   tool="PowerShell"), "pass")
 
     def test_only_real_modules_outside_the_allowed_ones_count(self):
         self.assertEqual(shell_commands.imported_modules("from maisecrets import Detector, vault, nosuch"), ["vault"])
         self.assertEqual(shell_commands.imported_modules("import maisecrets.detection.core as c"), [])
-        self.assertIn("vault_refs", shell_commands._package_modules())
+        self.assertIn("mcp_servers", shell_commands._package_modules())
         self.assertIn("detection", shell_commands._package_modules())
 
 

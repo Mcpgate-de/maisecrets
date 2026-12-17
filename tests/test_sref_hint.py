@@ -19,24 +19,18 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _isolate  # noqa: E402,F401  first: a temp vault home, never the real one
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from maisecrets import mcp_servers, ner_health as H, server_net, sref_client as S, vault_refs as V  # noqa: E402
+from maisecrets import mcp_servers, ner_health as H, server_net, sref_client as S  # noqa: E402
 from maisecrets.vault import JsonFileBackend  # noqa: E402
 
 ORIGIN = "https://gw.example.test"
 URL = ORIGIN + "/mcp"
 SERVERS = {"team-gateway": URL, "other": "https://other.example.test/mcp"}
-META = {"resource": URL, "sensitive_references": {"resolve_endpoint": ORIGIN + "/sref/resolve"}}
 LINE = ("💡 maisecrets: the MCP server team-gateway (gw.example.test) can show you masked values on your screen. "
         "To allow it, type: /maisecrets sref login team-gateway")
 
 
 def P(session: str, **extra) -> dict:
     return {"session_id": session, **extra}
-
-
-def _answer(meta: dict):
-    body = json.dumps(meta).encode("utf-8")
-    return lambda *a, **kw: (200, {"content-type": "application/json"}, body)
 
 
 class Base(unittest.TestCase):
@@ -51,10 +45,12 @@ class Base(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
-    def seen(self, meta: dict = META, url: str = URL) -> None:
-        """The anonymous metadata request that maisecrets makes for a token in a result of this server."""
-        with mock.patch.object(V, "_request", _answer(meta)):
-            V.endpoint({}, url, time.monotonic() + 5)
+    def seen(self, offers: object = True, url: str = URL) -> None:
+        """What a metadata answer of this server left in the file. maisecrets before #215 wrote it."""
+        mcp_servers.ENDPOINTS.parent.mkdir(parents=True, exist_ok=True)
+        data = json.loads(mcp_servers.ENDPOINTS.read_text()) if mcp_servers.ENDPOINTS.exists() else {}
+        data[url] = {"endpoint": None, "t": time.time(), "sref": offers}
+        mcp_servers.ENDPOINTS.write_text(json.dumps(data))
 
     def lines(self, payload: dict, cfg: dict | None = None, codex: bool = False) -> list:
         return H.sref_hint_lines(cfg or {"backend": "jsonfile"}, payload, self.backend, codex=codex)
@@ -67,18 +63,15 @@ class OffersTests(Base):
         self.assertTrue(mcp_servers.offers_sref(URL))
         self.assertFalse(mcp_servers.offers_sref(SERVERS["other"]))
 
-    def test_no_block_or_a_resolver_on_another_origin_is_no_offer(self):
-        for meta in ({"resource": URL},
-                     {"sensitive_references": {"resolve_endpoint": "https://elsewhere.example.test/r"}},
-                     {"sensitive_references": "yes"}):
-            with self.subTest(meta=meta):
-                mcp_servers.ENDPOINTS.unlink(missing_ok=True)
-                self.seen(meta)
+    def test_a_record_without_a_plain_yes_is_no_offer(self):
+        for offers in (None, "yes", 1):
+            with self.subTest(offers=offers):
+                self.seen(offers)
                 self.assertFalse(mcp_servers.offers_sref(URL))
 
     def test_an_old_answer_is_no_offer(self):
         self.seen()
-        with mock.patch.object(V.time, "time", return_value=time.time() + mcp_servers.SREF_SEEN_KEEP + 60):
+        with mock.patch.object(mcp_servers.time, "time", return_value=time.time() + mcp_servers.SREF_SEEN_KEEP + 60):
             self.assertFalse(mcp_servers.offers_sref(URL))
 
 
@@ -91,7 +84,7 @@ class HintTests(Base):
 
     def test_no_line_without_an_offer(self):
         self.assertEqual(self.lines(P("s1")), [])
-        self.seen({"resource": URL})
+        self.seen(None)
         self.assertEqual(self.lines(P("s1")), [])
 
     def test_no_line_with_a_login(self):

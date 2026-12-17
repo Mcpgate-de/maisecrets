@@ -1,4 +1,4 @@
-"""Each test starts with the Claude Code client of vault_refs, whatever an earlier test left (#205).
+"""Each test starts with the Claude Code client of mcp_servers, whatever an earlier test left (#205).
 
 The hook dispatcher sets the client of each payload in a process global; a test that sent a Codex payload left
 "codex", and a later test that called the hooks past the dispatcher read Codex's server list. tests/_isolate.py

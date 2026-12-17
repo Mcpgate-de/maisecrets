@@ -4,9 +4,7 @@
 A gateway that writes canonical references (`⟦sref:<kind>:<id>⟧`, optionally with a display part) into tool results
 resolves them for a client of its own: maisecrets logs in once (OAuth 2.1, PKCE S256, a loopback redirect, the
 person consents in the browser), keeps the token in the store, and asks for the values when the model writes a
-reference into a file or a command. The model sees only the reference. This is the successor of the vault
-references (vault_refs.py, the Client-Vault header) and runs beside them behind the setting `sref_resolver` until it
-is proven end to end.
+reference into a file or a command. The model sees only the reference.
 
 - Discovery: `GET /.well-known/oauth-protected-resource[<path>]` names `sensitive_references.resolve_endpoint`,
   its scope and its sink profiles; the authorization server's metadata names the authorize, token and register

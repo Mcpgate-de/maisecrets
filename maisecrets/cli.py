@@ -651,18 +651,6 @@ def cmd_status(args: list[str]) -> int:
         except OSError:
             n = 0
         print(f"{name}: {n} lines")
-    from . import codex_servers, mcp_servers, vault_refs
-    for line in vault_refs.grouped_lines(v.cfg, v.backend):
-        print(line)
-    if codex_servers.config_path().is_file():
-        # the command does not know which client started it: the Codex profile gets its own lines when it exists
-        before = dict(mcp_servers._CLIENT)
-        mcp_servers.use_client("codex")
-        try:
-            for line in vault_refs.grouped_lines(v.cfg, v.backend):
-                print(line)
-        finally:
-            mcp_servers._CLIENT.update(before)      # the client this run had, a hook's payload client too (#211)
     print(ner_setup.describe(conf))
     if probe:
         print("  " + probe[1])

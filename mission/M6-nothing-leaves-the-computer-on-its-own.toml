@@ -2,13 +2,13 @@
 mission = "M6"
 promise = "maisecrets sends nothing off the computer on its own: no telemetry, no network connection of its hooks or its mod; text goes only to a service the person set up. Its hooks read only the files PRIVACY.md lists."
 actors = ["A5"]
-controls = ["C33", "C24", "C30", "C30a", "C22"]
+controls = ["C22", "C24", "C27", "C30", "C30a", "C33"]
 invariants = ["I5"]
 ends = "A command that the person or the agent runs; an MCP server, a name service or a gateway that the person added, and the image pull of a name container the person set up; the Windows Credential Locker may roam through a Microsoft account (PRIVACY.md)."
 
 [[part]]
 id = "M6.1"
-says = "No hook opens a network connection unless the person set up a service for it (a name service, a gateway, a vault server) or runs an ssh command with a value in the sandbox."
+says = "No hook opens a network connection unless the person set up a service for it (a name service, a gateway) or runs an ssh command with a value in the sandbox."
 
 [[part]]
 id = "M6.2"

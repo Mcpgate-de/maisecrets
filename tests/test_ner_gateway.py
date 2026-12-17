@@ -34,7 +34,7 @@ from maisecrets.vault import JsonFileBackend  # noqa: E402
 HAS_OPENSSL = shutil.which("openssl") is not None
 if HAS_OPENSSL:
     from sref_server import NER_SCOPE, SrefServer  # noqa: E402
-    from vault_server import make_cert  # noqa: E402
+    from local_tls import make_cert  # noqa: E402
 
 _CERT: tuple | None = None
 TEXT = "the ticket of Dana " + "Okafor is open"

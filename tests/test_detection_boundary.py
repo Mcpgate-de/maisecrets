@@ -49,7 +49,7 @@ CORE = frozenset({"__init__", "detect", "detection", "detection.core", "detectio
 # scan that is given its regions, its sources and its references imports none of these (ReferencesTests).
 NOT_YET_OUT = frozenset({"home", "placeholder", "sources", "term_files", "user_rules", "value_files"})
 # a scan never imports the store, also with a term list and an import of values in place
-NEVER = frozenset({"vault", "rehydration", "vault_refs", "hooks", "settings"})
+NEVER = frozenset({"vault", "rehydration", "mcp_servers", "hooks", "settings"})
 
 
 def private_uses(source: str) -> list[tuple[int, str]]:

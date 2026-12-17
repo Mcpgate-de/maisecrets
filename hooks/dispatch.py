@@ -532,32 +532,23 @@ if len(sys.argv) == 2 and sys.argv[1] == "session-start":
                     out["systemMessage"] = _sep(out) + note
             else:
                 guard_off_by_policy()
-    # vault references: the key header on the user-scope MCP servers of this profile (maisecrets/vault_refs.py); in
-    # Codex the helper line of codex_vault.py
     try:
-        from maisecrets import mcp_servers, released_values, vault_refs  # noqa: E402
+        from maisecrets import mcp_servers, released_values  # noqa: E402
         mcp_servers.use_client("codex" if codex else "claude")
         try:
             released_values.prune_released(v.backend)   # the values a server gave leave the store after their hour
-        except Exception:  # noqa: BLE001 - the next start or tool output prunes them; the header does not wait for it
+        except Exception:  # noqa: BLE001 - the next start or tool output prunes them
             pass
         if codex:
-            from maisecrets import codex_servers, codex_vault  # noqa: E402
+            from maisecrets import codex_servers  # noqa: E402
             if codex_servers.available():
                 codex_servers.note_session(payload)  # the folder whose project layers Codex uses for this session
-                if codex_vault.STATE.exists():
-                    codex_vault.place_helper()     # an update of the plugin brings a new helper
-        note = vault_refs.ensure_headers(cfg, v.backend)
-    except Exception:  # noqa: BLE001 - never stops a session start; without the header no value comes back
-        note = None
-    if note:
-        out["systemMessage"] = _sep(out) + note
-    # the state of each server with a header: one status probe per origin (no value, no token), all inside one
-    # budget, and a line once when the state changed since the person last heard it
+    except Exception:  # noqa: BLE001 - never stops a session start; without the folder no Codex reference resolves
+        pass
     try:
-        from maisecrets import mcp_servers, released_values, vault_refs  # noqa: E402
-        note = vault_refs.session_check(cfg, v.backend)
-    except Exception:  # noqa: BLE001 - a state check never stops a session start
+        from maisecrets import old_vault_refs  # noqa: E402
+        note = old_vault_refs.clean(v.backend)     # what the removed vault references left (#215)
+    except Exception:  # noqa: BLE001 - never stops a session start; the next one tries again
         note = None
     if note:
         out["systemMessage"] = _sep(out) + note

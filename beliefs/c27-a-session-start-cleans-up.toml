@@ -1,0 +1,11 @@
+# c27-a-session-start-cleans-up: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c27-a-session-start-cleans-up"
+control = "C27"
+serves = ["M4.3"]
+statement = '''A session start takes back the header, the keys and the state files that the removed vault references left, and tells the person once.'''
+runner = ["tests/test_old_vault_refs.py::SessionStartTests::test_the_start_cleans_and_tells_the_person_once"]
+
+[proof]
+file = "hooks/dispatch.py"
+find = '''        note = old_vault_refs.clean(v.backend)'''
+replace = '''        note = None'''

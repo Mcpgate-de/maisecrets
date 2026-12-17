@@ -259,16 +259,12 @@ rules, the regions and the number of label languages.
   fingerprints, never a value), `audit.log`, `events.log`, `hooks.log`,
   `pending/`, `.announced`, `destinations.json` (where each value went, never a
   value), `incidents.json` and `incident-marker.*` folders (maisecrets' own
-  failures as closed codes), `vault-refs/` (the server tokens seen, the key ids
-  and the endpoint of each server; never a value or a key; the values a server
+  failures as closed codes), `sref/` (the references a session received, by
+  their id), `vault-refs/` (the names of the store entries below, the folder
+  each Codex session began in; never a value or a key; the values a gateway
   gave stay in the store while the session works, so their echo in a tool
   result is redacted: one hour after the session's last tool result, at most
-  24 hours, and they go when the session ends); one
-  `Client-Vault` header per user-scope MCP server in the config file the
-  client uses (`~/.claude/.config.json` when it is not empty, else
-  `~/.claude.json`), with a backup beside it ("Vault references"); in Codex one `http_headers_helper` line per such server in
-  `~/.codex/config.toml` instead, with the helper `~/.maisecrets/bin/codex-vault-helper.py` and its state file
-  `vault-refs/codex-helper.json`; the value FIFOs in the per-user runtime or temp
+  24 hours, and they go when the session ends); the value FIFOs in the per-user runtime or temp
   directory; the vault backend; on a blocked prompt the clipboard. With
   `scrub_transcript` on, it masks the raw value inside the client's transcript
   file named in the hook payload, in place, because the client writes the

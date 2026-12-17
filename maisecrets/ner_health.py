@@ -358,7 +358,7 @@ _SREF_HINT_MAX = 3          # store reads at a session start: one per gateway wi
 def sref_hint_lines(cfg: dict, payload: dict, backend=None, codex: bool = False) -> list[str]:
     """#109: a gateway of the person's configuration offers Sensitive References and maisecrets holds no login for it.
     One line per gateway (origin) and session at the session start, the same claim as a name-source cause (cause
-    `sref_offered`). From the file only: the metadata answer that vault_refs.endpoint read already (an anonymous
+    `sref_offered`). From the file only: a metadata answer that maisecrets kept (an anonymous
     request, for a token in a result of that server) and the login in the store. No request, nothing to the gateway.
     Not for a gateway that is the name source (start_line names its login), not in Cowork (a login there lasts one
     task), and not for a server the person named in sref_hint_off. A name that cannot go into the command as one word

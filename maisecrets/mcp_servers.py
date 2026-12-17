@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 from .state_files import DIR, _read_again, _read_json, _read_or_raise
 from .vault import _DEFAULT_HOME, HOME, _lock_for, atomic_write
 
-ENDPOINTS = DIR / "endpoints.json"    # origin + path -> {"endpoint", "t"}
+ENDPOINTS = DIR / "endpoints.json"    # origin + path -> {"t", "sref"}: what a server's metadata named
 _CLIENT = {"name": "claude"}
 
 
@@ -63,20 +63,6 @@ def claude_json() -> Path:
     except (OSError, ValueError):
         pass
     return other
-
-
-def config_files() -> list[str]:
-    """Every file the client may read, the chosen one first: a Bash value that names one is refused (C27). The plain
-    `.claude.json` stays in the list when a custom OAuth URL names another global file (Gate B review)."""
-    chosen = claude_json()
-    base = os.environ.get("CLAUDE_CONFIG_DIR")
-    plain = (Path(base) if base else Path.home()) / ".claude.json"
-    out: list[str] = []
-    for f in (chosen, legacy_file(), global_file(), plain):
-        # a relative name (an empty CLAUDE_CONFIG_DIR) would refuse every value that holds `.config.json`
-        if f.is_absolute() and str(f) not in out:
-            out.append(str(f))
-    return out
 
 
 def profile() -> str:
@@ -451,8 +437,8 @@ SREF_SEEN_KEEP = 7 * 86400
 
 
 def offers_sref(url: str) -> bool:
-    """The last metadata answer of this MCP URL (endpoint(), within SREF_SEEN_KEEP) named Sensitive References. Reads
-    the file only: no request (#109)."""
+    """The last metadata answer of this MCP URL that maisecrets kept (within SREF_SEEN_KEEP) named Sensitive References.
+    Reads the file only: no request (#109)."""
     origin = origin_of(url)
     if not origin:
         return False

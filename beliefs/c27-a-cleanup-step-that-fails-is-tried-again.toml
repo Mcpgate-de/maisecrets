@@ -1,0 +1,13 @@
+# c27-a-cleanup-step-that-fails-is-tried-again: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c27-a-cleanup-step-that-fails-is-tried-again"
+control = "C27"
+serves = ["M4.3"]
+statement = '''When the client's config is locked, the store refuses or a file cannot go, the record of the key ids stays, so the next session start tries again.'''
+runner = ["tests/test_old_vault_refs.py::ClaudeCodeTests::test_a_locked_config_is_tried_again_at_the_next_start", "tests/test_old_vault_refs.py::ClaudeCodeTests::test_a_store_that_refuses_keeps_the_record_and_the_line_comes_once", "tests/test_old_vault_refs.py::ClaudeCodeTests::test_a_file_that_cannot_go_keeps_the_record"]
+
+[proof]
+file = "maisecrets/old_vault_refs.py"
+find = '''    if done:
+        with contextlib.suppress(OSError, RuntimeError):'''
+replace = '''    if True:
+        with contextlib.suppress(OSError, RuntimeError):'''

@@ -1,10 +1,10 @@
 """The Sensitive References a session received: maisecrets resolves a reference only when an MCP result of the same
-session showed it, as it does for the tokens of a vault (vault_refs.note_result, C27).
+session showed it (C31).
 
 A note is kept per profile, gateway origin and reference id (kind and id; the display part may change or go). It
 holds the sessions that saw the reference in the last NOTE_TTL. A reference that the model itself sent to the gateway
 in a call is never noted, then or later: a gateway that stores text and shows it again would give a planted reference
-a sighting (the same rule as vault_refs SENT). Only an MCP server of the user's own configuration (user scope) counts.
+a sighting (SENT). Only an MCP server of the user's own configuration (user scope) counts.
 """
 from __future__ import annotations
 
@@ -25,24 +25,23 @@ HINTS = DIR / "hints.json"            # profile -> origin -> [session ids]: the 
 # and "offer:<origin>" -> [session ids] whose input box got the login command (first_offer), and
 # "sender:<origin>" -> {session id: server name} that sent the references (first_hint)
 MAX_NOTES_PER_ORIGIN = 5000
-NOTE_TTL = 24 * 3600                  # a token seen longer ago than this stays text
+NOTE_TTL = 24 * 3600                  # a reference seen longer ago than this resolves no more
 MAX_SESSIONS_PER_NOTE = 20
-# the whole work of the post-tool hook here: every lock wait, the metadata request and the header write. Each lock
-# waited up to its own 6 s before, one after the other: more than 16 s in the worst case, and then the watchdog
-# withheld the output of the tool (L1, 2026-10-16). The rest of the hook (the redaction) keeps the other 8 s
+# every lock wait of the post-tool hook here: the watchdog withholds the output after 16 s, and the redaction keeps the
+# other 8 s (L1, 2026-10-16)
 NOTE_BUDGET = 8.0
-SENT_BUDGET = 2.0       # the tokens of a call, before it runs (note_sent): the pre-tool watchdog ends at 7 s
+SENT_BUDGET = 2.0       # the references of a call, before it runs (note_sent): the pre-tool watchdog ends at 7 s
 
 
 def _plain_brackets(s: str) -> str:
-    """s with the JSON escapes of the two brackets read: a server that parses JSON text gets the token. Other
-    encodings (base64, a split token) are not read."""
+    """s with the JSON escapes of the two brackets read: a server that parses JSON text gets the reference. Other
+    encodings (base64, a split one) are not read."""
     return re.sub(r"\\u27e([67])", lambda m: OPEN if m[1] == "6" else CLOSE, s, flags=re.I) if "\\u27" in s else s
 
 
 def _fresh(t, now: float) -> bool:
     """A note time within NOTE_TTL, and not more than a minute ahead of the clock: a time ahead would count again once
-    the clock reaches it (#202, as vault_refs does for server tokens)."""
+    the clock reaches it (#202)."""
     return isinstance(t, (int, float)) and now - NOTE_TTL < t <= now + 60
 
 def _lock(deadline: float | None):
@@ -125,7 +124,7 @@ def displays(refs: list, session: str | None) -> dict:
 
 
 def note_sent(payload: dict, deadline: float | None = None) -> None:
-    """PreToolUse of an MCP tool: the references of this call are recorded before it runs (vault_refs.note_sent)."""
+    """PreToolUse of an MCP tool: the references of this call are recorded before it runs."""
     asked: set = set()
     _keys(payload.get("tool_input"), asked)
     if not asked:
@@ -140,7 +139,8 @@ def note_sent(payload: dict, deadline: float | None = None) -> None:
 
 
 def _mark_sent(origin: str, asked: set, now: float, deadline: float | None) -> dict:
-    """As vault_refs._mark_sent, for the references. Under the lock."""
+    """Records the references the model sent to this origin; returns every one it sent there in the last NOTE_TTL.
+    Under the lock."""
     sent_all = _read_or_raise(SENT, deadline)
     sent = _part(_part(sent_all, profile()), origin)
     stale = [k for k, t in sent.items() if not (isinstance(t, (int, float)) and t > now - NOTE_TTL)]

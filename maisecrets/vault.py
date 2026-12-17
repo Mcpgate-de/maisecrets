@@ -1673,8 +1673,8 @@ class Vault:
     @_mutating
     def record_server(self, keys: list[str], session: str | None, tool: str, context: str,
                       audit_ids: dict | None = None) -> str:
-        """Values a server gave (vault_refs.py), named `KEY@host`: the limiter for all of them together, then one
-        audit line each. They have no entry, so the session rule of the store does not apply; vault_refs does it.
+        """Values a server gave (sref_hooks.py), named `KEY@host`: the limiter for all of them together, then one
+        audit line each. They have no entry, so the session rule of the store does not apply; sref_notes does it.
         audit_ids: `KEY@host` -> the gateway's audit id of its release (Sensitive References), written in its line."""
         failed = self._limit_all(keys, session)
         if failed:
@@ -1963,9 +1963,8 @@ class Vault:
         if hasattr(self.backend, "remove_orphan_parts"):
             deleted += self.backend.remove_orphan_parts()   # parts no head names (Gate A, #75)
         for key in keys:
-            # the fingerprint key and the vault reference keys (vault_refs.py) are no values: a new key would unlink
-            # every server
-            if key != FP_KEY_ENTRY and not key.startswith(("_maisecrets_vref_", "_maisecrets_vrel_")):
+            # the fingerprint key is no value, and released_values.py keeps its own index
+            if key != FP_KEY_ENTRY and not key.startswith("_maisecrets_vrel_"):
                 try:
                     self.backend.delete(key)
                     deleted += 1
@@ -2092,10 +2091,8 @@ def wipe_everything(cfg: dict, run_dir: str | None = None) -> tuple[int, list[st
             # another maisecrets process held the terms lock: say what is left and how to finish, never success
             problems.append(f"{', '.join(term_files)} not deleted (another maisecrets process held the terms lock; "
                             "run the wipe again)")
-        # vault-refs: the server tokens seen and sent, the key ids and the endpoints (vault_refs.py); its keys
-        # are in the store
-        # the copies maisecrets made beside the client's own files: the config copy before a header change
-        # (vault_refs) and the settings copies of /maisecrets:guard install. Both may hold tokens (#90)
+        # the copies maisecrets made beside the client's own files: the config copy of the old vault references
+        # (old_vault_refs.py) and the settings copies of /maisecrets:guard install. Both may hold tokens (#90)
         for f in _outside_copies():
             try:
                 f.unlink()

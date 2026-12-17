@@ -515,7 +515,8 @@ def _segments(command: str, ctxs: list[str]) -> list[dict]:
     return segs
 
 
-_REF_RE = _LazyRx(r"⟦[^⟦⟧]*⟧")
+# not a token of the old vault references (PROTOCOL.md section 4): it is text, and no value goes in its place
+_REF_RE = _LazyRx(r"⟦(?![A-Z][A-Z0-9_]{0,39}?_[1-9]\d{0,8}[:⟧])[^⟦⟧]*⟧")
 
 
 def _value_reaches(command: str, ctxs: list[str], segs: list[dict]) -> list[bool]:
@@ -630,7 +631,7 @@ def _refusal_for(command: str, ctxs: list[str]) -> str | None:
     # A word that only mentions ssh (ansible -c ssh, a path ending in /rsync) does not count (final
     # review and differential test against 0.5.2, 2026-09-28)
     segs = _segments(command, ctxs)
-    # every token, a server's too (vault_refs.py): offsets of the stored-value form alone missed `scp f h:⟦NAME_2⟧`
+    # a gateway's reference too (C31): offsets of the stored-value form alone missed a server's (`scp f h:⟦NAME_2⟧`
     offsets = [m.start() for m in _REF_RE.finditer(command) if ctxs[m.start()] != "comment"]
     if offsets and _SSH_VAR_RE.search(plain):
         return "a variable that names an ssh command would hand the value to ssh in a form that cannot be checked"
@@ -1340,7 +1341,7 @@ def imported_modules(text: str) -> list[str]:
         if sub:
             found.append(sub.split(".")[0])
         else:
-            # `from maisecrets import detection, vault_refs`: each name, also in a list in parentheses
+            # `from maisecrets import detection, mcp_servers`: each name, also in a list in parentheses
             # the name alone: a quote or a parenthesis that closes the code may follow it (`… import vault'`)
             found += [w.group(0) for n in m.group(2).split(",") if (w := re.search(r"\w+", n))]
     for m in _IMPORT_RE.finditer(text):

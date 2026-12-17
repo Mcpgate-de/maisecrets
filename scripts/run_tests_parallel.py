@@ -34,7 +34,7 @@ import _cpus  # noqa: E402
 
 # the files that took longest on the reference host (2026-11-01, 25 s and more), slowest first: started first, so the
 # run ends with short ones
-SLOW_FIRST = ("test_cli_matrix", "test_vault_refs", "test_label_languages", "test_rules_from_the_catalogs",
+SLOW_FIRST = ("test_cli_matrix", "test_label_languages", "test_rules_from_the_catalogs",
               "test_word_values_not_hunted", "test_invariant_model_output", "test_rules_from_other_detectors",
               "test_skill")
 # run after all others, one at a time: their bounds are CPU seconds, and load raises those too (#197)

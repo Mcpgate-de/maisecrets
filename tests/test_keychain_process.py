@@ -620,11 +620,11 @@ class HookPathCatchesTests(unittest.TestCase):
                 self.assertEqual([i["t"] for i in left], [0, 0], "expired and indexed: the next prune deletes them")
 
     def test_the_notes_of_a_tool_result(self):
-        from maisecrets import hooks, sref_hooks, vault_refs
+        from maisecrets import hooks, sref_hooks
         mcp = {"hook_event_name": "PostToolUse", "tool_name": "mcp__fake__read", "session_id": "S1",
-               "tool_input": {}, "tool_response": "fake output \u27e6EMAIL_1\u27e7"}
+               "tool_input": {}, "tool_response": "fake output"}
         bash = {**mcp, "tool_name": "Bash", "tool_input": {"command": "true"}, "tool_response": "fake output"}
-        for name, target, payload in (("note_result", mock.patch.object(vault_refs, "note_result"), mcp),
+        for name, target, payload in (("sref note of an MCP result", mock.patch.object(hooks, "_sref_note"), mcp),
                                       ("sref note", mock.patch.object(hooks, "_sref_note"), bash),
                                       ("account", mock.patch.object(sref_hooks, "account_notice"), bash)):
             with self.subTest(name=name):

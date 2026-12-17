@@ -281,13 +281,10 @@ def login_offered(session: str | None, command: str) -> bool:
     return bool(origin) and sref_notes.first_offer(origin, session)
 
 
-def canonical(text: str, session: str | None, cfg: dict | None = None) -> str:
-    """text with each server token (vault_refs.canonical_noted) and each reference this session received in its
-    canonical form, without the display part. The display is chosen by whoever wrote the text; a quote or `$(` in it
-    moved the shell analysis of a command (Fable review, 2026-11-02: `⟦sref:email:ID:'⟧ | base64` passed the
-    refusals). The canonical form holds [A-Za-z0-9_:-] only."""
-    from . import vault_refs
-    text = vault_refs.canonical_noted(text, cfg, session)
+def canonical(text: str, session: str | None) -> str:
+    """text with each reference this session received in its canonical form, without the display part. The display is
+    chosen by whoever wrote the text; a quote or `$(` in it moved the shell analysis of a command (Fable review,
+    2026-11-02: `⟦sref:email:ID:'⟧ | base64` passed the refusals). The canonical form holds [A-Za-z0-9_:-] only."""
     if "sref:" not in text:
         return text
     from . import sref_client, sref_notes

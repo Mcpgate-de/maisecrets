@@ -21,7 +21,7 @@ from .vault import _DEFAULT_HOME, HOME, _lock_for, atomic_write
 
 
 def available() -> bool:
-    """Codex vault references run here: tomllib exists and this is not Windows (not measured there)."""
+    """The server of a Codex tool name can be told: tomllib exists, and this is not Windows (not measured there)."""
     return os.name != "nt" and codex_layers._toml() is not None
 
 
@@ -231,7 +231,7 @@ def mcp_server_of(payload: dict) -> dict | None:
 
 
 def may_change_config() -> bool:
-    """As vault_refs._may_change_config for Claude Code: a test home never changes the person's Codex config."""
+    """As mcp_servers._may_change_config for Claude Code: a test home never changes the person's Codex config."""
     if not available():
         return False
     if os.environ.get("MAISECRETS_TEST_HOME_OWNED"):

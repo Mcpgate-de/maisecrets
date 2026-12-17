@@ -31,7 +31,7 @@ from maisecrets.vault import JsonFileBackend  # noqa: E402
 HAS_OPENSSL = shutil.which("openssl") is not None
 if HAS_OPENSSL:
     from sref_server import SrefServer  # noqa: E402
-    from vault_server import make_cert  # noqa: E402
+    from local_tls import make_cert  # noqa: E402
 
 VALUE_MAIL, VALUE_NAME = "value-one@example.org", "Value Two"
 _CERT: tuple | None = None
@@ -643,6 +643,40 @@ class SrefClientTests(unittest.TestCase):
         self.assertTrue(S.logged_in(self.backend, self.found["origin"]))
         self._refresh_in_process(8)
         self.assertEqual(self.srv.refreshes, [old])
+
+    def test_a_server_that_drips_its_headers_ends_at_the_deadline(self):
+        # one header line every 0.3 s: each read is short, the whole answer is not
+        import http.server
+        import ssl
+        import threading
+        from local_tls import _QuietServer
+        from maisecrets import server_net
+
+        class Drip(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                self.wfile.write(b"HTTP/1.1 200 OK\r\n")
+                for i in range(20):
+                    time.sleep(0.3)
+                    self.wfile.write(f"X-Drip-{i}: x\r\n".encode())
+
+            def log_message(self, *a) -> None:
+                pass
+        server = _QuietServer(("127.0.0.1", 0), Drip)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(*_cert())
+        server.socket = ctx.wrap_socket(server.socket, server_side=True)
+        server.daemon_threads = True
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        began = time.monotonic()
+        with self.assertRaises(TimeoutError) as cm:
+            server_net._request({"client_vault_cafile": _cert()[0]}, "GET",
+                                f"https://127.0.0.1:{server.server_address[1]}/", {}, None, began + 1.0)
+        self.assertLess(time.monotonic() - began, 3.0)
+        self.assertTrue(server_net.sent_before(cm.exception), "the request left this computer")
 
     def test_a_connect_timeout_inside_the_callers_deadline_is_no_outage(self):
         # Gate A round 2: socket.timeout is no TimeoutError before Python 3.10; a connect that the caller's short

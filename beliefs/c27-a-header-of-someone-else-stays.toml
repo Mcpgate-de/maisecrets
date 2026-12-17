@@ -1,0 +1,11 @@
+# c27-a-header-of-someone-else-stays: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c27-a-header-of-someone-else-stays"
+control = "C27"
+serves = ["M4.2"]
+statement = '''The cleanup removes a Client-Vault header only when it carries the id of a key that this client profile made; every other header stays, and the file keeps its bytes.'''
+runner = ["tests/test_old_vault_refs.py::ClaudeCodeTests::test_a_header_of_someone_else_stays"]
+
+[proof]
+file = "maisecrets/old_vault_refs.py"
+find = '''            if m and m["kid"] in kids:'''
+replace = '''            if m:'''

@@ -273,15 +273,15 @@ Measured with maisecrets 0.9.35 in a Team organization on Claude Code 2.1.332: t
 - `gateway_servers`: the MCP servers that resolve placeholders themselves (a list of server names).
 - `sref_hint_off`: the MCP servers for which the session start does not say how to sign in (a list of server
   names). Without it, a gateway that offers Sensitive References and has no login gets one line per session:
-  `/maisecrets sref login NAME`. maisecrets knows the offer from the metadata answer it reads for a token of that
-  server already; the line sends no request.
+  `/maisecrets sref login NAME`. maisecrets knows the offer only from a metadata answer that a
+  version before 0.9.65 kept, for 7 days at most; the line sends no request.
 - `ssh_host_groups`: hosts that one typed ssh window covers together (`{"web": ["web1", "web2"]}`).
 
 ### Settings the panel does not offer
 
 The `/maisecrets` panel and the `/maisecrets settings` table leave out the settings that only weaken a protection
-when a person changes them: `strip_hidden_characters`, `scrub_transcript`, `block_at_mentions`, `client_header`,
-`ssh_via_sandbox`, `pass_agent_reports`, `max_keys_per_session`, `max_resolves_per_hour`. Set them in
+when a person changes them: `strip_hidden_characters`, `scrub_transcript`, `block_at_mentions`, `ssh_via_sandbox`,
+ `pass_agent_reports`, `max_keys_per_session`, `max_resolves_per_hour`. Set them in
 `config.json` or in the machine policy; a policy value cannot be changed by the person. The typed command still
 changes one, with the checks of C22, so that a person who meets the limiter can raise it.
 
@@ -824,105 +824,23 @@ and at session start, so a tool hook only loads it.
 
 ## Vault references
 
-An MCP server can mask a value in its result, for example a customer's e-mail
-address, with a token such as `⟦EMAIL_1:ma•••@example.org⟧` (no `c`: the server
-made it). Without maisecrets, a file that the AI writes from that result holds
-the token. With maisecrets and a server that supports vault references, the
-file holds the real value, and the AI still sees only the token.
+Removed in 0.9.65. [Sensitive References](#sensitive-references) replaced them: a gateway shows the AI a reference with
+a random name, and maisecrets puts the value into your file or command after you signed in once. A token of the old form
+(`⟦EMAIL_1⟧`, no `c`) is plain text now: maisecrets asks no server for it and refuses no call because of it.
 
-How it works (`docs/PROTOCOL.md` section 4):
+If you used vault references, the next start of Claude Code or Codex cleans up, once for each client profile:
 
-1. Until an MCP server that you added yourself (user scope, an `https` URL)
-   sends such a token, maisecrets asks no server and writes nothing into
-   the client's config file. Tokens in a Bash output, a file, a web page or from a
-   server in a project's `.mcp.json` start nothing.
-2. With the first token of that server, maisecrets asks it once for its
-   metadata (RFC 9728). Only if the server names a vault endpoint there does
-   maisecrets make a random key for it and write a `Client-Vault` header with
-   a hash of that key into that server's entry in the config file that
-   Claude Code itself uses: `~/.claude/.config.json` when that file is not
-   empty, else `~/.claude.json` (both in `CLAUDE_CONFIG_DIR` when it is set;
-   the rule of 2.1.301). The other file is then an old copy, and maisecrets
-   never reads or writes it. `/maisecrets status all` names the file. It
-   changes nothing else in the file and keeps a backup beside it. You see a
-   notice once, with one step: type `/mcp reconnect <server name>` (or start
-   Claude Code again). The reconnect reads the server entry again, its
-   headers included, and every later request carries the header (measured
-   with 2.1.302). A server without the field gets no header, and maisecrets
-   asks it again at the earliest after an hour.
-3. The server links the hash to you when you log in to it. A link that comes
-   from an existing login waits a day. The server tells you on its own
-   channel; Claude Code does not show a server's notice in the chat
-   (measured with 2.1.302). To use it earlier, activate it on the server's
-   connections page, or sign in to the server again in the browser. You can
-   revoke it there too. After a tool result of that server, maisecrets notes
-   the tokens in it. The result does not change.
-4. When the AI writes such a token into a file or a Bash command, maisecrets
-   asks the server for the values, with the key, and puts them in. It gets all
-   values or none. If the server refuses, the call is denied, and the reason
-   names the state of the server and your next step (the table below).
+- The `Client-Vault` header goes out of the client's config file. maisecrets removes only a header with a key of its own;
+  a header that you or another program wrote stays. In Codex the same holds for the `http_headers_helper` line.
+- The keys go out of the store, and the old state files and the Codex helper program are deleted.
+- One line tells you about a change of the config file. A copy of the file as it was stays beside it until the next start
+  (`<config>.maisecrets-backup`; for Codex in `~/.maisecrets/vault-refs/`).
 
-`/maisecrets status all` groups the servers by state ("active: …", "not used
-yet: …"); a server in a state that needs a step of yours keeps its own line,
-with the time of the last answer. It asks once per server origin that has a key on this
-computer (an empty request that can return no value); two entries on one
-origin share the key and the answer. At a session start maisecrets asks the
-same question once per such origin, within 5.5 s for all, and tells you in
-one line when a state changed since you last saw it. The deny reason of a Write, Edit or Bash call uses the same words:
+When the config file is locked or the store does not answer, maisecrets tries again at the next start.
 
-| State | What you do (Claude Code) | In Codex |
-|---|---|---|
-| not used yet (no server token seen, or the server names no vault endpoint) | nothing | nothing |
-| header written | type `/mcp reconnect <server name>` (or start Claude Code again) | start Codex again |
-| waiting for activation until `<time>` | activate it on the server's connections page, or sign in to the server again in the browser | the same |
-| active | nothing | nothing |
-| this key is quarantined (used by two accounts) or revoked | nothing: maisecrets makes a new key at the next start, and you see the header step again | the same, then start Codex again |
-| the server's operator switch is off | ask the server's operator | the same |
-
-The server gives the same answer for a quarantined key, a revoked key and a
-key it never saw. maisecrets tells them apart only by its own record: a key
-that the server once answered as active or waiting is "quarantined or
-revoked" now, any other key is "header written". A key that a server bound
-and quarantined before maisecrets asked it once reads as "header written".
-A revoke alone makes maisecrets make a new key at the next start. To stop
-the link for good, turn the feature off: `client_header:
-false` (`/maisecrets settings client_header false`) turns it off (in Codex at
-the next connection to the server) and removes
-the header again. A server behind a
-certificate authority of your own needs `client_vault_cafile`. On Windows a
-Bash command gets no server value.
-
-**In Codex** (measured with codex-cli 0.162.0 and 0.155.1) the same steps
-hold, with three differences:
-
-- maisecrets writes no header into `~/.codex/config.toml` (or
-  `$CODEX_HOME/config.toml`). A repository's `.codex/config.toml` can give
-  your server entry another URL: Codex merges it over your file, and it trusts
-  a project on its own when its sandbox may write there. A fixed header would
-  then go to that URL. So maisecrets adds one line, `http_headers_helper`, to
-  that one entry. Codex runs this command when it connects to the server. It
-  prints the header only when no `.codex/config.toml` of the folder you work
-  in, or of a folder above it, names MCP servers, and only in the first folder
-  of that Codex process, within two minutes of its start; else it prints
-  nothing. The server needs the header only once, to link your key, so this
-  limit costs little: in the desktop app a later chat in another folder sends
-  no header until the app starts again.
-  maisecrets changes no other byte of the file, does not touch a file that
-  does not parse or that lies in a git repository, and keeps a backup in its
-  own folder (`~/.maisecrets/vault-refs/`) until the next start that changes
-  nothing.
-- The values come from the next start of Codex: a new `codex` run sends the
-  header, an open session does not (measured with codex-cli 0.162.0). Codex
-  shows the notice as a warning of the hook in its terminal UI; `codex exec`
-  does not print it.
-- In a repository that brings its own MCP servers, maisecrets notes no token
-  and sends no header. Codex vault references need Python 3.11 or later
-  (`tomllib`), and they are off on Windows in this version. `apply_patch` and
-  Bash (macOS, Linux) get the values.
-
-The limit: an AI agent that runs as your user can read the key from the
-store, as it can read any stored value. The server's cap, its audit and the
-revoke bound that. A value written into a file is plain text there.
+The setting `client_header` has no effect any more. A `config.json` or a machine policy that still has it loads without an
+error or a warning; you can delete the line. `client_vault_cafile` stays: it names the file of a certificate authority of
+your own, for a gateway and a name service.
 
 ## Sensitive References
 
