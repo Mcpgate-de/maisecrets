@@ -1,0 +1,11 @@
+# c31-a-value-of-a-server-names-no-guarded-file-in-a-command: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c31-a-value-of-a-server-names-no-guarded-file-in-a-command"
+control = "C31"
+serves = ["M3.3"]
+statement = "The value of a Sensitive Reference that names a file of maisecrets, of ssh or of the client configuration, or that holds a NUL character, reaches no Bash command: the child that fetches it refuses, and the command does not run (#217)."
+runner = ["tests/test_sref_hooks.py::SrefBashTests::test_a_value_that_names_a_guarded_file_or_holds_a_nul_reaches_no_command"]
+
+[proof]
+file = "maisecrets/sref_hooks.py"
+find = "    if _names_a_guarded_file(got[key][0], cwd):"
+replace = "    if False:"

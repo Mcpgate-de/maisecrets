@@ -1656,8 +1656,8 @@ def _pre_bash(payload: dict, cfg: dict, tool_input: dict) -> dict:
             if approve:
                 # the first use: its FIFO sits where nobody can list it, so reading it proves the yes
                 fifo = os.path.join(_sealed_dir(), os.path.basename(fifo))
-            sref = {"key": key, "session": session, "program": _program_of(command), "command": command[:2000]} \
-                if key in srefs else None
+            sref = {"key": key, "session": session, "program": _program_of(command), "command": command[:2000],
+                    "cwd": str(payload.get("cwd") or "")} if key in srefs else None
             if not _serve_value_later(fifo, value or "", approve=approve, sref=sref):
                 _unserve(served)
                 return _deny(f"maisecrets: the value for ⟦{key}⟧ could not be prepared for delivery "

@@ -96,6 +96,35 @@ class SrefBashTests(unittest.TestCase):
         self.assertEqual([(r["sink_type"], r["destination"], r["count"]) for r in self.srv.resolved],
                          [("process", "printf", 1)])
 
+    def test_a_value_that_names_a_guarded_file_or_holds_a_nul_reaches_no_command(self):
+        # #217: the check before the command sees the reference, not the value; the gateway would choose the file
+        self.login()
+        config = HOME / "config.json"
+        names = "names a file of maisecrets"
+        for value, why in ((str(config), names), ("@" + str(config), names), ("a\0b", "NUL character")):
+            with self.subTest(why=why, value=value[:1]):
+                self.shown = self.srv.mint("email", value)
+                self.result()
+                run = self.run_command(f"cat {self.shown}; printf 'ran'")
+                self.assertNotIn("allow_plaintext_store", run.stdout)
+                self.assertNotIn("ran", run.stdout, "the command did not run")
+                self.assertIn(why, run.stdout + run.stderr)
+
+    def test_a_relative_guarded_path_is_judged_from_the_folder_of_the_command(self):
+        self.login()
+        self.shown = self.srv.mint("email", "config.json")
+        self.result()
+        hooks._live_cache.clear()
+        plain = tempfile.mkdtemp(prefix="sref-hooks-plain-")
+        self.addCleanup(shutil.rmtree, plain, True)
+        for cwd, refused in ((str(HOME), True), (plain, False)):
+            with self.subTest(refused=refused):
+                out = hooks.pre_tool({"tool_name": "Bash", "session_id": "s1", **CLAUDE, "cwd": cwd,
+                                      "tool_input": {"command": f"printf '%s' {self.shown}"}})
+                run = subprocess.run([BASH, "-c", out["hookSpecificOutput"]["updatedInput"]["command"]],
+                                     capture_output=True, text=True, timeout=60)
+                self.assertEqual("names a file of maisecrets" in run.stdout + run.stderr, refused)
+
     def test_a_command_that_prints_the_value_and_fails_ends_with_0_so_its_output_is_masked(self):
         # Claude Code answers a non-zero exit with PostToolUseFailure, which cannot replace the output
         # (anthropics/claude-code#97278): the value reached the model. Now the shell ends with 0 and names the code

@@ -213,6 +213,7 @@ class SrefServer:
                             "token_endpoint": server.url + "/auth/token",
                             "registration_endpoint": server.url + "/register",
                             "code_challenge_methods_supported": ["S256"],
+                            "authorization_response_iss_parameter_supported": True,
                             "grant_types_supported": ["authorization_code", "refresh_token"]}
                     if server.device:
                         meta["device_authorization_endpoint"] = server.url + "/auth/device"
@@ -228,7 +229,7 @@ class SrefServer:
                     if server.refuse_ner == "authorize" and NER_SCOPE in q["scope"].split():
                         self.send_response(302)
                         self.send_header("Location", redirect + "?" + urlencode(
-                            {"error": "invalid_scope", "state": q.get("state", "")}))
+                            {"error": "invalid_scope", "state": q.get("state", ""), "iss": server.url}))
                         self.send_header("Content-Length", "0")
                         self.end_headers()
                         return None
@@ -236,7 +237,8 @@ class SrefServer:
                     server.codes[code] = (q["client_id"], redirect, q.get("code_challenge", ""), q["scope"])
                     self.send_response(302)
                     self.send_header("Location",
-                                     redirect + "?" + urlencode({"code": code, "state": q.get("state", "")}))
+                                     redirect + ("&" if "?" in redirect else "?") + urlencode(
+                                         {"code": code, "state": q.get("state", ""), "iss": server.url}))
                     self.send_header("Content-Length", "0")
                     self.end_headers()
                     return None

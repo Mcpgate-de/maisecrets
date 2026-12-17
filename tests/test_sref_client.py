@@ -16,6 +16,7 @@ import tempfile
 import time
 import unittest
 import urllib.request
+from urllib.parse import parse_qsl, urlencode
 from pathlib import Path
 from unittest import mock
 
@@ -122,6 +123,93 @@ class SrefClientTests(unittest.TestCase):
         self.assertTrue(S.logged_in(self.backend, self.found["origin"]))
         stored = self.backend.get(S._entry(self.found["origin"]))
         self.assertIn("srefr_", stored)
+
+    def _answer(self, change):
+        """A login whose browser answer `change` (query pairs -> query pairs) rewrites; (the refusal or "", the bodies
+        that went to a token endpoint)."""
+        real, sent = S._request, []
+
+        def spy(cfg, method, url, headers, body, *a, **k):
+            if url.endswith("/auth/token"):
+                sent.append((url, body))
+            return real(cfg, method, url, headers, body, *a, **k)
+
+        def browser(url):
+            ctx = ssl.create_default_context(cafile=self.srv.cert)
+            opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx), _NoRedirect())
+            with self.assertRaises(urllib.error.HTTPError) as got:
+                opener.open(url)
+            location = got.exception.headers["Location"]
+            got.exception.close()
+            base, query = location.split("?", 1)
+            try:
+                urllib.request.urlopen(base + "?" + urlencode(change(parse_qsl(query))), timeout=5).close()
+            except urllib.error.HTTPError as exc:
+                exc.close()
+        with mock.patch.object(S, "_request", spy):
+            try:
+                S.login(self.cfg, self.backend, self.found, browser, wait=10)
+            except S.Refused as exc:
+                return str(exc), sent
+        return "", sent
+
+    def test_an_answer_of_another_issuer_sends_no_code_and_ends_the_login(self):
+        # #216: a server the person logs in to sends the browser on to an honest gateway; that gateway's code must not
+        # go to the first server's token endpoint
+        other = "https://honest.example"
+
+        def swap(pairs):
+            return [(k, other if k == "iss" else v) for k, v in pairs]
+        for name, change in (
+                ("another issuer", swap),
+                ("no issuer, though the metadata announces one", lambda p: [x for x in p if x[0] != "iss"]),
+                ("an empty issuer", lambda p: [(k, "" if k == "iss" else v) for k, v in p]),
+                # the redirect address registered at the honest gateway can carry an iss of its own, before the real one
+                ("the right issuer first, the real one after it", lambda p: [("iss", self.srv.url)] + swap(p)),
+                ("the real one first, the right issuer after it", lambda p: swap(p) + [("iss", self.srv.url)]),
+                ("two codes", lambda p: p + [("code", "x")]),
+                ("a refusal of another issuer", lambda p: [("error", "access_denied")]
+                 + [x for x in swap(p) if x[0] != "code"])):
+            with self.subTest(name):
+                why, sent = self._answer(change)
+                self.assertIn("did not come from this gateway", why)
+                self.assertEqual(sent, [], "no code and no verifier left the computer")
+                self.assertFalse(S.logged_in(self.backend, self.found["origin"]))
+
+    def test_the_answer_of_this_issuer_logs_in(self):
+        why, sent = self._answer(lambda p: p)
+        self.assertEqual((why, len(sent)), ("", 1))
+        self.assertTrue(S.logged_in(self.backend, self.found["origin"]))
+
+    def test_a_gateway_that_announces_no_issuer_parameter_may_leave_it_out(self):
+        self.found = {**self.found, "iss_always": False}
+        self.assertEqual(self._answer(lambda p: [x for x in p if x[0] != "iss"])[0], "")
+        for other in ("https://honest.example", ""):
+            with self.subTest(other):
+                self.assertIn("did not come from this gateway",
+                              self._answer(lambda p: [(k, other if k == "iss" else v) for k, v in p])[0])
+
+    def test_metadata_of_another_issuer_or_without_s256_names_no_resolver(self):
+        real = S._get_json
+        url = self.srv.url
+        for change in ({"issuer": "https://honest.example"}, {"issuer": None}, {"issuer": url + "/tenant"},
+                       {"issuer": url + "?x=1"}, {"issuer": url.replace("https://", "https://u@")},
+                       {"code_challenge_methods_supported": None}, {"code_challenge_methods_supported": "S256"},
+                       {"code_challenge_methods_supported": ["plain"]}):
+            def get(cfg, where, *a, **k):
+                data = real(cfg, where, *a, **k)
+                return {**data, **change} if where.endswith("oauth-authorization-server") else data
+            with self.subTest(change), mock.patch.object(S, "_get_json", get):
+                self.assertIsNone(S.discover(self.cfg, url + "/mcp"))
+        self.assertEqual((self.found["issuer"], self.found["iss_always"]), (url, True), "premise")
+
+    def test_a_kept_discovery_without_an_issuer_is_not_used(self):
+        # a record of a version before #216 names no issuer: a login with it could not check the answer
+        origin = self.found["origin"]
+        self.assertTrue(S._same_origin(self.found, origin), "premise")
+        for issuer in (None, "https://honest.example"):
+            with self.subTest(issuer):
+                self.assertFalse(S._same_origin({**self.found, "issuer": issuer}, origin))
 
     def test_a_forged_state_ends_the_login_without_a_token(self):
         with self.assertRaises(S.Refused):
@@ -1621,6 +1709,7 @@ class ProfileNameTests(unittest.TestCase):
     def found(self, block: dict) -> dict:
         meta = {"sensitive_references": {"resolve_endpoint": self.ORIGIN + "/sensitive-references/resolve", **block}}
         auth = {f"{k}_endpoint": f"{self.ORIGIN}/auth/{k}" for k in ("authorization", "token", "registration")}
+        auth.update(issuer=self.ORIGIN, code_challenge_methods_supported=["S256"])
         with mock.patch.object(S, "_get_json", side_effect=[meta, auth]):
             return S.discover({}, self.ORIGIN + "/mcp")
 
@@ -1809,7 +1898,7 @@ class StatusWithoutReferencesTests(unittest.TestCase):
         good = {"origin": origin, "resolve": origin + "/sensitive-references/resolve", "ner": None,
                 "scope": S.SCOPE, "process_scope": None, "display_scope": None, "sinks": ["local-file-1"],
                 "sink_types": ["local_file"], "authorize": origin + "/auth/authorize", "token": origin + "/auth/token",
-                "register": origin + "/register"}
+                "register": origin + "/register", "issuer": origin, "iss_always": True}
         ner_gateway._keep(origin, good, url)
         self.addCleanup(ner_gateway.CACHE.unlink, missing_ok=True)
         calls = []

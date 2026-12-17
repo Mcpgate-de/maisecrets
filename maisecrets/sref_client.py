@@ -191,6 +191,11 @@ def discover(cfg: dict, mcp_url: str, deadline: float | None = None, patient: bo
     if any(origin_of(v) != origin for v in ends.values()):
         DISCOVERY["why"] = "absent"
         return None
+    # RFC 8414 section 3.3 and the resolver profile 9.1 (#216): metadata of another issuer, or without S256, is not used
+    issuer, methods = auth.get("issuer"), auth.get("code_challenge_methods_supported")
+    if not _issuer_of(issuer, origin) or not isinstance(methods, list) or "S256" not in methods:
+        DISCOVERY["why"] = "absent"
+        return None
     # #134: the device login (RFC 8628) for a client without a browser or a loopback, such as the Cowork VM: only an
     # endpoint on this origin, and only when the metadata lists its grant type
     grants = auth.get("grant_types_supported")
@@ -254,7 +259,27 @@ def discover(cfg: dict, mcp_url: str, deadline: float | None = None, patient: bo
             "pairing": block["pairing_endpoint"] if origin_of(block.get("pairing_endpoint")) == origin else None,
             "pairing_invalid": "pairing_endpoint" in block and origin_of(block.get("pairing_endpoint")) != origin,
             "authorize": ends["authorization"], "token": ends["token"], "register": ends["registration"],
-            "device": device}
+            "device": device,
+            # the issuer the login answer must name (RFC 9207), and whether the gateway announces that it always does
+            "issuer": issuer, "iss_always": auth.get("authorization_response_iss_parameter_supported") is True}
+
+
+def _issuer_of(issuer: object, origin: str) -> bool:
+    """Whether `issuer` is this origin as an issuer identifier: no path, query or fragment."""
+    if not isinstance(issuer, str) or origin_of(issuer) != origin:
+        return False
+    parts = urlsplit(issuer)
+    return parts.path in ("", "/") and not parts.query and not parts.fragment
+
+
+def _answer_ok(params: dict, found: dict) -> bool:
+    """Whether the browser's answer comes from the gateway this login was started for (RFC 9207, #216): a server that
+    sent the browser on to another gateway would else get that gateway's code. `params` as parse_qs gives them: a name
+    that stands twice is refused, since a redirect address may carry an `iss` of its own."""
+    if any(len(v) != 1 for v in params.values()):
+        return False
+    iss = params.get("iss")
+    return iss[0] == found.get("issuer") if iss else not found.get("iss_always")
 
 
 def _same_origin(found: object, origin: str | None) -> bool:
@@ -262,6 +287,8 @@ def _same_origin(found: object, origin: str | None) -> bool:
     if not origin or not isinstance(found, dict) or found.get("origin") != origin \
             or not isinstance(found.get("scope"), str) or not isinstance(found.get("sinks"), list):
         return False
+    if not _issuer_of(found.get("issuer"), origin):
+        return False                                  # also a record of a version before #216: it names no issuer
     ends = [found.get(k) for k in ("resolve", "authorize", "token", "register")]
     if found.get("pairing") is not None:
         ends.append(found["pairing"])
@@ -1484,9 +1511,15 @@ def _login_once(cfg: dict, backend, found: dict, open_browser, wait: float = 300
 
         def do_GET(self) -> None:
             parts = urlsplit(self.path)
-            q = {k: v[0] for k, v in parse_qs(parts.query).items()}
-            ok = parts.path == "/callback" and q.get("state") == state and bool(q.get("code"))
-            if ok:
+            params = parse_qs(parts.query, keep_blank_values=True)
+            q = {k: v[0] for k, v in params.items()}
+            # the state is of this login, the issuer is not: no code goes out, and the login ends
+            mixed = parts.path == "/callback" and state in params.get("state", []) and not _answer_ok(params, found)
+            ok = parts.path == "/callback" and q.get("state") == state and bool(q.get("code")) and not mixed
+            if mixed:
+                box["mixed"] = True
+                done.set()
+            elif ok:
                 box.setdefault("code", q["code"])
                 done.set()
             elif parts.path == "/callback" and q.get("state") == state and q.get("error") == "access_denied":
@@ -1544,6 +1577,9 @@ def _login_once(cfg: dict, backend, found: dict, open_browser, wait: float = 300
         if t.is_alive():
             httpd.shutdown()
         httpd.server_close()
+    if box.get("mixed"):
+        raise Refused("the login did not complete: the answer in the browser did not come from this gateway. If you "
+                      "allowed access on a page of another server, sign that device out there")
     if box.get("scope_refused") and "code" not in box:
         err = Refused("the login did not complete: the gateway refused a scope (invalid_scope)")
         err.scope_refused = True
