@@ -1,0 +1,13 @@
+# c27-a-sighting-while-the-metadata-gets-no-answer-is-the-first-one-after-the-setup: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c27-a-sighting-while-the-metadata-gets-no-answer-is-the-first-one-after-the-setup"
+control = "C27"
+serves = ["M3.3"]
+statement = "A token that a user-scope server showed while its metadata request got no answer keeps that first sighting: when the server is set up later, the time sent to it is that first sighting, so a key it minted again in between for another person is refused, and the token stays text until the setup."
+runner = ["tests/test_vault_refs.py::Online::test_trigger_a_sighting_while_the_metadata_gets_no_answer_is_the_first_one_after_the_setup"]
+
+[proof]
+file = "maisecrets/vault_refs.py"
+find = '''                if first["seen"] < where[url]:
+                    where[url] = first["seen"]'''
+replace = '''                if False:
+                    where[url] = first["seen"]'''
