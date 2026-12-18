@@ -211,5 +211,32 @@ class CostTests(Base):
         self.assertTrue(b.read_before(6, ("x",)))
 
 
+
+class TermKindTests(unittest.TestCase):
+    """A row that only adds keeps the kind of a term of the person (C26) on the same span, so the store keeps the
+    entity id and the placeholder is never resolved; a row that holds more than a term keeps its own kind, as
+    core._claim does (#19): the store keeps the value whole (#228, item 3)."""
+
+    TEXT = "https://a.example.net,alice," + "Tr0ub4" + "dorXq!9\n"
+
+    def _after(self, ttype: str, s: int, e: int) -> list:
+        from maisecrets.detection import Match
+        from maisecrets.detection.export_cells import add_rows
+        t = self.TEXT
+        a, b = t.index("Tr0"), len(t) - 1
+        found = [Match("term:e1", ttype, t[s:e], s, e)]
+        add_rows(t, [Match("export", "SECRET", t[a:b], a, b)], found)
+        return [(m.kind, m.type, m.start, m.end) for m in found]
+
+    def test_a_term_on_the_same_span_keeps_its_kind_and_its_type(self):
+        a, b = self.TEXT.index("Tr0"), len(self.TEXT) - 1
+        for ttype in ("SECRET", "NAME"):
+            with self.subTest(ttype):
+                self.assertEqual(self._after(ttype, a, b), [("term:e1", ttype, a, b)])
+
+    def test_a_row_that_holds_more_than_a_secret_term_keeps_the_value_whole(self):
+        a, b = self.TEXT.index("Tr0"), len(self.TEXT) - 1
+        self.assertEqual(self._after("SECRET", a, a + 6), [("export", "SECRET", a, b)])
+
 if __name__ == "__main__":
     unittest.main()
