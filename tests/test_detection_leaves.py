@@ -498,12 +498,17 @@ class SpreadIndexTests(unittest.TestCase):
         self.assertFalse([m for leaf, m in added if leaf is other[1]], "a shared run alone is no value")
 
     def test_the_cost_grows_in_line_with_values_that_share_their_longest_run(self):
+        # the distinct run stands first, second or last: an index by a fixed place passes one of them only (Gate A)
         n = 12_000
-        values = ["Shared7Run" + "#" + str(i) + "!q" for i in range(n)]
-        t = time.perf_counter()
-        added, _other = self._found(values, ["x " + v for v in values[:n // 2]])
-        self.assertLess(time.perf_counter() - t, 5.0)     # indexed by the longest run: minutes; by the rarest: < 1 s
-        self.assertEqual(len(added), n // 2)
+        shapes = (lambda i: "Shared7Run#" + str(i) + "!q", lambda i: str(i) + "x#Shared7Run!q",
+                  lambda i: "Shared7Run#Other8Run#" + str(i) + "!q")
+        for shape in shapes:
+            values = [shape(i) for i in range(n)]
+            with self.subTest(values[1]):
+                t = time.perf_counter()
+                added, _other = self._found(values, ["x " + v for v in values[:n // 2]])
+                self.assertLess(time.perf_counter() - t, 5.0)     # measured: 0.07 s; with the longest run: 28 s
+                self.assertEqual(len(added), n // 2)
 
 if __name__ == "__main__":
     unittest.main()
