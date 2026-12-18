@@ -62,6 +62,18 @@ class UnionTests(Base):
                if leaf and leaf.path == ("b",)]
         self.assertEqual([t for t, _v in got], ["EMAIL", "EMAIL", "SECRET"])
 
+    def test_a_password_part_beside_an_address_is_masked_with_it(self):
+        # #228 item 2: a row that only adds and holds a rest beside a value of another type (Kq7( before an address)
+        # masks the cell whole; the rest went out in the clear before. A cell of addresses alone keeps their type
+        mail, clear, own = "bob" + "@corp-mail.net", "Zr4" + "%tWq9!ab", "Wq8%" + "other55!Lm"
+        cell = "Kq7(" + mail
+        text = ("url,username,password\r\r\nhttps://b.example.net,carol," + clear + "\r\r\nhttps://a.example.net,alice,"
+                + cell + "\r\r\n")
+        self.assertIn(cell, [text[m.start:m.end] for m in self.d.findings(text, "tool") if m.type == "SECRET"])
+        obj = {"a": "url,username,password\nhttps://b.example.net,carol," + clear,
+               "b": "https://c.example.net,dan," + own + "\nhttps://a.example.net,alice," + cell}
+        self.assertIn(cell, self.secrets(obj, "b"))
+
     def test_an_allowed_value_in_a_row_stays(self):
         from unittest import mock
         from maisecrets.detection import core
