@@ -166,7 +166,7 @@ def _switched_off(cwd: str, ids: list) -> bool:
 
 
 def _client_config() -> str:
-    """The config file Claude Code uses (2.1.301, function `v_`; maisecrets/vault_refs.py claude_json has the same
+    """The config file Claude Code uses (2.1.301, function `v_`; maisecrets/mcp_servers.py claude_json has the same
     rule): `.config.json` in the config folder when it is a regular file and not empty, or empty with a write bit and
     no global file; else `.claude<suffix>.json` in CLAUDE_CONFIG_DIR or the home folder."""
     import unicodedata

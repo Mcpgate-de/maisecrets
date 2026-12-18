@@ -1,0 +1,11 @@
+# c31-codex-every-plugin-manifest-counts: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c31-codex-every-plugin-manifest-counts"
+control = "C31"
+serves = ["M3.3"]
+statement = '''Every place Codex reads plugin MCP servers takes part in the tool-name rule; a manifest that cannot be read leaves every token as text.'''
+runner = ["tests/test_codex_servers.py::ToolNames::test_every_place_codex_reads_plugin_servers_counts"]
+
+[proof]
+file = "maisecrets/codex_servers.py"
+find = '''            for manifest in (v / ".codex-plugin" / "plugin.json", v / ".claude-plugin" / "plugin.json",'''
+replace = '''            for manifest in (v / ".codex-plugin" / "plugin.json",'''

@@ -1,0 +1,12 @@
+# c31-a-login-answer-of-another-issuer-sends-no-code: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c31-a-login-answer-of-another-issuer-sends-no-code"
+control = "C31"
+serves = ["M3.3"]
+statement = "A browser answer to `sref login` whose issuer (`iss`, RFC 9207) is not the gateway the login was started for, that leaves it out though the metadata announces it, or that names a parameter twice, ends the login before any token request: neither the code nor the PKCE verifier goes out (#216)."
+runner = ["tests/test_sref_client.py::SrefClientTests::test_an_answer_of_another_issuer_sends_no_code_and_ends_the_login"]
+
+[proof]
+path = "the issuer is not compared"
+file = "maisecrets/sref_client.py"
+find = "    return iss[0] == found.get(\"issuer\") if iss else not found.get(\"iss_always\")"
+replace = "    return True"

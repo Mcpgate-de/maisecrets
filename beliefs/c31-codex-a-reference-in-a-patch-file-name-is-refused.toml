@@ -1,0 +1,11 @@
+# c31-codex-a-reference-in-a-patch-file-name-is-refused: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c31-codex-a-reference-in-a-patch-file-name-is-refused"
+control = "C31"
+serves = ["M3.3"]
+statement = '''A reference in a file name of a Codex patch is refused with its own reason: the gateway would choose the file.'''
+runner = ["tests/test_sref_hooks.py::SrefBashTests::test_a_reference_in_a_patch_file_name_is_refused_before_any_resolve"]
+
+[proof]
+file = "maisecrets/hooks.py"
+find = '''find_refs(line) + _sref_refs(line, payload.get("session_id"))[0]]'''
+replace = '''find_refs(line)]'''

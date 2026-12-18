@@ -1,0 +1,12 @@
+# c31-a-login-answer-with-a-name-twice-sends-no-code: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c31-a-login-answer-with-a-name-twice-sends-no-code"
+control = "C31"
+serves = ["M3.3"]
+statement = "A login answer that names a parameter twice (two states, two codes or any other name) sends no code to the gateway and ends the login (#216)."
+runner = ["tests/test_sref_client.py::SrefClientTests::test_an_answer_of_another_issuer_sends_no_code_and_ends_the_login"]
+
+[proof]
+path = "a name may stand twice"
+file = "maisecrets/sref_client.py"
+find = "    if any(len(v) != 1 for v in params.values()):"
+replace = "    if False:"

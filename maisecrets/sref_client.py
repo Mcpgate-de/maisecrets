@@ -4,9 +4,7 @@
 A gateway that writes canonical references (`⟦sref:<kind>:<id>⟧`, optionally with a display part) into tool results
 resolves them for a client of its own: maisecrets logs in once (OAuth 2.1, PKCE S256, a loopback redirect, the
 person consents in the browser), keeps the token in the store, and asks for the values when the model writes a
-reference into a file or a command. The model sees only the reference. This is the successor of the vault
-references (vault_refs.py, the Client-Vault header) and runs beside them behind the setting `sref_resolver` until it
-is proven end to end.
+reference into a file or a command. The model sees only the reference.
 
 - Discovery: `GET /.well-known/oauth-protected-resource[<path>]` names `sensitive_references.resolve_endpoint`,
   its scope and its sink profiles; the authorization server's metadata names the authorize, token and register
@@ -33,7 +31,8 @@ import secrets
 import time
 from urllib.parse import urlencode, urlsplit
 
-from .vault_refs import Refused, _is_json, _net_errors, _request, origin_of, sent_before
+from .mcp_servers import origin_of
+from .server_net import Refused, _is_json, _net_errors, _request, sent_before
 
 OPEN, CLOSE = "⟦", "⟧"
 # the canonical form, with the optional display part a gateway may add (it is for the model; the resolver reads the id).
@@ -71,7 +70,8 @@ def find(text: str) -> list:
 
 # why the last discover() of this process found no resolver: "timeout", "network" (no connection), "http" (an
 # answer other than 200 JSON), "json" (a body that is no JSON object), "absent" (a document that was read and names
-# none), or "" when it found one; "status": the HTTP status of the last answer read (None before one came), "named": the
+# none), "issuer" (login metadata that names another issuer or none), or "" when it found one;
+# "status": the HTTP status of the last answer read (None before one came), "named": the
 # gateway's document named a resolver, so a later failure is a failed discovery and no server without references
 DISCOVERY: dict = {"why": "", "status": None, "named": False}
 
@@ -147,7 +147,7 @@ _SCOPE_RE = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 def login_scope(resolve_scope: str, process_scope: object, windows: bool | None = None,
                 display_scope: object = None) -> str:
     """The scopes a login asks for: the resolve scope, and the gateway's process scope on top where maisecrets masks
-    command output (macOS and Linux: Bash on Windows gets no server value, C27). Without it the gateway refuses the
+    command output (macOS and Linux: Bash on Windows gets no server value, C31). Without it the gateway refuses the
     process sink (mcpgate 2.0.3815: 403 insufficient_scope), and a file still gets its value."""
     windows = platform.system() == "Windows" if windows is None else windows   # the same test as the Bash refusal
     scopes = [resolve_scope]
@@ -164,7 +164,7 @@ def discover(cfg: dict, mcp_url: str, deadline: float | None = None, patient: bo
              parallel: bool = False) -> dict | None:
     """The resolver of the gateway behind an MCP URL: {"origin", "resolve", "scope", "sinks", "authorize", "token",
     "register"}, or None when the gateway names none. Every endpoint must be https on the same origin. `patient`:
-    only the deadline bounds each request (vault_refs._request). `parallel`: both documents are asked for at once
+    only the deadline bounds each request (server_net._request). `parallel`: both documents are asked for at once
     (one round trip; the second request goes out also when the first names no resolver)."""
     deadline = deadline if deadline is not None else time.monotonic() + BUDGET
     DISCOVERY.update(why="", status=None, named=False, cert=False, cert_issuer=False, error="")
@@ -190,6 +190,11 @@ def discover(cfg: dict, mcp_url: str, deadline: float | None = None, patient: bo
     ends = {k: auth.get(f"{k}_endpoint") for k in ("authorization", "token", "registration")}
     if any(origin_of(v) != origin for v in ends.values()):
         DISCOVERY["why"] = "absent"
+        return None
+    # RFC 8414 section 3.3 and the resolver profile 9.1 (#216): metadata of another issuer is not used
+    issuer, methods = auth.get("issuer"), auth.get("code_challenge_methods_supported")
+    if not _issuer_of(issuer, origin):
+        DISCOVERY["why"] = "issuer"
         return None
     # #134: the device login (RFC 8628) for a client without a browser or a loopback, such as the Cowork VM: only an
     # endpoint on this origin, and only when the metadata lists its grant type
@@ -254,7 +259,34 @@ def discover(cfg: dict, mcp_url: str, deadline: float | None = None, patient: bo
             "pairing": block["pairing_endpoint"] if origin_of(block.get("pairing_endpoint")) == origin else None,
             "pairing_invalid": "pairing_endpoint" in block and origin_of(block.get("pairing_endpoint")) != origin,
             "authorize": ends["authorization"], "token": ends["token"], "register": ends["registration"],
-            "device": device}
+            "device": device,
+            # the path of the MCP URL that named all this: a login belongs to one MCP server (_check_server, #218)
+            "path": path,
+            "token_check": block["token_check_endpoint"]
+            if origin_of(block.get("token_check_endpoint")) == origin else None,
+            # the issuer the login answer must name (RFC 9207), and whether the gateway announces that it always does
+            "issuer": issuer, "iss_always": auth.get("authorization_response_iss_parameter_supported") is True,
+            "s256": isinstance(methods, list) and "S256" in methods}
+
+
+def _issuer_of(issuer: object, origin: str) -> bool:
+    """Whether `issuer` is this origin as an issuer identifier: no path, query or fragment. Another spelling of the
+    same origin (a slash at its end, which some server libraries write) is the same server; the answer of the browser
+    must then repeat it character by character (_answer_ok)."""
+    if not isinstance(issuer, str) or origin_of(issuer) != origin:
+        return False
+    parts = urlsplit(issuer)
+    return parts.path in ("", "/") and not parts.query and not parts.fragment
+
+
+def _answer_ok(params: dict, found: dict) -> bool:
+    """Whether the browser's answer comes from the gateway this login was started for (RFC 9207, #216): a server that
+    sent the browser on to another gateway would else get that gateway's code. `params` as parse_qs gives them: a name
+    that stands twice is refused, since a redirect address may carry an `iss` of its own."""
+    if any(len(v) != 1 for v in params.values()):
+        return False
+    iss = params.get("iss")
+    return iss[0] == found.get("issuer") if iss else not found.get("iss_always")
 
 
 def _same_origin(found: object, origin: str | None) -> bool:
@@ -262,6 +294,8 @@ def _same_origin(found: object, origin: str | None) -> bool:
     if not origin or not isinstance(found, dict) or found.get("origin") != origin \
             or not isinstance(found.get("scope"), str) or not isinstance(found.get("sinks"), list):
         return False
+    if not _issuer_of(found.get("issuer"), origin):
+        return False                                  # also a record of a version before #216: it names no issuer
     ends = [found.get(k) for k in ("resolve", "authorize", "token", "register")]
     if found.get("pairing") is not None:
         ends.append(found["pairing"])
@@ -377,6 +411,16 @@ def pairing_seen(origin: str) -> bool:
     return isinstance(data, dict) and origin in data
 
 
+WRONG_ISSUER = "does not name this server as its issuer, so it is not used; tell the team that runs it"
+
+
+def no_resolver(host: "str | None") -> str:
+    """Why the last discover() gives no resolver at `host`, for a message."""
+    if DISCOVERY.get("why") == "issuer":
+        return f"{host} answered, but its login metadata {WRONG_ISSUER}"
+    return f"{host} offers no resolver for references"
+
+
 def discovery_failed() -> bool:
     """The last discover() found no resolver because of a failure, not because the server offers none: no answer, a
     server error, a redirect, a broken document, or any failure after the gateway named a resolver. A 4xx answer or a
@@ -384,7 +428,7 @@ def discovery_failed() -> bool:
     why = DISCOVERY.get("why")
     if not why or (why == "absent" and not DISCOVERY.get("named")):
         return False
-    if DISCOVERY.get("named") or why in ("timeout", "network", "json"):
+    if DISCOVERY.get("named") or why in ("timeout", "network", "json", "issuer"):
         return True
     status = DISCOVERY.get("status")
     # a redirect is no answer of a server without references: the discovery does not follow it, so it failed
@@ -408,7 +452,7 @@ def _load(backend, origin: str, deadline: float | None = None) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-# Lock order, everywhere: the refresh lock (vault_refs.DIR/.sref-refresh.lock) first, then the store lock (HOME/.lock).
+# Lock order, everywhere: the refresh lock (state_files.DIR/.sref-refresh.lock) first, then the store lock (HOME/.lock).
 # The store lock guards every write of a login record: the jsonfile and encrypted-file stores rewrite the whole file,
 # so a Vault write that read the file before a renewal stored its pair would put the spent token back.
 STORE_WAIT = 30.0          # a Vault write holds it for moments; a rotated pair must never be dropped for it
@@ -430,7 +474,7 @@ def _refresh_lock_held(wait: float):
     without it: the refresh then finds another record than it read and drops its result (_refresh_locked)."""
     import contextlib
     from .vault import LockTimeout, _lock_for
-    from .vault_refs import DIR
+    from .state_files import DIR
 
     @contextlib.contextmanager
     def held():
@@ -481,7 +525,7 @@ def pkce() -> tuple:
 
 def _unsent(exc: BaseException) -> bool:
     """The request surely never reached the gateway: no connection, no address, no route, a handshake that failed or
-    timed out, a certificate refused in it, a deadline before the first byte of the request (vault_refs.sent_before).
+    timed out, a certificate refused in it, a deadline before the first byte of the request (server_net.sent_before).
     Anything else (a timeout or a connection that broke after the request started) may have reached it."""
     return isinstance(exc, (ConnectionRefusedError, _gaierror(), _cert_error())) or not sent_before(exc)
 
@@ -605,13 +649,53 @@ def _store_login(backend, found: dict, client_id: str, data: dict, wait: float |
     an older login. `wait` and `store_wait`: the longest waits for the two locks (the device login in Cowork has a
     few seconds only). `device_code`: the code of a device login; the record names its digest (_spent_by_login)."""
     rec = {"client_id": client_id, "access": data["access_token"], "refresh": data["refresh_token"],
-           "scope": _granted(data, found["scope"]), "account": _hint(data),
+           "scope": _granted(data, found["scope"]), "account": _hint(data), "server": _server_of(found),
            "expires": time.time() + float(data.get("expires_in") or 3600)}
     if device_code is not None:
         rec["device"] = _code_digest(device_code)
     with _refresh_lock_held(LOCK_WAIT if wait is None else wait):
         _keep(backend, found["origin"], rec, store_wait)
         _clear_ended(found["origin"])
+
+
+def _server_of(found: dict) -> list:
+    """What a login belongs to: the path of the MCP URL it was made for, and a digest of every endpoint that gets one
+    of its tokens."""
+    ner, dep = found.get("ner") or {}, found.get("deposit") or {}
+    ends = [found.get(k) for k in ("resolve", "token", "pairing", "token_check")]
+    ends += [ner.get("endpoint"), ner.get("status"), dep.get("deposit_endpoint")]
+    return [found.get("path"), hashlib.sha256(json.dumps(ends).encode()).hexdigest()[:16]]
+
+
+def serves(backend, found: dict) -> bool:
+    """Whether the stored login of the origin may serve this MCP server (_check_server), for /maisecrets sref status."""
+    try:
+        return _check_server(_load(backend, found["origin"]), found) is not None
+    except Refused:
+        return False
+
+
+def _same_server(bound, found: dict) -> bool:
+    """Whether a device record of the origin was made for this MCP server: its path, or the same endpoints. A record
+    without the field (an older version) belongs to no server: its code is not asked for, its client not reused."""
+    mine = _server_of(found)
+    return isinstance(bound, list) and len(bound) == 2 and (
+        (mine[0] is not None and bound[0] == mine[0]) or bound[1] == mine[1])
+
+
+def _check_server(rec: dict, found: dict) -> bool:
+    """A login serves the MCP server it was made for, and another MCP URL of the origin only when that one names the
+    same endpoints: else a server of another tenant on one host could name its own and get the tokens (#218). Refused
+    otherwise. True for the MCP URL of the login itself, also after its endpoints changed. A login of a version
+    before this belongs to the first server that renews it."""
+    bound, mine = rec.get("server"), _server_of(found)
+    if not (isinstance(bound, list) and len(bound) == 2) or (mine[0] is not None and mine[0] == bound[0]):
+        return True
+    if mine[1] == bound[1]:
+        return False
+    raise _OtherServer(f"the login at {urlsplit(found['origin']).hostname} belongs to another MCP server of that host; "
+                  "maisecrets keeps one login for each host, and /maisecrets sref login with the name of this server "
+                  "replaces it")
 
 
 def _hint(data: dict) -> str:
@@ -656,6 +740,10 @@ def could_allow(found: dict) -> list:
 
 class _Revoked(Refused):
     """The authorization server refused the refresh token for good (invalid_grant): the login is gone."""
+
+
+class _OtherServer(Refused):
+    """The login of the origin belongs to another MCP server there (_check_server): it is not used for this one."""
 
 
 class Unreachable(Refused):
@@ -832,7 +920,7 @@ def _refresh_locked(cfg: dict, backend, found: dict, stale: str | None, deadline
     lock, so a process that waited takes the pair another one just got, and two never present the same refresh token
     (#1743 H2). A refused refresh token is forgotten and marked as ended. Raises Refused, _Revoked or LockTimeout."""
     from .vault import _lock_for
-    from .vault_refs import DIR
+    from .state_files import DIR
     host = urlsplit(found["origin"]).hostname
     lock = _lock_for(DIR / ".sref-refresh.lock")
     lock.enter(max(0.0, deadline - time.monotonic()))     # longer than the lock's own 6 s: a slow refresh
@@ -840,6 +928,7 @@ def _refresh_locked(cfg: dict, backend, found: dict, stale: str | None, deadline
         rec = _load_or_refuse(backend, found["origin"])
         if not rec.get("refresh"):
             raise Refused(f"maisecrets is not logged in at {host}; the person runs /maisecrets sref login")
+        own = _check_server(rec, found)
         got = _fresh(rec, stale, margin)
         if got:
             return got
@@ -873,7 +962,7 @@ def _refresh_locked(cfg: dict, backend, found: dict, stale: str | None, deadline
         else:
             sent_at = time.time()
             # #133: "not sent yet" first; the record says "sent" right before the first byte of the request (under
-            # the lock of vault_refs._request, so a deadline and the send never both happen). A renewal killed before
+            # the lock of server_net._request, so a deadline and the send never both happen). A renewal killed before
             # that point (the computer went to sleep, no network) leaves a record that does not end the login
             _set_inflight(found["origin"], old, sent_at, sent=False)
             try:
@@ -913,6 +1002,7 @@ def _refresh_locked(cfg: dict, backend, found: dict, stale: str | None, deadline
             _keep(backend, found["origin"], {**rec, "access": data["access_token"], "refresh": data["refresh_token"],
                                              "scope": _granted(data, str(rec.get("scope") or SCOPE)),
                                              "account": _hint(data) or rec.get("account", ""),
+                                             "server": _server_of(found) if own else rec["server"],
                                              "expires": time.time() + float(data.get("expires_in") or 3600)})
             _set_inflight(found["origin"], None)        # only after the new pair is in the store
         clear_unreachable(found["origin"])
@@ -1214,6 +1304,8 @@ def _access(cfg: dict, backend, found: dict, deadline: float, stale: str | None 
     host = urlsplit(found["origin"]).hostname
     stale_d = _digest(stale)
     rec = _load_or_refuse(backend, found["origin"], deadline)
+    if rec.get("refresh"):
+        _check_server(rec, found)
     got = _fresh(rec, stale_d)
     if got:
         if not _fresh(rec, stale_d, RENEW_AHEAD):
@@ -1281,18 +1373,19 @@ def audit_id_of(answer: object) -> str | None:
 class Resolved(dict):
     """canonical reference -> value, with `audit_id`: the gateway's audit id of this release, or None."""
     audit_id: str | None = None
-def _post(cfg: dict, backend, found: dict, url: str, body: bytes, deadline: float) -> tuple:
-    """(status, JSON object or {}) of a POST with the person's access token; a 401 gets one refresh and one more
+def _post(cfg: dict, backend, found: dict, url: str, body: bytes | None, deadline: float,
+          method: str = "POST") -> tuple:
+    """(status, JSON object or {}) of a request with the person's access token; a 401 gets one refresh and one more
     try. Refused when the gateway cannot be reached."""
+    kind = {"Content-Type": "application/json"} if body is not None else {}
     host = urlsplit(found["origin"]).hostname
     token = None
     status, answer = 0, {}
     for attempt in (0, 1):
         token = _access(cfg, backend, found, deadline, stale=token if attempt == 1 else None)
         try:
-            status, headers, raw = _request(cfg, "POST", url,
-                                            {"Authorization": f"Bearer {token}", "Content-Type": "application/json",
-                                             "Accept": "application/json"}, body, deadline)
+            status, headers, raw = _request(cfg, method, url, {"Authorization": f"Bearer {token}", **kind,
+                                                               "Accept": "application/json"}, body, deadline)
         except _net_errors() as exc:
             raise Refused(f"{host} could not be reached ({type(exc).__name__})") from None
         try:
@@ -1347,6 +1440,8 @@ def pairing_proof(cfg: dict, backend, found: dict, nonce: str, deadline: float |
         raise Refused(f"{host} gives no proof: {PAIRING_REFUSALS[code]}")
     if status == 503:
         raise Refused(f"{host} gives no proof: {PAIRING_REFUSALS['NOT_CONFIGURED']}")
+    if status == 429:
+        raise Refused(f"{host} gave too many proofs in a short time; try again in a minute")
     if status == 403:
         why = _FORBIDDEN.get(code.lower(), "forbidden")
         raise Refused(f"{host} refused the pairing ({why})")
@@ -1359,22 +1454,28 @@ _CHECK_BODY = json.dumps({"references": [], "sink_type": "local_file",
 
 
 def login_check(cfg: dict, backend, found: dict, deadline: float) -> str:
-    """Whether the gateway still accepts the stored login: one resolve request without a reference, with the access
-    token as _post gives it (a renewal only when it expired, or after a 401). "yes" for an answer past the token check
-    (200, 400, 403, 409, 413); "gone" when the gateway refused the refresh token (invalid_grant) or the token after a
-    renewal (401); "unknown" for any other answer (5xx, a refused client, no answer in time). It forgets nothing."""
-    url = found.get("resolve")
+    """Whether the gateway still accepts the stored login, with the access token as _post gives it (a renewal only when
+    it expired, or after a 401): its token check (ai-gateway #2337), or one resolve request without a reference where
+    the gateway names none. "yes" for an answer past the token check (200; of a resolve also 400, 409, 413); "gone"
+    when the gateway refused the refresh token (invalid_grant) or the token after a renewal (401); "unknown" for any
+    other answer, also for a 403: the contract says to keep the login then and not to say "signed in" (#219);
+    "other" when the login belongs to another MCP server of the origin (#218). It forgets nothing."""
+    url, check = found.get("resolve"), found.get("token_check")
     if not isinstance(url, str) or origin_of(url) != found["origin"]:
         return "unknown"
+    check = check if origin_of(check) == found["origin"] else None
     try:
-        status, _answer = _post(cfg, backend, found, url, _CHECK_BODY, deadline)
+        status, _answer = _post(cfg, backend, found, check, None, deadline, "GET") if check else \
+            _post(cfg, backend, found, url, _CHECK_BODY, deadline)
     except _Revoked:
         return "gone"
+    except _OtherServer:
+        return "other"
     except (Refused, RuntimeError, OSError):
         return "unknown"
     if status == 401:
         return "gone"
-    return "yes" if status in (200, 400, 403, 409, 413) else "unknown"
+    return "yes" if status in ((200,) if check else (200, 400, 409, 413)) else "unknown"
 
 
 def resolve(cfg: dict, backend, found: dict, refs: list, sink_type: str, destination: str,
@@ -1433,6 +1534,8 @@ def resolve(cfg: dict, backend, found: dict, refs: list, sink_type: str, destina
                           "/maisecrets sref login again and allows commands on the consent page")
         why = _FORBIDDEN.get(code, "forbidden") if isinstance(code, str) else "forbidden"
         raise Refused(f"{host} refused the resolve ({why})")
+    if status == 503 and code == "audit_unavailable":
+        raise Refused(f"{host} could not write its audit record, so it released no value; try again")
     raise Refused(f"{host} gave no usable answer (HTTP {status})")
 
 
@@ -1471,6 +1574,9 @@ def _login_once(cfg: dict, backend, found: dict, open_browser, wait: float = 300
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from urllib.parse import parse_qs
 
+    if not found.get("s256"):
+        raise Refused("the gateway's login metadata does not list S256 (PKCE), which a login in the browser needs; "
+                      "tell the team that runs it")
     box: dict = {}
     state = secrets.token_urlsafe(16)
 
@@ -1484,9 +1590,15 @@ def _login_once(cfg: dict, backend, found: dict, open_browser, wait: float = 300
 
         def do_GET(self) -> None:
             parts = urlsplit(self.path)
-            q = {k: v[0] for k, v in parse_qs(parts.query).items()}
-            ok = parts.path == "/callback" and q.get("state") == state and bool(q.get("code"))
-            if ok:
+            params = parse_qs(parts.query, keep_blank_values=True)
+            q = {k: v[0] for k, v in params.items()}
+            # the state is of this login, the issuer is not: no code goes out, and the login ends
+            mixed = parts.path == "/callback" and state in params.get("state", []) and not _answer_ok(params, found)
+            ok = parts.path == "/callback" and q.get("state") == state and bool(q.get("code")) and not mixed
+            if mixed:
+                box["mixed"] = True
+                done.set()
+            elif ok:
                 box.setdefault("code", q["code"])
                 done.set()
             elif parts.path == "/callback" and q.get("state") == state and q.get("error") == "access_denied":
@@ -1544,6 +1656,9 @@ def _login_once(cfg: dict, backend, found: dict, open_browser, wait: float = 300
         if t.is_alive():
             httpd.shutdown()
         httpd.server_close()
+    if box.get("mixed"):
+        raise Refused("the login did not complete: the answer in the browser did not come from this gateway. If you "
+                      "allowed access on a page of another server, sign that device out there")
     if box.get("scope_refused") and "code" not in box:
         err = Refused("the login did not complete: the gateway refused a scope (invalid_scope)")
         err.scope_refused = True
@@ -1755,6 +1870,8 @@ def device_start(cfg: dict, backend, found: dict, deadline: float) -> dict:
         raise DeviceUnavailable("the gateway offers no device login")
     origin = found["origin"]
     old = device_pending(backend, origin)
+    if not _same_server(old.get("server"), found):
+        old = {}        # the registration and the code of another MCP server of the host are not used (#218)
     reg = old.get("reg_scope")
     client_id = old.get("client_id") if isinstance(reg, str) and set(found["scope"].split()) <= set(reg.split()) \
         else None
@@ -1762,7 +1879,7 @@ def device_start(cfg: dict, backend, found: dict, deadline: float) -> dict:
         if deadline - time.monotonic() < AFTER_ANSWER + 1.0:
             raise _no_time()
         client_id = register(cfg, found, None, deadline - AFTER_ANSWER, patient=True)
-        old = {"client_id": client_id, "reg_scope": found["scope"]}
+        old = {"client_id": client_id, "reg_scope": found["scope"], "server": _server_of(found)}
         _device_keep(backend, origin, old, STEP_LOCK_WAIT)
     if deadline - time.monotonic() < AFTER_ANSWER + 0.5:
         raise _no_time()
@@ -1791,6 +1908,7 @@ def device_start(cfg: dict, backend, found: dict, deadline: float) -> dict:
     interval = min(_whole(data.get("interval"), DEVICE_INTERVAL), DEVICE_INTERVAL_CAP, max(1, expires // 2))
     now = time.time()
     _device_keep(backend, origin, {**{k: v for k, v in old.items() if k not in _CODE_FIELDS},
+                                   "server": _server_of(found),
                                    "scope": found["scope"], "device_code": code, "user_code": user, "verify": verify,
                                    "expires": now + expires, "interval": interval, "next": now + interval},
                  STEP_LOCK_WAIT)
@@ -1807,6 +1925,8 @@ def device_poll(cfg: dict, backend, found: dict, deadline: float) -> tuple:
     from .vault import LockTimeout
     origin = found["origin"]
     rec = device_pending(backend, origin)
+    if not _same_server(rec.get("server"), found):
+        return DEVICE_NONE, 0       # the code of another MCP server of the host goes to no endpoint of this one (#218)
     code, client_id, scope = rec.get("device_code"), rec.get("client_id"), rec.get("scope")
     # the scope the code was asked for: this discovery's, or the same less the name scope (a gateway that refused it)
     if not isinstance(code, str) or not isinstance(client_id, str) or not isinstance(scope, str) \
@@ -1926,7 +2046,8 @@ def _code_waits(backend, found: dict, now: float) -> bool | None:
     except (RuntimeError, OSError):
         return None
     scope = rec.get("scope")
-    return waiting(rec, now) and isinstance(scope, str) and bool(scope.split()) \
+    return waiting(rec, now) and _same_server(rec.get("server"), found) and isinstance(scope, str) \
+        and bool(scope.split()) \
         and set(scope.split()) <= set(found["scope"].split())
 
 

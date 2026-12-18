@@ -366,7 +366,7 @@ and the command for the next step:
 A key that is missing from `config.json` reads the default; `false` written
 there is a decision, with the same effect. Settings that only weaken a
 protection when changed (`scrub_transcript`, `strip_hidden_characters`,
-`block_at_mentions`, `client_header`, `ssh_via_sandbox`,
+`block_at_mentions`, `ssh_via_sandbox`,
 `pass_agent_reports`, `max_keys_per_session`, `max_resolves_per_hour`) are
 not in the panel or the table; their card and the typed command still work,
 and `config.json` or a policy sets them (docs/ADMIN.md).

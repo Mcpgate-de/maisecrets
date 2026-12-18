@@ -1,0 +1,11 @@
+# c31-a-missing-login-keeps-the-offer-for-the-next-start: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c31-a-missing-login-keeps-the-offer-for-the-next-start"
+control = "C31"
+serves = ["M1.2"]
+statement = "A call that needs a reference of a gateway without a login keeps that this gateway offers Sensitive References, so the next session start names the login."
+runner = ["tests/test_sref_hint.py::OffersTests::test_a_call_that_found_no_login_keeps_the_offer_for_the_next_start"]
+
+[proof]
+file = "maisecrets/mcp_servers.py"
+find = "            atomic_write(ENDPOINTS, json.dumps(data, indent=1))"
+replace = "            pass"

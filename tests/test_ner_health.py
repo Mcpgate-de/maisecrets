@@ -345,7 +345,7 @@ class LockWaitTests(unittest.TestCase):
         import tempfile
         import threading
         from maisecrets.home import _lock_for
-        from maisecrets.vault_refs import _bounded
+        from maisecrets.state_files import _bounded
         lock = _lock_for(Path(tempfile.mkdtemp(prefix="lock-")) / ".w.lock")
         ran, errors = [], []
         holding = threading.Event()

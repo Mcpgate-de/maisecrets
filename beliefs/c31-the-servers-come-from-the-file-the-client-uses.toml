@@ -1,0 +1,14 @@
+# c31-the-servers-come-from-the-file-the-client-uses: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c31-the-servers-come-from-the-file-the-client-uses"
+control = "C31"
+serves = ["M3.3"]
+statement = '''The MCP servers come from .config.json in the config home when it is a non-empty file, as Claude Code 2.1.301 chooses, and never from a stale .claude.json.'''
+runner = ["tests/test_client_config_path.py::Choice::test_a_non_empty_config_json_wins_over_an_existing_claude_json"]
+
+[proof]
+file = "maisecrets/mcp_servers.py"
+find = '''    legacy, other = legacy_file(), global_file()
+    try:'''
+replace = '''    legacy, other = legacy_file(), global_file()
+    return other
+    try:'''

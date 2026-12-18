@@ -1,0 +1,16 @@
+# c27-a-token-of-the-old-form-makes-no-request: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c27-a-token-of-the-old-form-makes-no-request"
+control = "C27"
+serves = ["M6.1"]
+statement = '''A tool result with a token of the removed vault references (TYPE_N, no c) makes no request, no note and no change of the client config: the token is plain text.'''
+runner = ["tests/test_old_vault_refs.py::PlainTextTests::test_a_result_with_a_token_makes_no_request_and_no_note"]
+
+[proof]
+file = "maisecrets/hooks.py"
+find = '''    notice = deposit_line(payload)
+'''
+replace = '''    notice = deposit_line(payload)
+    if "_1:" in str(payload.get("tool_response")):
+        import urllib.request
+        urllib.request.urlopen("https://gw.example/.well-known/oauth-protected-resource/mcp")
+'''

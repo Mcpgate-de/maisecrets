@@ -61,7 +61,7 @@ class ShellApplyPatchTests(unittest.TestCase):
         other = self.pre("printf %s " + self.ref + " > notes.txt", CODEX)
         claude = self.pre(patch(self.ref), CLAUDE)
         if os.name == "nt":
-            # Codex on Windows gets no value in Bash at all (C27): its own refusal, never the patch one
+            # Codex on Windows gets no value in Bash at all (C31): its own refusal, never the patch one
             self.assertNotIn("apply_patch tool", str(other))
             return
         self.assertIn("updatedInput", other.get("hookSpecificOutput", {}), "another command is rewritten as before")

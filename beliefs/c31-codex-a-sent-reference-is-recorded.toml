@@ -1,0 +1,13 @@
+# c31-codex-a-sent-reference-is-recorded: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c31-codex-a-sent-reference-is-recorded"
+control = "C31"
+serves = ["M3.3"]
+statement = "In Codex a reference that the AI sent to an MCP tool is recorded before the call, so its echo in the result is not taken for one that the gateway gave."
+runner = ["tests/test_sref_codex.py::CodexTests::test_a_reference_that_the_ai_sent_first_is_not_one_of_the_gateway"]
+
+[proof]
+file = "maisecrets/hooks.py"
+find = '''        payload = {**payload, "mcp_server": codex_servers.mcp_server_of(payload) or {}}
+    sref_notes.note_sent(payload)'''
+replace = '''        payload = {**payload, "mcp_server": {}}
+    sref_notes.note_sent(payload)'''
