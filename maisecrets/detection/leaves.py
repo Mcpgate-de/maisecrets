@@ -503,15 +503,21 @@ def _spread(out: list, every: list) -> list:
     for leaf, m in out:
         if leaf is not None:
             taken.setdefault(id(leaf), []).append((m.start, m.end))
-    # a value that stands as a whole word holds its longest run of letters and digits as a whole run of the string
-    # ([^\W_] is str.isalnum): each string is searched only for the values whose run it holds, not for all of them
+    # a value that stands as a whole word holds each of its runs of letters and digits as a whole run of the string
+    # ([^\W_] is str.isalnum): each string is searched only for the values whose rarest run it holds, not for all of
+    # them. The rarest, not the longest: values that share their longest run (Shared7Run#1, Shared7Run#2 …) would
+    # each be searched in every string (#227)
     order = {value: i for i, value in enumerate(values)}
+    runs_of = {value: _RUN.findall(value) for value in values}
+    count: dict = {}
+    for runs in runs_of.values():
+        for run in set(runs):
+            count[run] = count.get(run, 0) + 1
     by_run: dict = {}
     loose = []
-    for value in values:
-        runs = _RUN.findall(value)
+    for value, runs in runs_of.items():
         if runs:
-            by_run.setdefault(max(runs, key=len), []).append(value)
+            by_run.setdefault(min(runs, key=lambda r: (count[r], -len(r))), []).append(value)   # a tie: cost only
         else:
             loose.append(value)
     added = []
@@ -519,7 +525,8 @@ def _spread(out: list, every: list) -> list:
         if _keeps(leaf):
             continue
         text = leaf.value
-        hits = {v for run in set(_RUN.findall(text)) for v in by_run.get(run, ())}
+        here = set(_RUN.findall(text))      # a value at a whole word: each of its runs is a run of the string
+        hits = {v for run in here for v in by_run.get(run, ()) if here.issuperset(runs_of[v])}
         if not hits and not loose:
             continue
         for value in sorted(hits.union(loose), key=order.__getitem__):
