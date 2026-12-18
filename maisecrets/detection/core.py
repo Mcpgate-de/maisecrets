@@ -2561,7 +2561,7 @@ def _outside_placeholders(text: str, a: int, b: int) -> list:
 
 # a header row starts at the start of its line (code is indented) and each cell is a column name: up to four words,
 # no brackets, operators or colons (a signature `def login(user, password):`, a call, a list line ending in a comma)
-_HEADER_LINE_RE = _LazyRx(r" {0,40}[\"'\w]")
+_HEADER_LINE_RE = _LazyRx(r"[ \t]{0,40}[\"'\w]")
 _HEADER_CELL_RE = _LazyRx(r"[ \t]*\"?[A-Za-z][\w.#/-]*(?: [\w.#/-]+){0,3}\"?[ \t]*")
 _NAME_RE = _LazyRx(r"\"?[A-Za-z][\w.-]*\"?")
 _EXPORT_HINT_RE = _LazyRx(r"pass|pwd|kennw|totp|otp|secret|apikey|api_key|private_?key|access_?token")

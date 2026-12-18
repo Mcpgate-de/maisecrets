@@ -127,10 +127,11 @@ def export_hits(text: str, low: str, path: str, extra: list) -> list:
         header = None
         if _EXPORT_HINT_RE.search(line) and _HEADER_LINE_RE.match(line):
             best = None
-            indent = len(line) - len(line.lstrip(" "))      # an export quoted in a message or a list (#222)
             for delim in _EXPORT_DELIMITERS:
                 if delim not in line:
                     continue
+                # an export quoted in a message or a list (#222); a tab too, but not before a tab table: a column
+                indent = len(line) - len(line.lstrip(" " if delim == "\t" else " \t"))
                 cells, nxt = _csv_cells(text, pos + indent, delim)
                 if indent and any(text[a:a + 1] == " " for a, _b in cells):
                     continue   # `    name, password, email`: the arguments of indented code
@@ -142,11 +143,12 @@ def export_hits(text: str, low: str, path: str, extra: list) -> list:
                     continue   # two columns: names without a space (user_name,password), never `user, password`
                 kinds = [_export_column(text[a:b]) for a, b in cells]
                 if "SECRET" in kinds and ("ID" in kinds or by_name) and (best is None or len(cells) > len(best[1])):
-                    best = (delim, cells, kinds, nxt, indent > 0)
+                    best = (delim, cells, kinds, nxt, indent)
             header = best
         if header is None:
             pos = end if cut else end + 1
             continue
+        line_at = pos
         delim, cells, kinds, pos, indented = header
         secret_cols = [i for i, k in enumerate(kinds) if k == "SECRET"]
         width = len(cells)
@@ -155,7 +157,7 @@ def export_hits(text: str, low: str, path: str, extra: list) -> list:
         limit = table_end(text, at)   # the rows end with the field of the header (Gate A of #208)
         # `resume`: where the search for the next header goes on when the rows are extra findings only
         resume = -1
-        table = rows.table(cells, secret_cols, delim)
+        table = rows.table(cells, secret_cols, delim, text[line_at:line_at + indented])
         text_mode = text.startswith("\r\n", pos) and text.startswith("\r\r\n", pos - 1)
         if text_mode:       # the header's line ends in CR CR LF: its rows do too
             resume, pos = pos, pos + 2
@@ -176,7 +178,7 @@ def export_hits(text: str, low: str, path: str, extra: list) -> list:
                 break   # an empty line ends the table (in CR CR LF too: its cells are one empty cell)
             if resume >= 0 and table.read_before(pos):
                 break
-            row, nxt = _csv_cells(text, pos, delim, text_mode)
+            row, nxt = _csv_cells(text, table.row_start(pos), delim, text_mode)
             if len(row) != width:
                 break   # no longer a row of this table: an export's rows all have the header's width
             table.add(row)
@@ -229,22 +231,35 @@ class Rows(Budget):
         super().__init__(text)
         self.text = text
 
-    def table(self, header: list, secrets: list, delim: str) -> "Table":
-        return Table(self, header, secrets, delim)
+    def table(self, header: list, secrets: list, delim: str, indent: str = "") -> "Table":
+        return Table(self, header, secrets, delim, indent)
 
 
 class Table:
     """What the header and the rows of one export say about a row in the next string of the record (#220)."""
 
-    def __init__(self, rows: Rows, header: list, secrets: list, delim: str) -> None:
+    def __init__(self, rows: Rows, header: list, secrets: list, delim: str, indent: str = "") -> None:
         text = rows.text
         self.rows, self.text, self.secrets, self.delim = rows, text, secrets, delim
         self.width = len(header)
         self.urls = {i for i, (a, b) in enumerate(header) if _URL_COLUMN_RE.fullmatch(text[a:b].strip())}
         self.free: set = set()          # columns whose own cells are no URL, whatever the header says
         self.spaced = any(text[a:a + 1] == " " for a, _b in header[1:])
+        self.indent = indent    # the spaces before the header's line: its rows have them too, here and further on
         self.has_row = False
         self.shape = (delim, self.width, tuple(secrets))
+
+    def row_start(self, pos: int) -> int:
+        """Where the cells of the row at `pos` start: after its indent when the header has one (deeper, shallower or of
+        tabs, as a quote or a list writes it; before a tab table spaces only), so the check of a row and its reading
+        see the same cells, and a quoted first cell is read as quoted (Gates A and B of #228). A header with no indent
+        reads its rows from the line start."""
+        if not self.indent:
+            return pos
+        pad = " " if self.delim == "\t" else " \t"
+        while pos < len(self.text) and self.text[pos] in pad:
+            pos += 1
+        return pos
 
     def read_before(self, at: int) -> bool:
         return self.rows.read_before(at, self.shape)
@@ -269,7 +284,7 @@ class Table:
         for k in range(_LOOK_AHEAD):
             if self.rows.left <= 0 or pos >= limit or self.text[pos] in "\r\n" or at_field_end(self.text, pos, limit):
                 return False
-            row, nxt = _csv_cells(self.text, pos, self.delim, text_mode)
+            row, nxt = _csv_cells(self.text, self.row_start(pos), self.delim, text_mode)
             self.rows.spend(nxt - pos)
             if len(row) != self.width or (not k and self._own_header(row)):
                 return False

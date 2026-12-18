@@ -55,6 +55,52 @@ class SplitTests(Base):
                             self.assertIn(PW, got)
                             self.assertEqual(len(got), len(rows) - cut, "each row of the second part once")
 
+    def test_an_indented_export_goes_on_in_the_next_field(self):
+        # the rows of the second part carry the spaces of the header: 0.9.65 read them as no row (#228)
+        for pad in ("  ", "    ", "\t"):
+            with self.subTest(pad=repr(pad)):
+                rows = [pad + r for r in export()]
+                obj = {"title": "Issue 3.", "notes": "".join(rows[:3]).rstrip("\n"), "description": "".join(rows[3:])}
+                got = self.secrets(obj, "description")
+                self.assertIn(PW, got)
+                self.assertEqual(len(got), len(rows) - 3, "each row of the second part once")
+
+    def test_spaces_before_the_next_field_alone_make_no_row(self):
+        # a header with no spaces before it goes on only with rows that have none (#228)
+        rows = export()
+        obj = {"title": "Issue 3.", "notes": "".join(rows[:3]).rstrip("\n"),
+               "description": "".join("    " + r for r in rows[3:])}
+        self.assertEqual(self.secrets(obj, "description"), [])
+
+    def test_an_indent_must_match_the_header_exactly(self):
+        # Gate A of #228: the indent comes from the header's own line, not from the text before it (the label of a
+        # field, a quote of the first cell), and the check of a row and its reading start at the same place
+        tab, pw2 = "\t", "Wq8%" + "other55!Lm"     # the second field's own value: _spread copies a shared one
+        for name, first, second in (
+                ("tsv, an empty first column goes on", "name\tusername\tpassword\nfoo\talice\t" + PW,
+                 tab + "bob" + tab + pw2),
+                ("quoted header behind spaces", '  "username","password"\n  "alice","' + PW + '"',
+                 '  "bob","' + pw2 + '"'),
+                ("quoted header behind a tab", '\t"username","password"\n\t"alice","' + PW + '"',
+                 '\t"bob","' + pw2 + '"'),
+                ("a quoted first cell with a comma", "  username,password\n  alice," + PW,
+                 '  "Roe, Ann",' + pw2)):
+            with self.subTest(name):
+                obj = {"title": "Issue 3.", "notes": first, "description": second}
+                self.assertIn(pw2, self.secrets(obj, "description"))
+        for head, row in (("  ", "    "), ("    ", "  "), (tab, "  "), ("  ", tab), (tab, tab + tab)):
+            with self.subTest(head=repr(head), row=repr(row)):     # an indented header takes a row of another indent
+                obj = {"title": "Issue 3.", "notes": head + "username,password\n" + head + "alice," + PW,
+                       "description": row + "bob," + pw2}
+                self.assertIn(pw2, self.secrets(obj, "description"))
+        for pad in (" ", "  ", tab):     # a header with no indent takes no indented row
+            with self.subTest(pad=repr(pad)):
+                obj = {"title": "Issue 3.", "notes": "username,password\nalice," + PW,
+                       "description": pad + "bob," + pw2}
+                self.assertEqual(self.secrets(obj, "description"), [])
+        obj = {"title": "Issue 3.", "notes": "username,password\nalice," + PW, "description": "bob," + pw2}
+        self.assertIn(pw2, self.secrets(obj, "description"), "the control: with no indent it goes on")
+
     def test_over_three_fields(self):
         rows = export()
         obj = {"a": "".join(rows[:3]), "b": "".join(rows[3:5]), "c": "".join(rows[5:])}
