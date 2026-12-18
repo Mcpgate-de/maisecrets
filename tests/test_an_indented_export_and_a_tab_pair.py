@@ -56,7 +56,9 @@ class IndentedHeaderTests(Base):
         self.assertEqual(self.found("\tusername\tpassword\nalice\t" + "version" + "2026\n"), [])
 
     def test_a_quoted_first_cell_with_a_comma_behind_spaces_is_one_cell(self):
-        self.assertIn(PW, self.found('Export:\n\n  username,password\n  "Roe, Ann",' + PW + "\n"))
+        for row_pad in ("  ", "    ", "\t"):      # the header's indent, a deeper one, a tab (Gate B of #228)
+            with self.subTest(row_pad=repr(row_pad)):
+                self.assertIn(PW, self.found('Export:\n\n  username,password\n' + row_pad + '"Roe, Ann",' + PW + "\n"))
 
     def test_a_quoted_header_behind_spaces_is_found(self):
         text = '  "url","username","password"\n  "https://a.example.net","alice","' + PW + '"\n'

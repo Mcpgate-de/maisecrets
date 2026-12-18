@@ -250,9 +250,16 @@ class Table:
         self.shape = (delim, self.width, tuple(secrets))
 
     def row_start(self, pos: int) -> int:
-        """Where the cells of the row at `pos` start: after exactly the header's indent, so the check of a row and its
-        reading see the same cells, and a quoted first cell is read as quoted (Gate A of #228)."""
-        return pos + len(self.indent) if self.indent and self.text.startswith(self.indent, pos) else pos
+        """Where the cells of the row at `pos` start: after its indent when the header has one (deeper, shallower or of
+        tabs, as a quote or a list writes it; before a tab table spaces only), so the check of a row and its reading
+        see the same cells, and a quoted first cell is read as quoted (Gates A and B of #228). A header with no indent
+        reads its rows from the line start."""
+        if not self.indent:
+            return pos
+        pad = " " if self.delim == "\t" else " \t"
+        while pos < len(self.text) and self.text[pos] in pad:
+            pos += 1
+        return pos
 
     def read_before(self, at: int) -> bool:
         return self.rows.read_before(at, self.shape)

@@ -88,6 +88,11 @@ class SplitTests(Base):
             with self.subTest(name):
                 obj = {"title": "Issue 3.", "notes": first, "description": second}
                 self.assertIn(pw2, self.secrets(obj, "description"))
+        for head, row in (("  ", "    "), ("    ", "  "), (tab, "  "), ("  ", tab), (tab, tab + tab)):
+            with self.subTest(head=repr(head), row=repr(row)):     # an indented header takes a row of another indent
+                obj = {"title": "Issue 3.", "notes": head + "username,password\n" + head + "alice," + PW,
+                       "description": row + "bob," + pw2}
+                self.assertIn(pw2, self.secrets(obj, "description"))
         for pad in (" ", "  ", tab):     # a header with no indent takes no indented row
             with self.subTest(pad=repr(pad)):
                 obj = {"title": "Issue 3.", "notes": "username,password\nalice," + PW,
