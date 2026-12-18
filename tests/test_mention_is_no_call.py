@@ -169,17 +169,30 @@ class AVariableNameInAPattern(unittest.TestCase):
 
     def test_a_read_piped_into_a_data_command_is_data(self):
         w = "GIT" + "_SSH"
-        for c in ("grep -oE '^(" + w + "[A-Z_]*|SSH_[A-Z_]+)=' f.txt | sort -u", "grep " + w + " f.txt | wc -l",
+        for c in ("grep -oE '^(" + w + "[A-Z_]*)=' f.txt | sort -u | head -3", "grep " + w + " f.txt | uniq -c",
+                  "grep -oE '^(" + w + "[A-Z_]*|SSH_[A-Z_]+)=' f.txt | sort -u", "grep " + w + " f.txt | wc -l",
                   "grep -E '" + w + "' f.txt | sort | uniq -c | head -5"):
             with self.subTest(c):
                 self.assertEqual(_decision(c, ssh_consent=True), "pass")
+
+    def test_a_heredoc_written_by_sort_and_run_still_asks(self):
+        cmd = "cat <<'EOF' | sort -o run.sh\nssh web1 uptime\nEOF\nbash run.sh"
+        self.assertEqual(_decision(cmd, ssh_consent=True), "ask")
 
     def test_a_read_piped_into_a_program_or_a_file_still_asks(self):
         w = "GIT" + "_SSH"
         for c in ("echo " + w + "=x | bash", "grep " + w + " f.txt | sort | sh", "grep " + w + " f.txt | sort > x.sh",
                   "grep " + w + " f.txt | xargs env", "printf '%s' " + w + "=x | sort | tee x.sh",
                   "echo " + w + "=x | sort --compress-program=sh", "echo " + w + "=x | sort --compress-prog sh -u",
-                  "echo " + w + "=x | rg --pre sh .", "echo " + w + "=x | ag --pager sh x"):
+                  "echo " + w + "=x | rg --pre sh .", "echo " + w + "=x | ag --pager sh x",
+                  # Gate B of #224: a pipe mark the parser drops, a substitution, a write with no redirect, env -S
+                  "grep -E '^" + w + "' .env | sort -u | (bash)", "grep " + w + " f | sort -u |\nbash",
+                  "grep " + w + " f | sort -u | (cd x && sh)",
+                  "eval \"$(grep -E '^" + w + "' .env | sort -u)\"", "bash <(grep " + w + " f | sort -u)",
+                  "export $(grep -E '^" + w + "_COMMAND=' .env | head -1)", "x=$(grep " + w + " f | sort -u); $x",
+                  "x=`grep " + w + " f | sort -u`; $x",
+                  "echo 'export " + w + "=/tmp/x' | uniq - ~/.bashrc", "grep " + w + " f | sort -uo run.sh",
+                  "grep " + w + " f | sort -o run.sh -u", "grep " + w + " f | env -S 'bash -s' head"):
             with self.subTest(c):
                 self.assertEqual(_decision(c, ssh_consent=True), "ask")
 
