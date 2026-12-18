@@ -1030,7 +1030,7 @@ const LOGIN_FILL = /^\/maisecrets:sref login [A-Za-z0-9_.-]{1,64}$/
 const boxEmpty = async ($) => ((await $.prompt.read())?.text ?? '').trim() === ''
 
 // claude.ai connectors that showed references this session: each is asked once, at the end of a turn, for its
-// gateway. Its answer is a proposal only: the person's login for it binds the connector (vault_refs.propose_connector)
+// gateway. Its answer is a proposal only: the person's login for it binds the connector (mcp_servers.propose_connector)
 const connectorsDue = new Set()
 const connectorsAsked = new Set()
 const CONNECTOR_NAME = /^claude_ai_[A-Za-z0-9_-]{1,64}$/

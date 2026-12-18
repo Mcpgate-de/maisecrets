@@ -141,6 +141,8 @@ def found_for(cfg: dict, origin: str, url: str, deadline: float) -> dict | None:
     got = _cached(origin, url)
     if got is not None and isinstance(got.get("ner"), dict) and not {"pieces", "parallel"} <= set(got["ner"]):
         got = None      # a record of a version before #105 knows no ner_pieces or ner_parallel: ask the gateway again
+    if got is not None and "path" not in got:
+        got = None      # nor one before #218 the path of its MCP URL: its login would read as another server's
     if got is None:
         got = sref_client.discover(cfg, url, deadline)
         if got:

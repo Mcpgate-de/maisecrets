@@ -153,7 +153,7 @@ def updated(current, word: str) -> dict:
         return keep
     if word.startswith("gateway:"):
         # the gateway of /maisecrets:sref login (#33): its name endpoint and a token come at each tool result
-        from .vault_refs import origin_of
+        from .mcp_servers import origin_of
         given = word[len("gateway:"):]
         origin = origin_of(given) or given
         return {**keep, "gateway": origin, "gateway_url": given, "url": origin, "format": "hf",
@@ -172,9 +172,9 @@ FORMS = ("local", "url URL", "gateway URL", "gateway NAME (a server of /maisecre
 
 def _servers() -> dict:
     """name -> URL of the MCP servers of the person's configuration (the list of /maisecrets sref), or {}."""
-    from . import vault_refs
+    from . import mcp_servers
     try:
-        servers = vault_refs.user_servers()
+        servers = mcp_servers.user_servers()
     except Exception:  # noqa: BLE001 - a configuration that cannot be read has no names
         return {}
     return servers if isinstance(servers, dict) else {}
@@ -199,7 +199,7 @@ def _cowork_login(url: str) -> bool:
     """Whether this Cowork task holds a gateway login for the origin of `url` (a device login, #134)."""
     from . import sref_client
     from .vault import load_config, make_backend
-    from .vault_refs import origin_of
+    from .mcp_servers import origin_of
     origin = origin_of(url)
     if not origin:
         return False
@@ -1008,11 +1008,11 @@ def _gateway_report(conf: dict, lines: list, facts: dict) -> tuple[int, list]:
 
 def gateway_server(conf: dict) -> str:
     """The name of the MCP server of the user configuration whose origin is the gateway of this source, or ""."""
-    from . import vault_refs
-    from .vault_refs import origin_of
+    from . import mcp_servers
+    from .mcp_servers import origin_of
     want = str(conf.get("gateway") or "")
     try:
-        servers = vault_refs.user_servers()
+        servers = mcp_servers.user_servers()
     except Exception:  # noqa: BLE001 - no name: `sref login` alone then works for one server
         return ""
     names = [k for k, v in servers.items() if origin_of(str(v)) == want]
