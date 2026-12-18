@@ -2389,11 +2389,15 @@ def classify(command: str, parse: Parser) -> Verdict:
         return ">" in _HARMLESS_REDIRECT.sub(" ", unq)
 
     def piped_on(sg: dict) -> bool:
-        # the output reaches a program that may run it (echo … | bash); a data command that receives it and writes no
-        # file runs nothing (grep … | sort -u, #224)
+        # the output reaches a program that may run it (echo … | bash); a text command that receives it and writes no
+        # file runs nothing (grep … | sort -u, #224). Not rg (--pre) or ag (--pager); sort only with short options, as
+        # --compress-program starts a program on the data
         k = segs.index(sg) + 1
         while k < len(segs) and segs[k].get("piped"):
-            if segs[k].get("cmd") not in _DATA_CMDS or writes(segs[k]):
+            r = segs[k]
+            text_only = r.get("cmd") in _TEXT_SAFE_CMDS or (
+                r.get("cmd") == "sort" and not any(w.startswith("--") for w in (r.get("words") or [])[1:]))
+            if not text_only or writes(r):
                 return True
             k += 1
         return False

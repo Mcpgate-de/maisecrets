@@ -177,7 +177,9 @@ class AVariableNameInAPattern(unittest.TestCase):
     def test_a_read_piped_into_a_program_or_a_file_still_asks(self):
         w = "GIT" + "_SSH"
         for c in ("echo " + w + "=x | bash", "grep " + w + " f.txt | sort | sh", "grep " + w + " f.txt | sort > x.sh",
-                  "grep " + w + " f.txt | xargs env", "printf '%s' " + w + "=x | sort | tee x.sh"):
+                  "grep " + w + " f.txt | xargs env", "printf '%s' " + w + "=x | sort | tee x.sh",
+                  "echo " + w + "=x | sort --compress-program=sh", "echo " + w + "=x | sort --compress-prog sh -u",
+                  "echo " + w + "=x | rg --pre sh .", "echo " + w + "=x | ag --pager sh x"):
             with self.subTest(c):
                 self.assertEqual(_decision(c, ssh_consent=True), "ask")
 

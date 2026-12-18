@@ -207,8 +207,10 @@ class ResultHookTests(_Tmp):
         cases = {
             "denied by the hook": changed(1, (now - 700, "pre-tool", "Bash", "deny")),
             "blocked by the hook": changed(1, (now - 700, "pre-tool", "Bash", "block")),
-            # maisecrets' own ask is logged as a rewrite; the person may refuse it
-            "a maisecrets ask": changed(1, (now - 700, "pre-tool", "Bash", "rewrite")),
+            # maisecrets' own ask is logged "ask" (before 0.9.65 "rewrite"); the person may refuse it
+            "a maisecrets ask": changed(1, (now - 700, "pre-tool", "Bash", "ask")),
+            "a rewritten call, or an ask of a version before 0.9.65": changed(1, (now - 700, "pre-tool", "Bash",
+                                                                                   "rewrite")),
             "a tool whose result hook a client may skip": changed(1, (now - 700, "pre-tool", "apply_patch", "pass")),
             "another tool": changed(1, (now - 700, "pre-tool", "SendMessage", "pass")),
             "two calls only, two refused asks": changed(1),
