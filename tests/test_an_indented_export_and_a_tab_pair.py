@@ -51,6 +51,13 @@ class IndentedHeaderTests(Base):
                     with self.subTest(pad=len(pad), sep=sep, cols=len(cols)):
                         self.assertEqual(self.found(f"Export:\n\n{pad}{sep.join(cols)}\n{pad}{sep.join(row)}\n"), [PW])
 
+    def test_a_tab_before_a_tsv_header_is_an_empty_column(self):
+        # Gate A of #228: in a tab-separated table a leading tab is a column; the header has three cells, the row two
+        self.assertEqual(self.found("\tusername\tpassword\nalice\t" + "version" + "2026\n"), [])
+
+    def test_a_quoted_first_cell_with_a_comma_behind_spaces_is_one_cell(self):
+        self.assertIn(PW, self.found('Export:\n\n  username,password\n  "Roe, Ann",' + PW + "\n"))
+
     def test_a_quoted_header_behind_spaces_is_found(self):
         text = '  "url","username","password"\n  "https://a.example.net","alice","' + PW + '"\n'
         self.assertEqual(self.found(text), [PW])
