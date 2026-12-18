@@ -44,8 +44,8 @@ class CopyTests(Base):
 
 class IndentedHeaderTests(Base):
     def test_an_export_behind_spaces_is_found(self):
-        for pad in ("  ", "    ", " " * 12):
-            for sep in (",", ";", "\t"):
+        for pad in ("  ", "    ", " " * 12, "\t", "\t\t", "  \t"):    # a tab too (#228)
+            for sep in (",", ";", "\t")[:3 - ("\t" in pad)]:   # a tab before a tab table is an empty column
                 for cols in (("url", "username", "password"), ("username", "password")):
                     row = ("https://a.example.net", "alice", PW)[-len(cols):]
                     with self.subTest(pad=len(pad), sep=sep, cols=len(cols)):
@@ -57,6 +57,8 @@ class IndentedHeaderTests(Base):
 
     def test_indented_code_is_no_export(self):
         for text in ("def f(\n    name, password, email\n):\n    alice7, bob77x9, carol8\n",
+                     "func f() {\n\tuser,password := a, b\n\treturn\n}\n",
+                     "\tuser, password, host\n\troot1, " + "Xy7k" + "q2m9" + ", db3.example.net\n",
                      "    user, password, host\n    root1, secret2x, db3host\n",
                      # a value that reads as a password: the space after each comma, not the value, marks code
                      "    user, password, host\n    root1, " + "Xy7k" + "q2m9" + ", db3.example.net\n",

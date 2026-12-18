@@ -57,7 +57,7 @@ class SplitTests(Base):
 
     def test_an_indented_export_goes_on_in_the_next_field(self):
         # the rows of the second part carry the spaces of the header: 0.9.65 read them as no row (#228)
-        for pad in ("  ", "    "):     # a tab before a comma header is no export even in one field (#228)
+        for pad in ("  ", "    ", "\t"):
             with self.subTest(pad=repr(pad)):
                 rows = [pad + r for r in export()]
                 obj = {"title": "Issue 3.", "notes": "".join(rows[:3]).rstrip("\n"), "description": "".join(rows[3:])}

@@ -127,7 +127,7 @@ def export_hits(text: str, low: str, path: str, extra: list) -> list:
         header = None
         if _EXPORT_HINT_RE.search(line) and _HEADER_LINE_RE.match(line):
             best = None
-            indent = len(line) - len(line.lstrip(" "))      # an export quoted in a message or a list (#222)
+            indent = len(line) - len(line.lstrip(" \t"))   # an export quoted in a message or a list (#222, #228)
             for delim in _EXPORT_DELIMITERS:
                 if delim not in line:
                     continue
