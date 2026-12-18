@@ -337,8 +337,20 @@ def add_rows(text: str, extra: list, found: list) -> None:
             lo -= 1
         hi = bisect.bisect_left(starts, m.end)
         over = found[lo:hi]
-        if any(f.start <= m.start and m.end <= f.end for f in over) or any(f.type != "SECRET" for f in over):
-            continue    # inside a finding, or over a value of another type, which keeps its own type (Gate A of #222)
+        if any(f.start <= m.start and m.end <= f.end for f in over):
+            continue    # inside a finding
+        if any(f.type != "SECRET" for f in over):
+            # a value of another type keeps its type when it is all the cell holds (addresses and spaces); with a rest
+            # beside it (Kq7( before an address) the cell is a password and is masked whole, or the rest reaches the
+            # model (#228). One that only cuts the cell keeps its type.
+            if any(not (m.start <= f.start and f.end <= m.end) for f in over):
+                continue
+            rest, at = [], m.start
+            for f in over:
+                rest.append(text[at:f.start])
+                at = f.end
+            if not "".join(rest + [text[at:m.end]]).strip():
+                continue
         a, b = min([m.start] + [f.start for f in over]), max([m.end] + [f.end for f in over])
         found[lo:hi] = [replace(m, value=text[a:b], start=a, end=b)]
         starts[lo:hi] = [a]
