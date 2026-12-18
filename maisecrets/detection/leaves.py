@@ -18,6 +18,7 @@ runs past its end is cut at the end of the string.
 from __future__ import annotations
 
 import bisect
+import collections
 import contextlib
 import dataclasses
 import functools
@@ -245,6 +246,19 @@ def _segments(group: list, lab=None) -> list:
     return out
 
 
+_OWN_LABEL_RE = LazyRx(r"\s{0,20}[\"'*`]{0,3}([^\W\d_][\w .-]{0,40}?)[\"'*`]{0,3}[ \t]{0,3}[:=]")
+
+
+def _own_label(label: str, value: str) -> bool:
+    """Whether a string under a password label starts with a password label of its own (`password: password: ...`): the
+    rules read the second label as the value of the first, so the string is scanned alone too (#221)."""
+    from .personal import _md_column, _password_column
+    if not label or not _password_column(_md_column(label)):
+        return False
+    m = _OWN_LABEL_RE.match(value)
+    return bool(m) and _password_column(_md_column(m.group(1)))
+
+
 def _safe_label(label: str) -> bool:
     return _key_label(label) == label
 
@@ -312,6 +326,8 @@ def _lines(detector, obj, channel: str, prep, lab=None, **kwargs) -> list:
                     # large field does not take the normalisation from its neighbours (#196). The whole segment stays:
                     # a cut would lose the context of a neighbour (a key id before its secret, a first name)
                     extra += _under_limit(parts, placed)
+                extra += [(leaf.value, [(leaf, 0)], [0]) for leaf, _at in placed
+                          if _own_label(lab(leaf.path), leaf.value)]
     prep.check()
     order = _response_order(detector, [t for t, _p, _s in segments], {k: v for k, v in kwargs.items()
                                                                        if k != "deadline"})
@@ -385,9 +401,10 @@ def _without(read, extra: list, done) -> list:
     """The read strings, without a string of a cut segment (`extra`) whose scan is not in `done`."""
     if not extra:
         return list(read)
-    ran = {id(leaf) for leaf in done}
-    cut = {id(leaf) for _t, placed, _s in extra for leaf, _at in placed}
-    return [leaf for leaf in read if id(leaf) not in cut or id(leaf) in ran]
+    # a string may stand in two of them, in its cut part and alone (#221): read only when each one ran
+    ran, cut = collections.Counter(id(leaf) for leaf in done), collections.Counter(
+        id(leaf) for _t, placed, _s in extra for leaf, _at in placed)
+    return [leaf for leaf in read if ran[id(leaf)] >= cut[id(leaf)]]
 
 
 def _under_limit(parts: list, placed: list) -> list:
@@ -486,15 +503,21 @@ def _spread(out: list, every: list) -> list:
     for leaf, m in out:
         if leaf is not None:
             taken.setdefault(id(leaf), []).append((m.start, m.end))
-    # a value that stands as a whole word holds its longest run of letters and digits as a whole run of the string
-    # ([^\W_] is str.isalnum): each string is searched only for the values whose run it holds, not for all of them
+    # a value that stands as a whole word holds each of its runs of letters and digits as a whole run of the string
+    # ([^\W_] is str.isalnum): each string is searched only for the values whose rarest run it holds, not for all of
+    # them. The rarest, not the longest: values that share their longest run (Shared7Run#1, Shared7Run#2 …) would
+    # each be searched in every string (#227)
     order = {value: i for i, value in enumerate(values)}
+    runs_of = {value: _RUN.findall(value) for value in values}
+    count: dict = {}
+    for runs in runs_of.values():
+        for run in set(runs):
+            count[run] = count.get(run, 0) + 1
     by_run: dict = {}
     loose = []
-    for value in values:
-        runs = _RUN.findall(value)
+    for value, runs in runs_of.items():
         if runs:
-            by_run.setdefault(max(runs, key=len), []).append(value)
+            by_run.setdefault(min(runs, key=lambda r: (count[r], -len(r))), []).append(value)   # a tie: cost only
         else:
             loose.append(value)
     added = []
@@ -502,7 +525,8 @@ def _spread(out: list, every: list) -> list:
         if _keeps(leaf):
             continue
         text = leaf.value
-        hits = {v for run in set(_RUN.findall(text)) for v in by_run.get(run, ())}
+        here = set(_RUN.findall(text))      # a value at a whole word: each of its runs is a run of the string
+        hits = {v for run in here for v in by_run.get(run, ()) if here.issuperset(runs_of[v])}
         if not hits and not loose:
             continue
         for value in sorted(hits.union(loose), key=order.__getitem__):

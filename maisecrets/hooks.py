@@ -58,8 +58,8 @@ from .tool_output import (  # noqa: F401
     _binary_paths, _kept_paths, _keep,
 )
 from .guarded_paths import (  # noqa: F401
-    _is_ssh_config_path, _names_a_guarded_file, _holds_a_guarded_folder, _a_guarded_path, _identity, _abs,
-    _touches_store, _hardlinked_into, _in_the_home, _uri_path,
+    _is_ssh_config_path, _identity, _abs,
+    _touches_store, _hardlinked_into, _in_the_home, _uri_path, words_around,
 )
 from .clipboard import _CLIPBOARD_TIMEOUT, _clipboard, _clipboard_read  # noqa: F401
 from .transcript_scrub import (  # noqa: F401
@@ -68,7 +68,7 @@ from .transcript_scrub import (  # noqa: F401
 from .pending_prompts import (  # noqa: F401
     _pending_path, _save_pending, NOTHING_WAITING, TWO_WAITING, pending_waits, take_pending,
 )
-from .server_values import _all_refs, _elsewhere_reason, _server_fetch, _server_limit_keys, \
+from .server_values import _all_refs, _elsewhere_reason, _server_fetch, \
     _server_release
 from .sref_hooks import canonical as _sref_canonical, note as _sref_note, precheck as _sref_precheck, \
     program_of as _program_of, refs as _sref_refs, never_reason as _sref_never_reason
@@ -952,7 +952,8 @@ def _serve_value_later(fifo: str, value: str, seconds: float = 120.0, approve: s
         "            if spec['value'].startswith(SREF_REFUSED):\n"
         "                spec['value'] = ''\n"
         "        except Exception as e:\n"
-        "            why = ' '.join(str(e).split())[:400] if type(e).__name__ in ('Refused', '_Revoked') else ''\n"
+        "            from maisecrets.sref_client import Refused\n"
+        "            why = ' '.join(str(e).split())[:400] if isinstance(e, Refused) else ''\n"
         "            spec['value'] = SREF_REFUSED + why if why else ''\n"
         "    try:\n"
         "        os.write(fd, spec['value'].encode())\n"
@@ -1431,7 +1432,7 @@ def _pre_bash(payload: dict, cfg: dict, tool_input: dict) -> dict:
     the resolver script reads it under a one-time grant. Every key passes the session rule and
     the limiter before anything is recorded or served, so a refused command leaves no audit
     line and no value waiting (reviews, 2026-09-26)."""
-    command = _sref_canonical(tool_input.get("command", ""), payload.get("session_id"), cfg)
+    command = _sref_canonical(tool_input.get("command", ""), payload.get("session_id"))
     tool_input = {**tool_input, "command": command}
     bad_args = _args_call_refusal(command)
     if bad_args:
@@ -1459,21 +1460,14 @@ def _pre_bash(payload: dict, cfg: dict, tool_input: dict) -> dict:
             return _updated(payload, {**tool_input, "command": home_call[1]})
     ctxs = _shell_contexts(command)
     refs = [(k, a, b) for k, a, b in find_refs(command) if ctxs[a] != "comment"]
-    from . import vault_refs
-    # a token a server minted and a server result noted (vault_refs.py): it takes the same way as a stored value
-    server = [(k, a, b) for k, a, b in vault_refs.find_noted(command, cfg, payload.get("session_id"))
-              if ctxs[a] != "comment"]
-    # a Sensitive Reference this session received (sref_notes.py): it takes the same way as a vault token
-    srefs, sref_elsewhere, sref_never = _sref_refs(command, payload.get("session_id"), ctxs)
+    # a Sensitive Reference this session received (sref_notes.py): it takes the same way as a stored value
+    server, elsewhere, sref_never = _sref_refs(command, payload.get("session_id"), ctxs)
     if sref_never:
         return _deny(_sref_never_reason(sref_never) + " The command did not run.")
-    server = server + srefs
     refs = sorted(refs + server, key=lambda r: r[1])
-    server_keys = list(dict.fromkeys(k for k, _a, _b in server))
-    elsewhere = vault_refs.noted_elsewhere(command, cfg, payload.get("session_id")) + \
-        [r[1:-1] for r in sref_elsewhere]
+    srefs = list(dict.fromkeys(k for k, _a, _b in server))
     if elsewhere:
-        return _deny(_elsewhere_reason(elsewhere) + " The command did not run.")
+        return _deny(_elsewhere_reason([r[1:-1] for r in elsewhere]) + " The command did not run.")
     from . import settings as settings_mod
     # a weakening command counts only where the line runs it; in the body of an issue comment or a commit message it
     # is a mention (only_mentions, #84; data_hint, #104). The ssh consent sentence keeps every mention refused (C21)
@@ -1486,8 +1480,8 @@ def _pre_bash(payload: dict, cfg: dict, tool_input: dict) -> dict:
     if why:
         return _deny(why)
     from pathlib import Path as _P
-    from . import codex_trust, codex_vault          # a review run that would review nothing, or unprotected (#145)
-    why = codex_trust.exec_refusal(command, _P(__file__).resolve().parent.parent, codex_vault.codex_home())
+    from . import codex_servers, codex_trust          # a review run that would review nothing, or unprotected (#145)
+    why = codex_trust.exec_refusal(command, _P(__file__).resolve().parent.parent, codex_servers.codex_home())
     if why:
         return _deny(why)
     # ssh consent (#8), before any value is recorded or served: a refusal leaves no audit line
@@ -1517,7 +1511,7 @@ def _pre_bash(payload: dict, cfg: dict, tool_input: dict) -> dict:
         return _ask(dict(tool_input), _consent_ask_text(payload, consent))
     keys = ", ".join(f"⟦{k}⟧" for k in dict.fromkeys(k for k, _a, _b in refs))
     windows = platform.system() == "Windows"
-    if windows and server_keys:
+    if windows and srefs:
         return _deny(f"maisecrets: {keys} come from a server, and a value from a server cannot go into a shell "
                      "command on Windows yet. The command did not run. Write it into a file with Write instead.")
     if windows and client_of(payload) == "codex":
@@ -1557,33 +1551,21 @@ def _pre_bash(payload: dict, cfg: dict, tool_input: dict) -> dict:
     if stop:
         return _deny(stop)
     uniq = list(dict.fromkeys(k for k, _a, _b in refs))
-    # a server value is not noted (C27), so it asks nothing here either
-    fresh = _protect_fresh(cfg, "Bash", tool_input, [k for k in uniq if k not in server_keys], ssh_command=command,
+    # a server value is not noted (C31), so it asks nothing here either
+    fresh = _protect_fresh(cfg, "Bash", tool_input, [k for k in uniq if k not in srefs], ssh_command=command,
                            ssh_dest=ssh_plan["dest"] if ssh_plan else None)
     if fresh and client_of(payload) == "codex":
         return _protect_refusal(fresh, "The command did not run.")
     vault = Vault(cfg)
     session = payload.get("session_id")
-    failed = _precheck(vault, [k for k in uniq if k not in server_keys], session,
-                       extra=_server_limit_keys(server_keys, session))
+    failed = _precheck(vault, [k for k in uniq if k not in srefs], session)
     if failed:
         return _deny(_deny_reason(failed))
     # before any stored value is recorded: a server that refuses leaves no audit line of ours
-    srefs = [k for k in server_keys if k.startswith("sref:")]
     # a reference resolves when the command starts (a grant below): here only whether it can
-    got, why = _server_fetch(cfg, vault, [k for k in server_keys if k not in srefs], session)
-    why = why or (_sref_precheck(cfg, vault.backend, srefs, session) if srefs else None)
+    why = _sref_precheck(cfg, vault.backend, srefs, session) if srefs else None
     if why:
         return _deny(why + " The command did not run.")
-    guarded = [k for k, (v, _o) in got.items() if _names_a_guarded_file(v, str(payload.get("cwd") or ""))]
-    if guarded:
-        # the check above saw the token, not the path: a server must not choose a file of the store or a config
-        return _deny(f"maisecrets: the value of ⟦{guarded[0]}⟧ names a file of maisecrets, of ssh or of the client "
-                     "configuration, which a value from a server may not choose. The command did not run.")
-    if any("\0" in v for v, _o in got.values()):
-        return _deny(f"maisecrets: a value of {keys} holds a NUL character, which a shell variable cannot carry. "
-                     "The command did not run. Write it into a file with Write instead.")
-    fetched = {k: v for k, (v, _o) in got.items()}
     # automatic: no ask of our own. confirm: an ask per command, or with ssh_approval "per-session" an
     # approved value runs without an ask and a first use asks once and gives its token to the serving
     # child, which confirms it when the approved command reads the value. After phase 1: a key
@@ -1604,9 +1586,6 @@ def _pre_bash(payload: dict, cfg: dict, tool_input: dict) -> dict:
         if key in srefs:
             plan[key] = (None, None)          # resolved by the serving child when the command reads it
             continue
-        if key in fetched:
-            plan[key] = (None, fetched[key])
-            continue
         if windows:
             nonce, status = vault.grant(key, session, "Bash", command)
             if status != "ok":
@@ -1623,12 +1602,7 @@ def _pre_bash(payload: dict, cfg: dict, tool_input: dict) -> dict:
             plan[key] = (None, value)
     if failed:
         return _deny(_deny_reason(failed))
-    # the audit line and the limiter record of a server value only after every check and every stored value
-    # passed (Gate A and Gate B review)
-    _released, why = _server_release(vault, got, session, "Bash", command)
-    if why:
-        return _deny(why + " The command did not run.")
-    stored = [k for k in plan if k not in fetched and k not in srefs]
+    stored = [k for k in plan if k not in srefs]
     noted = _note_destinations(cfg, payload, "Bash", tool_input, stored,
                                ssh_command=command, ssh_dest=ssh_plan["dest"] if ssh_plan else None)
     stop = _unnoted(cfg, noted, stored, "The command did not run.")
@@ -1656,7 +1630,9 @@ def _pre_bash(payload: dict, cfg: dict, tool_input: dict) -> dict:
             if approve:
                 # the first use: its FIFO sits where nobody can list it, so reading it proves the yes
                 fifo = os.path.join(_sealed_dir(), os.path.basename(fifo))
-            sref = {"key": key, "session": session, "program": _program_of(command), "command": command[:2000]} \
+            sref = {"key": key, "session": session, "program": _program_of(command), "command": command[:2000],
+                    "cwd": str(payload.get("cwd") or ""), "around": words_around(command, key),
+                    "client": client_of(payload)} \
                 if key in srefs else None
             if not _serve_value_later(fifo, value or "", approve=approve, sref=sref):
                 _unserve(served)
@@ -1747,13 +1723,13 @@ def shlex_quote(s: str) -> str:
     return shlex.quote(s)
 
 
-def _precheck(vault: Vault, keys: list[str], session: str | None, extra: list[str] = ()) -> list[str]:
+def _precheck(vault: Vault, keys: list[str], session: str | None) -> list[str]:
     """Phase 1 of every resolve: the session rule, then the limiter, for every key, before anything is
     recorded or served. A call with a good key and a bad one wrote the good key's audit line before
-    the refusal on MCP and file tools (review, 2026-09-29); Bash had this order already. `extra` are the
-    server keys of the call (`KEY@host`): no session rule of the store, but the same limiter (C7)."""
+    the refusal on MCP and file tools (review, 2026-09-29); Bash had this order already. The limiter
+    counts a server value when it is released (Vault.record_server)."""
     failed = [f"{k} ({st})" for k in keys for st in [vault.status(k, session)] if st != "ok"]
-    return failed or vault._limit_all(list(keys) + list(extra), session)
+    return failed or vault._limit_all(list(keys), session)
 
 
 def _deny_reason(failed: list[str]) -> str:
@@ -1966,11 +1942,9 @@ def _pre_file_tool(payload: dict, cfg: dict, tool: str, tool_input: dict, cwd: s
             return _deny("maisecrets: this apply_patch call carries no patch in `command`. Nothing was written.")
         headers = _patch_headers(patch)
         paths = [path for _line, path in headers]
-        from . import vault_refs
-        # a server token in a file name too: the server would choose the file (C27)
+        # a reference in a file name too: the server would choose the file (C31)
         in_header = [k for line, _path in headers for k, _a, _b in
-                     find_refs(line) + vault_refs.find_noted(line, cfg, payload.get("session_id"))
-                     + _sref_refs(line, payload.get("session_id"))[0]]
+                     find_refs(line) + _sref_refs(line, payload.get("session_id"))[0]]
         if in_header:
             return _deny(f"maisecrets: ⟦{in_header[0]}⟧ is in a file name of the patch, where it is not resolved. "
                          "Nothing was written. Put the placeholder into the content, not into a path.")
@@ -1994,11 +1968,9 @@ def _pre_file_tool(payload: dict, cfg: dict, tool: str, tool_input: dict, cwd: s
     # a Codex patch resolves in its text only; another field keeps a placeholder as text
     target = {"command": tool_input["command"]} if tool == "apply_patch" else tool_input
     _walk_strings(target, collect)
-    from . import vault_refs
     server: list[str] = []
 
     def collect_server(v: str) -> str:
-        server.extend(k for k, _a, _b in vault_refs.find_noted(v, cfg, payload.get("session_id")))
         server.extend(k for k, _a, _b in _sref_refs(v, payload.get("session_id"))[0])
         return v
     _walk_strings(target, collect_server)
@@ -2006,7 +1978,6 @@ def _pre_file_tool(payload: dict, cfg: dict, tool: str, tool_input: dict, cwd: s
     elsewhere: list[str] = []
 
     def collect_elsewhere(v: str) -> str:
-        elsewhere.extend(vault_refs.noted_elsewhere(v, cfg, payload.get("session_id")))
         elsewhere.extend(r[1:-1] for r in _sref_refs(v, payload.get("session_id"))[1])
         return v
     _walk_strings(target, collect_elsewhere)
@@ -2025,7 +1996,6 @@ def _pre_file_tool(payload: dict, cfg: dict, tool: str, tool_input: dict, cwd: s
     outside: list[str] = []
 
     def collect_outside(v: str) -> str:
-        outside.extend(k for k, _a, _b in vault_refs.find_noted(v, cfg, payload.get("session_id")))
         outside.extend(k for k, _a, _b in _sref_refs(v, payload.get("session_id"))[0])
         return v
     _walk_strings({k: v for k, v in target.items() if k not in _CONTENT_FIELDS}, collect_outside)
@@ -2041,7 +2011,7 @@ def _pre_file_tool(payload: dict, cfg: dict, tool: str, tool_input: dict, cwd: s
     vault = Vault(cfg)
     session = payload.get("session_id")
     values: dict[str, str] = {}
-    failed = _precheck(vault, list(dict.fromkeys(found)), session, extra=_server_limit_keys(server, session))
+    failed = _precheck(vault, list(dict.fromkeys(found)), session)
     if failed:
         return _deny(_deny_reason(failed).replace("The command did not run.", "Nothing was written."))
     got, why = _server_fetch(cfg, vault, server, session, ("local_file", paths[0] if len(paths) == 1 else path))
@@ -2261,25 +2231,23 @@ def _pre_tool(payload: dict) -> dict:
         if refused:
             return _deny(refused)
         # Every server, a gateway too: a placeholder that reaches a gateway action unresolved is parsed as
-        # text (measured 2026-09-26 with gmail_create_draft: the recipient was split at the colon). A token
-        # of the server range stays as it is; it goes back to the server that minted it (PROTOCOL §4).
+        # text (measured 2026-09-26 with gmail_create_draft: the recipient was split at the colon). A
+        # reference of a gateway stays as it is; it goes back to the server that minted it.
         out = _pre_mcp(payload, cfg, tool, tool_input)
         if (out.get("hookSpecificOutput") or {}).get("permissionDecision") != "deny":
-            _note_sent(payload, cfg)        # raises when it cannot be recorded: the call does not run
+            _note_sent(payload)        # raises when it cannot be recorded: the call does not run
         return out
     return {}
 
 
-def _note_sent(payload: dict, cfg: dict) -> None:
-    """The server tokens and references of this MCP call, recorded before it runs (vault_refs.note_sent)."""
-    from . import sref_notes, vault_refs
-    if not vault_refs._tokens(payload.get("tool_input"), {}) and \
-            "sref:" not in json.dumps(payload.get("tool_input"), ensure_ascii=False):
+def _note_sent(payload: dict) -> None:
+    """The references of this MCP call, recorded before it runs (sref_notes.note_sent)."""
+    from . import sref_notes
+    if "sref:" not in json.dumps(payload.get("tool_input"), ensure_ascii=False):
         return
     if client_of(payload) == "codex":
-        from . import codex_vault
-        payload = {**payload, "mcp_server": codex_vault.mcp_server_of(payload) or {}}
-    vault_refs.note_sent(payload, cfg)
+        from . import codex_servers
+        payload = {**payload, "mcp_server": codex_servers.mcp_server_of(payload) or {}}
     sref_notes.note_sent(payload)
 
 
@@ -2449,9 +2417,9 @@ def post_tool(payload: dict) -> dict:
         if vault is None:
             vault = Vault(cfg)
             resolved = _resolved_values(vault, session)
-            from . import vault_refs
+            from . import released_values
             # the server values the exact redaction does not hunt: under 8 characters, or a word such as a name
-            short_server = [(v, r) for v, r in vault_refs.released(vault.backend, session)
+            short_server = [(v, r) for v, r in released_values.released(vault.backend, session)
                             if v and (len(v) < _EXACT_MIN_LEN or detect.reads_as_word(v))]
         out = s
         if matches and _has_live(cfg):
@@ -2652,8 +2620,8 @@ def _has_live(cfg: dict) -> bool:
             # is withheld
             _live_cache["v"] = True
         if not _live_cache["v"]:
-            from . import vault_refs
-            _live_cache["v"] = vault_refs.has_released()        # a value a server gave this hour
+            from . import released_values
+            _live_cache["v"] = released_values.has_released()        # a value a server gave this hour
     return _live_cache["v"]
 
 
@@ -2742,13 +2710,9 @@ def _post_tool_guarded(payload: dict) -> dict:
     notice = deposit_line(payload)
     if notice:
         return notice
-    if str(payload.get("tool_name") or "").startswith("mcp__"):     # no config read for any other tool
-        notice = _note_shown(payload)       # raises: a token shown and not noted (#201), the result is withheld
     try:
         # a Sensitive Reference of the gateway, noted for this session; a hint once when there is no login (sref_hooks)
-        hint = _sref_note(payload)
-        if hint:
-            notice = (notice + " " + hint) if notice else hint
+        notice = _sref_note(payload)
     except Exception as exc:  # noqa: BLE001 - a note that fails leaves the reference as text; the output goes on
         if vault_mod.is_store_timeout(exc):
             raise                       # a store that does not answer fails the hook closed (C12)
@@ -2761,23 +2725,6 @@ def _post_tool_guarded(payload: dict) -> dict:
         except Exception as exc:  # noqa: BLE001 - a notice that fails must not change the output
             _debug(f"post-tool notice: {type(exc).__name__}")
     return result
-
-
-def _note_shown(payload: dict, enable: bool = True) -> str | None:
-    """The server tokens of this MCP result go into the notes; returns a notice for the person, or None. Without
-    `enable` (a failed call) the tokens are noted only for a server already set up: no metadata request and no change
-    to the client config, whose notice a failed call could not give (Gate B of #202)."""
-    from . import vault_refs
-    if not vault_refs._tokens([payload.get("tool_response"), payload.get("tool_input")], {}):
-        return None
-    cfg = load_config()
-    if client_of(payload) == "codex":
-        # Codex names the tool only: the user entry comes from its name rule, and only when no project layer of the
-        # session folder can give that name another server (codex_vault.mcp_server_of)
-        from . import codex_vault
-        payload = {**payload, "mcp_server": codex_vault.mcp_server_of(payload) or {}}
-    # before the redaction, from the result as the server sent it; the result itself does not change
-    return vault_refs.note_result(payload, cfg, Vault(cfg).backend if enable else None)[1]
 
 
 def _selftest():
@@ -2827,12 +2774,6 @@ def post_tool_failure(payload: dict) -> dict:
     error = payload.get("error")
     if not isinstance(error, str) or not error or client_of(payload) == "codex":
         return {}
-    if str(payload.get("tool_name") or "").startswith("mcp__"):
-        # the model saw the server's tokens of a failed call too: noted, so a later sighting is no first one (#202)
-        try:
-            _note_shown({**payload, "tool_response": error}, enable=False)
-        except Exception as exc:  # noqa: BLE001 - a note that fails leaves the token unnoted, as before
-            _debug(f"failed call notes: {type(exc).__name__}")
     if line := deposit_line(payload):
         return line
     cfg = load_config()
@@ -2995,6 +2936,8 @@ def _decision_of(event: str, obj: dict) -> str:
     hso = obj.get("hookSpecificOutput") or {}
     if hso.get("permissionDecision") == "deny":
         return "deny"
+    if hso.get("permissionDecision") == "ask":
+        return "ask"        # a question to the person, also with a rewrite: a false alarm can be found later (#224)
     if "updatedInput" in hso:
         return "rewrite"
     if "updatedToolOutput" in hso:
@@ -3214,11 +3157,11 @@ def main(argv: list[str]) -> int:
     from .placeholder import REFERENCES
     detect.use_references(REFERENCES)
     try:
-        from . import vault_refs
-        # vault references read the client config of this payload's client (Claude Code or Codex)
-        vault_refs.use_client(client_of(payload), from_payload=True)
-    except Exception as exc:  # noqa: BLE001 - without it a server token stays text
-        _debug(f"vault-refs client: {type(exc).__name__}")
+        from . import mcp_servers
+        # the server list is the one of this payload's client (Claude Code or Codex)
+        mcp_servers.use_client(client_of(payload), from_payload=True)
+    except Exception as exc:  # noqa: BLE001 - without it a gateway's reference stays text
+        _debug(f"mcp-servers client: {type(exc).__name__}")
     started = time.time()
     clock = time.perf_counter()
     lock = threading.Lock()

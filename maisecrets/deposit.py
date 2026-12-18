@@ -22,7 +22,7 @@ from decimal import Decimal
 from urllib.parse import urlsplit
 
 from .placeholder import REF_RE, key_of
-from .vault_refs import Refused as _VaultRefused
+from .server_net import Refused as _VaultRefused
 
 PROFILE = "deposit-1"
 HANDLE_MARK = "msdep1_"
@@ -238,7 +238,7 @@ def matching_targets(targets: list, tool: str, template: dict) -> list:
 def fields(block: object, origin: str | None) -> dict | None:
     """The deposit fields of a `sensitive_references` block, checked, in the block's own names; None when a field is
     missing or wrong (the whole deposit is then unusable, section 4.2)."""
-    from .vault_refs import origin_of
+    from .mcp_servers import origin_of
     if not isinstance(block, dict) or not origin or origin_of(block.get("deposit_endpoint")) != origin:
         return None
     if block.get("deposit_profile") != PROFILE:
@@ -347,7 +347,7 @@ def _cache_path():
 def _meta_mac(backend, url: str, t: object, found: object, create: bool) -> str | None:
     """The MAC of a kept metadata copy, with the binding key in the store (seal, D7): a copy that a process changed
     without that key is read again from the gateway. None when the store holds no key and `create` is False."""
-    from .vault_refs import profile
+    from .mcp_servers import profile
     k = _mac_key(backend, create)
     if k is None:
         return None
@@ -361,7 +361,7 @@ def metadata(cfg: dict, url: str, deadline: float, backend=None) -> dict:
     copy carries a MAC with the binding key (_meta_mac); a copy whose MAC does not match is read again."""
     from . import sref_client
     from .vault import atomic_write
-    from .vault_refs import origin_of
+    from .mcp_servers import origin_of
     origin = origin_of(url)
     host = urlsplit(url).hostname
     now = time.time()
@@ -401,7 +401,7 @@ def metadata(cfg: dict, url: str, deadline: float, backend=None) -> dict:
 
 # ------------------------------------------------------------------------------------------ the binding (D7) --
 def _profile_binding(key: str, url: str) -> bytes:
-    from .vault_refs import profile
+    from .mcp_servers import profile
     return json.dumps(["maisecrets-binding-1", profile(), key, url]).encode("utf-8")
 
 
@@ -429,7 +429,7 @@ def binding(backend, payload: dict, tool: str) -> tuple:
     The model names no gateway: all of it comes from the binding. Limit: the prefix is Claude Code's spelling of a
     claude.ai connector; Cowork drops `claude_ai_` (`mcp__<display name>__<tool>`), so no binding is found by tool name
     there (the caller refuses in Cowork before this; docs/KNOWN-GAPS.md)."""
-    from .vault_refs import _connector_data, connector_key, connectors, own_servers
+    from .mcp_servers import _connector_data, connector_key, connectors, own_servers
     server = payload.get("mcp_server") if isinstance(payload.get("mcp_server"), dict) else {}
     named = connector_key(server.get("name"))
     # the server's own name decides; without it a `__` inside a connector's or tool's name could route the handle
@@ -476,7 +476,7 @@ def send(cfg: dict, backend, found: dict, key: str, body: bytes, count: int, dea
     """The handles for a deposit request, from the gateway's deposit endpoint, with the person's access token over the
     direct channel. A 401 gets one renewal and one more try. Refused on any other answer."""
     from . import sref_client
-    from .vault_refs import _is_json, _net_errors, _request
+    from .server_net import _is_json, _net_errors, _request
     host = urlsplit(found["origin"]).hostname
     url = found["deposit"]["deposit_endpoint"]
     token = None
@@ -566,7 +566,7 @@ def pre_tool(payload: dict, cfg: dict, tool: str, tool_input: dict, found: list)
 def _deposit(payload: dict, cfg: dict, tool: str, tool_input: dict, found: list, start: float) -> dict:
     from . import connector_proxy, cowork, hooks, rehydration, sref_client
     from .vault import Vault
-    from .vault_refs import origin_of
+    from .mcp_servers import origin_of
     # Cowork names a connector's tools `mcp__<display name>__<tool>`, without `claude_ai_` (measured 2026-11-22), so
     # the prefix of section 6.2 does not name the connector there; and Cowork has no sref login (D8). The deposit is
     # off there and in the desktop app's local agent session (docs/KNOWN-GAPS.md)

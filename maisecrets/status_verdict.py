@@ -119,7 +119,7 @@ EARLIER = RECENT     # seconds: a call whose tool-call hook ran this long before
 FOLLOWED = 2         # later tool calls of the session, this command's included: the call did not wait for a person
 MIN_CALLS = 3        # such calls before "incomplete": one refused ask must not be enough, nor two
 MIN_TURNS = 2        # the prompts they came in: a turn the person ended at an ask, or a slow subagent, is one turn
-LET_THROUGH = ("pass", "context")   # a call let through unchanged; a maisecrets ask is logged "rewrite"
+LET_THROUGH = ("pass", "context")   # a call let through unchanged; a maisecrets ask is logged "ask"
 RESULT_PENDING = "The tool-result hook runs first after this command; the next status shows it."
 INCOMPLETE_NOTE = "A tool result can reach the AI unmasked."
 NOT_YET_NOTE = "No prompt of this session reached maisecrets yet; the next prompt shows whether the hooks run."
@@ -129,8 +129,8 @@ UNKNOWN_NOTE = "maisecrets cannot tell whether its hooks run in this session."
 
 def earlier_calls(log: Path, session: str, before: float) -> int:
     """The tool calls of this session that show a missing tool-result hook, or 0 while they are too few to show it.
-    A call counts when the tool-call hook let it through unchanged (LET_THROUGH: a maisecrets ask is logged as a
-    rewrite), at or before `before`, of a tool whose result hook every client raises (RESULT_TOOLS), and FOLLOWED later
+    A call counts when the tool-call hook let it through unchanged (LET_THROUGH: a maisecrets ask is logged as
+    "ask"), at or before `before`, of a tool whose result hook every client raises (RESULT_TOOLS), and FOLLOWED later
     tool calls of the session came after it (in a later second). A call the person refused at an ask, or stopped, has
     no result either, and a slow call beside this one (a subagent's) has none yet; so the calls tell only when there are
     MIN_CALLS of them, from MIN_TURNS prompts of the person (a user-prompt row before each)."""
@@ -608,7 +608,7 @@ def report(root: Path, claude_dir: Path | None = None, codex_home: Path | None =
     if claude_dir is None:
         claude_dir = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
     if codex_home is None:
-        from .codex_vault import codex_home as _codex_home
+        from .codex_servers import codex_home as _codex_home
         codex_home = _codex_home()
     log = HOME / "hooks.log"
     sessions = selftest.sessions_of_this_command()

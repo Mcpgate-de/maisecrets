@@ -85,7 +85,7 @@ def cause_of(conf: dict, reason: str) -> str | None:
 def server_name(conf: dict) -> str:
     """The name of the MCP server of the gateway this source uses, or ""."""
     from . import ner_setup
-    from .vault_refs import origin_of
+    from .mcp_servers import origin_of
     origin = str(conf.get("gateway") or "")
     if not origin:
         return ""
@@ -358,27 +358,28 @@ _SREF_HINT_MAX = 3          # store reads at a session start: one per gateway wi
 def sref_hint_lines(cfg: dict, payload: dict, backend=None, codex: bool = False) -> list[str]:
     """#109: a gateway of the person's configuration offers Sensitive References and maisecrets holds no login for it.
     One line per gateway (origin) and session at the session start, the same claim as a name-source cause (cause
-    `sref_offered`). From the file only: the metadata answer that vault_refs.endpoint read already (an anonymous
-    request, for a token in a result of that server) and the login in the store. No request, nothing to the gateway.
+    `sref_offered`). From the file only: the offer that maisecrets kept when a call needed a
+    reference and no login was there (mcp_servers.note_offer), and the login in the store. No
+    request, nothing to the gateway.
     Not for a gateway that is the name source (start_line names its login), not in Cowork (a login there lasts one
     task), and not for a server the person named in sref_hint_off. A name that cannot go into the command as one word
     gets no line (sref_hooks._SERVER_NAME_RE); the line names the host, so the person sees where the login goes."""
     from urllib.parse import urlsplit
 
-    from . import cowork, sref_client, vault_refs
+    from . import cowork, mcp_servers, sref_client
     from .sref_hooks import _SERVER_NAME_RE
     from .vault import make_backend
     if not _seen_by_person(payload, codex) or cowork.active():
         return []
-    vault_refs.use_client("codex" if codex else "claude")     # the server list of this client (review of #109)
+    mcp_servers.use_client("codex" if codex else "claude")     # the server list of this client (review of #109)
     off = {str(x) for x in (cfg.get("sref_hint_off") or []) if isinstance(x, str)}
     source = str(_conf(cfg).get("gateway") or "")
     out: list[str] = []
     origins: set = set()
-    for name, url in sorted(vault_refs.user_servers().items()):
-        origin = vault_refs.origin_of(url)
+    for name, url in sorted(mcp_servers.user_servers().items()):
+        origin = mcp_servers.origin_of(url)
         if name in off or not origin or origin == source or origin in origins or len(origins) >= _SREF_HINT_MAX \
-                or not _SERVER_NAME_RE.fullmatch(name) or not vault_refs.offers_sref(url):
+                or not _SERVER_NAME_RE.fullmatch(name) or not mcp_servers.offers_sref(url):
             continue
         origins.add(origin)
         try:

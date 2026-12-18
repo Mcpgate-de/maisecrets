@@ -2,6 +2,45 @@
 
 ## Unreleased
 
+## [0.9.65] - 2026-12-18
+
+### Features
+
+- finds a password export behind spaces, and a value after a secret name and a tab (f9bcadb)
+- maisecrets writes no Client-Vault header any more, and cleans up the old vault references at the next start (1619b63)
+
+### Fixes
+
+- a password part beside an e-mail address in a password export is masked with it (db5dffa)
+- a row of an indented export is read whatever its own indent (3a48289)
+- a value is searched only in strings that hold all of its parts (c326c89)
+- a long list of passwords that share a part but differ in letters or digits is masked faster (83e9a49)
+- an indented export reads its rows after exactly the indent of its header line (858a638)
+- a password export indented with a tab is masked like one behind spaces (cbe4f54)
+- an indented password export that goes on in the next field is masked there too (0b1e69e)
+- a read piped on into a shell after a parenthesis or a line break, inside $( ), or written by sort -o asks again (ce83af1)
+- a read piped into sort with a long option, rg or ag asks again, as these can start a program (63f11bd)
+- a read whose output goes into sort, wc or another data command no longer asks for an ssh approval (e5603f8)
+- a question to the person is named "ask" in hooks.log, so a false alarm can be found afterwards (212c01d)
+- a time stamp, an algorithm name or host:port after a token name and a tab is no password (6e639c0)
+- a waiting device code goes only to the server that started it, and status names a login of another server (2a1f221)
+- an indented password table takes no part of a password away, and column types are no passwords (fe5a12f)
+- a blocked login is not called "logged in", and a login for another server of the host starts a new code (73afc7b)
+- a table that goes on in the next field takes no part of a password away, and any of its first rows shows it (87ee5bf)
+- in Codex a command gets the value of a reference, and a server's value names no Claude Code config (f6d893d)
+- a login serves only the MCP server it was made for, and the gateway's answers have clear words (072400d)
+- the cleanup of the old header deletes its config copy at the next start, whatever else fails (932a3ec)
+- a split table keeps each password of the version before, also after a mixed line end (39a8cd1)
+- the session start names a missing gateway login again, and the login fix joins the removal (f8d591a)
+- a table that goes on in the next field only adds findings, and no kind of line end hides a table (05705e6)
+- a password export split over two fields of a record is masked in both, and a key/value table at the start of a field is found (baca7f7)
+
+### Security
+
+- the check of a gateway's value sees the whole command, and only a login in the browser needs S256 (c445c30)
+- a gateway's value is judged with the word of the command it stands in, and plain text is no longer refused there (6a3bc91)
+- a login at a gateway takes only that gateway's own answer, and a value from a gateway names no guarded file in a command (87ab6bd)
+
 ## [0.9.64] - 2026-12-17
 
 ### Features

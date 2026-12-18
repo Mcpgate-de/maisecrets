@@ -54,7 +54,7 @@ from . import public_values as _pv
 from .card_shape import _card_shaped
 from .lazy_regex import LazyRx as _LazyRx
 from .keyword_tail import _KeywordTail, _HeadTail  # noqa: F401
-from .export_cells import _EXPORT_DELIMITERS, _csv_cells, _export_column, _not_a_cell_value
+from .export_cells import _EXPORT_DELIMITERS, _csv_cells, _export_column, _not_a_cell_value  # noqa: F401
 from .presidio_regex import PRESIDIO_NOT_AFTER_PLUS, PRESIDIO_LEFT_SUBFIELD, PRESIDIO_CARD_FIRST  # noqa: F401
 from .presidio_regex import _label_consumed, _presidio_regex
 from . import deadline as _deadline
@@ -2561,77 +2561,20 @@ def _outside_placeholders(text: str, a: int, b: int) -> list:
 
 # a header row starts at the start of its line (code is indented) and each cell is a column name: up to four words,
 # no brackets, operators or colons (a signature `def login(user, password):`, a call, a list line ending in a comma)
-_HEADER_LINE_RE = _LazyRx(r"[\"'\w]")
+_HEADER_LINE_RE = _LazyRx(r"[ \t]{0,40}[\"'\w]")
 _HEADER_CELL_RE = _LazyRx(r"[ \t]*\"?[A-Za-z][\w.#/-]*(?: [\w.#/-]+){0,3}\"?[ \t]*")
 _NAME_RE = _LazyRx(r"\"?[A-Za-z][\w.-]*\"?")
 _EXPORT_HINT_RE = _LazyRx(r"pass|pwd|kennw|totp|otp|secret|apikey|api_key|private_?key|access_?token")
 
 
-def _export_hits(text: str, low: str, path: str = "") -> list:
+def _export_hits(text: str, low: str, path: str, extra: list) -> list:
     """The values in the password, TOTP and secret columns of a password export: a table whose header row names a
     secret column and an entry column (url, username, name, title, ...), or a secret column alone when the file name
     is an export's (passwords.csv, bitwarden_export.csv, ...). No rule finds a bare password in a cell: an export read
-    whole put every password in front of the model."""
-    if not _EXPORT_HINT_RE.search(low):
-        return []
-    by_name = bool(path) and _EXPORT_NAME_RE.search(path) is not None
-    out = []
-    pos = 0
-    n = len(text)
-    from .text_index import line_starts_inside, table_end
-    inside = line_starts_inside(text)   # a field that starts inside a line starts a line too (#208)
-    while pos < n:
-        end = text.find("\n", pos)
-        end = n if end < 0 else end
-        k = bisect.bisect_right(inside, pos)
-        cut = k < len(inside) and inside[k] < end
-        if cut:
-            end = inside[k]
-        line = text[pos:end].lower()   # not low: a lowered text can be longer than the original (Turkish I)
-        header = None
-        if _EXPORT_HINT_RE.search(line) and _HEADER_LINE_RE.match(line):
-            best = None
-            for delim in _EXPORT_DELIMITERS:
-                if delim not in line:
-                    continue
-                cells, nxt = _csv_cells(text, pos, delim)
-                if len(cells) < 2 or not all(_HEADER_CELL_RE.fullmatch(text[a:b]) and (
-                        text[a - 1:a] == '"' or " " not in text[a:b].strip()) for a, b in cells):
-                    continue   # each cell a column name, of several words only when quoted: code, SQL, prose and
-                    # a test table are no header
-                if len(cells) == 2 and not by_name and not all(_NAME_RE.fullmatch(text[a:b]) for a, b in cells):
-                    continue   # two columns: names without a space (user_name,password), never `user, password`
-                kinds = [_export_column(text[a:b]) for a, b in cells]
-                if "SECRET" in kinds and ("ID" in kinds or by_name) and (best is None or len(cells) > len(best[1])):
-                    best = (delim, cells, kinds, nxt)
-            header = best
-        if header is None:
-            pos = end if cut else end + 1
-            continue
-        delim, cells, kinds, pos = header
-        secret_cols = [i for i, k in enumerate(kinds) if k == "SECRET"]
-        width = len(cells)
-        weak = width == 2 and not by_name
-        limit = table_end(text, cells[0][0])   # the rows end with the field of the header (Gate A of #208)
-        while pos < limit:
-            if text.startswith(("\n", "\r\n"), pos):
-                break   # an empty line ends the table
-            row, nxt = _csv_cells(text, pos, delim)
-            if len(row) != width:
-                break   # no longer a row of this table: an export's rows all have the header's width
-            for i in secret_cols:
-                if i < len(row):
-                    a, b = row[i]
-                    while a < b and text[a] in " \t":
-                        a += 1
-                    while b > a and text[b - 1] in " \t":
-                        b -= 1
-                    if b <= a or _not_a_cell_value(text[a:b]) or (weak and _WHITESPACE_RE.search(text, a, b)):
-                        continue   # a two-column table is a weaker sign: a cell with a space there is prose
-                    for pa, pb in _outside_placeholders(text, a, b):
-                        out.append(Match(EXPORT_RULE, "SECRET", text[pa:pb], pa, pb))
-            pos = nxt
-    return out
+    whole put every password in front of the model. The rows that only add findings (#220, #221) go to `extra`: they
+    take no span from another rule (add_rows)."""
+    from .export_cells import export_hits
+    return export_hits(text, low, path, extra)
 
 
 def _scan(text: str, enabled: set[str] | None = None, _copy: bool = False,
@@ -2677,18 +2620,21 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
         taken_starts.insert(i, m.start)
         taken_ends.insert(i, m.end)
         found.append(m)
+    extra: list = []
     if channel == "tool" and not _copy and (enabled is None or EXPORT_RULE in enabled or EXPORT_KEY in enabled):
         # first: a cell of a password export is a value as a whole, and no other rule claims a part of it
         if lap:
             lap("export", time.monotonic())
-        for m in _export_hits(text, low, path):
+        for m in _export_hits(text, low, path, extra):
             take(m)
         from .text_index import spans_of
         for a, b in spans_of(text):        # each fields= span alone, as a scan of its string (#208)
             seg = text[a:b]
-            for m in _export_hits(seg, seg.lower(), ""):    # a field is no file: no path, as _fields.added
+            more: list = []
+            for m in _export_hits(seg, seg.lower(), "", more):    # a field is no file: no path, as _fields.added
                 if not overlaps(m.start + a, m.end + a):
                     take(_replace(m, start=m.start + a, end=m.end + a))
+            extra += [_replace(m, start=m.start + a, end=m.end + a) for m in more]
         if lap:
             lap(None, time.monotonic())
     until = _deadline.current()
@@ -3016,6 +2962,10 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
                     continue
             label = digit_label(text, start, secret) if keyword else None
             take(Match(rule.id, rule.type, secret, start, end, label=label), own)
+    if extra:
+        from .export_cells import add_rows
+        add_rows(text, [m for m in extra if m.value not in allowed
+                        and not any(a <= m.start and m.end <= b for a, b in allowed_spans)], found)
     found.sort(key=lambda x: x.start)
     return found
 
@@ -3219,7 +3169,8 @@ def _scan_cleaned_copy(text: str, enabled, found: list, taken_starts: list, take
     copy_hits = _changed_windows_scan(text, norm, enabled, channel, path)
     if enabled is None or EXPORT_RULE in enabled or EXPORT_KEY in enabled:
         # a header in colour or in entities: the table is read whole in the copy, not only around changed lines
-        copy_hits = _export_hits(norm.text, _lower(norm.text), path) + copy_hits
+        extra: list = []
+        copy_hits = _export_hits(norm.text, _lower(norm.text), path, extra) + copy_hits + extra
     plain = without_decode(text, norm)
 
     def hits():   # lazy: a deadline in the second scan keeps the hits of the first

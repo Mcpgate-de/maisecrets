@@ -101,8 +101,7 @@ DEFAULT_CONFIG = {
     "secret_destinations": "observe",  # note where each secret is sent (destinations.py); protect also asks; off
     "rehydration": "automatic",      # automatic | confirm | block: does maisecrets add a confirm (rehydration.py)
     "guard": True,                   # a synced install registers the guard outside its folder (hooks/guard.py)
-    "client_header": True,           # vault references: a key header on user-scope MCP servers (vault_refs.py)
-    "client_vault_cafile": "",       # vault references: a CA file for a server behind an own CA; empty: the system's
+    "client_vault_cafile": "",       # a CA file for a gateway or a name service behind an own CA; empty: the system's
     "pass_agent_reports": True,      # the report of a subagent of this session is model text: not blocked (hooks.py)
     "tips": True,                    # a tip at session start, and a hint when a case for a setting first comes up
     "star": True,                    # Claude Code with mods: one line to star maisecrets on GitHub (star.py)
@@ -132,11 +131,12 @@ _CONFIG_TYPES = {
     "max_new_entries_per_result": int, "keep_purged_days": int, "audit_max_lines": int,
     "allow_plaintext_store": bool, "resolve_in_files": bool, "shortcut": bool, "ssh_via_sandbox": bool,
     "ssh_consent": bool, "ssh_host_groups": dict, "ssh_autonomous_hosts": list, "secret_destinations": str,
-    "ssh_approval": str, "rehydration": str, "guard": bool, "client_header": bool, "client_vault_cafile": str,
+    "ssh_approval": str, "rehydration": str, "guard": bool, "client_vault_cafile": str,
     "pass_agent_reports": bool, "rule_dirs": list,
     "read_pdf": str, "read_image": str, "show_values": str, "clean_dirs": list, "value_files": list,
     "remote_detector": dict, "business_addresses": str,
 }
+REMOVED_KEYS = ("client_header",)      # a setting that is gone (#215): a file that still names it loads with no warning
 
 
 def atomic_write(path: Path, text: str, mode: int = 0o600) -> None:
@@ -473,6 +473,7 @@ def load_config() -> dict:
             cfg["rehydration_fallback"] = True
             _read_fallback(cfg)
         user = {}
+    user = {k: v for k, v in user.items() if k not in REMOVED_KEYS}
     unknown = sorted(k for k in user if k not in _CONFIG_TYPES)
     if unknown:
         # a key is named only when it is a typo of a real one: a value pasted into the file as a
@@ -537,7 +538,8 @@ def load_config() -> dict:
                 raise ConfigError(f"{policy_path.name}: {key} must be a list of strings")
             cfg["policy_" + key] = extra
         import difflib
-        unknown_policy = sorted(k for k in policy if k not in _CONFIG_TYPES and not k.startswith(("_", "$")))
+        unknown_policy = sorted(k for k in policy if k not in _CONFIG_TYPES and k not in REMOVED_KEYS
+                                and not k.startswith(("_", "$")))
         policy = {k: v for k, v in policy.items() if k in _CONFIG_TYPES}
         typo = [k for k in unknown_policy if _looks_misspelled(k)]
         if unknown_policy:

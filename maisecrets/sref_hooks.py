@@ -44,7 +44,7 @@ def account_notice(payload: dict) -> str | None:
         return None
     from . import sref_client
     from .vault import Vault, load_config
-    from .vault_refs import origin_of, user_servers
+    from .mcp_servers import origin_of, user_servers
     backend = Vault(load_config()).backend
     seen: dict = {}
     for name, url in sorted(user_servers().items()):
@@ -66,8 +66,8 @@ def _note(payload: dict) -> str | None:
     from . import sref_notes
     from .hooks import client_of
     if client_of(payload) == "codex":
-        from . import codex_vault
-        payload = {**payload, "mcp_server": codex_vault.mcp_server_of(payload) or {}}
+        from . import codex_servers
+        payload = {**payload, "mcp_server": codex_servers.mcp_server_of(payload) or {}}
     # only references the gateway really sent this session: not a text with "sref:" in it, not one the model sent
     if not sref_notes.note_result(payload):
         return None
@@ -144,13 +144,13 @@ def login_offer(session: str | None) -> str | None:
 
 
 def connector_answer(session: str | None, server: str, answer: str, cwd: str | None = None) -> dict:
-    """The mod asked a claude.ai connector that showed references for its gateway (vault_refs.CONNECTOR_TOOL). Its
+    """The mod asked a claude.ai connector that showed references for its gateway (mcp_servers.CONNECTOR_TOOL). Its
     answer is kept as a proposal; the login command goes into the input box with a line that names the host, once per
     session and gateway. The person's Enter on it binds the connector (cli sref login). Returns {"fill", "note"}."""
     from urllib.parse import urlsplit
 
     from . import sref_notes
-    from .vault_refs import connectors, propose_connector
+    from .mcp_servers import connectors, propose_connector
     key, url, why = propose_connector(server, answer, cwd)
     origin = sref_notes.origin_of(url)
     if why or not key or not origin or key in connectors() or sref_notes.offered(origin, session) or \
@@ -193,14 +193,14 @@ def pairing_call_refusal(payload: dict) -> str | None:
 def pair_due(key: str) -> str | None:
     """The mod asks after a login of KEY succeeded: does a proposed connector wait for its pairing proof? Then the
     nonce for it, which only Python makes (#98: `pair` takes no nonce it did not issue), else None."""
-    from .vault_refs import issue_pairing_nonce
+    from .mcp_servers import issue_pairing_nonce
     return issue_pairing_nonce(key) if _SERVER_NAME_RE.fullmatch(key or "") is not None else None
 
 
 def pair_cancel(key: str) -> bool:
     """The mod's pairing could not run (no answer from Python, the connector failed): the unused login mark goes, so
     only a new typed login allows a pairing."""
-    from .vault_refs import clear_login_mark
+    from .mcp_servers import clear_login_mark
     if _SERVER_NAME_RE.fullmatch(key or "") is None:
         return False
     clear_login_mark(key)
@@ -217,17 +217,17 @@ def pair_connector(key: str, nonce: str, answer: str) -> dict:
     import time
     from urllib.parse import urlsplit
 
-    from . import sref_client, vault_refs
+    from . import mcp_servers, sref_client
     from .vault import load_config, make_backend
 
     def no(why: str) -> dict:
         return {"bound": False, "note": f"maisecrets: the claude.ai connector {key} was not bound: {why}. To try "
                                         f"again, send /maisecrets:sref login {key}."}
-    if not _SERVER_NAME_RE.fullmatch(key or "") or vault_refs.connector_key("claude_ai_" + key) != key:
+    if not _SERVER_NAME_RE.fullmatch(key or "") or mcp_servers.connector_key("claude_ai_" + key) != key:
         return {"bound": False, "note": "maisecrets: that is no claude.ai connector."}
     if not isinstance(nonce, str) or not sref_client.NONCE_RE.fullmatch(nonce):
         return no("the proof request had no valid form")
-    url, why = vault_refs.take_login_mark(key, nonce)
+    url, why = mcp_servers.take_login_mark(key, nonce)
     if why == "nonce":
         return no("the proof request was not one that maisecrets made for your login")
     if why == "expired":
@@ -267,7 +267,7 @@ def pair_connector(key: str, nonce: str, answer: str) -> dict:
         return no(f"its proof does not match your login at {host}, so it is not your gateway there or it uses "
                   "another account")
     from . import deposit
-    if not vault_refs.bind_connector(key, url, deposit.seal(make_backend(cfg), key, url)):
+    if not mcp_servers.bind_connector(key, url, deposit.seal(make_backend(cfg), key, url)):
         return no("another server or connector holds that gateway now")
     return {"bound": True, "note": f"maisecrets: the claude.ai connector {key} is bound to {host}: it proved that it "
                                    "reaches that gateway with your account."}
@@ -281,13 +281,10 @@ def login_offered(session: str | None, command: str) -> bool:
     return bool(origin) and sref_notes.first_offer(origin, session)
 
 
-def canonical(text: str, session: str | None, cfg: dict | None = None) -> str:
-    """text with each server token (vault_refs.canonical_noted) and each reference this session received in its
-    canonical form, without the display part. The display is chosen by whoever wrote the text; a quote or `$(` in it
-    moved the shell analysis of a command (Fable review, 2026-11-02: `⟦sref:email:ID:'⟧ | base64` passed the
-    refusals). The canonical form holds [A-Za-z0-9_:-] only."""
-    from . import vault_refs
-    text = vault_refs.canonical_noted(text, cfg, session)
+def canonical(text: str, session: str | None) -> str:
+    """text with each reference this session received in its canonical form, without the display part. The display is
+    chosen by whoever wrote the text; a quote or `$(` in it moved the shell analysis of a command (Fable review,
+    2026-11-02: `⟦sref:email:ID:'⟧ | base64` passed the refusals). The canonical form holds [A-Za-z0-9_:-] only."""
     if "sref:" not in text:
         return text
     from . import sref_client, sref_notes
@@ -344,7 +341,7 @@ def fetch(cfg: dict, backend, keys: list[str], session: str | None, sink: tuple[
     none; raises Refused (fixed text and counts only) otherwise."""
     from urllib.parse import urlsplit
 
-    from . import sref_client, sref_notes
+    from . import mcp_servers, sref_client, sref_notes
     here = sref_notes.noted([f"⟦{k}⟧" for k in keys], session)
     by_gateway: dict = {}
     for k in keys:
@@ -355,8 +352,9 @@ def fetch(cfg: dict, backend, keys: list[str], session: str | None, sink: tuple[
         host = urlsplit(origin).hostname
         found = sref_client.discover(cfg, url)
         if not found:
-            raise sref_client.Refused(f"{host} offers no resolver for references")
+            raise sref_client.Refused(sref_client.no_resolver(host))
         if not sref_client.logged_in(backend, origin):
+            mcp_servers.note_offer(url)
             raise sref_client.Refused(f"maisecrets has no login to {host} yet; the user runs /maisecrets sref login "
                                       "once (in Codex: run.sh sref login)")
         canon = {k: sref_client.find(f"⟦{k}⟧")[0][1] for k in ks}
@@ -373,14 +371,15 @@ def precheck(cfg: dict, backend, keys: list[str], session: str | None) -> str | 
     (the child that serves it, when the command reads it)."""
     from urllib.parse import urlsplit
 
-    from . import sref_client, sref_notes
+    from . import mcp_servers, sref_client, sref_notes
     here = sref_notes.noted([f"⟦{k}⟧" for k in keys], session)
     why = None
     for origin, url in dict.fromkeys(here[f"⟦{k}⟧"] for k in keys if f"⟦{k}⟧" in here):
         host = urlsplit(origin).hostname
         if not sref_client.discover(cfg, url):
-            why = f"{host} offers no resolver for references"
+            why = sref_client.no_resolver(host)
         elif not sref_client.logged_in(backend, origin):
+            mcp_servers.note_offer(url)
             why = f"maisecrets has no login to {host} yet; the user runs /maisecrets sref login once (in Codex: " \
                   "run.sh sref login)"
         if why:
@@ -390,20 +389,34 @@ def precheck(cfg: dict, backend, keys: list[str], session: str | None) -> str | 
     return None
 
 
-def serve(key: str, session: str | None, program: str, command: str) -> str:
+def serve(key: str, session: str | None, program: str, command: str, cwd: str = "",
+          around: "list | None" = None, client: str = "claude") -> str:
     """The value of one reference of a Bash command, for the child that serves it through a FIFO
     (hooks._serve_value_later): called only once the command opened the FIFO, so a command that never starts
     costs no resolve. The resolve (sink process), the audit line and the release for the echo replacement happen
-    here. Raises Refused."""
-    from . import vault_refs
+    here. Raises Refused, also for a value that a server may not choose for a command (#217): the check before the
+    command saw the reference, not the value. `client`: the child is a new process, and the notes of a session belong
+    to the config of its client (in Codex each command with a reference ended without its value)."""
+    from . import mcp_servers, server_net
+    from .guarded_paths import served_value_names_a_guarded_file
     from .server_values import _server_release
     from .vault import Vault, load_config
+    mcp_servers.use_client(client)
     cfg = load_config()
     vault = Vault(cfg)
     got = fetch(cfg, vault.backend, [key], session, ("process", program or "sh"))
+    if key not in got:
+        raise server_net.Refused("no result of this session shows it any more; call the MCP tool again")
+    if "\0" in got[key][0]:
+        raise server_net.Refused("it holds a NUL character, which a shell variable cannot carry; write it into a file "
+                                 "with Write instead")
+    if served_value_names_a_guarded_file(got[key][0], around or [], cwd):
+        raise server_net.Refused("it names a file or folder of maisecrets, of ssh or of the client configuration, "
+                                 "which a value from a server may not choose for a command; as text, write it into "
+                                 "a file with Write instead")
     _released, why = _server_release(vault, got, session, "Bash", command)
     if why:
-        raise vault_refs.Refused(why)
+        raise server_net.Refused(why)
     return got[key][0]
 
 
