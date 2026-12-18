@@ -94,9 +94,10 @@ class StageClockTests(unittest.TestCase):
             with hook_stages.timed("store"):
                 with hook_stages.timed("lock"):
                     time.sleep(0.2)
-        for spent in seen:
-            self.assertLess(spent["lock"] + spent["store"], 0.35, spent)
-        self.assertGreaterEqual(seen[-1]["lock"], 0.2)
+        slept = seen[-1]["lock"]
+        self.assertGreaterEqual(slept, 0.2)
+        for spent in seen:     # counted twice it is 2 x slept; a slow runner stretches the sleep, not the ratio
+            self.assertLess(spent["lock"] + spent["store"], 1.5 * slept, spent)
 
     def test_a_thread_beside_the_hook_counts_nothing(self):
         import threading
