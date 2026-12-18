@@ -12,6 +12,7 @@ import json
 import os
 import random
 import sys
+import time
 import unittest
 from pathlib import Path
 
@@ -468,6 +469,41 @@ class InlineNodeTests(unittest.TestCase):
         notes = sorted((s, e) for p, s, e in self._paths(obj) if p == ("a", "note"))
         at = len("x" + self.PW + " and " + self.PW + "y and ")
         self.assertEqual(notes, [(at, at + len(self.PW))])
+
+
+class SpreadIndexTests(unittest.TestCase):
+    """_spread searches a string only for the values whose rarest run it holds (#227): values that share their longest
+    run (a generated list: Shared7Run#1!q, Shared7Run#2!q …) were each searched in every string."""
+
+    @staticmethod
+    def _found(values: list, notes: list):
+        import dataclasses
+
+        @dataclasses.dataclass
+        class M:
+            start: int
+            end: int
+            type: str
+            value: str
+
+        own = [L.Leaf(path=(i, "password"), value=v, start=0, end=0, places=()) for i, v in enumerate(values)]
+        other = [L.Leaf(path=(i, "note"), value=t, start=0, end=0, places=()) for i, t in enumerate(notes)]
+        out = [(leaf, M(0, len(leaf.value), "SECRET", leaf.value)) for leaf in own]
+        return L._spread(out, own + other)[len(out):], other
+
+    def test_values_that_share_their_longest_run_are_each_found_in_another_string(self):
+        values = ["Shared7Run" + "#" + str(i) + "!q" for i in range(50)]
+        added, other = self._found(values, ["see " + values[7] + " and " + values[41] + ".", "Shared7Run alone"])
+        self.assertEqual(sorted(m.value for leaf, m in added if leaf is other[0]), sorted([values[7], values[41]]))
+        self.assertFalse([m for leaf, m in added if leaf is other[1]], "a shared run alone is no value")
+
+    def test_the_cost_grows_in_line_with_values_that_share_their_longest_run(self):
+        n = 12_000
+        values = ["Shared7Run" + "#" + str(i) + "!q" for i in range(n)]
+        t = time.perf_counter()
+        added, _other = self._found(values, ["x " + v for v in values[:n // 2]])
+        self.assertLess(time.perf_counter() - t, 5.0)     # indexed by the longest run: minutes; by the rarest: < 1 s
+        self.assertEqual(len(added), n // 2)
 
 if __name__ == "__main__":
     unittest.main()
