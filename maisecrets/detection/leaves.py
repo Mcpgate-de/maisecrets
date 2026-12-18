@@ -517,7 +517,7 @@ def _spread(out: list, every: list) -> list:
     loose = []
     for value, runs in runs_of.items():
         if runs:
-            by_run.setdefault(min(runs, key=lambda r: (count[r], -len(r))), []).append(value)
+            by_run.setdefault(min(runs, key=lambda r: (count[r], -len(r))), []).append(value)   # a tie: cost only
         else:
             loose.append(value)
     added = []
@@ -525,7 +525,8 @@ def _spread(out: list, every: list) -> list:
         if _keeps(leaf):
             continue
         text = leaf.value
-        hits = {v for run in set(_RUN.findall(text)) for v in by_run.get(run, ())}
+        here = set(_RUN.findall(text))      # a value at a whole word: each of its runs is a run of the string
+        hits = {v for run in here for v in by_run.get(run, ()) if here.issuperset(runs_of[v])}
         if not hits and not loose:
             continue
         for value in sorted(hits.union(loose), key=order.__getitem__):

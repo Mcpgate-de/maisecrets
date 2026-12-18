@@ -510,6 +510,17 @@ class SpreadIndexTests(unittest.TestCase):
                 self.assertLess(time.perf_counter() - t, 5.0)     # measured: 0.07 s; with the longest run: 28 s
                 self.assertEqual(len(added), n // 2)
 
+    def test_a_rare_short_run_that_many_strings_hold_costs_no_search_of_each(self):
+        # Gate B of #227: a digit run unique among the values stands in almost every string of numbers; a value is
+        # searched only where all of its runs stand
+        n = 12_000
+        values = ["P" + str(i // 2) + "LongToken#" + str(i) + "!q" for i in range(n)]
+        row = " ".join(str(k) for k in range(n))
+        t = time.perf_counter()
+        added, _other = self._found(values, [row] * 20)
+        self.assertLess(time.perf_counter() - t, 1.5)     # measured: 0.1 s; with the rarest run alone: 3.5 s
+        self.assertEqual(added, [])
+
 if __name__ == "__main__":
     unittest.main()
 
