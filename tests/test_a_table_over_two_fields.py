@@ -55,6 +55,23 @@ class SplitTests(Base):
                             self.assertIn(PW, got)
                             self.assertEqual(len(got), len(rows) - cut, "each row of the second part once")
 
+    def test_an_indented_export_goes_on_in_the_next_field(self):
+        # the rows of the second part carry the spaces of the header: 0.9.65 read them as no row (#228)
+        for pad in ("  ", "    "):     # a tab before a comma header is no export even in one field (#228)
+            with self.subTest(pad=repr(pad)):
+                rows = [pad + r for r in export()]
+                obj = {"title": "Issue 3.", "notes": "".join(rows[:3]).rstrip("\n"), "description": "".join(rows[3:])}
+                got = self.secrets(obj, "description")
+                self.assertIn(PW, got)
+                self.assertEqual(len(got), len(rows) - 3, "each row of the second part once")
+
+    def test_spaces_before_the_next_field_alone_make_no_row(self):
+        # a header with no spaces before it goes on only with rows that have none (#228)
+        rows = export()
+        obj = {"title": "Issue 3.", "notes": "".join(rows[:3]).rstrip("\n"),
+               "description": "".join("    " + r for r in rows[3:])}
+        self.assertEqual(self.secrets(obj, "description"), [])
+
     def test_over_three_fields(self):
         rows = export()
         obj = {"a": "".join(rows[:3]), "b": "".join(rows[3:5]), "c": "".join(rows[5:])}

@@ -243,6 +243,11 @@ class Table:
         self.urls = {i for i, (a, b) in enumerate(header) if _URL_COLUMN_RE.fullmatch(text[a:b].strip())}
         self.free: set = set()          # columns whose own cells are no URL, whatever the header says
         self.spaced = any(text[a:a + 1] == " " for a, _b in header[1:])
+        # the spaces before the header of a table behind spaces: its rows in the next string have them too (#228)
+        k = header[0][0]
+        while k and (text[k - 1] in " \t" or text[k - 2:k] == "\\t" and text[k - 3:k - 2] != "\\"):
+            k -= 1 if text[k - 1] in " \t" else 2
+        self.indent = text[k:header[0][0]]          # a tab is "\\t" in JSON text
         self.has_row = False
         self.shape = (delim, self.width, tuple(secrets))
 
@@ -269,7 +274,11 @@ class Table:
         for k in range(_LOOK_AHEAD):
             if self.rows.left <= 0 or pos >= limit or self.text[pos] in "\r\n" or at_field_end(self.text, pos, limit):
                 return False
-            row, nxt = _csv_cells(self.text, pos, self.delim, text_mode)
+            start = pos      # at most as many spaces as before the header (the label's space counts there too)
+            while start < pos + len(self.indent) and (self.text[start:start + 1] in (" ", "\t")
+                                                      or self.text[start:start + 2] == "\\t"):
+                start += 2 if self.text[start] == "\\" else 1
+            row, nxt = _csv_cells(self.text, start, self.delim, text_mode)
             self.rows.spend(nxt - pos)
             if len(row) != self.width or (not k and self._own_header(row)):
                 return False
