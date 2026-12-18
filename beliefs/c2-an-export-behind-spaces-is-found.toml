@@ -2,10 +2,10 @@
 belief = "c2-an-export-behind-spaces-is-found"
 control = "C2"
 serves = ["M1.2"]
-statement = "A password export whose header starts with spaces is read; there a cell counts only when it reads as a password (#222)."
+statement = "A password export whose header starts with spaces or tabs is read; there a cell counts only when it reads as a password (#222, #228)."
 runner = ["tests/test_an_indented_export_and_a_tab_pair.py::IndentedHeaderTests::test_an_export_behind_spaces_is_found"]
 
 [proof]
 file = "maisecrets/detection/core.py"
-find = '''_HEADER_LINE_RE = _LazyRx(r" {0,40}['''
+find = '''_HEADER_LINE_RE = _LazyRx(r"[ \t]{0,40}['''
 replace = '''_HEADER_LINE_RE = _LazyRx(r"['''
