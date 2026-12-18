@@ -238,5 +238,21 @@ class TermKindTests(unittest.TestCase):
         a, b = self.TEXT.index("Tr0"), len(self.TEXT) - 1
         self.assertEqual(self._after("SECRET", a, a + 6), [("export", "SECRET", a, b)])
 
+
+class KeyLineUnderAHeaderTests(unittest.TestCase):
+    """`user_name,password` and then `password: X,Y`: the key rule takes X and the export row takes Y, and both are
+    masked (#228, MEDIUM-3 of the 0.9.64 review said only Y; measured on 0.9.64 and 0.9.65: both)."""
+
+    def test_both_values_of_a_key_line_under_an_export_header_are_masked(self):
+        x, y = "Kq7" + "#vLm2!pz", "Zr4" + "%tWq9!ab"
+        d = Detector()
+        for name, text in (("comma", "user_name,password\npassword: " + x + "," + y + "\n"),
+                           ("space", "user_name,password\npassword: " + x + ", " + y + "\n"),
+                           ("after a row", "user_name,password\nbob,Aa1#bbbbQ!z\npassword: " + x + "," + y + "\n")):
+            with self.subTest(name):
+                got = [text[m.start:m.end] for m in d.findings(text, "tool")]
+                self.assertTrue(any(x in g for g in got), got)
+                self.assertTrue(any(y in g for g in got), got)
+
 if __name__ == "__main__":
     unittest.main()
