@@ -69,10 +69,20 @@ class UnionTests(Base):
         cell = "Kq7(" + mail
         text = ("url,username,password\r\r\nhttps://b.example.net,carol," + clear + "\r\r\nhttps://a.example.net,alice,"
                 + cell + "\r\r\n")
-        self.assertIn(cell, [text[m.start:m.end] for m in self.d.findings(text, "tool") if m.type == "SECRET"])
+        at = text.index(cell)
+        self.assertEqual([(m.type, text[m.start:m.end]) for m in self.d.findings(text, "tool")
+                          if m.start < at + len(cell) and at < m.end], [("SECRET", cell)])
         obj = {"a": "url,username,password\nhttps://b.example.net,carol," + clear,
                "b": "https://c.example.net,dan," + own + "\nhttps://a.example.net,alice," + cell}
-        self.assertIn(cell, self.secrets(obj, "b"))
+        at = obj["b"].index(cell)
+        got = [(m.type, obj["b"][m.start:m.end]) for leaf, m in leaves.findings_by_leaf(self.d, obj)
+               if leaf and leaf.path == ("b",) and m.start < at + len(cell) and at < m.end]
+        self.assertEqual(got, [("SECRET", cell)])
+        # behind spaces: a cell that reads as a password is masked whole too
+        text = "    url,username,password\n    https://a.example.net,alice,\"" + mail + "!Kq7\"\n"
+        at = text.index(mail)
+        self.assertEqual([(m.type, text[m.start:m.end]) for m in self.d.findings(text, "tool")
+                          if m.start < at + len(mail) and at < m.end], [("SECRET", mail + "!Kq7")])
 
     def test_an_allowed_value_in_a_row_stays(self):
         from unittest import mock
