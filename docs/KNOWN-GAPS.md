@@ -13,7 +13,8 @@ a to-do.
   string of a JSON record when one of its first 20 rows reads as a row of it. Each item of a list is a record of its
   own: a table does not go on from one list item into the next. A password cell that holds a value of another type,
   such as an e-mail address, and a password part beside it is masked whole, in a comma, semicolon or tab row that the
-  table check takes as a row; a cell of such values alone keeps their type. A password part can still stay in the
+  table check takes as a row; a cell of such values and spaces alone keeps their type (with `;`, `<>` or `mailto:`
+  around an address the cell is masked whole as a password). A password part can still stay in the
   clear beside an address where the row is not taken: a cell with a space in it after CR CR LF, a bar table in the
   next field, and a row behind spaces whose cell does not read as a password. A row whose name cell starts with `password:` can leave the part
   before the comma in the clear (as in 0.9.64).

@@ -55,6 +55,14 @@ class UnionTests(Base):
         add_rows(t, [Match("row", "SECRET", t[2:5], 2, 5)], found)
         self.assertEqual([(f.kind, f.start, f.end) for f in found], [("label", 0, 8)])
 
+    def test_a_value_of_another_type_that_crosses_the_cell_keeps_its_type(self):
+        from maisecrets.detection.core import Match
+        from maisecrets.detection.export_cells import add_rows
+        t = "0123456789abcdefghij"
+        found = [Match("email", "EMAIL", t[5:15], 5, 15)]
+        add_rows(t, [Match("row", "SECRET", t[10:20], 10, 20)], found)
+        self.assertEqual([(f.type, f.start, f.end) for f in found], [("EMAIL", 5, 15)])
+
     def test_a_row_over_values_of_another_type_leaves_them_their_type(self):
         obj = {"a": "title,username,password\nshop,u1," + FIRST,
                "b": "contacts,u,al.one@mailbox.org b.two@mailbox.org\nshop,u," + Q}
@@ -78,6 +86,13 @@ class UnionTests(Base):
         got = [(m.type, obj["b"][m.start:m.end]) for leaf, m in leaves.findings_by_leaf(self.d, obj)
                if leaf and leaf.path == ("b",) and m.start < at + len(cell) and at < m.end]
         self.assertEqual(got, [("SECRET", cell)])
+        # a rest after the address, and a rest between two addresses
+        for cell in (mail + "#Zq9", "Kq7(" + mail + "#" + "eve" + "@corp-mail.net"):
+            text = ("url,username,password\r\r\nhttps://b.example.net,carol," + clear
+                    + "\r\r\nhttps://a.example.net,alice," + cell + "\r\r\n")
+            at = text.index(cell)
+            self.assertEqual([(m.type, text[m.start:m.end]) for m in self.d.findings(text, "tool")
+                              if m.start < at + len(cell) and at < m.end], [("SECRET", cell)], cell)
         # behind spaces: a cell that reads as a password is masked whole too
         text = "    url,username,password\n    https://a.example.net,alice,\"" + mail + "!Kq7\"\n"
         at = text.index(mail)
