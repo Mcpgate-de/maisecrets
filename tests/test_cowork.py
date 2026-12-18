@@ -1014,10 +1014,11 @@ class CoworkDeviceLoginTests(unittest.TestCase):
         _drop_new_store_entries(self)
         self.started, self.poller_ok, self.poller_alive = [], True, False
 
-    def sref(self, *args: str, servers: dict | None = None, typed: bool = True, left: float = 3.7) -> tuple:
+    def sref(self, *args: str, servers: dict | None = None, typed: bool = True, left: float = 30.0) -> tuple:
         """cmd_sref as maisecrets' own run of the person's typed `maisecrets: sref ARGS` in Cowork: the typed mark of
         a login (prompt_commands._cowork_sref writes it; `typed` False: the AI's run, no mark) and the run's end,
-        `left` seconds from now."""
+        `left` seconds from now. A test of the time passes its own `left`; the default is no limit, as a loaded
+        runner spent 3.7 s before a step ended and the login still waited (#197, macOS 2026-12-18)."""
         from contextlib import ExitStack, redirect_stdout
         from maisecrets import cli, events, mcp_servers, sref_client, vault
         if typed and args[:1] == ("login",) and len(args) == 2:
@@ -1661,7 +1662,7 @@ class CoworkDeviceLoginTests(unittest.TestCase):
         self.sref("login", self.url)
         self.srv.approve()
         self.due()
-        self.sref("login", self.url)
+        self.assertIn("logged in to", self.sref("login", self.url)[1], "the premise: the login ended")
         with mock.patch.object(sref_client, "serves", return_value=False):
             code, text = self.sref("status", self.url)
         self.assertIn("belongs to another MCP server", text)
@@ -1769,7 +1770,7 @@ class CoworkDeviceLoginTests(unittest.TestCase):
 
     def test_too_many_codes_name_the_wait_and_start_nothing(self):
         self.srv.device_limit = 0
-        # the refusal of the server is the point, not the time: a loaded runner spent the 3.7 s before the
+        # the refusal of the server is the point, not the time: a loaded runner spent 3.7 s before the
         # discovery and the answer said "no time left" (#197)
         from maisecrets import cli as cli_mod
         with mock.patch.object(cli_mod, "SREF_COWORK_DISCOVERY_S", 25.0):    # the discovery's own 3 s too
