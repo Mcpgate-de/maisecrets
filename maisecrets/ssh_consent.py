@@ -2386,17 +2386,49 @@ def classify(command: str, parse: Parser) -> Verdict:
     def writes(sg: dict) -> bool:
         text = command[sg["start"]:sg["end"]]
         unq = "".join(ch if cx == "" else " " for ch, cx in zip(text, ctxs[sg["start"]:sg["end"]]))
-        return ">" in _HARMLESS_REDIRECT.sub(" ", unq)
+        if ">" in _HARMLESS_REDIRECT.sub(" ", unq):
+            return True
+        # a write with no redirect: sort -o FILE (also in a cluster, -uo FILE), uniq IN OUT (Gate B of #224)
+        args = (sg.get("words") or [])[1:]
+        if sg.get("cmd") == "sort":
+            return any(w.startswith("--o") or (w[:1] == "-" and w[1:2] != "-" and "o" in w[1:]) for w in args)
+        return sg.get("cmd") == "uniq" and len([w for w in args if not w.startswith("-") or w == "-"]) >= 2
+
+    def in_substitution(pos: int) -> bool:
+        """pos stands inside $( ), <( ), >( ) or backticks: the output goes to the command around it."""
+        stack, ticks = [], 0
+        for i in range(pos):
+            if ctxs[i] not in ("", "dq"):
+                continue
+            ch = command[i]
+            if ch == "`" and (i == 0 or command[i - 1] != "\\"):
+                ticks += 1
+            elif ch == "(":
+                stack.append(i > 0 and command[i - 1] in "$<>")
+            elif ch == ")" and stack:
+                stack.pop()
+        return ticks % 2 == 1 or any(stack)
 
     def piped_on(sg: dict) -> bool:
-        # the output reaches a program that may run it (echo … | bash); a data command that receives it and writes no
-        # file runs nothing (grep … | sort -u, #224)
+        # the output reaches a program that may run it (echo … | bash); a text command that receives it and writes no
+        # file runs nothing (grep … | sort -u, #224). Not rg (--pre) or ag (--pager); sort only with short options, as
+        # --compress-program starts a program on the data. Fail closed (Gate B of #224): a receiver after `|(` or a
+        # line break, whose pipe mark the parser drops, counts by the `|` before it; a receiver with env -S is no text
+        # command; a chain inside a substitution gives its output to the command around it
         k = segs.index(sg) + 1
-        while k < len(segs) and segs[k].get("piped"):
-            if segs[k].get("cmd") not in _DATA_CMDS or writes(segs[k]):
+        received = False
+        while k < len(segs):
+            r = segs[k]
+            gap = command[segs[k - 1]["end"]:r["start"]]
+            if not (r.get("piped") or re.search(r"(?<!\|)\|(?!\|)", gap)):
+                break
+            received = True
+            text_only = not r.get("env_split") and (r.get("cmd") in _TEXT_SAFE_CMDS or (
+                r.get("cmd") == "sort" and not any(w.startswith("--") for w in (r.get("words") or [])[1:])))
+            if not text_only or writes(r):
                 return True
             k += 1
-        return False
+        return received and in_substitution(sg["start"])
 
     def data_only(sg: dict) -> bool:
         return sg.get("cmd") in _DATA_CMDS and not piped_on(sg) and not writes(sg)
