@@ -24,6 +24,24 @@ class Base(unittest.TestCase):
         return [text[m.start:m.end] for m in self.d.findings(text, "tool") if m.type == "SECRET"]
 
 
+
+class CopyTests(Base):
+    """A header in colour or in entities is read in the normalised copy; its rows that only add (behind spaces, or in
+    CR CR LF) must reach the result from there too (#228: no test failed when the copy dropped them)."""
+
+    def test_rows_of_a_coloured_or_encoded_header_that_only_add_are_found(self):
+        bold, off = "\x1b[1m", "\x1b[0m"
+        for name, text in (
+                ("colour, behind spaces", "Export:\n\n" + bold + "    url,username,password" + off +
+                 "\n    https://a.example.net,alice," + PW + "\n"),
+                ("colour, CR CR LF", bold + "url,username,password" + off + "\r\r\nhttps://a.example.net,alice," +
+                 PW + "\r\r\n"),
+                ("entities, behind spaces", "Export:\n\n    url&#44;username&#44;password\n"
+                 "    https://a.example.net&#44;alice&#44;" + PW + "\n")):
+            with self.subTest(name):
+                self.assertIn(PW, self.found(text))
+
+
 class IndentedHeaderTests(Base):
     def test_an_export_behind_spaces_is_found(self):
         for pad in ("  ", "    ", " " * 12):
@@ -39,7 +57,10 @@ class IndentedHeaderTests(Base):
 
     def test_indented_code_is_no_export(self):
         for text in ("def f(\n    name, password, email\n):\n    alice7, bob77x9, carol8\n",
-                     "    user, password, host\n    root1, secret2x, db3host\n"):
+                     "    user, password, host\n    root1, secret2x, db3host\n",
+                     # a value that reads as a password: the space after each comma, not the value, marks code
+                     "    user, password, host\n    root1, " + "Xy7k" + "q2m9" + ", db3.example.net\n",
+                     "  name, password, email\n  root1, " + "Tr0ub" + "4dor3x" + ", db3.example.net\n"):
             with self.subTest(text[:20]):
                 self.assertEqual(self.found(text), [])
 
