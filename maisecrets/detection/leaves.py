@@ -27,6 +27,7 @@ import re
 
 from . import normalise as _norm
 from . import timing as _timing
+from . import late_rules as _late
 from .deadline import ScanIncomplete
 from .prefilter import rules_for, with_response_rules
 from .lazy_regex import LazyRx
@@ -348,7 +349,7 @@ def _lines(detector, obj, channel: str, prep, lab=None, **kwargs) -> list:
             cut = _after_scan(_merge(out, e.findings), copies, sentences, every)
             read = _without([leaf for _t, placed, _s in segments for leaf, _at in placed], extra, e.read or ())
             raise _timing.attach(ScanIncomplete(cut, e.reason, _read_whole(read, copies, sentences))) from None
-    return _after_scan(out, copies, sentences, every)
+    return _after_scan(out, copies, sentences, every), every
 
 
 def _merge(whole: list, cut: list) -> list:
@@ -669,24 +670,60 @@ def findings_by_leaf(detector, obj, channel: str = "tool", layout: str = "lines"
         prep.check()
         if numbers:
             obj = _numbers_as_text(obj)
-        if layout == "lines":
-            # each record decodes on its own Budget; the gzip output of the object shares one (#116)
-            with one_gzip_pool():
-                return _lines(detector, obj, channel, prep, None if label is None else _caller_label(label),
-                              **kwargs)
-        text, leaves = json_text(obj)
-        prep.check()
-        prep.done()
-        if outer:
-            rec.add(chars_total=len(text))
         try:
-            found = detector.findings(text, channel=channel, **kwargs)
+            with _late.held():   # the late rules run last, per string (_late_last), also for a detector that wraps one
+                found, every = _scan_layout(detector, obj, channel, layout, label, prep, rec, outer, kwargs)
         except ScanIncomplete as e:
-            # one scan: none read whole
-            raise _timing.attach(ScanIncomplete(_json_placed(e.findings, leaves), e.reason, [])) from None
-        if outer:
-            rec.add(chars_scanned=len(text))
-        return _json_placed(found, leaves)
+            if e.read:   # a string is read whole only after its late step: none ran (#236)
+                e.read = [x for x in e.read if not _late.hinted(x.value)]
+            raise
+        return _late_last(detector, found, every, channel, kwargs)
+
+
+def _scan_layout(detector, obj, channel: str, layout: str, label, prep, rec, outer: bool, kwargs: dict) -> tuple:
+    """(findings, the strings of the object) of findings_by_leaf, without the late rules."""
+    if layout == "lines":
+        # each record decodes on its own Budget; the gzip output of the object shares one (#116)
+        with one_gzip_pool():
+            return _lines(detector, obj, channel, prep, None if label is None else _caller_label(label), **kwargs)
+    text, leaves = json_text(obj)
+    prep.check()
+    prep.done()
+    if outer:
+        rec.add(chars_total=len(text))
+    try:
+        found = detector.findings(text, channel=channel, **kwargs)
+    except ScanIncomplete as e:
+        # one scan: none read whole
+        raise _timing.attach(ScanIncomplete(_json_placed(e.findings, leaves), e.reason, [])) from None
+    if outer:
+        rec.add(chars_scanned=len(text))
+    return _json_placed(found, leaves), leaves
+
+
+def _late_last(detector, found: list, every: list, channel: str, kwargs: dict) -> list:
+    """The findings with the parts of the late rules' hits (late_rules.py) in each string that no finding of the
+    string covers: the last step, after the copies, the sentences and the spread, so none of them meets a late hit
+    (#236). A string the late scan did not reach by the deadline is not read (ScanIncomplete.read)."""
+    mine: dict = {}
+    for leaf, m in found:
+        if leaf is not None:
+            mine.setdefault(id(leaf), []).append(m)
+    out = list(found)
+    # under the detector's rules; a detector of the caller that wraps one has no _run: the active detector's rules
+    run = getattr(detector, "_run", None) or (lambda fn, *a: fn(*a))
+    for i, leaf in enumerate(every):
+        if not _late.hinted(leaf.value):
+            continue
+        hits = mine.get(id(leaf), [])
+        try:
+            got = run(_late.final, leaf.value, hits, channel, kwargs.get("path", ""), kwargs.get("deadline"))
+        except ScanIncomplete as e:
+            read = every[:i] + [x for x in every[i + 1:] if not _late.hinted(x.value)]
+            raise _timing.attach(ScanIncomplete(out, e.reason, read)) from None
+        old = {id(m) for m in hits}
+        out += [(leaf, m) for m in got if id(m) not in old]
+    return out
 
 
 def _long_int(x) -> bool:

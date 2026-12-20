@@ -419,6 +419,220 @@ def _base64_pem_ok(v: str) -> bool:
     return False
 
 
+# the algorithms of an unencrypted PKCS#8 key (RFC 5208, 8410, 9814, 9935): rsaEncryption, RSASSA-PSS, id-ecPublicKey,
+# DSA, X25519, X448, Ed25519, Ed448, dhKeyAgreement, X9.42 DH, ML-DSA-44/65/87, ML-KEM-512/768/1024. A public key
+# (SubjectPublicKeyInfo) names the same, but starts with a SEQUENCE, not with the version
+_DER_KEY_OIDS = frozenset(bytes.fromhex(h) for h in (
+    "2a864886f70d010101", "2a864886f70d01010a", "2a8648ce3d0201", "2a8648ce380401", "2b656e", "2b656f", "2b6570",
+    "2b6571", "2a864886f70d010301", "2a8648ce3e0201", "608648016503040311", "608648016503040312",
+    "608648016503040313", "608648016503040401", "608648016503040402", "608648016503040403"))
+# the encryption of an EncryptedPrivateKeyInfo: PBES2, the PBES1 schemes of PKCS#5 and the PBE ids of PKCS#12. PBKDF2
+# and PBMAC1 are no encryption
+_DER_PBE_OIDS = frozenset(bytes.fromhex(h) for h in (
+    "2a864886f70d01050d", "2a864886f70d010501", "2a864886f70d010503", "2a864886f70d010504", "2a864886f70d010506",
+    "2a864886f70d01050a", "2a864886f70d01050b", "2a864886f70d010c0101", "2a864886f70d010c0102",
+    "2a864886f70d010c0103", "2a864886f70d010c0104", "2a864886f70d010c0105", "2a864886f70d010c0106"))
+_V0, _V1 = b"\x02\x01\x00", b"\x02\x01\x01"
+
+
+def _der_len(raw: bytes, i: int):
+    """(length, index after it) of the DER length at raw[i], or None (not minimal, more than 3 bytes, cut off)."""
+    if i >= len(raw):
+        return None
+    n = raw[i]
+    if n < 0x80:
+        return n, i + 1
+    k = n & 0x7F
+    if not 1 <= k <= 3 or i + 1 + k > len(raw) or raw[i + 1] == 0:
+        return None
+    length = int.from_bytes(raw[i + 1:i + 1 + k], "big")
+    return (length, i + 1 + k) if length >= 0x80 else None
+
+
+def _der_oid_at(raw: bytes, i: int):
+    """(oid bytes, index after it) of an OBJECT IDENTIFIER at raw[i], or None."""
+    if raw[i:i + 1] != b"\x06":
+        return None
+    got = _der_len(raw, i + 1)
+    if got is None or got[1] + got[0] > len(raw):
+        return None
+    return raw[got[1]:got[1] + got[0]], got[1] + got[0]
+
+
+def _tag_after(raw: bytes, at, tag: int) -> bool:
+    """Whether the element after the one that `at` (length, index) gives has this tag, or lies past the decoded head."""
+    j = at[1] + at[0]
+    return j >= len(raw) or raw[j] == tag
+
+
+def _der_key_total(raw) -> int | None:
+    """The byte length of the private key that `raw` (the decoded head of a base64 run) starts: -1 for an OpenSSH key
+    (openssh-key-v1 has no total length), None when the bytes start no private key (#236). PKCS#8 is the version, a
+    key algorithm, then the key as an OCTET STRING; an encrypted PKCS#8 a PBE algorithm, then an OCTET STRING; PKCS#1
+    RSA (version 0, or 1 for multi-prime) and DSA a big integer; SEC1 EC version 1, then the key octets. A public key
+    and a certificate start with a SEQUENCE in the SEQUENCE."""
+    if not raw:
+        return None
+    if raw.startswith(b"openssh-key-v1\0"):
+        return -1
+    outer = _der_len(raw, 1) if raw[0] == 0x30 else None
+    if outer is None:
+        return None
+    i = outer[1]
+    head, nxt = raw[i:i + 3], raw[i + 3:i + 4]
+    if head in (_V0, _V1) and nxt == b"\x30":   # PKCS#8 (v1, v2)
+        alg = _der_len(raw, i + 4)
+        oid = _der_oid_at(raw, alg[1]) if alg else None
+        ok = bool(oid and oid[0] in _DER_KEY_OIDS and _tag_after(raw, alg, 0x04))   # DSA parameters can be long
+    elif head in (_V0, _V1) and nxt == b"\x02":   # PKCS#1 RSA (v1: multi-prime), DSA: the modulus or p
+        n = _der_len(raw, i + 4)
+        ok = bool(n and n[0] >= 64)
+    elif head == _V1 and nxt == b"\x04":   # SEC1 EC: the private key octets
+        n = _der_len(raw, i + 4)
+        ok = bool(n and 20 <= n[0] <= 72)
+    elif raw[i:i + 1] == b"\x30":   # EncryptedPrivateKeyInfo: the algorithm, then the encrypted key
+        alg = _der_len(raw, i + 1)
+        oid = _der_oid_at(raw, alg[1]) if alg else None
+        ok = bool(oid and oid[0] in _DER_PBE_OIDS and _tag_after(raw, alg, 0x04))
+    else:
+        ok = False
+    return outer[0] + i if ok else None
+
+
+_NEED_CAP = 16384   # base64 characters of one key at most: an RSA key of 8192 bits in PKCS#8 has about 6,500
+# the base64 run at the start of the next line of a key body, its padding too, read at most one character past
+# _NEED_CAP. Blanks at the end of a line are no end (Gate B). Text after the run ends the body after that line
+_KEY_NEXT_RE = _LazyRx(r"[ \t]{0,256}(?:\r?\n|(?:\\r)?\\n)([ \t]{0,256})([A-Za-z0-9+/]{1,16385}={0,2})")
+_LINE_END_RE = _LazyRx(r"[ \t]{0,256}(?:\r?\n|$)|[\"',;]|\\[rn]")   # a line, a string or a field ends here
+# the first line of a key body: one character past _NEED_CAP is enough to know that the line passes it
+_KEY_LINE_RE = _LazyRx(r"[A-Za-z0-9+/]{0,16385}={0,2}")
+
+
+def _b64_like(run: str) -> bool:
+    """Whether a run looks like base64 and not like a word or a number: an upper and a lower letter, and a digit, + or
+    /. A cut line of a key holds them nearly always; `ConfigurationFile` has no digit, `1234567890123456` no letter."""
+    return (any(c.isdigit() or c in "+/" for c in run) and any(c.isupper() for c in run)
+            and any(c.islower() for c in run))
+
+
+def _b64_lines_to(text: str, end: int, width: int, have: int, need: int) -> int:
+    """The end of a base64 value of `need` characters whose first line (`width` characters, `have` of the value) ends
+    at `end`. Each further line holds base64 alone and is no wider than the first. A shorter line is the last one: it
+    is taken when it ends the value exactly, or when it has 16 characters or more, looks like base64 and ends its line
+    (an output cut inside a line, _b64_like). A line
+    that holds the rest of the value and more (`<body>xyz`, base64 glued to it) gives its first characters up to
+    `need`. Text after the base64 of a line (`<line> # k`, a field) ends the value after that line; any other line ends
+    it before (a cut output). Never more than `need`."""
+    while have < need:
+        m = _KEY_NEXT_RE.match(text, end)
+        n = m.end(2) - m.start(2) if m else 0
+        if not m or n > width or have + n > need:
+            if m and need - have <= n:
+                end = m.start(2) + need - have
+            break
+        if n < width:
+            if have + n == need or (n >= 16 and _b64_like(m.group(2)) and _LINE_END_RE.match(text, m.end(2))):
+                end = m.end(2)
+            break
+        end, have = m.end(2), have + n
+    return end
+
+
+def _lines_head(text: str, start: int, end: int, width: int, limit: int = 2000):
+    """The bytes of the first `limit` base64 characters of a value whose first line is text[start:end], or None. An
+    OpenSSH key needs more than the 400 characters of a DER head: its fields (cipher, KDF, the public keys) come
+    before the length of the private block."""
+    parts, size, pos = [text[start:min(end, start + limit)]], end - start, end
+    while size < limit:
+        m = _KEY_NEXT_RE.match(text, pos)
+        n = m.end(2) - m.start(2) if m else 0
+        if not m or n > width:
+            break
+        parts.append(text[m.start(2):m.start(2) + min(n, limit - size)])
+        size, pos = size + n, m.end(2)
+        if n < width:
+            break
+    s = "".join(parts)[:limit]
+    try:
+        return _b64.b64decode(s[:len(s) // 4 * 4], validate=True)
+    except ValueError:
+        return None
+
+
+def _openssh_total(raw):
+    """The byte length of an openssh-key-v1 key from its fields (cipher, KDF, KDF options, the key count, the public
+    keys, then the private block), or None when the head is cut before the length of the private block."""
+    if not raw or not raw.startswith(b"openssh-key-v1\0"):
+        return None
+    i = 15
+
+    def field(i: int, most: int):
+        if i + 4 > len(raw):
+            return None
+        n = int.from_bytes(raw[i:i + 4], "big")
+        return (n, i + 4) if n <= most else None
+    for _ in range(3):
+        f = field(i, 4096)
+        if f is None:
+            return None
+        i = f[1] + f[0]
+    f = field(i, 16)
+    if f is None or f[0] < 1:
+        return None
+    keys, i = f[0], f[1]
+    for _ in range(keys):
+        f = field(i, 65536)
+        if f is None:
+            return None
+        i = f[1] + f[0]
+    f = field(i, 1 << 20)
+    return None if f is None else f[1] + f[0]
+
+
+def _der_key_end(text: str, start: int, end: int):
+    """The end of a private key body that starts at `start`, or None when the base64 there starts no private key (#236;
+    `end`, the end of the rule's match, is not read: the first line is measured here). The decoded DER length, or the
+    fields of an OpenSSH key, give the number of base64 characters, and the key ends there, also inside a line: the
+    next line of other text, the next key and base64 glued to the key are never taken. An OpenSSH head cut before its
+    fields ends by the line width. Every path holds at most _NEED_CAP base64 characters, the first line too, and reads
+    each line at most one character past it; the structure is decoded from at most 400 characters of a DER head and
+    2,000 of an OpenSSH head (core skips the matches inside a body found, so a run of many lines scans in linear
+    time)."""
+    end = _KEY_LINE_RE.match(text, start).end()
+    total = _der_key_total(_b64_head(text[start:min(end, start + 400)]))
+    if total is None:
+        return None
+    width = end - start
+    if total < 0:
+        total = _openssh_total(_lines_head(text, start, end, width))
+    need = _NEED_CAP if total is None else min(-(-total // 3) * 4, _NEED_CAP)
+    if width >= need:
+        return start + need
+    return _b64_lines_to(text, end, width, width, need) if total is not None else _b64_width_end(text, end, width)
+
+
+def _b64_width_end(text: str, end: int, width: int) -> int:
+    """The end of a base64 value with no length of its own whose first line (`width` characters) ends at `end`: each
+    further line has that width; a shorter last line ends on padding, or has at least 16 characters that look like
+    base64 (_b64_like) and a length that keeps the value whole. Text after the base64 of a line (`<body> # k`) ends
+    the value after that line. At most _NEED_CAP base64 characters: the line that would pass it is not taken."""
+    out, have = end, width
+    while True:
+        m = _KEY_NEXT_RE.match(text, out)
+        if not m:
+            return out
+        n = m.end(2) - m.start(2)
+        if have + n > _NEED_CAP:
+            return out
+        padded = text[m.end(2) - 1] == "="
+        if n == width and not padded:
+            out, have = m.end(2), have + n
+            continue
+        if n <= width and (have + n) % 4 == 0 and (padded or (n >= 16 and _b64_like(m.group(2)))):
+            out = m.end(2)
+        return out
+
+
 _PROSE_RE = _LazyRx(r"[a-z]{2,} [a-z]{2,} [a-z]{2,}")
 _PEM_HEADER_LINE_RE = _LazyRx(r"\s*[A-Za-z][A-Za-z-]*: ")
 

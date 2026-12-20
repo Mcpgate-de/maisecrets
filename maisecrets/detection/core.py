@@ -64,6 +64,8 @@ from . import timing as _timing
 from .deadline import ScanIncomplete  # noqa: F401  the library's name: maisecrets.detection.ScanIncomplete
 from . import registry as _registry
 from . import fields as _fields
+from . import late_rules as _late
+from .late_rules import LATE_IDS as _LATE_IDS, LATE_PASS as _LATE_PASS, IN_SCAN as _IN_SCAN
 from . import regions as _regions
 from .label_number import LabelNumbers as _LabelNumbers
 from .prefilter import NONE as _NO_PREFIX, any_keyword as _any_keyword, lacks_prefix as _lacks_prefix  # noqa: F401
@@ -94,7 +96,8 @@ from .value_checks import (  # noqa: F401
     _IBAN_GROUP_SEP_UPSTREAM, PRESIDIO_GROUP_SEP, token_count, digit_label, more_careful,
     _de_tax_id_ok, _de_social_security_ok, _de_health_insurance_ok, _de_lanr_ok, _de_vat_id_ok, _B64_PEM_PRIVATE_RE,
     _OPENSSH_MAGIC, _pem_body_ok, _B64_LINE_RE, _B64_PEM_STARTS, _b64_needles, _PRIVATE_KEY_NEEDLES, _PEM_END_RE,
-    _pem_ended, _base64_wrapped_end, _base64_pem_ok, _pem_banner, _us_ssn_ok, _DS_TEMPLATED, _DS_INDIRECT,
+    _pem_ended, _base64_wrapped_end, _base64_pem_ok, _der_key_end, _pem_banner,
+    _us_ssn_ok, _DS_TEMPLATED, _DS_INDIRECT,
     _DS_REFERENCE, _FORMAT_ONLY_RE, _SHORT_WORDS, _CAMEL_RE, _LABEL_SHAPE, _NAME_LABEL_RE, _GENERIC_TYPE, _VERSION_RE,
     _PART_TEMPLATE_RE, _SHELL_EXPANSION_RE, _ANCHOR_OR_TAG_RE, _PATH_IN_VALUE_RE, _ESCAPED_TAIL_RE, _SUBSCRIPT_RE,
     _GLOB_RE, _NUMBER_RE, _PRIVATE_NAME_RE, _EMAIL_VALUE_RE, _UUID_RE, _FIXTURE_WORD, _LEET, _deleet, _FIXTURE_PARTS,
@@ -1146,13 +1149,14 @@ def _rule_sources(active) -> list:
     own = _load_own(active.languages)
     n_own = len(OWN_RULES)
     return [
-        ("own-secret", [r for r in own[:n_own] if r.type == "SECRET"]),
+        ("own-secret", [r for r, d in zip(own, OWN_RULES) if r.type == "SECRET" and not d.get("late")]),
         ("prefixes", own[n_own:]),
         ("detect-secrets", _load_detect_secrets(active.languages)),
         ("betterleaks", _load_betterleaks()),
         ("own-json", _load_own_secret_rules()),
         ("fallback", [Rule(id=d["id"], type=d["type"], regex=_Lazy(d["regex"]), secret_group=d.get("secret_group", 0),
                            validator=d.get("validator")) for d in FALLBACK_RULES]),
+        ("own-late", [r for r, d in zip(own, OWN_RULES) if r.type == "SECRET" and d.get("late")]),
         ("regional", _load_regional(active.regions)),
         ("presidio", _load_presidio(active.regions)),
         ("own-pii", [r for r in own[:n_own] if r.type != "SECRET"]),
@@ -1706,15 +1710,18 @@ class Detector(_LabelNumbers):
         at most the detector's timeout."""
         from .remote import OFF, Result
         with _timing.counted(text) as done:   # where the time went (#114)
-            found = self.findings(text, channel, path, fields=fields, deadline=deadline)
+            with _late.held():   # the answer is read against these, as before the key rule; the key parts come last
+                found = self.findings(text, channel, path, fields=fields, deadline=deadline)
+            keys = _late.keys(text, found, channel, path, deadline)   # filler in the request (#236)
             if remote is None:
-                return Result(found, done(len(text)) or OFF)
-            spans, status = remote.ask(text, [(m.start, m.end) for m in found], deadline)
+                return Result(_late.last(text, found, keys), done(len(text)) or OFF)
+            spans, status = _late.ask(remote, text, found, keys, deadline)
             done(getattr(status, "checked_to", 0))   # a remote of the caller may give its own status
         allowed = self.allow_list()[0] if spans else ()   # an exact value of the allow list, as for a rule
         extra = [Match("remote:" + remote.format, t, text[s:e], s, e, score) for s, e, t, score in spans
                  if text[s:e] not in allowed]
-        return Result(sorted(found + extra, key=lambda m: (m.start, m.end)) if extra else found, status)
+        return Result(_late.last(text, sorted(found + extra, key=lambda m: (m.start, m.end)) if extra else found,
+                                 keys), status)
 
     def rules(self) -> list[Rule]:
         """The rule list of this detector, sorted by rank (detect.rules)."""
@@ -1811,7 +1818,8 @@ def is_fixture(m: "Match", text: str, path: str = "") -> bool:
     was dropped with the fixtures (review, 2026-09-29). A value that a shape rule finds on its own stays a hit."""
     if not (m.type == "SECRET" and _registry.is_label(m.kind) and in_test_code(text, m.start, path)):
         return False
-    return not scan(m.value, enabled=_shape_rule_ids())
+    with _late.held():   # a check, not an entry point: no key parts (#236)
+        return not scan(m.value, enabled=_shape_rule_ids())
 
 
 def _shape_rule_ids() -> set:
@@ -2515,21 +2523,29 @@ def scan(text: str, enabled: set[str] | None = None, channel: str = "prompt", pa
     if channel not in CHANNELS:
         raise ValueError(f"unknown channel {channel!r}; the known ones: prompt, tool")
     spans = _fields.checked(text, fields, _containers_are_no_label(rule_list)) if fields is not None else ()
-    # the channel and the path travel as arguments: a nested scan (is_fixture) or a scan in another thread has its own
-    from .text_index import field_spans
-    # an export that starts a field starts a line (#208); without fields of its own the caller's spans hold
-    with field_spans(text, [(s, e) for s, e, _n in spans]) if spans else contextlib.nullcontext():
-        hits = _scan(text, enabled, rule_list=rule_list, channel="tool" if channel == "tool" else "prompt",
-                     path=path or "")
+    outer = not _IN_SCAN.get()
+    held = _IN_SCAN.set(True), _LATE_PASS.set(False)
     try:
-        hits = _fields.added(text, hits, spans, lambda t: scan(t, enabled, channel, "", rule_list)) if spans else hits
-        if channel == "tool" and rule_list is None and "|" in text:
-            hits = _fields.md_key_value_hits(text, hits, lambda t: scan(t, enabled, channel, "", rule_list))
-        if channel == "tool" and rule_list is None and ("\x1b]" in text or "\x9d" in text):   # titles alone (#213)
-            hits = _titles.add(text, hits, lambda t: scan(t, enabled, channel, "", rule_list))
-    except ScanIncomplete as cut:   # fields.added gives the hits of this text, also of the rows before (#203)
-        raise ScanIncomplete(list(cut.findings if cut.findings is not None else hits)) from None
-    return hits
+        # the channel and the path travel as arguments: a nested scan (is_fixture) or one in another thread has its own
+        from .text_index import field_spans
+        # an export that starts a field starts a line (#208); without fields of its own the caller's spans hold
+        with field_spans(text, [(s, e) for s, e, _n in spans]) if spans else contextlib.nullcontext():
+            hits = _scan(text, enabled, rule_list=rule_list, channel="tool" if channel == "tool" else "prompt",
+                         path=path or "")
+        try:
+            if spans:
+                hits = _fields.added(text, hits, spans, lambda t: scan(t, enabled, channel, "", rule_list))
+            if channel == "tool" and rule_list is None and "|" in text:
+                hits = _fields.md_key_value_hits(text, hits, lambda t: scan(t, enabled, channel, "", rule_list))
+            if channel == "tool" and rule_list is None and ("\x1b]" in text or "\x9d" in text):   # titles alone (#213)
+                hits = _titles.add(text, hits, lambda t: scan(t, enabled, channel, "", rule_list))
+        except ScanIncomplete as cut:   # fields.added gives the hits of this text, also of the rows before (#203)
+            raise ScanIncomplete(list(cut.findings if cut.findings is not None else hits)) from None
+    finally:
+        _LATE_PASS.reset(held[1])
+        _IN_SCAN.reset(held[0])
+    return _late.added(text, hits, enabled, rule_list, channel, path) if outer else hits
+
 
 
 # a label rule (LABEL_RULES): its header labels the cell, so a word in it is stored quiet and a fixture in test code
@@ -2673,6 +2689,8 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
             continue
         if enabled is not None and rule.id not in enabled and rule.key not in enabled:
             continue
+        if rule.id in _LATE_IDS and not _LATE_PASS.get():   # scan() adds them last (late_rules.added)
+            continue
         if rule.keywords and not _any_keyword(rule.keywords, low, keywords_in):
             continue
         if _lacks_prefix(rule.prefix, text, low) if gates is None else gates.lacks_prefix(rule.prefix, text, low):
@@ -2690,6 +2708,7 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
         keyword = form == "keyword"
         filters = rule.filters if rule.filters is not None else _registry.filters_of(rule.id)
         hits = _matches(rule, text, channel)
+        walked_to = -1   # the end of the last key body walked
         for m in (_timed(rule, hits, len(text)) if own and rule_list is None else hits):
             if until is not None and time.monotonic() > until:
                 raise ScanIncomplete(list(found))     # per hit too: a slow References callback outran the rule checks
@@ -2721,6 +2740,13 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
             if "base64-wrapped-end" in filters:
                 end = _base64_wrapped_end(text, start, end)   # the further lines of a wrapped value
                 secret = text[start:end]
+            if "der-key-end" in filters:   # a key body (#236) ends by its structure; a body walked is not walked again
+                if start < walked_to:
+                    continue
+                end = _der_key_end(text, start, end)
+                if end is None:
+                    continue
+                walked_to, secret = end, text[start:end]
             if ("escaped-label-quote" in filters and "\\" in (m.group(2) or "")
                     and text[start - 2:start] not in ('\\"', "\\'")):
                 # the label's quote is escaped: JSON inside a string, whose values are escaped strings. A value without
@@ -2917,7 +2943,7 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
             # around one (the README example was flagged, 2026-09-26)
             if _references().hit_is_a_reference(text, start, secret):
                 continue
-            if rule.type == "SECRET":
+            if rule.type == "SECRET" and "der-key-end" not in filters:   # a key body ends by its structure
                 # a fixed-length shape (betterleaks: glpat-[\w-]{20}) stops inside a longer token and
                 # the tail would stay in the clear (4 chars of a 24-char token, 2026-09-26): the
                 # value runs to the end of the token characters
@@ -3019,12 +3045,13 @@ def _personal_hits(text: str, enabled, found: list, taken_starts: list, taken_en
     if not run:
         return
     every = personal.hits(text, channel, _pii_regions_cached(), company)
+    span_only = personal.span_cells()   # read before the steps below call hits() again
     if bank and ":" in text and "\n" in text and not _deadline.passed():   # each part checks the deadline (#203)
         every += [(s, e, "name-after-label", personal.NAME) for s, e in names_above_bank(text)]
     if kv and not _deadline.passed():   # a name, a password or an id number after a key in structured data (#43, #45)
         old = {h[:2] for h in every}
         every += [h for h in key_values.hits(text) if h[:2] not in old]
-    every = sorted(every)
+    every = sorted(every, key=lambda h: (h[:2] in span_only, h))   # span-only cells last: none blocks a hit (#232)
     # the decision belongs to an address rule that runs: a rule that `enabled` or the allow list turns off decides
     # nothing (Gate B of this change)
     company = [c for c in company if (enabled is None or c[4] in enabled or "personal:" + c[4] in enabled)
@@ -3035,6 +3062,8 @@ def _personal_hits(text: str, enabled, found: list, taken_starts: list, taken_en
     for start, end, kind, typ in every:   # no deadline check: it adds what the step found, also after a cut
         if enabled is not None and kind not in enabled and "personal:" + kind not in enabled:
             continue
+        if (start, end) in span_only and overlaps(start, end):
+            continue   # a cell of a fields= span read only adds: it never widens over a hit of the text (#232)
         if typ == personal.PHONE:
             ext = _PHONE_EXTENSION_RE.match(text, end)
             if ext:
@@ -3121,9 +3150,10 @@ def _changed_windows_scan(text: str, norm, enabled, channel: str = "prompt", pat
         a = b + 1
     out = []
     fields = _copy_fields(text, starts)
+    spans = _copy_spans(text, starts)
     for wa, wb in windows:
         w = copy[wa:wb]
-        with _window_fields(w, fields, wa, wb):
+        with _window_fields(w, fields, wa, wb), _window_spans(w, spans, wa, wb):
             found = _scan(w, enabled, _copy=True, channel=channel, path=path)
         for m in found:
             out.append(Match(m.kind, m.type, m.value, m.start + wa, m.end + wa, m.score, m.label))
@@ -3138,6 +3168,23 @@ def _copy_fields(text: str, starts) -> tuple | None:
     if fields is None or fields[0] is not text:
         return None
     return ([bisect.bisect_left(starts, s) for s in fields[1]], [bisect.bisect_left(starts, s) for s in fields[2]])
+
+
+def _copy_spans(text: str, starts) -> list | None:
+    """The fields= spans of `text` (text_index.spans_of) in the offsets of its cleaned copy, or None without any: a
+    header that starts a field in the copy starts it there too (#232)."""
+    from .text_index import spans_of
+    spans = spans_of(text)
+    return [(bisect.bisect_left(starts, a), bisect.bisect_left(starts, b)) for a, b in spans] if spans else None
+
+
+def _window_spans(w: str, spans, wa: int, wb: int):
+    """The fields= spans of one window of the copy, cut to the window, for its scan."""
+    from .text_index import field_spans
+    if not spans:
+        return contextlib.nullcontext()
+    inside = [(max(a, wa) - wa, min(b, wb) - wa) for a, b in spans if a < wb and b > wa]
+    return field_spans(w, [sp for sp in inside if sp[0] < sp[1]]) if inside else contextlib.nullcontext()
 
 
 def _window_fields(w: str, fields, wa: int, wb: int):
@@ -3310,12 +3357,14 @@ def findings(text: str, channel: str = "prompt", path: str = "", *, fields=None,
     spans = _fields.checked(text, fields, _containers_are_no_label(None)) if fields is not None else ()
     token = _deadline.set_for(deadline)
     cut = None
+    outer = not _IN_SCAN.get()
     try:
         from .text_index import field_spans
-        with field_spans(text, [(sp[0], sp[1]) for sp in spans]):   # an export that starts a field starts a line (#208)
-            hits = scan(text, channel=channel, path=path)   # the call of before: a caller may wrap detect.scan
-        if spans:
-            hits = _fields.added(text, hits, spans, lambda t: scan(t, channel=channel, path=""), same_scan=not path)
+        with _late.held():
+            with field_spans(text, [(sp[0], sp[1]) for sp in spans]):   # an export that starts a field starts a line
+                hits = scan(text, channel=channel, path=path)   # the call of before: a caller may wrap detect.scan
+            if spans:
+                hits = _fields.added(text, hits, spans, lambda t: scan(t, channel=channel, path=""), same_scan=not path)
     except ScanIncomplete as e:
         hits, cut = e.findings, e
     finally:
@@ -3323,7 +3372,7 @@ def findings(text: str, channel: str = "prompt", path: str = "", *, fields=None,
     kept = [m for m in hits if not is_fixture(m, text, path)]
     if cut is not None:
         raise ScanIncomplete(kept, cut.reason)
-    return kept
+    return _late.final(text, kept, channel, path, deadline) if outer else kept   # last of all (#236)
 
 
 def explain_allowed(value: str) -> str | None:

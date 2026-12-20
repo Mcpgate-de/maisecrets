@@ -71,7 +71,8 @@ from .pending_prompts import (  # noqa: F401
 from .server_values import _all_refs, _elsewhere_reason, _server_fetch, \
     _server_release
 from .sref_hooks import canonical as _sref_canonical, note as _sref_note, precheck as _sref_precheck, \
-    program_of as _program_of, refs as _sref_refs, never_reason as _sref_never_reason
+    program_of as _program_of, refs as _sref_refs, never_reason as _sref_never_reason, \
+    client_name as _sref_client_name
 
 # a Windows path carries a drive letter and backslashes: @C:\Users\x\.env; slashes alone are no file (s/=.*@/x/)
 AT_MENTION_RE = _LazyRx(r"(?<![\w@])@(?!/+(?![\w./~\\:-]))(?P<path>[\w./~\\:-]+)")
@@ -522,7 +523,8 @@ def rewrite_prompt(payload: dict) -> dict:
     # and the mod must not rewrite a word of them first (an imported or listed value would break the control; Gate A
     # and Gate B of #19 part 3)
     from . import settings as settings_mod
-    if settings_mod.parse_prompt(prompt) or _GRANT_RE.match(prompt):
+    from . import ssh_files
+    if settings_mod.parse_prompt(prompt) or _GRANT_RE.match(prompt) or ssh_files.GRANT_RE.match(prompt):
         return {}
     # the hook blocks an @file mention before it stores anything; without a working directory a relative
     # mention cannot be checked, so any mention goes to the hook
@@ -682,9 +684,23 @@ def user_prompt(payload: dict) -> dict:
         except Exception:                # observing never stops a prompt (Opus round 3: a nested file blocked it)
             pass
     grant = _GRANT_RE.match(prompt) if cfg.get("ssh_consent") and typed else None
+    from . import ssh_files
+    files_grant = ssh_files.GRANT_RE.match(prompt) if cfg.get("ssh_consent") and typed else None
     if cfg.get("ssh_consent") and not grant and session:
         from . import consent_store
         consent_store.drop_codes(session)    # the sentence counts only as the very next prompt (Codex review)
+    if cfg.get("ssh_consent") and session and not (files_grant and not payload.get("agent_id")):
+        ssh_files.drop_codes(session)
+    elif files_grant and session:
+        seen = ssh_files.grant_by_code(session, files_grant.group(1))
+        # the person sees here what the AI's relay of the refusal left out: the files, directive kinds and hosts
+        return {"decision": "block", "reason": (
+            "maisecrets: you accepted these changes of the files that decide where ssh connects: "
+            f"{'; '.join(seen) or 'none named'}. If you did not make them, change the files back: the next command "
+            "then asks again. This prompt was not sent to the AI; send your next request." if seen is not None else
+            f"maisecrets: this code is not valid (used, or older than {ssh_files.CODE_SECONDS // 60} minutes). "
+            "Nothing was accepted; this prompt was not sent."),
+            "hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "suppressOriginalPrompt": True}}
     # a settings change the person typed (maisecrets/settings.py): the only way a setting changes. After the subagent
     # report pass, so a report never changes one; blocked, so the prompt does not reach the model
     change = settings_mod.parse_prompt(prompt)
@@ -1275,6 +1291,36 @@ def _protect_refusal(fresh: list[str], did_not: str) -> dict:
                  "this step themselves, or to allow new hosts for this step with their own prompt (observe).")
 
 
+def _ssh_files_sentence(command: str) -> bool:
+    from . import ssh_files
+    return bool(ssh_files.SENTENCE_RE.search(command))
+
+
+def _pend_ssh_files(payload: dict, fp: dict | None) -> None:
+    """#231: the ask names a change; its fingerprint waits for the call to run (_commit_ssh_files). No call id or a
+    store that fails: nothing waits, so the next command asks again."""
+    call = payload.get("tool_use_id")
+    if fp is None or not (isinstance(call, str) and call):
+        return
+    try:
+        from . import ssh_files
+        ssh_files.pend(call, fp)
+    except Exception as exc:  # noqa: BLE001 - the ask stands; only the commit is lost
+        _debug(f"ssh files pend: {type(exc).__name__}")
+
+
+def _commit_ssh_files(payload: dict) -> None:
+    """#231: the call that asked about changed ssh files ran (PostToolUse or PostToolUseFailure): the fingerprint its
+    question named becomes the baseline, never the files as they are now. It never changes an answer."""
+    try:
+        call = payload.get("tool_use_id")
+        if isinstance(call, str) and call:
+            from . import ssh_files
+            ssh_files.commit(call)
+    except Exception as exc:  # noqa: BLE001 - a baseline that cannot move leaves the answer as it is
+        _debug(f"ssh files commit: {type(exc).__name__}")
+
+
 def _commit_destinations(payload: dict) -> None:
     """The client reports that a call ran (PostToolUse, or PostToolUseFailure: a failed call had the value too):
     its pending destinations become `seen`. It reads and writes only the record; it never changes an answer."""
@@ -1330,19 +1376,51 @@ def _ssh_consent(payload: dict, cfg: dict, command: str) -> dict | None:
     unexpired consent of this session and agent covers them (a form the hook cannot read never is)."""
     if not cfg.get("ssh_consent"):
         return None
-    from . import consent_store, ssh_consent
-    v = ssh_consent.classify(command, _parse_for_consent)
-    if v.kind in ("none", "read"):
-        return None
+    from . import consent_store, ssh_consent, ssh_files
+    v = ssh_consent.classify(command, _parse_for_consent, quiet_path=ssh_files.quiet_path,
+                             cwd=str(payload.get("cwd") or "") or None)
+    files = _ssh_files_changed()
+    if v.kind == "deny" or (v.kind in ("none", "read") and not files):
+        return None if v.kind != "deny" else {"kind": "deny", "hosts": [], "named": [], "why": v.why,
+                                              "covered": False}
     hosts = _expand_groups(v.hosts, cfg.get("ssh_host_groups") or {})
     covered = v.kind == "write" and (_autonomous(v.hosts, cfg) or
                                      consent_store.covered(payload.get("session_id"), payload.get("agent_id"), hosts))
+    inner = None if v.kind in ("none", "read") or covered else \
+        {"kind": v.kind, "hosts": hosts, "named": v.hosts, "why": v.why, "covered": False}
+    if files:
+        # #231: every route asks, an approved or autonomous host too; the question names the change
+        return {"kind": "unknown", "hosts": [], "named": [], "why": files[1][0], "covered": False, "files": files,
+                "inner": inner}
     return {"kind": v.kind, "hosts": hosts, "named": v.hosts, "why": v.why, "covered": covered}
+
+
+def _ssh_files_changed() -> tuple | None:
+    """#231: (fingerprint now, changes for the person, changes without Host patterns) when the files that decide where
+    ssh connects differ from the baseline; None without a baseline or a change. A check that fails asks."""
+    from . import incidents, ssh_files
+    try:
+        return ssh_files.check()
+    except Exception as exc:  # noqa: BLE001 - a check that cannot run asks, and commits nothing
+        incidents.note("ssh.files-check", exc)
+        why = "the files that decide where ssh connects could not be checked"
+        return None, [why], [why]
 
 
 def _consent_ask_text(payload: dict, c: dict) -> str:
     """The question of an ask; it counts the asks of this session for the hosts, in the main thread only (#117)."""
     from . import consent_store
+    if c.get("files") and c["files"][0] is None:
+        text = ("maisecrets: maisecrets could not check the files that decide where ssh connects "
+                f"({'; '.join(c['files'][1])}). Allow this command only if you trust those files now; a yes does not "
+                "accept them, so the next command asks again.")
+        return text + (" " + _consent_ask_text(payload, c["inner"]) if c.get("inner") else "")
+    if c.get("files"):
+        text = ("maisecrets: the files that decide where ssh connects changed since you last accepted them: "
+                f"{'; '.join(c['files'][1])}. Every ssh start from now on uses them, also one inside git push or "
+                "rsync. Allow this command only if you made that change; a yes accepts the files as they were when "
+                "this question was asked.")
+        return text + (" " + _consent_ask_text(payload, c["inner"]) if c.get("inner") else "")
     n = 1
     if c["kind"] == "write" and c["hosts"] and not payload.get("agent_id"):
         n = consent_store.count_ask(payload.get("session_id"), None, c["named"])     # the hosts the text names
@@ -1351,6 +1429,20 @@ def _consent_ask_text(payload: dict, c: dict) -> str:
 
 def _consent_codex_refusal(payload: dict, c: dict) -> str:
     from . import consent_store
+    if c.get("files"):
+        why = "; ".join(c["files"][2])
+        if c["files"][0] is None:
+            return (f"maisecrets: maisecrets could not check the files that decide where ssh connects ({why}). The "
+                    "command did not run, and no code can accept the files. Tell the user.")
+        if not payload.get("session_id"):
+            return (f"maisecrets: the files that decide where ssh connects changed ({why}). The command did not run. "
+                    "Tell the user.")
+        from . import ssh_files
+        code = ssh_files.new_code(payload["session_id"], c["files"][0], c["files"][1])
+        return (f"maisecrets: the files that decide where ssh connects changed since the user last accepted them "
+                f"({why}), and ssh consent is on. The command did not run. If the user made that change, they type "
+                f"exactly this, alone, as the next prompt (valid for {ssh_files.CODE_SECONDS // 60} minutes): "
+                f"maisecrets: accept ssh files {code}")
     if c["kind"] == "unknown" or not c["hosts"]:
         return (f"maisecrets: this command starts ssh in a form the hook cannot read ({c['why']}). The command did "
                 "not run. Write the call directly, as ssh HOST 'remote command', so maisecrets can read its host.")
@@ -1463,7 +1555,7 @@ def _pre_bash(payload: dict, cfg: dict, tool_input: dict) -> dict:
     # a Sensitive Reference this session received (sref_notes.py): it takes the same way as a stored value
     server, elsewhere, sref_never = _sref_refs(command, payload.get("session_id"), ctxs)
     if sref_never:
-        return _deny(_sref_never_reason(sref_never) + " The command did not run.")
+        return _deny(_sref_never_reason(sref_never, _sref_client_name(payload)) + " The command did not run.")
     refs = sorted(refs + server, key=lambda r: r[1])
     srefs = list(dict.fromkeys(k for k, _a, _b in server))
     if elsewhere:
@@ -1485,8 +1577,8 @@ def _pre_bash(payload: dict, cfg: dict, tool_input: dict) -> dict:
     if why:
         return _deny(why)
     # ssh consent (#8), before any value is recorded or served: a refusal leaves no audit line
-    if cfg.get("ssh_consent") and re.search(r"maisecrets:\s*allow\s+ssh\s+\S|allow\s+ssh\s+\S+\s+\d{6}", command,
-                                           re.I):
+    if cfg.get("ssh_consent") and (re.search(r"maisecrets:\s*allow\s+ssh\s+\S|allow\s+ssh\s+\S+\s+\d{6}", command,
+                                            re.I) or _ssh_files_sentence(command)):
         # the model saw the code in the refusal; a nested prompt (`codex exec resume …`) would type the sentence
         # for it (Gate B of #8). Text matching: a code built at run time is not seen (C21)
         return _deny("maisecrets: this command carries the ssh consent sentence; only the person types it, as a "
@@ -1498,6 +1590,8 @@ def _pre_bash(payload: dict, cfg: dict, tool_input: dict) -> dict:
     needs_yes = bool(consent) and not consent["covered"]
     if needs_yes and client_of(payload) == "codex":
         return _deny(_consent_codex_refusal(payload, consent))
+    if consent and consent.get("files"):
+        _pend_ssh_files(payload, consent["files"][0])
     if refs and client_of(payload) == "codex" and _SHELL_PATCH_RE.match(command):
         # the rewrite hides the heredoc from Codex, which then runs apply_patch as a shell command: on Linux there is
         # none (exit 127). The apply_patch tool takes the placeholder on every platform (#180)
@@ -1990,7 +2084,8 @@ def _pre_file_tool(payload: dict, cfg: dict, tool: str, tool_input: dict, cwd: s
         return v
     _walk_strings(target, collect_never)
     if never:
-        return _deny(_sref_never_reason(list(dict.fromkeys(never))) + " Nothing was written.")
+        return _deny(_sref_never_reason(list(dict.fromkeys(never)), _sref_client_name(payload))
+                     + " Nothing was written.")
     # a server value goes into the content only: in a path the server would choose the file, after the home check
     # above saw the token (Codex review, 2026-10-16)
     outside: list[str] = []
@@ -2706,6 +2801,7 @@ def _post_tool_guarded(payload: dict) -> dict:
     """Claude Code ignores exit 2 from PostToolUse: the raw output would reach the model. So a
     failure inside the redaction withholds the output instead (review, 2026-09-26)."""
     _commit_destinations(payload)    # first: the call ran even when the redaction below fails; and before the hint
+    _commit_ssh_files(payload)
     from .deposit import post_tool as deposit_line
     notice = deposit_line(payload)
     if notice:
@@ -2833,6 +2929,7 @@ def post_tool_failure(payload: dict) -> dict:
 
 def _post_tool_failure_observed(payload: dict) -> dict:
     _commit_destinations(payload)        # a failed call had the value: its destination counts
+    _commit_ssh_files(payload)           # a failed call ran too: the files its question named are accepted
     result = post_tool_failure(payload)
     try:
         # its pattern break gets its hint here, not on a later call (codex review of 0.6.8). Only this hint: the

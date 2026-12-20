@@ -346,6 +346,15 @@ OWN_RULES: list[dict] = [
     # In 0.6.19 no rule found it, also not after a label (a catalog survey, 2026-10-14)
     {"id": "private-key-base64", "type": "SECRET", "validator": "base64_pem",
      "regex": r"(?<![A-Za-z0-9+/])(?:77u/)?LS0tLS1CRUdJTi[A-Za-z0-9+/]{16,}={0,2}"},
+    # the first line of a private key body with no BEGIN line (#236: an .env file that a command printed in part, one
+    # line the body of a key after X_PRIVATE_KEY_PEM=): base64 whose decoded bytes start a private key (PKCS#8,
+    # encrypted PKCS#8, PKCS#1, SEC1, openssh-key-v1; value_checks._der_key_total). A public key and a certificate stay
+    # text. The structure gives the length, so the further lines end where the key ends (value_checks._der_key_end). It
+    # may start right after an equals sign (`NAME=`). `late`: it runs after every other step and adds only where no hit
+    # is (late_rules.py)
+    {"id": "private-key-der-base64", "type": "SECRET", "late": True,
+     "regex": r"(?:(?<![A-Za-z0-9+/=])|(?<=\\n)|(?<==))"
+              r"(?:M[A-I][A-Za-z0-9+/]{58}|b3BlbnNzaC1rZXktdjE[A-Za-z0-9+/]{41})"},   # the end: der-key-end
     # token formats whose literal prefix is shorter than four characters, so not in rules/prefixes.txt (0.6.20). The
     # character after the prefix is checked by a lookbehind written after the prefix, so the regex still starts with
     # its literal and the engine skips a text without it. Sources: crates.io and NuGet from Nosey Parker (Apache-2.0),

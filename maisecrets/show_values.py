@@ -59,7 +59,8 @@ def reveal(payload: dict, cfg: dict | None = None) -> dict:
         why = str(exc)
         return {"reason": why[len("maisecrets: "):] if why.startswith("maisecrets: ") else why}
     if ref not in got:
-        return {"reason": "maisecrets: this reference did not come from a gateway result of this session."}
+        # #234: say only what is true; a claude.ai connector's result is noted only once it is bound
+        return {"reason": sref_hooks.not_noted(sref_hooks.client_name(payload))}
     released, why = _server_release(vault, got, session, "Display", "screen")
     if why:
         return {"reason": why}

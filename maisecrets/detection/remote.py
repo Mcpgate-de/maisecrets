@@ -521,7 +521,7 @@ class RemoteDetector:
 
     # ------------------------------------------------------------------- ask --
     def ask(self, text: str, occupied: list, deadline: float | None = None, kind: str | None = None,
-            cache=None) -> tuple:
+            cache=None, hide=()) -> tuple:
         """(spans, status) for one text. `occupied`: (start, end) of the deterministic findings; they go out as filler
         and no span may overlap one. Each span is (start, end, type, score), widened to whole words, in the order of
         the answers. Never raises, and never takes longer than the deadline: the request, the reading of the answer
@@ -530,8 +530,10 @@ class RemoteDetector:
         the proof) waits at most `timeout`; `deadline`, when given, ends the whole text, all its pieces and retries,
         earlier than their caps when it comes first (#105). Without a deadline the whole text gets `timeout`.
         `kind` ("prompt" or "result"): sent as a top-level field of an hf request, for a service that orders by it.
-        `cache`: a line_cache.LineCache; the lines it answered before are not sent again (#192)."""
-        if cache is not None:
+        `cache`: a line_cache.LineCache; the lines it answered before are not sent again (#192). `hide`: (start, end)
+        spans that go out as filler like `occupied` but do not keep a span out: the private key parts, which come
+        after the answer (#236); a text with such a span skips the cache."""
+        if cache is not None and not hide:
             from . import line_cache
             return line_cache.ask(self, text, occupied, deadline, kind, cache)
         if not _CONNECTIONS and deadline is None:
@@ -564,10 +566,10 @@ class RemoteDetector:
                 # `\r\nAlexander` was the word nAlexander to it, #39); each span comes back in the offsets of the text.
                 # The cuts are made here too, on the characters: a cut inside an escape would bring #39 back
                 plain, starts, ends = unescape_json(text)
-                occ = occupied if starts is None else [(bisect.bisect_right(ends, a), bisect.bisect_left(starts, b))
-                                                       for a, b in occupied]
+                occ, hid = ([(bisect.bisect_right(ends, a), bisect.bisect_left(starts, b)) for a, b in spans]
+                            if starts is not None else list(spans) for spans in (occupied, hide))
                 sent = list(plain)
-                for a, b in occ if self.mask else ():
+                for a, b in occ + hid if self.mask else ():
                     sent[a:b] = FILLER * (b - a)       # occupied over a cut: each piece gets its own part as filler
                 sent_text = "".join(sent)
                 # each request waits at most `timeout` from its start, the first one from the start of ask() (the

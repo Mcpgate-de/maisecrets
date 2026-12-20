@@ -33,6 +33,7 @@ BANDS = {
     "betterleaks": 300,      # rules/betterleaks.json
     "own-json": 400,         # rules/own_secret_rules.json
     "fallback": 450,         # FALLBACK_RULES: forms of a key whose vendored rule fixes one length
+    "own-late": 460,         # OWN_RULES of type SECRET marked `late`: core.scan adds them last, where no hit is
     "regional": 500,         # REGIONAL_RULES
     "presidio": 600,         # rules/presidio.json
     "own-pii": 700,          # OWN_RULES of any other type
@@ -103,6 +104,7 @@ def is_label(kind: str) -> bool:
 # The checks scan() runs on a hit of these rules, by name (detect._scan). Until the registry each was a test of the id.
 FILTERS = {
     "private-key-base64": ("base64-wrapped-end",),             # the further lines of a wrapped value
+    "private-key-der-base64": ("der-key-end",),                # a key body with no header: its structure (#236)
     # JSON inside a string: the value must be escaped too. A constant's name (PROD-DB-PASS_7) and a time or a ratio
     # (0:default) after the label are no value (from a fork, danszymkowiak/maisecrets f2c9ee2, Apache-2.0)
     "ds-keyword-colon": ("escaped-label-quote", "constant-name", "time-or-ratio", "test-result", "word-after-secret",

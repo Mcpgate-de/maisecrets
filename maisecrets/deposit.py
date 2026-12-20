@@ -476,6 +476,7 @@ def send(cfg: dict, backend, found: dict, key: str, body: bytes, count: int, dea
     """The handles for a deposit request, from the gateway's deposit endpoint, with the person's access token over the
     direct channel. A 401 gets one renewal and one more try. Refused on any other answer."""
     from . import sref_client
+    from .mcp_servers import login_name
     from .server_net import _is_json, _net_errors, _request
     host = urlsplit(found["origin"]).hostname
     url = found["deposit"]["deposit_endpoint"]
@@ -504,9 +505,11 @@ def send(cfg: dict, backend, found: dict, key: str, body: bytes, count: int, dea
             raise Refused(f"{host} gave no usable handles")
         return handles
     if status == 401:
-        raise Refused(f"the login at {host} is no longer valid; the person types /maisecrets sref login {key}")
+        raise Refused(f"the login at {host} is no longer valid; the person types /maisecrets sref login "
+                      f"{login_name(key)}")
     if status == 403 and (code == "insufficient_scope" or "insufficient_scope" in headers.get("www-authenticate", "")):
-        raise Refused(f"the login at {host} does not allow deposits; the person types /maisecrets sref login {key} "
+        raise Refused(f"the login at {host} does not allow deposits; the person types /maisecrets sref login "
+                      f"{login_name(key)} "
                       "again and allows deposits on the consent page")
     if code in _ERRORS:
         raise Refused(f"{host} {_ERRORS[code]}")
@@ -566,7 +569,7 @@ def pre_tool(payload: dict, cfg: dict, tool: str, tool_input: dict, found: list)
 def _deposit(payload: dict, cfg: dict, tool: str, tool_input: dict, found: list, start: float) -> dict:
     from . import connector_proxy, cowork, hooks, rehydration, sref_client
     from .vault import Vault
-    from .mcp_servers import origin_of
+    from .mcp_servers import login_name, origin_of
     # Cowork names a connector's tools `mcp__<display name>__<tool>`, without `claude_ai_` (measured 2026-11-22), so
     # the prefix of section 6.2 does not name the connector there; and Cowork has no sref login (D8). The deposit is
     # off there and in the desktop app's local agent session (docs/KNOWN-GAPS.md)
@@ -579,13 +582,14 @@ def _deposit(payload: dict, cfg: dict, tool: str, tool_input: dict, found: list,
         raise Refused("this connector is not bound to a gateway of yours")
     origin, host = origin_of(url), urlsplit(url).hostname
     if not sref_client.logged_in(backend, origin):                                    # 6.1.3
-        raise Refused(f"maisecrets has no login at {host}; the person types /maisecrets sref login {key}")
+        raise Refused(f"maisecrets has no login at {host}; the person types /maisecrets sref login {login_name(key)}")
     deadline = start + BUDGET                                                         # 6.4
     meta = metadata(cfg, url, deadline, backend)                                      # 6.1.4
     dep = meta["deposit"]
     granted = str(sref_client._load(backend, origin).get("scope") or "").split()
     if dep["deposit_scope"] not in granted:
-        raise Refused(f"the login at {host} does not allow deposits; the person types /maisecrets sref login {key} "
+        raise Refused(f"the login at {host} does not allow deposits; the person types /maisecrets sref login "
+                      f"{login_name(key)} "
                       "again and allows deposits on the consent page")
     name = tool[len(f"mcp__claude_ai_{key}__"):]                                      # 6.2
     if not TOOL_RE.fullmatch(name):
