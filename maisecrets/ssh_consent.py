@@ -23,7 +23,9 @@ or a variable that holds "ssh" and is set elsewhere is not seen (docs/THREAT-MOD
 """
 from __future__ import annotations
 
+import fnmatch
 import functools
+import os
 import re
 import shlex
 from dataclasses import dataclass, field
@@ -88,13 +90,13 @@ _DENY = [
 # read, ...) are in _words_read below (#117); a process list stays off. Each command: its allowed options, and how its
 # other words are checked ("none", "paths", "systemctl").
 _READ: dict[str, tuple[set[str], str]] = {
-    "uptime": (set(), "none"),
+    "uptime": ({"-s"}, "none"),           # #231 (field data): -s prints the boot time
     "whoami": (set(), "none"),
     "id": (set(), "none"),
     "nproc": (set(), "none"),
     "hostname": ({"-f", "-s", "-I", "-i"}, "none"),
     "uname": ({"-a", "-r", "-s", "-n", "-m", "-v", "-o"}, "none"),
-    "df": ({"-h", "-H", "-T", "-i", "-l", "-k", "-P"}, "paths"),
+    "df": (set(), "any"),                 # #231 (field data): df prints usage, never content; no option writes
     "free": ({"-h", "-m", "-g", "-k", "-b", "-t", "-w"}, "none"),
     "w": ({"-h", "-s"}, "none"),
     "who": ({"-b", "-r", "-q", "-H"}, "none"),
@@ -119,7 +121,11 @@ _READ: dict[str, tuple[set[str], str]] = {
     ":": (set(), "none"),
     "set": (set(), "shellopts"),
     "[": (set(), "bracket"),
+    # #231 round 3 (field data): the login and reboot records, `last -x -n 6 reboot shutdown`
+    "last": (set(), "last"),
 }
+# last: options that only print, and names (a user, reboot, shutdown, a tty). Not -f FILE (reads another file)
+_LAST_FLAGS = re.compile(r"^-[xFwiaRd]+$|^-\d+$")
 _FILE_TESTS = {"-e", "-f", "-d", "-r", "-s", "-x", "-L", "-h"}
 # not `set -u` alone: fish lists its variables with it, $history too
 _SET_FORMS = (["-e"], ["-eu"], ["-o", "pipefail"], ["-euo", "pipefail"])
@@ -145,7 +151,7 @@ _SYSTEMCTL_VERBS = {"is-active", "is-enabled", "is-failed", "list-units", "list-
 _UNIT_RE = re.compile(r"^[A-Za-z0-9@._:-]+$")
 _PATH_RE = re.compile(r"^/[A-Za-z0-9._/+@-]*$")
 # #141 (field data): the four /proc files cat may print; exact strings, every other /proc path stays sensitive
-_PROC_READS = {"/proc/loadavg", "/proc/meminfo", "/proc/cpuinfo", "/proc/uptime"}
+_PROC_READS = {"/proc/loadavg", "/proc/meminfo", "/proc/cpuinfo", "/proc/uptime", "/proc/version"}   # version: #231
 # a read of these prints a credential or a device; the output does reach the model
 _SENSITIVE = re.compile(r"^/(?:proc|dev|sys|root|run/secrets)(?:/|$)|/etc/(?:g?shadow|sudoers|ssl/private)|"
                         r"(?:^|/)\.(?:ssh|aws|kube|docker|gnupg|netrc|pgpass|git-credentials|npmrc|pypirc)(?:/|$)|"
@@ -154,7 +160,7 @@ _SENSITIVE = re.compile(r"^/(?:proc|dev|sys|root|run/secrets)(?:/|$)|/etc/(?:g?s
                         r"(?:^|/)ssh_host_[\w-]*key$|^/etc/(?:kubernetes|rancher|wireguard|mysql|environment)(?:/|$)|"
                         r"^/var/lib/docker(?:/|$)|(?:^|/)\.(?:my\.cnf|[\w-]*history|config|local/share)(?:/|$)|"
                         r"\.keytab$|(?:^|/)auth\.json$|(?:^|/)\.(?:s3cfg|boto|msmtprc|fetchmailrc|Xauthority|azure)(?:/|$)|"
-                        r"^/etc/(?:redis|openvpn|gitlab-runner|gitlab|grafana|netplan|NetworkManager)(?:/|$)|"
+                        r"^/etc/(?:redis|openvpn|gitlab|grafana|netplan|NetworkManager)(?:/|$)|"
                         r"^/var/lib/(?:sss|cloud)(?:/|$)|(?:^|/)g?shadow|(?:^|/)\.?msmtprc$|"
                         r"(?:^|/)\.git/config$|wp-config\.php$|"
                         r"(?:secret|credential|password|passwd|token|private)", re.I)
@@ -195,7 +201,63 @@ def _deny_hit(text: str) -> str | None:
     return None
 
 
+# #231 (field data, `zgrep … /var/log/apt/history.log*`): a `*` or `?` outside quotes stands in the words as these
+# characters, so only a check that knows them (_glob_ok) passes such a word
+_GLOB_MARK = {"*": "\x01", "?": "\x02"}
+# the names a pattern may reach in a directory the name rule passes: fnmatch against the last part of the pattern, and
+# each completion of a name the literal part begins (`pass*` → password, `ssh_host_*` → ssh_host_rsa_key) is put
+# through _SENSITIVE (Gate B)
+_GLOB_SENSITIVE_NAMES = ("shadow", "gshadow", "sudoers", "id_rsa", "id_ecdsa", "id_ed25519", "id_dsa",
+                         "authorized_keys", "known_hosts", "credentials", "secrets", "token", "auth.json",
+                         "config.json", "wp-config.php", "master.key", "private.key", "server.key", ".env", ".netrc",
+                         ".pgpass", ".git-credentials", "password", "passwd", "htpasswd", "private", "secret",
+                         "credential", "kubernetes", "rancher", "wireguard", "mysql", "environment", "redis", "openvpn",
+                         "gitlab", "grafana", "netplan", "NetworkManager", "sss", "cloud", "docker", "msmtprc",
+                         "ssh_host_rsa_key", "ssh_host_ed25519_key", "x.pem", "x.key", "x.p12", "x.pfx", "x.jks",
+                         "x.kdbx", "x.keytab", "x.ovpn")
+# Gate B: only `*`, as a literal stem and a trailing `*`, or a `*` and a suffix of this list (`*.log`, `app-*.log.gz`)
+_GLOB_SUFFIXES = (".log", ".gz", ".log.gz")
+_GLOB_LAST = re.compile(r"([A-Za-z0-9_+@-][A-Za-z0-9._+@-]*)?\x01((?:\.[A-Za-z0-9]+)*)")
+
+
+def _has_glob(word: str) -> bool:
+    return "\x01" in word or "\x02" in word
+
+
+def _glob_ok(p: str) -> bool:
+    """#231: a pattern a read may name: a literal absolute directory the name rule passes, then one last part: below
+    /var/log/ a literal stem of at least three characters and a trailing `*`, anywhere a stem (also none) with `*` and
+    a suffix of _GLOB_SUFFIXES. No `?` (the regex has no place for it), no pattern in a directory part, and no
+    sensitive name whose first three or more characters the stem ends with (or whose last three or more the suffix
+    starts with). A pattern that matches no file stays a literal word, which the read does not find."""
+    d, _, last = p.rpartition("/")
+    if not p.startswith("/") or not d or _has_glob(d) or not _path_ok(d):
+        return False
+    m = _GLOB_LAST.fullmatch(last)
+    if not m:
+        return False
+    stem, suffix = m.group(1) or "", m.group(2)
+    if suffix and suffix not in _GLOB_SUFFIXES or not suffix and (len(stem) < 3 or not p.startswith("/var/log/")):
+        return False                         # `tls*`, `site*` elsewhere reach key files (Gate B)
+    if any(fnmatch.fnmatchcase(name, stem + "*" + suffix) for name in _GLOB_SENSITIVE_NAMES):
+        return False
+    low_stem, low_suffix = stem.lower(), suffix.lower()
+    fillers = {"", "x"} | {
+        name[k:] for name in _GLOB_SENSITIVE_NAMES for k in range(3, len(name) + 1)
+        if low_stem.endswith(name[:k].lower())} | {
+        name[:k] for name in _GLOB_SENSITIVE_NAMES for k in range(len(name) - 2)
+        if low_suffix and low_suffix.startswith(name[k:].lower())}
+    return not any(_SENSITIVE.search(d + "/" + stem + f + suffix) for f in fillers)
+
+
+def _globs_marked(remote: str, unquoted: str) -> str:
+    """The remote text with each `*` and `?` outside quotes as its mark (same length: the offsets hold)."""
+    return "".join(_GLOB_MARK.get(ch, ch) if u in _GLOB_MARK else ch for ch, u in zip(remote, unquoted))
+
+
 def _path_ok(p: str) -> bool:
+    if _has_glob(p):
+        return _glob_ok(p)
     # no empty or "." part either: /etc//shadow and //proc/1/environ are the same files, and the name rule reads text
     # (Gate A of #117)
     parts = p.split("/")[1:]
@@ -368,21 +430,133 @@ def _quoted_newlines_kept(parse: Parser, calls_only: bool) -> Parser:
 # another way (#141)
 _LINE_JOINED = re.compile(r"\\\n")
 
+# #231 (field data): a `$(…)` or backtick substitution whose whole inner command is a read stands in the checks as this
+# word; it may only be an argument of echo, so its output is printed and never a command, a path or an option
+_SUBST_WORD = "__maisecrets_substitution__"
+_SUBST_DEPTH = 3
 
-def _read_only(remote: str, parse: Parser, tty: bool = False, local_dollar: bool = False, root: bool = False) -> bool:
+
+def _subst_end(text: str, i: int) -> int:
+    """The index of the `)` that closes the `$(` whose `(` is at i - 1; -1 when the text holds a backtick, an
+    arithmetic form or no closing parenthesis inside (the hook reads only the plain form)."""
+    depth, k, n = 1, i, len(text)
+    while k < n:
+        c = text[k]
+        if c == "\\":
+            k += 2
+            continue
+        if c == "'":
+            k = text.find("'", k + 1)
+            if k < 0:
+                return -1
+        elif c == '"':
+            k += 1
+            while k < n and text[k] != '"':
+                if text[k] == "\\":
+                    k += 1
+                elif text[k] == "`" or text.startswith("$(", k):
+                    return -1                # a substitution inside a quoted word inside a substitution: not read
+                k += 1
+            if k >= n:
+                return -1
+        elif c == "`":
+            return -1
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                return k
+        k += 1
+    return -1
+
+
+def _substituted(remote: str, parse: Parser, tty: bool, local_dollar: bool, root: bool,
+                 depth: int) -> "tuple[str | None, str]":
+    """#231: the remote text with each top-level `$(…)` and backtick substitution replaced by _SUBST_WORD, when its
+    whole inner command is a read by the same rules (to _SUBST_DEPTH levels). (None, reason) when one is not."""
+    if "$(" not in remote and "`" not in remote:
+        return remote, ""
+    if _SUBST_WORD in remote:
+        return None, f"the word {_SUBST_WORD} (the hook's own stand-in for a substitution)"
+    if local_dollar:
+        return None, "it uses $ or a backtick (a variable, or a command inside it)"
+    out, k, n, dq = [], 0, len(remote), False
+    while k < n:
+        c = remote[k]
+        if c == "\\":
+            out.append(remote[k:k + 2])
+            k += 2
+            continue
+        if c == "'" and not dq:
+            end = remote.find("'", k + 1)
+            if end < 0:
+                return None, "its quotes cannot be read"
+            out.append(remote[k:end + 1])
+            k = end + 1
+            continue
+        if c == '"':
+            dq = not dq
+        if c == "$" and remote.startswith("$(", k) or c == "`":
+            if remote.startswith("$((", k):
+                return None, "it uses an arithmetic expansion $((...))"
+            start = k + (2 if c == "$" else 1)
+            end = _subst_end(remote, start) if c == "$" else remote.find("`", start)
+            inner = remote[start:end] if end >= 0 else ""
+            if end < 0 or c == "`" and "\\" in inner:
+                return None, "a substitution the hook cannot read"
+            if depth >= _SUBST_DEPTH:
+                return None, f"a substitution nested deeper than {_SUBST_DEPTH} levels"
+            if not _read_only(inner, parse, tty, local_dollar, root, depth + 1):
+                return None, "in the substitution: " + _why_not_read(inner, parse, tty, local_dollar, root, depth + 1)
+            out.append(_SUBST_WORD)
+            k = end + 1
+            continue
+        out.append(c)
+        k += 1
+    return "".join(out), ""
+
+
+def _subst_placed(words: list[str]) -> bool:
+    """A part with a substitution: only `echo` with it in its arguments (#231 field form `echo "… $(uname -r) …"`)."""
+    return words[0] == "echo" if any(_SUBST_WORD in w for w in words) else True
+
+
+def _bare_dollar(remote: str, ctxs: list[str]) -> bool:
+    """Whether a `$` expands: any `$` but `\\$` inside double quotes, which bash and fish print as it is (#231, field
+    form `dpkg-query -f="\\${Version}"`). A word that keeps it is no path (_PATH_RE), so csh, which expands it, reads
+    no other file."""
+    for i, ch in enumerate(remote):
+        if ch != "$":
+            continue
+        slashes = 0
+        while i - 1 - slashes >= 0 and remote[i - 1 - slashes] == "\\":
+            slashes += 1
+        if not (ctxs[i] == "dq" and slashes % 2 == 1):
+            return True
+    return False
+
+
+def _read_only(remote: str, parse: Parser, tty: bool = False, local_dollar: bool = False, root: bool = False,
+               depth: int = 0) -> bool:
     """Whether every part of a remote command line is on the read list: no expansion, no redirection,
     no subshell; named options only; literal absolute paths that are not sensitive (#117: also the reads of content,
     since C2 masks the output with or without a yes). #126: the code of `sudo -n su - root -c "…"` is read as a
-    command line of its own, each part a read under root. #141: a plain newline separates parts like `;`."""
+    command line of its own, each part a read under root. #141: a plain newline separates parts like `;`. #231: a
+    substitution whose inner command is a read, as an argument of echo."""
     if _AWK_WORD in remote:
         return False                         # the stand-in word is a program name the host may have (Gate B)
     if "\r" in remote:
         return False                         # a backslash-newline leaves a newline in a word: refused below
+    remote = _substituted(remote, parse, tty, local_dollar, root, depth)[0]
+    if remote is None:
+        return False
     remote = _awk_fields(_HARMLESS_REDIRECT.sub("", remote), parse, local_dollar)
     segs, ctxs = _quoted_newlines_kept(parse, calls_only=False)(remote)
     unquoted = _marks(remote, segs, ctxs)
-    if any(c in unquoted for c in "><()&`$*?[]{}~") or "`" in remote or "$" in remote:
+    if any(c in unquoted for c in "><()&`$[]{}~") or "`" in remote or _bare_dollar(remote, ctxs):
         return False
+    remote = _globs_marked(remote, unquoted)
     texts = [_part_text(remote, sg, ctxs) for sg in segs]
     if None in texts:
         return False                         # a comment the shells may read in different ways
@@ -395,6 +569,11 @@ def _read_only(remote: str, parse: Parser, tty: bool = False, local_dollar: bool
     for sg, text, words, cwd in zip(segs, texts, words_of, _cd_dirs(remote, segs, words_of)):
         if not words:
             continue                         # a line that is only a comment
+        if not _subst_placed(words):
+            return False                     # the output of a substitution would be a command, a path or an option
+        if any(_has_glob(w) for w in words) and (root or words[0] in ("sudo", "su", "doas")
+                                                 or not all(_glob_ok(w) for w in words if _has_glob(w))):
+            return False                     # a pattern that can reach a file the name rule does not see
         code = None if root else _su_code(words, tty)      # one level: no su inside the code of su
         if code is None and any("\n" in w for w in words):
             return False                     # csh and tcsh end a quote at the newline and run the next line (Gate B)
@@ -411,7 +590,7 @@ _PLAIN_WORD = re.compile(r"[A-Za-z0-9._-]{1,32}")
 
 
 def _why_not_read(remote: str, parse: Parser, tty: bool = False, local_dollar: bool = False,
-                  root: bool = False) -> str:
+                  root: bool = False, depth: int = 0) -> str:
     """The first reason _read_only gives no: for the person who approves, so the question names what to look at. The
     same checks in the same order; a command word that is no plain name is not shown."""
     if _AWK_WORD in remote:
@@ -420,16 +599,20 @@ def _why_not_read(remote: str, parse: Parser, tty: bool = False, local_dollar: b
         return "a carriage return (a CRLF line end; the remote shell keeps it in the word)"
     if _LINE_JOINED.search(remote):
         return "a backslash at the end of a line (the remote shell joins the two lines into one command)"
-    remote = _awk_fields(_HARMLESS_REDIRECT.sub("", remote), parse, local_dollar)
+    substituted, why = _substituted(remote, parse, tty, local_dollar, root, depth)
+    if substituted is None:
+        return why
+    remote = _awk_fields(_HARMLESS_REDIRECT.sub("", substituted), parse, local_dollar)
     segs, ctxs = _quoted_newlines_kept(parse, calls_only=False)(remote)
     unquoted = _marks(remote, segs, ctxs)
-    if "$" in remote or "`" in remote:
+    if "$" in unquoted or "`" in remote or _bare_dollar(remote, ctxs):
         return "it uses $ or a backtick (a variable, or a command inside it)"
     if "<<" in unquoted:
         return "a heredoc or here-string (<<) in the remote command"
-    marks = [c for c in "><()&*?[]{}~" if c in unquoted]
+    marks = [c for c in "><()&[]{}~" if c in unquoted]
     if marks:
         return f"{' '.join(marks)} outside quotes (a redirect, a subshell, a pattern or a home path)"
+    remote = _globs_marked(remote, unquoted)
     texts = [_part_text(remote, sg, ctxs) for sg in segs]
     if None in texts:
         return "a comment that does not follow a blank or holds a mark (csh and bash may read it in different ways)"
@@ -442,6 +625,13 @@ def _why_not_read(remote: str, parse: Parser, tty: bool = False, local_dollar: b
     for sg, text, words, cwd in zip(segs, texts, words_of, _cd_dirs(remote, segs, words_of)):
         if not words:
             continue
+        if not _subst_placed(words):
+            return ("it uses $ or a backtick outside the arguments of echo (the output of a substitution would be a "
+                    "command, a path or an option)")
+        if any(_has_glob(w) for w in words) and (root or words[0] in ("sudo", "su", "doas")
+                                                 or not all(_glob_ok(w) for w in words if _has_glob(w))):
+            return ("* or ? outside quotes as root, or in another form than *.log, *.gz, *.log.gz at the end of a "
+                    "literal absolute path or STEM* below /var/log, or where it can reach a sensitive name")
         code = None if root else _su_code(words, tty)
         if code is not None and "\\" in (text or ""):
             return "a backslash in the call of su -c"
@@ -460,10 +650,14 @@ def _why_not_read(remote: str, parse: Parser, tty: bool = False, local_dollar: b
         name = "awk" if cmd == _AWK_WORD else cmd if _PLAIN_WORD.fullmatch(cmd) else "a command"
         if cmd == "sudo" or cmd.startswith("-"):
             return "sudo with an option other than -n, or sudo twice"
+        if _words_read(words, bool(sg.get("piped")), root=root, tty=tty, cwd=cwd):
+            continue                         # #231: also a program with only its version option, off _READ_WORDS
         if not words or cmd not in _READ_WORDS:
             return name
-        if not _words_read(words, bool(sg.get("piped")), root=root, tty=tty, cwd=cwd):
-            return _MODE_WHY.get(cmd, f"{name} with this option or path")
+        sensitive = next((w for w in words[1:] if w.startswith("/") and _SENSITIVE.search(w)), None)
+        if cmd in ("awk", "gawk", "mawk", "sqlite3") and sensitive:
+            return f"{name} of a sensitive path ({sensitive})"         # #231: the path, not the program, asks
+        return _MODE_WHY.get("awk" if cmd in ("gawk", "mawk") else cmd, f"{name} with this option or path")
     return "the read list does not cover it"
 
 
@@ -478,18 +672,35 @@ _MODE_WHY = {"date": "date with an option or operand outside the display forms (
              "printf": "printf with an option or a conversion other than %s (a number is evaluated, -v sets a name)",
              ":": ": with an operand (the shell expands it)",
              "set": "set with another option or an operand (fish lists or erases variables with it)",
-             "[": "[ with more than one file test, a path that is not literal or is sensitive, or ] not last"}
+             "[": "[ with more than one file test, a path that is not literal or is sensitive, or ] not last",
+             "last": "last with -f, another option, or an operand that is no name",
+             # #231
+             "awk": "awk with an option other than -F, or a program that reads another file or the environment, "
+                    "runs a command, or holds |, >>, or > in a statement with print or printf or next to a regex",
+             "sqlite3": "sqlite3 with an option other than -readonly, without a read-only open or one SQL text, or "
+                        "with a statement other than SELECT, a comment, or a function or table outside the plain "
+                        "scalar and aggregate functions"}
 
 
 def _args_ok(cmd: str, args: list[str], opts: set[str], mode: str, cwd: "str | None" = None) -> bool:
     if mode == "lookup":                     # command -v NAME only: `command NAME` runs NAME
         return args[:1] == ["-v"] and len(args) > 1 and all(_PROGRAM_NAME_RE.fullmatch(a) for a in args[1:])
-    if mode == "text":                       # any text to stdout; a redirect, a pipe, $ or a backtick is judged before
+    if mode in ("text", "any"):              # any text to stdout; a redirect, a pipe, $ or a backtick is judged before
         return True
     if mode == "printf":                     # the same, with a format of text, %s and %% only
         return bool(args) and not args[0].startswith("-") and bool(_PRINTF_FORMAT.fullmatch(args[0]))
     if mode == "dmesg":
         return _dmesg_ok(args)
+    if mode == "last":                       # -x -n N -F -w -i and names; a time (-s, -t, -p) or -f FILE asks
+        k = 0
+        while k < len(args):
+            a = args[k]
+            if a == "-n" and k + 1 < len(args) and args[k + 1].isdigit():
+                k += 1
+            elif not (_LAST_FLAGS.fullmatch(a) or re.fullmatch(r"-n\d+", a) or _PROGRAM_NAME_RE.fullmatch(a)):
+                return False
+            k += 1
+        return True
     if mode == "date":                       # options, then at most a +FORMAT: a time operand sets the clock
         k = 0
         while k < len(args) and _DATE_OPTS.fullmatch(args[k]):
@@ -591,6 +802,16 @@ _IMAGE_FIELDS = {"ID", "Repository", "Tag", "Digest", "CreatedSince", "CreatedAt
                  "VirtualSize", "Containers"}
 _STATS_FIELDS = {"Container", "Name", "ID", "CPUPerc", "MemUsage", "MemPerc", "NetIO", "BlockIO", "PIDs"}
 _DOCKER_EXEC = ({"-i", "-t", "-it", "-ti", "-T", "--interactive", "--tty", "--no-TTY"}, {"-w", "--workdir"})
+# #231 (field data): `docker volume ls` and `docker network ls` (-f is a filter there), `docker version` and `docker
+# info` (-f is the format there), each with a template of named fields only
+_DOCKER_LS = ({"-q", "--quiet"}, {"-f", "--filter", "--format"})
+_DOCKER_ABOUT = (set(), {"-f", "--format"})
+_DOCKER_FIELDS = {"volume": {"Name", "Driver", "Scope", "Mountpoint", "Size"},
+                  "network": {"ID", "Name", "Driver", "Scope", "IPv6", "Internal", "CreatedAt"},
+                  "version": {"Client", "Server"},
+                  "info": {"ServerVersion", "Containers", "ContainersRunning", "ContainersStopped", "Images", "Driver",
+                           "OperatingSystem", "OSType", "Architecture", "KernelVersion", "NCPU", "MemTotal", "Name",
+                           "DockerRootDir"}}
 # docker inspect prints the environment of a container (Config.Env) unless a template names only these fields
 _INSPECT_ROOTS = {"State", "Name", "Id", "Image", "Created", "RestartCount", "Platform", "NetworkSettings", "Mounts"}
 # docker ps --format: not .Labels (a basic-auth hash sits there) and not .Command (a command line)
@@ -606,8 +827,10 @@ _GIT_EQ = ("--format=", "--pretty=", "--since=", "--until=", "--after=", "--befo
            "--max-count=", "--abbrev=", "--short=", "--date=")
 _GIT_WORD = re.compile(r"^[A-Za-z0-9._/@:^+-]+$")
 # the command words _words_read reads; a word outside it is named in the question as it is
-_READ_WORDS = set(_READ) | set(_FILE_FLAGS) | {"grep", "egrep", "fgrep", "cd", "find", "docker", "git"} | \
-    set(_FILTERS) | {"ss", "netstat", "iptables", "nft", "readlink", "sed", "__awk_print_fields__"}
+_READ_WORDS = set(_READ) | set(_FILE_FLAGS) | {"grep", "egrep", "fgrep", "zgrep", "zegrep", "zfgrep", "cd", "find",
+                                               "docker", "git"} | \
+    set(_FILTERS) | {"ss", "netstat", "iptables", "nft", "readlink", "sed", "__awk_print_fields__", "dpkg-query",
+                                                "awk", "gawk", "mawk", "sqlite3"}
 
 
 def _valued(args: list[str], k: int, opt: str) -> "tuple[str | None, int]":
@@ -846,6 +1069,12 @@ def _docker_ok(args: list[str], piped: bool, root: bool = False) -> bool:
         names = all(_NAME_RE.match(n) for n in free) if stats else len(free) <= 1 and all(map(_IMAGE_REF.match, free))
         return names and all(_template_ok(v, _STATS_FIELDS if stats else _IMAGE_FIELDS)
                              for o, v in seen if o == "--format")
+    if not compose and (verb in ("volume", "network") and rest[:1] == ["ls"] or verb in ("version", "info")):
+        listing = verb in ("volume", "network")
+        seen: "list[tuple[str, str | None]]" = []
+        free = _opts_then(rest[1:] if listing else rest, _DOCKER_LS if listing else _DOCKER_ABOUT, seen)
+        return free == [] and all(_template_ok(v, _DOCKER_FIELDS[verb]) for o, v in seen if o in ("--format", "-f")
+                                  and not (listing and o == "-f"))
     if verb == "exec":
         free = _opts_then(rest, _DOCKER_EXEC)
         if not free or len(free) < 2 or not _NAME_RE.match(free[0]) or free[1] in ("docker", "sudo"):
@@ -900,8 +1129,10 @@ _IPT_TABLES = {"filter"}             # a list of nat, raw or mangle can load ker
 _IPT_CHAIN = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,63}")
 _NFT_WORD = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}")      # no option after list (nft list ruleset -f x)
 _READLINK_FLAGS = re.compile(r"^-[femnqsvz]+$")
-# sed -n 'N,Mp': print a range of lines; no other sed script (w, e, s///e write or run)
+# sed -n 'N,Mp': print a range of lines, and since #231 `sed Nd` or `sed N,Md` (_SED_DELETE); no other sed script
+# (w, e, s///e write or run)
 _SED_PRINT = re.compile(r"^\d{1,9}(?:,\d{1,9})?p$")
+_SED_DELETE = re.compile(r"^\d{1,9}(?:,\d{1,9})?d$")        # #231 (field data): `sed 1d` drops a header line
 # awk that only prints fields, as a filter right after a pipe: '{print $4}' or "{print \$4}" in the remote text, where
 # the remote shell expands nothing. It stands in the checks as this word, which no host runs
 _AWK_WORD = "__awk_print_fields__"
@@ -947,10 +1178,176 @@ def _readlink_ok(args: list[str]) -> bool:
 
 
 def _sed_ok(args: list[str], piped: bool, cwd: "str | None" = None) -> bool:
+    if args and _SED_DELETE.fullmatch(args[0]):
+        return all(_file_ok(_at(p, cwd), False) for p in args[1:]) if args[1:] else piped
     if len(args) < 2 or args[0] != "-n" or not _SED_PRINT.fullmatch(args[1]):
         return False
     files = args[2:]
     return all(_file_ok(_at(p, cwd), False) for p in files) if files else piped
+
+
+# #231 (field data): `dpkg-query -W -f=FORMAT PACKAGE`, the version of an installed package
+_DPKG_PACKAGE = re.compile(r"^[a-z0-9][a-z0-9.+-]{0,127}$")
+
+
+# #231 (field data): awk with a program that only matches and prints to stdout. No option but -F with a value (-f reads
+# a program file, -i inplace writes, -v and gawk's -e/-E/-l/--load take code or a library). Gate B: no word that reads
+# another file or the environment or runs a program (ARGV, ARGC, ENVIRON, PROCINFO, system, getline, close, fflush),
+# no @ form (@load, @include, an indirect call), no `|` and no `>>`. A `>` is a comparison only in a statement without
+# print or printf (`NR > 1 { print }`), and only where the program has no regex, so strings are read for sure
+_AWK_WORDS = re.compile(r"@|\|")
+_AWK_OUTPUT = re.compile(r"\bprintf?\b")
+# Gate B round 2 (gawk `SYMTAB["ARG" "V"]` reaches ARGV): the names a program may use are an allow-list. A name with an
+# upper-case letter is a built-in variable of this list; a lower-case name is a keyword, a function of this list
+# (only these take a `(`), or a user variable; never getline, system, close, fflush or a function definition
+_AWK_NAMES = {"BEGIN", "END", "NR", "NF", "FNR", "FS", "OFS", "RS", "ORS"}
+_AWK_FUNCTIONS = {"length", "substr", "index", "split", "tolower", "toupper", "match", "sub", "gsub", "sprintf", "int"}
+_AWK_REFUSED = {"getline", "system", "close", "fflush", "function", "func"}
+
+
+def _awk_names_ok(text: str) -> bool:
+    for m in re.finditer(r"(?<!\w)([A-Za-z_]\w*)(\s*\()?", text):      # also after `$` ($SYMTAB; Gate B)
+        name, call = m.group(1), m.group(2)
+        if name in _AWK_REFUSED or call and name not in _AWK_FUNCTIONS:
+            return False
+        if name not in _AWK_NAMES and not re.fullmatch(r"[a-z][a-z0-9_]*", name):
+            return False
+    return True
+
+
+def _awk_strings_out(program: str) -> "str | None":
+    """The program with each "..." string as a stand-in; None for an unclosed string."""
+    plain, k = [], 0
+    while k < len(program):
+        if program[k] == '"':
+            end = k + 1
+            while end < len(program) and program[end] != '"':
+                end += 2 if program[end] == "\\" else 1
+            if end >= len(program):
+                return None
+            plain.append(" s ")
+            k = end + 1
+            continue
+        plain.append(program[k])
+        k += 1
+    return "".join(plain)
+
+
+def _awk_program_ok(program: str) -> bool:
+    if _AWK_WORDS.search(program):
+        return False
+    if "/" in program:
+        # a regex can hold a quote, a brace or a `;`: the strings and statements are not sure, so every name counts
+        return ">" not in program and _awk_names_ok(program)
+    plain = _awk_strings_out(program)
+    if plain is None or not _awk_names_ok(plain):
+        return False
+    return not any(">" in st and _AWK_OUTPUT.search(st) for st in re.split(r"[{};\n]", plain))
+
+
+def _awk_ok(args: list[str], piped: bool, root: bool = False, cwd: "str | None" = None) -> bool:
+    k = 0
+    while k < len(args) and args[k].startswith("-") and args[k] != "-":
+        a = args[k]
+        if a == "-F" and k + 1 < len(args) and not args[k + 1].startswith("-"):
+            k += 2
+        elif a.startswith("-F") and len(a) > 2 and a[2] != "-":
+            k += 1
+        else:
+            return False                     # also `--`: the program would follow, but no field form needs it
+    if k >= len(args):
+        return False
+    program, files = args[k], args[k + 1:]
+    if not _awk_program_ok(program):
+        return False
+    return all(_file_ok(_at(p, cwd), root) for p in files) if files else piped
+
+
+# #231 (field data): sqlite3 on a database opened read-only (-readonly, or a file: URI with mode=ro), with no other
+# option, and one SQL text as an argument. The SQL is an allow-list (Gate B): one or more statements, each SELECT or
+# WITH … SELECT, calling only the scalar and aggregate functions of _SQLITE_FUNCTIONS; no comment, no word of a write
+# or of the shell's file tables (fsdir, zipfile, sqlar, sqlite_dbpage), so no table-valued or file function
+_SQLITE_URI = re.compile(r"file:(/[A-Za-z0-9._/+@-]*)\?mode=ro")
+_SQLITE_FUNCTIONS = {"count", "sum", "avg", "min", "max", "total", "group_concat", "length", "lower", "upper", "substr",
+                     "trim", "ltrim", "rtrim", "coalesce", "ifnull", "nullif", "abs", "round", "date", "time",
+                     "datetime", "julianday", "strftime", "unixepoch", "typeof", "instr", "hex", "cast"}
+_SQLITE_PAREN_WORDS = {"in", "exists", "as", "over", "filter", "and", "or", "not", "on", "from", "select", "when",
+                       "then", "else", "where", "by", "join", "having", "is", "like", "between", "distinct", "all",
+                       "union"}
+_SQLITE_WRITE = re.compile(r"\b(?:create|insert|update|delete|replace|drop|alter|attach|detach|vacuum|pragma|reindex|"
+                           r"analyze|begin|commit|rollback|savepoint|release|fsdir|zipfile|sqlar\w*|sqlite_dbpage|"
+                           r"readfile|writefile|edit|load_extension|shell_\w*|fts3_tokenizer|recursive|pragma_\w*|sqlite_dbdata|"
+                           r"generate_series|json_each|json_tree)\b", re.I)
+
+
+# #231 (field data): the database of an app in a named docker volume; the name rule keeps /var/lib/docker sensitive for
+# every other read (a container's config.v2.json holds its environment)
+_DOCKER_VOLUME_DB = re.compile(r"/var/lib/docker/volumes/[A-Za-z0-9][A-Za-z0-9_.-]{0,127}/_data/"
+                               r"(?:[A-Za-z0-9_.-]{1,128}/){0,3}[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}\.(?:sqlite3?|db)")
+
+
+def _sql_select_only(sql: str) -> bool:
+    if "/*" in sql or "--" in sql or "\n" in sql:
+        return False
+    # string literals and quoted names leave the text as a stand-in; an unclosed quote asks
+    plain, k = [], 0
+    while k < len(sql):
+        c = sql[k]
+        if c in "'\"`[":
+            close = "]" if c == "[" else c
+            end = sql.find(close, k + 1)
+            while end >= 0 and close != "]" and sql[end + 1:end + 2] == close:
+                end = sql.find(close, end + 2)
+            if end < 0:
+                return False
+            plain.append(" q ")
+            k = end + 1
+            continue
+        plain.append(c)
+        k += 1
+    text = "".join(plain)
+    if _SQLITE_WRITE.search(text):
+        return False
+    statements = [st.strip() for st in text.split(";") if st.strip()]
+    if not statements or not all(re.match(r"(?i)(?:select|with)\b", st) for st in statements):
+        return False
+    return all(name.lower() in _SQLITE_FUNCTIONS | _SQLITE_PAREN_WORDS
+               for name in re.findall(r"([A-Za-z_]\w*)\s*\(", text))
+
+
+def _sqlite_ok(args: list[str], root: bool = False, cwd: "str | None" = None) -> bool:
+    readonly = args[:1] in (["-readonly"], ["--readonly"])
+    rest = args[1:] if readonly else args
+    if len(rest) != 2 or rest[0].startswith("-"):
+        return False                         # no SQL: it reads stdin, the local one ssh forwards; no other option
+    db, sql = rest
+    uri = _SQLITE_URI.fullmatch(db)
+    if not uri and not readonly:
+        return False
+    path = _at(uri.group(1) if uri else db, cwd)
+    return (_file_ok(path, root) or bool(_DOCKER_VOLUME_DB.fullmatch(path))) and _sql_select_only(sql)
+
+
+def _dpkg_query_ok(args: list[str]) -> bool:
+    if not args or args[0] not in ("-W", "--show"):
+        return False
+    rest = args[1:]
+    if rest and (rest[0].startswith("-f=") or rest[0].startswith("--showformat=")) and "\n" not in rest[0]:
+        rest = rest[1:]
+    return all(_DPKG_PACKAGE.fullmatch(a) for a in rest)
+
+
+# #231 (field data, `gitlab-runner --version`): a program of this list with only its version option prints its version.
+# An allow-list (Gate B): an unknown program may take the word as anything (`rm version`, `deploy.sh --version`), and
+# `-V` means the version only where named. No shell, interpreter, wrapper, build tool or package runner
+_VERSION_PROGRAMS = {"gitlab-runner": {"--version"}, "git": {"--version"}, "docker": {"--version"},
+                     "containerd": {"--version"}, "runc": {"--version"}, "nginx": {"-V"}, "curl": {"--version", "-V"},
+                     "rsync": {"--version"}, "systemctl": {"--version"}, "psql": {"--version", "-V"},
+                     "redis-server": {"--version", "-v"}, "gzip": {"--version", "-V"}}
+
+
+def _version_only(cmd: str, arg: str) -> bool:
+    return arg in _VERSION_PROGRAMS.get(cmd, ())
 
 
 def _words_read(words: list[str], piped: bool, root: bool = False, tty: bool = False,
@@ -966,12 +1363,16 @@ def _words_read(words: list[str], piped: bool, root: bool = False, tty: bool = F
     if not words or words[0] == "sudo":
         return False
     cmd, args = words[0], words[1:]
+    if len(args) == 1 and not root and _version_only(cmd, args[0]):
+        return True
     if cmd in _READ:
         opts, mode = _READ[cmd]
         return _args_ok(cmd, args, opts, mode, cwd)
     if cmd in _FILE_FLAGS:
         return _file_reader_ok(cmd, args, piped, root, cwd)
-    if cmd in ("grep", "egrep", "fgrep"):
+    if cmd in ("grep", "egrep", "fgrep", "zgrep", "zegrep", "zfgrep"):     # z: #231 (field data), compressed logs
+        if cmd[0] == "z" and any(_has_glob(a) and not a.startswith("/var/log/") for a in args):
+            return False             # zgrep before gzip 1.12 writes files from crafted names (CVE-2022-1271)
         return _grep_ok(args, piped, root, cwd)
     if cmd in _FILTERS:
         return piped and all(_FILTERS[cmd].fullmatch(a) for a in args)
@@ -995,6 +1396,12 @@ def _words_read(words: list[str], piped: bool, root: bool = False, tty: bool = F
         return _sed_ok(args, piped, cwd)
     if cmd == _AWK_WORD:
         return piped and not args
+    if cmd == "dpkg-query":
+        return _dpkg_query_ok(args)
+    if cmd in ("awk", "gawk", "mawk"):
+        return _awk_ok(args, piped, root, cwd)
+    if cmd == "sqlite3":
+        return _sqlite_ok(args, root, cwd)
     return False
 
 
@@ -1194,7 +1601,9 @@ _COPY_ARG = {"scp": set("cDFiJloPSX"), "sftp": set("BbcDFiJloPRSs"), "sshfs": se
 _DAEMON_RE = re.compile(r"^(?:[^@/:]+@)?[A-Za-z0-9][A-Za-z0-9._-]*::")
 # local commands that only read: a mention of ~/.ssh in any other command, or a redirect into it, asks
 _READ_LOCAL = {"cat", "less", "more", "head", "tail", "ls", "grep", "egrep", "fgrep", "rg", "stat", "wc", "file",
-               "diff", "cmp", "md5sum", "sha256sum", "shasum"}
+               "diff", "cmp", "md5sum", "sha256sum", "shasum", "du", "df"}
+# find only reads without an action that runs, deletes or writes (#231 round 2: du -sh ~/.ssh asked)
+_FIND_ACTS = re.compile(r"(?:^|\s)-(?:exec|execdir|ok|okdir|delete|fprint\w*|fls)(?:\s|$)")
 def _mosh_program(word: str) -> bool:
     """mosh --ssh/--server/--client, also abbreviated: mosh's Getopt::Long takes --se=… for --server (Gate B)."""
     name = word.split("=")[0].lstrip("-")
@@ -1293,6 +1702,12 @@ def _copy_call(cmd: str, words: list[str]) -> "tuple[list[str], str]":
 # are known to start nothing.
 _PROGRAM_WORDS = SSH_CMDS | {"sshpass", "pssh", "parallel-ssh", "pscp", "tsh", "kitten"}
 _CONFIG_WORD_RE = re.compile(r"GIT_SSH|sshCommand|RSYNC_RSH|DOCKER_HOST", re.I)
+# an assignment of DOCKER_HOST whose written value starts with a scheme that starts no ssh: a socket, a named pipe or
+# tcp (field case #230: export DOCKER_HOST=unix://$HOME/.orbstack/run/docker.sock). This reads the visible
+# assignment only. A set DOCKER_HOST wins over DOCKER_CONTEXT and the current context in the docker CLI; a later
+# assignment, docker -H or a context of its own is another word of the command and is read on its own. A variable after
+# the scheme names a path or a port, never a scheme; anything else (ssh://, a variable as the value) still asks
+_LOCAL_DOCKER_HOST = re.compile(r"=[\"']?(?:unix|npipe|tcp)://", re.I)
 _SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "fish", "ash", "mksh"}
 # a program that starts the program named in its arguments (sudo and doas the parser strips itself)
 _LAUNCHERS = {"env", "xargs", "timeout", "nohup", "exec", "nice", "ionice", "chrt", "setsid", "stdbuf", "command",
@@ -1460,13 +1875,24 @@ def _program_of(sg: dict) -> str:
     return ""
 
 
+# a redirect that opens a file for writing, with or without a descriptor number: >, >>, >|, 1>, 2>>, 3>, &>, &>>, <>
+# (Gate B round 7, R7-1: `(?<![<\d&])>` skipped 1>, 2>, 3> and &>, also on origin/next)
+_WRITE_REDIRECT = re.compile(r"(?<![<>\d&])(?:\d+|&)?(?:<>|>>?\|?)")
+
+
 def _writes_of(command: str, ctxs: list[str], sg: dict) -> list[str]:
     """The files the part writes, with the quotes taken off: a redirect target, tee's arguments, -o FILE."""
     text = command[sg["start"]:sg["end"]]
     plain = _HARMLESS_REDIRECT.sub(lambda h: " " * len(h.group(0)), _plain(command, ctxs, sg))
     out = []
-    for r in list(re.finditer(r"(?<![<\d&])>>?\|?", plain)) + list(re.finditer(r"(?:^|\s)-o(?=\s)", plain)):
+    for r in list(re.finditer(_WRITE_REDIRECT, plain)) + list(re.finditer(r"(?:^|\s)-o(?=\s)", plain)):
         rest = text[r.end():].lstrip()
+        if not rest and r.group(0).endswith(">") and command[sg["start"] + r.end():].startswith("|"):
+            rest = command[sg["start"] + r.end() + 1:].lstrip()   # >|FILE: the parser ends the part at the |
+        if rest[:1] == "&" and r.group(0).endswith(">"):
+            rest = rest[1:].lstrip()                 # >&FILE, >& FILE write FILE; >&2 and >&- copy or close
+            if re.match(r"(?:\d+|-)(?:[\s;&|)]|\Z)", rest):
+                continue
         if rest[:1] in ("'", '"'):
             end = rest.find(rest[0], 1)
             out.append(rest[1:end] if end > 0 else rest[1:])
@@ -1732,6 +2158,25 @@ def _loop_passes(command: str, var: str, parse: Parser) -> "str | None":
     return "" if set(head.group(2).split()) <= _LOOP_WORDS else None
 
 
+def _moved(name: str) -> Callable:
+    """A wrapper for a function that lives in ssh_line (moved for the size limit); imported late, since ssh_line
+    imports this module."""
+    def call(*args, **kwargs):
+        from . import ssh_line
+        return getattr(ssh_line, name)(*args, **kwargs)
+    call.__name__ = name
+    return call
+
+
+_data_mention = _moved("_data_mention")
+_expand_targets = _moved("_expand_targets")
+_in_substitution = _moved("_in_substitution")
+_inert_text = _moved("_inert_text")
+_read_env_file = _moved("_read_env_file")
+_source_note = _moved("_source_note")
+_with_joined = _moved("_with_joined")
+
+
 def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match", parse: Parser, fed: bool,
                  piped_on, data_only) -> str:
     """Why the word at m starts an ssh-family program, or "" when it is a mention that starts nothing."""
@@ -1742,18 +2187,23 @@ def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match",
     cmd = _base(re.split(r"[<>]", seg.get("cmd", ""), 1)[0]) if seg else ""     # bash<<<'…' (Opus, round 9)
     words = (seg.get("words") or []) if seg else []
     if _CONFIG_WORD_RE.match(raw):
-        if seg and data_only(seg) and cmd in _TEXT_SAFE_CMDS and ctx != "hd":
-            return ""                        # grep sshCommand docs: a search, not a setting
+        if seg and data_only(seg) and cmd in _TEXT_SAFE_CMDS and ctx != "hd" and not (
+                cmd == "printf" and any(w.startswith("-v") for w in words[1:])):
+            return ""                        # grep sshCommand docs: a search, not a setting; printf -v sets (#230)
         writes = {"--unset", "--unset-all", "--add", "--replace-all", "--rename-section", "--remove-section", "--edit",
                   "-e", "set", "unset"}
         if cmd == "git" and "config" in words[1:3] and not writes & set(words) and (
                 {"--get", "--get-all", "--get-regexp", "--list", "-l", "--show-origin"} & set(words)
                 or len([w for w in words[words.index("config") + 1:] if not w.startswith("-")]) == 1):
             return ""                        # git config --get core.sshCommand: a read (codex, review round 4)
+        if word == "docker_host" and _LOCAL_DOCKER_HOST.match(command, m.end()) and command[pos - 1:pos] != "{":
+            return ""                        # DOCKER_HOST=unix://…: docker starts ssh only for ssh:// (#230)
         return f"'{raw}' sets the command that ssh or git runs"
     if ctx in ("hd", "hdq", "hdx"):
         if not _hooks().heredoc_is_sure(command, ctxs, pos):
             return f"'{raw}' in a heredoc whose end this hook cannot be sure of"
+        if ctx == "hdx" and _in_substitution(command, ctxs, pos):
+            return f"'{raw}' after a possible substitution opener in an unquoted heredoc (conservative)"
         owner = None
         for sg in segs:
             if sg.get("heredoc") and sg["start"] < pos:
@@ -2134,14 +2584,132 @@ def _inside_value(command: str, sg: dict, span: "tuple[int, int]") -> bool:
     return span[0] >= sg["start"] and bool(_VALUE_OF_CALL.match(command[sg["start"]:span[0]]))
 
 
+# #231 B: a PATH entry that is a literal directory: absolute, ~/… outside quotes, $HOME/… or ${HOME}/…
+_PATH_DIR = re.compile(r"(?:/|~/|\$HOME/|\$\{HOME\}/)[\w.@+%/-]*\Z")
+_PATH_SELF = ("$PATH", "${PATH}")
+# programs an ssh-family call starts through PATH besides the call's own words: git and rsync start ssh, ssh-copy-id
+# runs shell tools, mosh starts mosh-client
+_PATH_PROGRAMS = {"ssh", "scp", "sftp", "rsync", "git", "mosh", "mosh-client", "autossh", "sshpass", "ssh-copy-id",
+                  "ssh-keygen", "ssh-add", "sh", "bash", "zsh", "sed", "mktemp", "cat", "grep", "env", "timeout",
+                  "nice", "sudo", "doas", "nohup", "setsid", "stdbuf", "xargs"}
+# a command that puts programs into a directory on its own (pip into a venv's bin): with one, a new entry asks
+_INSTALLS = re.compile(r"(?:^|[\s;&|(])(?:\S*/)?(?:pip[0-9.]*|pipx|uv|npm|pnpm|yarn|cargo|brew|virtualenv|gem|"
+                       r"conda|mamba|micromamba|pixi|poetry|pdm|hatch|rye|pipenv|nix|nix-env|asdf|mise|"
+                       r"(?:bun|deno|cabal|stack|apt-get|apt|dnf|yum|zypper|port)\s+(?:\S+\s+)*install|"
+                       r"pacman\s+-S\w*|cpanm|cpan|dotnet\s+tool\s+install|"
+                       r"make\s+(?:\S+\s+)*install|"
+                       r"python[0-9.]*\s+-m\s+(?:pip|venv|virtualenv|ensurepip)|go\s+(?:install|get))(?=[\s;&|)]|\Z)")
+
+
+def _path_dirs(tok: str) -> "list[str] | None":
+    """The new directories of PATH=…, PATH+=… or export PATH=… when every new entry is a literal directory and the rest
+    is exactly $PATH (#231 B2); None for any other form."""
+    name, _eq, value = tok.partition("=")
+    if "'" in value or "\\" in value or "`" in value:
+        return None
+    quoted = '"' in value
+    if quoted:
+        if not (len(value) >= 2 and value[0] == value[-1] == '"' and value.count('"') == 2):
+            return None
+        value = value[1:-1]
+    parts = value.split(":")
+    if name.endswith("+"):
+        if parts[:1] != [""] or len(parts) < 2:
+            return None                       # PATH+=:/dir appends to the old value
+        new = parts[1:]
+    else:
+        if len(parts) < 2 or (parts[0] in _PATH_SELF) == (parts[-1] in _PATH_SELF):
+            return None                       # $PATH exactly once, first or last
+        new = parts[1:] if parts[0] in _PATH_SELF else parts[:-1]
+    home = os.environ.get("HOME") or ""
+    out = []
+    for e in new:
+        if not e or not _PATH_DIR.match(e) or ".." in e.split("/") or (quoted and e.startswith("~")) \
+                or any(x in e for x in _PATH_SELF):
+            return None
+        if e.startswith("~/"):
+            e = home + e[1:]
+        elif e.startswith("$HOME/"):
+            e = home + e[5:]
+        elif e.startswith("${HOME}/"):
+            e = home + e[7:]
+        if not e.startswith("/"):
+            return None                       # no HOME to put in
+        out.append(os.path.normpath(e))
+    return out
+
+
+def _path_judge(command: str, segs: list[dict], spans: "list[tuple[int, int]]") -> "Callable[[str], bool]":
+    """A judge of one PATH assignment token (#231 B): True when it changes no program that the line's ssh-family calls
+    start. Every new directory exists and holds no file named like a word of those calls, a program that git, rsync
+    or ssh-copy-id starts, or a first word of a ProxyCommand, LocalCommand, KnownHostsCommand or Match exec
+    (ssh_files); the line names none of them or a parent anywhere else, and runs no installer."""
+    def judge(tok: str) -> bool:
+        dirs = _path_dirs(_dequote_name(tok))
+        if not dirs or _INSTALLS.search(_dequote(command)):
+            return False
+        from . import ssh_files
+        runs = ssh_files.config_programs()
+        if runs is None:
+            return False
+        progs = set(_PATH_PROGRAMS) | {_base(w) for w in runs}
+        for sg in segs:
+            if any(a <= sg["start"] < b for a, b in spans):
+                for w in sg.get("words") or []:
+                    progs.update(_base(x) for x in w.split() if re.fullmatch(r"[\w.+-]+", _base(x)))
+        for d in dirs:
+            if not os.path.isdir(d):
+                return False                  # made by the line itself, then filled
+            for n in progs:
+                f = os.path.join(d, n)
+                if os.path.islink(f) or (os.path.lexists(f) and os.access(f, os.X_OK)):
+                    return False
+        return not _names_dir(command, tok, dirs)
+    return judge
+
+
+def _dequote_name(tok: str) -> str:
+    """NAME=… with the quotes of the value kept and quotes around the whole word removed ("PATH=x" is PATH=x)."""
+    if tok[:1] in "\"'" and tok[-1:] == tok[:1] and tok.count(tok[0]) == 2:
+        return tok[1:-1]
+    return tok
+
+
+def _names_dir(command: str, tok: str, dirs: list[str]) -> bool:
+    """The line names one of dirs, a parent of one, or a path inside one, outside the assignment tok (#231 B4); a
+    relative path counts when its first part is a part of a directory (bin/ssh, .venvs/x)."""
+    home = os.environ.get("HOME") or ""
+    comps = {c for d in dirs for c in d.split("/") if c}
+    skipped = False
+    for w in _SHELL_WORD.findall(command):
+        if w == tok and not skipped:
+            skipped = True
+            continue
+        w = re.sub(r"^\d*[<>&|]+", "", _dequote(w))
+        for piece in re.split(r"[=:,]", w):
+            if not piece or piece in _PATH_SELF:
+                continue
+            piece = re.sub(r"^(?:~|\$HOME|\$\{HOME\})(?=/|\Z)", home, piece)
+            if piece.startswith("/"):
+                q = os.path.normpath(piece)
+                if any(q == d or d.startswith(q.rstrip("/") + "/") or q.startswith(d + "/") for d in dirs):
+                    return True
+            else:
+                first = re.sub(r"^(?:\./)+", "", piece).split("/", 1)[0]
+                if first == ".." or (first in comps and ("/" in piece or first == piece)):
+                    return True
+    return False
+
+
 def _line_change(command: str, segs: list[dict], ctxs: list[str], spans: "list[tuple[int, int]]") -> str:
     """Why another part of the line can change which program an ssh call starts or what it loads: a variable it sets
     (PATH=, export LD_PRELOAD=, read PATH), an alias, a hash, a function, a sourced file; "" when none does."""
     plain = "".join(ch if cx == "" else " " for ch, cx in zip(command, ctxs))
     if _FUNCTION_DEF.search(plain):
         return "a function defined in the same command"
+    judge = _path_judge(command, segs, spans)
     for sg in segs:
-        why = _part_change(command, sg, ctxs)
+        why = _part_change(command, sg, ctxs, judge)
         # a variable set from the output of the call (REMOTE_PATH=$(ssh …)) changes no call inside it
         if why and not all(_inside_value(command, sg, sp) for sp in spans):
             return why
@@ -2203,7 +2771,7 @@ def _set_names(cmd: str, words: list[str]) -> list[str]:
     return names
 
 
-def _part_change(command: str, sg: dict, ctxs: list[str]) -> str:
+def _part_change(command: str, sg: dict, ctxs: list[str], judge: "Callable[[str], bool] | None" = None) -> str:
     """Why the part sg can change a later ssh call: a variable it sets, an alias, a hash, a sourced file."""
     cmd = sg.get("cmd", "").lower()
     if _dynamic_word(command, sg):
@@ -2219,6 +2787,8 @@ def _part_change(command: str, sg: dict, ctxs: list[str]) -> str:
             if _base(w) not in _SPECIAL_BUILTINS:
                 risky = ""                   # IFS=… read, PATH=/x true: set for that command only (Gate B)
             break
+        if m.group(1) == "PATH" and judge and judge(tok):
+            continue                         # #231 F3: a literal directory before $PATH that holds no program
         risky = risky or (m.group(1) if _risky_name(m.group(1)) else "")
     if risky:
         return f"the variable {risky} set in the same command"
@@ -2258,14 +2828,98 @@ def _part_change(command: str, sg: dict, ctxs: list[str]) -> str:
     names = _set_names(cmd, words)
     if any(ch in n.split("=", 1)[0] for n in names for ch in "$`{"):
         return f"{cmd} of a variable whose name is built at run time"     # export {PATH,X}=… (Gate B)
+    exports = cmd == "export" or (cmd in ("declare", "typeset") and any(re.fullmatch(r"-[a-z]*x[a-z]*", w)
+                                                                         for w in words[1:]))
+    raw = [t for t in _SHELL_WORD.findall(text) if _ASSIGN.match(_dequote(t))]
     for n in names:
         m = _ASSIGN.match(n) or re.match(r"^([A-Za-z_]\w*)$", n)
+        if m and m.group(1) == "PATH" and exports and judge and any(_dequote(t) == n and judge(t) for t in raw):
+            continue                         # #231 F3: export PATH=~/.venvs/x/bin:$PATH
         if m and _risky_name(m.group(1)):
             return f"the variable {m.group(1)} set in the same command"
     return ""
 
 
-def classify(command: str, parse: Parser) -> Verdict:
+# a path below ~/.ssh as written: `.ssh/` and plain path characters, ended by no glob, variable or escape (#231)
+_SSH_REST = re.compile(r"\.ssh/+([\w.@+%/-]*)(?![*?\[{$`\\\w])", re.I)
+
+
+def _ssh_rest(command: str, pos: int) -> str:
+    """The part of a ~/.ssh path after `.ssh/` at pos, with `//` and `./` folded; "" when it is no such path."""
+    m = _SSH_REST.match(command, pos)
+    if not m:
+        return ""
+    return "/".join(p for p in m.group(1).split("/") if p not in ("", "."))
+
+
+# a part that can start ssh after the check, with no ssh word in the line: git and rsync over ssh, a build or a script,
+# a nested shell (Gate B of #231: a same-line write and then git push lost its question)
+_LATER_SSH = {"git", "rsync", "scp", "sftp", "mosh", "ansible", "ansible-playbook", "make", "sh", "bash", "zsh", "dash",
+              "ksh", "fish", "eval", "source", ".", "xargs", "env", "sudo", "doas", "npm", "npx", "pnpm", "yarn",
+              "just", "task", "docker", "podman", "terraform", "vagrant", "fab", "exec", "nohup", "timeout"}
+
+
+def _may_start_ssh(segs: list[dict]) -> bool:
+    """The line has a part that can start ssh later: a program of _LATER_SSH, a script by its path, a *.sh."""
+    for sg in segs:
+        cmd = (sg.get("cmd") or "").lower()
+        if _base(cmd) in _LATER_SSH or "/" in cmd or cmd.endswith(".sh"):
+            return True
+    return False
+
+
+_ENV_CACHE: "dict[str, int] | None" = None   # the verdict per sourced file, for one classify() call
+
+
+def _plain_env_file(word: str) -> int:
+    if _ENV_CACHE is not None:
+        if word not in _ENV_CACHE:
+            _ENV_CACHE[word] = _read_env_file(word)
+        return _ENV_CACHE[word]
+    return _read_env_file(word)
+
+
+def _work_dir(command: str, segs: list[dict], ctxs: list[str], before: int) -> "str | None":
+    """The folder that a part at `before` works in: the start folder, then each cd or pushd of a literal path before it
+    (a $NAME that the line sets once to a literal counts). None when a cd before it cannot be read: a variable, cd -,
+    popd, or a cd inside a subshell (Gate B round 5, R5-3: a target resolves at hook time from this folder)."""
+    d = _CWD or os.getcwd()
+    for sg in segs:
+        if sg["start"] >= before:
+            break
+        cmd = _base(sg.get("cmd", ""))
+        if cmd not in ("cd", "pushd", "popd", "chdir"):
+            continue
+        words = [w for j, w in enumerate(sg.get("words") or []) if not (j == 1 and w == "--")]   # cd -- DIR
+        if cmd == "popd" or len(words) > 2 or re.search(r"\(\s*\Z", command[:sg["start"]]):
+            return None
+        arg = _expand_targets(command, sg["start"], words[1:2] or ["~"], ctxs)[0]
+        if not arg or arg == "-" or re.search(r"[$`*?\[{\\]", arg):
+            return None
+        d = os.path.normpath(os.path.join(d, os.path.expanduser(arg)))
+    return d
+
+
+_CWD: "str | None" = None                   # the folder the command starts in, for one classify() call
+
+
+def classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | None" = None,
+             cwd: "str | None" = None) -> Verdict:
+    """quiet_path (#231): whether a path below ~/.ssh decides nothing about where ssh connects (ssh_files.quiet_path);
+    None keeps every mention of ~/.ssh a question. cwd: the folder the command starts in (the hook payload's cwd; the
+    hook's own folder when None), against which a write target is resolved. A sourced file is read once per spelling
+    of its path in one call (Gate A round 4, M2)."""
+    global _ENV_CACHE, _CWD
+    if _ENV_CACHE is not None:                   # a loop of the same command classifies its parts with the same cache
+        return _with_joined(command, parse, quiet_path)
+    _ENV_CACHE, _CWD = {}, cwd
+    try:
+        return _with_joined(command, parse, quiet_path)
+    finally:
+        _ENV_CACHE, _CWD = None, None
+
+
+def _classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | None" = None) -> Verdict:
     parse = _quoted_newlines_kept(parse, calls_only=True)
     if len(command) <= MAX_READ and _TOKEN_RE.search(command):
         unrolled = _fixed_host_loop(command, parse)
@@ -2331,8 +2985,9 @@ def classify(command: str, parse: Parser) -> Verdict:
         if cmd == "autossh":
             # -M is autossh's monitor port, not ssh's -M (Gate B: `autossh -M 0` asked every time)
             words = [w for k, w in enumerate(words) if not (w.startswith("-M") or (k and words[k - 1] == "-M"))]
-        # a `$` the local shell expands (outside single quotes) may change the remote text after this check (#126)
-        local_dollar = any(ch == "$" and cx != "sq" for ch, cx in zip(text, ctxs[sg["start"]:sg["end"]]))
+        # a `$` or a backtick the local shell expands (outside single quotes) may change the remote text after this
+        # check (#126; the backtick since #231: its output goes into the remote text)
+        local_dollar = any(ch in "$`" and cx != "sq" for ch, cx in zip(text, ctxs[sg["start"]:sg["end"]]))
         if cmd == "ssh":
             call = _ssh_call(words, fed, parse, masked, local_dollar)
         elif cmd == "autossh":
@@ -2451,8 +3106,16 @@ def classify(command: str, parse: Parser) -> Verdict:
         sg = next((x for x in segs if x["start"] <= m.start() < x["end"]), None)
         if sg and sg.get("cmd", "").lower() in ("ssh", "autossh", "mosh") and any(a <= m.start() < b for a, b in spans):
             continue                         # an option value (-i ~/.ssh/key) or a path on the remote side
-        if not sg or sg.get("cmd", "").lower() not in _READ_LOCAL:
-            calls.append(Call("ssh", "", "unknown", "a command that can change ~/.ssh, where ssh looks up hosts"))
+        if _inert_text(command, segs, ctxs, m.start()):
+            continue                         # #231 D: text that its program keeps as data (field data)
+        if quiet_path and not calls and not _TOKEN_RE.search(command) and not _may_start_ssh(segs) \
+                and _data_mention(command, ctxs, m.start(), bool(sg) and data_only(sg)) \
+                and quiet_path(_ssh_rest(command, m.start())):
+            continue                         # #231 F5: a key file name as text in a heredoc
+        if not sg or sg.get("cmd", "").lower() not in _READ_LOCAL and not (
+                sg.get("cmd") == "find" and not _FIND_ACTS.search(command[sg["start"]:sg["end"]])):
+            calls.append(Call("ssh", "", "unknown", "a command that can change ~/.ssh, where ssh looks up hosts"
+                              + _source_note(segs)))
             break
     flat = command.replace('"', "").replace("'", "").replace("\\", "")
     if any(".ss" in t.lower() for t in re.findall(r"(?:\d?>>?|&>>?|>\|)[ \t]*([^\s]+)", flat)):
@@ -2496,9 +3159,11 @@ def classify(command: str, parse: Parser) -> Verdict:
     for m in _TOKEN_RE.finditer(command):
         if any(a <= m.start() < b for a, b in spans):
             continue                         # a call read above
+        if _inert_text(command, segs, ctxs, m.start()):
+            continue                         # #231 D: a commit message, a request body, a text file (field data)
         why = _starts_here(command, segs, ctxs, m, parse, fed_by_heredoc, piped_on, data_only)
         if why:
-            calls.append(Call(m.group(0), "", "unknown", why))
+            calls.append(Call(m.group(0), "", "unknown", why + _source_note(segs)))
             break
     if not calls:
         for sg in segs:                      # fish -C'ssh …': the code is glued to the option (codex, round 7)

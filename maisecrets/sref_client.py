@@ -464,6 +464,7 @@ def _store_lock(wait: float = STORE_WAIT):
 
 
 def _keep(backend, origin: str, data: dict, wait: float = STORE_WAIT) -> None:
+    _GEN_MEMO.clear()
     with _store_lock(wait):
         backend.put(_entry(origin), json.dumps(data), label=f"maisecrets resolver login {origin}")
 
@@ -507,8 +508,47 @@ def forget(backend, origin: str, wait: float | None = None, store_wait: float = 
                 if is_store_timeout(exc):
                     raise                   # a store that does not answer is no refusal: no second wait
                 refused = refused or exc
+    from .mcp_servers import unbind_at
+    unbind_at(origin)       # #234: cleanup only; without the login no binding of the origin counts
+    _GEN_MEMO.clear()
     if refused is not None:
         raise refused
+
+
+_GEN_MEMO: dict = {}      # (store home, origin) -> generation, for this process; a write of a login clears it
+
+
+def _known_account(hint: object) -> bool:
+    """An account hint that names one account: a masked one ("ope\u2026@example.com", "\u2022", "***") can name
+    two accounts of one gateway, so it counts as unknown (#234)."""
+    return isinstance(hint, str) and bool(hint) and not any(m in hint for m in ("\u2022", "\u2026", "***"))
+
+
+def login_gen(backend, origin: str, assign: bool = False, deadline: float | None = None) -> str | None:
+    """The generation of the login of `origin` (#234): a random id that a new login gets, and one of another account
+    or of no account hint; a renewal and a login of the same named account keep it. A claude.ai connector's binding
+    names the generation it was bound with and counts only while the login has it. None without a login. `assign`:
+    a login from before the field gets one now, under the locks, so that a connector can bind to it. `deadline`
+    (time.monotonic): the store read ends then and raises the store's timeout. The answer is kept for this process
+    (_GEN_MEMO), and `assign` reads past it; a write or a delete of a login in this process clears it."""
+    from .vault import HOME
+    memo = (str(HOME), origin)
+    if not assign and memo in _GEN_MEMO:
+        return _GEN_MEMO[memo]
+    rec = _load(backend, origin, deadline)
+    gen = rec.get("gen") if rec.get("refresh") else None
+    gen = gen if isinstance(gen, str) and gen else None
+    if gen or not (assign and rec.get("refresh")):
+        _GEN_MEMO[memo] = gen
+        return gen
+    with _refresh_lock_held(LOCK_WAIT) as entered, _store_lock():
+        rec = _load(backend, origin)
+        if not entered or not rec.get("refresh"):
+            return None
+        if not (isinstance(rec.get("gen"), str) and rec["gen"]):
+            rec["gen"] = secrets.token_hex(16)
+            _keep(backend, origin, rec)
+        return rec["gen"]
 
 
 def logged_in(backend, origin: str) -> bool:
@@ -654,8 +694,14 @@ def _store_login(backend, found: dict, client_id: str, data: dict, wait: float |
     if device_code is not None:
         rec["device"] = _code_digest(device_code)
     with _refresh_lock_held(LOCK_WAIT if wait is None else wait):
+        old = _load(backend, found["origin"])
+        # #234: the same named account keeps the generation, so its connector bindings stay; else they end
+        same = old.get("refresh") and _known_account(old.get("account")) and old.get("account") == rec["account"]
+        rec["gen"] = old["gen"] if same and isinstance(old.get("gen"), str) and old["gen"] else secrets.token_hex(16)
         _keep(backend, found["origin"], rec, store_wait)
         _clear_ended(found["origin"])
+    from .mcp_servers import unbind_at
+    unbind_at(found["origin"], rec["gen"])      # cleanup only: connectors() counts no binding of another generation
 
 
 def _server_of(found: dict) -> list:
@@ -699,8 +745,8 @@ def _check_server(rec: dict, found: dict) -> bool:
 
 
 def _hint(data: dict) -> str:
-    """The masked account a token belongs to (`account_hint`, Concept 0.7), when the answer has one of a sane form;
-    else "". Only shown: two accounts of one person resolve each other's references never (409 unknown)."""
+    """The account hint of a token (`account_hint`, Concept 0.7; a gateway may mask it), when the answer has one of
+    a sane form; else "". Only shown: two accounts of one person resolve each other's references never (409 unknown)."""
     hint = data.get("account_hint")
     if not isinstance(hint, str) or not 1 <= len(hint) <= 256 or "@" not in hint and hint != "\u2026":
         return ""
@@ -708,7 +754,7 @@ def _hint(data: dict) -> str:
 
 
 def account(backend, origin: str) -> str:
-    """The masked account of the stored login, or "" (an older login, or a gateway without the hint)."""
+    """The account hint of the stored login (_hint), or "" (an older login, or a gateway without the hint)."""
     hint = _load(backend, origin).get("account")
     return hint if isinstance(hint, str) else ""
 

@@ -2,6 +2,92 @@
 
 ## Unreleased
 
+## [0.9.66] - 2026-12-20
+
+- Codex users: open `/hooks` once after this update and trust the maisecrets hooks again. The tool-call hook now runs once
+  on each file edit (#223), and its three groups changed. From Codex 0.164 Codex asks after every update anyway.
+
+### Features
+
+- ssh consent asks when the files that decide where ssh connects change, and a key path in a heredoc no longer asks (5f6b73a)
+
+### Fixes
+
+- on Windows ssh consent acts as before and the ssh file check stays off (b5ff983)
+- an Include link repointed to another ssh file with the same size and times asks (13fdbfd)
+- a same-size change of an ssh file in the same clock tick asks (1690908)
+- a failed check of the ssh files is recorded under a known incident code (edef85d)
+- only a lower-case name or one capital letter sets the folder of a write target beside a route (10f7541)
+- a backslash-newline that changes the host, user or port of an ssh call asks (59a3a3d)
+- every ssh word after a substitution in an unquoted heredoc asks (5341ed3)
+- beside a route of part D the folder of a write target may be set by an assignment again (3a95acf)
+- ssh joined by a backslash-newline in a later shell, or run in a heredoc substitution, asks (eb319a7)
+- two redirects to /dev/null with no blank pass beside a route, and NODE_OPTIONS keeps its case (892a2b1)
+- beside a route of part D an assignment asks, and quoted text stays text (9d5d0bc)
+- a backslash and a line break inside a command word ask again (c9cac71)
+- beside a route of part D only git commit takes a value after -m or -F (7c8fdf4)
+- a file written with >&FILE and run later in the same line asks again (01b4820)
+- beside a route of part D an assignment under set -a, a program from a path and /dev/tcp ask (ce58a01)
+- beside a route of part D each part is an allow list of its options, redirects and words (39d9345)
+- a file written with 1>, 2>, &> or >| and run later in the same line asks again (5adb4a2)
+- a name service with its own ask() leaves the next one unchanged (8ff1a70)
+- a link or a move earlier in the same line no longer lets text into a settings file without a question (a484697)
+- a name service without a hide parameter works as in the last release (d73c647)
+- base64 with text after it no longer ends a cut private key with a word (413f4be)
+- a Python edit, a link or a JSON env no longer passes the ssh check as plain text (1581870)
+- an older name service never fails on a private key, and a word after a cut key stays text (984f3a6)
+- a blank at the end of a key line, or a note after it, no longer leaves the rest of a private key clear (59b9b80)
+- a name that the name service finds over a private key keeps its whole span (9f3b840)
+- an OpenSSH key with no readable length keeps a last line of 16 characters before a comment (790e03e)
+- the name service never sees a private key body, and a cut record scan reads no key string (e92db9f)
+- a key body never shortens a password found in a record, and a padded last line is masked (7fc3f7b)
+- a private key body without its BEGIN line is masked (fa6098b)
+- the ssh check reads a sourced file once per command (7c72214)
+- a Python edit calls only listed methods and opens files only with listed keywords (cc9819e)
+- uptime on the remote read list takes -s only, as the merged read list says (0e864cc)
+- ssh consent asks nothing for a plan appended to a .md file, a review brief or a remote last of reboots (d6571c7)
+- ssh consent asks again for a Python program that reaches a module, writes a .py file or sets a critical name (13df6e7)
+- a password cell is masked whole when a secret crosses it and an address sits inside it (283e39d)
+- an awk name after $ on a host is checked like any other name (870d3a6)
+- awk, file patterns and sqlite3 on a host read only in their plain forms (0ded975)
+- a substitution that the local shell runs inside the remote command asks again (77e588f)
+- ssh consent asks nothing for a Python file edit, a review file, du of ~/.ssh or a sourced settings file (cd2a567)
+- when the ssh files check fails, the question says so and a yes accepts nothing (203080d)
+- docker volume ls, network ls, version and info on a host run without a question (d903ca7)
+- a file pattern on a host reads only as a log name such as app.log* or *.log.gz (67c9c15)
+- awk on a host reads only when its program can reach no other file, and runner configs read (9904c5f)
+- sqlite3 on a host runs without a question only for plain SELECT queries (9b5c984)
+- only a known program with its version option alone runs without a question (7ca9c40)
+- a read-only sqlite3 query on a host runs without a question (898e532)
+- ssh consent asks nothing for DOCKER_HOST or ~/.ssh in a commit message, a request body or a text file (a8749fd)
+- awk that only matches and prints on a host runs without a question (fb16cd8)
+- a remote program with only --version, -V or version runs without a question (41bdb7e)
+- df with any option or path on a host runs without a question (c73545f)
+- a remote read of rotated logs such as /var/log/app.log* runs without a question (27c3f7c)
+- a read-only remote command with a substitution such as $(uname -r) runs without a question (c0c65dd)
+- ssh consent asks again for a write into ~/.ssh in quotes and for a key path beside git push (5a1630c)
+- the status reads the bindings and the config once for all its servers (40cb565)
+- the check of a connector binding reads each login once and keeps the hook's time (ddaf38b)
+- a claude.ai connector stays bound only to the login it was paired with (689a2ad)
+- a connector of your gateway names the right server and keeps no stale binding (55f9ae7)
+- putting a virtualenv's bin folder before $PATH no longer asks before an ssh read (45cf9c1)
+- a connector of your configured server's gateway never replaces that server's login, and says why it is not bound (b060a2a)
+- span-only cells come last in the personal step, so none blocks a later hit of the text (ad9e0c8)
+- a cell of a fields= span never replaces a phone, IBAN or other hit of the text (c20d91b)
+- a cell of a fields= span never replaces a hit of the text; a header at a line start is read too (bab2e1a)
+- fields= bounds stay with labelled fields, as before; a tab header behind a label is read (5f866bf)
+- a chain of nested fields around one table is read once, not once per field (1ade64e)
+- a claude.ai connector of your own gateway shows its values, with the login of your configured server (dd1b524)
+- fields= spans only add personal table cells; a record scan reads each field as its string alone (c97bff2)
+- a personal table is read field by field when the text has field bounds, as each field string alone (c83097f)
+- a personal table in a field ends at the end of that field and gives the cells of the field alone (2ec216d)
+- a table of personal columns that starts a string of a record is found, as on a line of its own (50ee654)
+- a table of personal columns whose header row starts a field is found behind its label (5d3e844)
+- a printf -v that sets DOCKER_HOST again still asks, and any tcp:// DOCKER_HOST passes (af93628)
+- a DOCKER_HOST for a local socket, a named pipe or tcp to this machine no longer asks for an ssh approval (fab57cf)
+- Codex users trust the maisecrets hooks once more after this update, and one tool-call group reaches a patch (4eb000a)
+- Codex checks each file edit once, so a reference in a patch is resolved and audited once (d5063e1)
+
 ## [0.9.65] - 2026-12-18
 
 ### Features

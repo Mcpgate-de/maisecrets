@@ -329,6 +329,12 @@ if len(sys.argv) == 2 and sys.argv[1] == "session-start":
         file_reads.prune_sessions()
     except Exception:  # noqa: BLE001 - the note never stops a session start; without it no folder is clean
         pass
+    if cfg.get("ssh_consent"):
+        try:
+            from maisecrets import ssh_files  # noqa: E402
+            ssh_files.note_session_start(payload)    # the baseline of the ssh files: only here, when none exists (#231)
+        except Exception:  # noqa: BLE001 - no baseline: the rules of ssh_consent alone hold
+            pass
     _ner_starting = False
     try:
         from maisecrets import ner_setup  # noqa: E402

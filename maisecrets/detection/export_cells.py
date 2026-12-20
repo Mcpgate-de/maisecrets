@@ -342,12 +342,12 @@ def add_rows(text: str, extra: list, found: list) -> None:
         if any(f.type != "SECRET" for f in over):
             # a value of another type keeps its type when it is all the cell holds (addresses and spaces); with a rest
             # beside it (Kq7( before an address) the cell is a password and is masked whole, or the rest reaches the
-            # model (#228). One that only cuts the cell keeps its type.
-            if any(not (m.start <= f.start and f.end <= m.end) for f in over):
+            # model (#228). One that only cuts the cell keeps its type. A SECRET that crosses the cell merges (#229)
+            if any(f.type != "SECRET" and not (m.start <= f.start and f.end <= m.end) for f in over):
                 continue
             rest, at = [], m.start
             for f in over:
-                rest.append(text[at:f.start])
+                rest.append(text[at:f.start])   # a SECRET that crosses the cell slices to "" outside it
                 at = f.end
             if not "".join(rest + [text[at:m.end]]).strip():
                 continue

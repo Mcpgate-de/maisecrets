@@ -146,8 +146,9 @@ def _marker(text: str) -> bool:
 def _control(text: str) -> bool:
     """Whether a text carries a maisecrets control that only the person may send: a settings change, a term command,
     the removal of an import or a stored value (not-a-secret), the demo switch, a deletion, a connector login, the ssh
-    consent sentence, a check ms:(...) or an inline ms:(value). Read in the text as it is and in the form its record
-    is named by (_form), so a rewrapped command does not get a record that its typed copy shares."""
+    consent sentences (allow ssh, accept ssh files), a check ms:(...) or an inline ms:(value). Read in the text as it
+    is and in the form its record is named by (_form), so a rewrapped command does not get a record that its typed
+    copy shares."""
     from . import check_value, demo, not_a_secret, settings, term_files, value_files
     from .prompt_commands import canonical
     for t in dict.fromkeys((text, canonical(text), _form(text), _form(text).casefold())):     # as _name reads it
@@ -156,7 +157,8 @@ def _control(text: str) -> bool:
         if term_files.parse_command(t) or check_value.parse_all(t) is not None or check_value.inline_marks(t):
             return True
         if settings.IN_A_COMMAND_RE.search(t) or value_files.removal_in_command(t) or not_a_secret.in_a_command(t) \
-                or demo.in_a_command(t) or re.search(r"maisecrets:\s*allow\s+ssh\s+\S", t, re.I) \
+                or demo.in_a_command(t) \
+                or re.search(r"maisecrets:\s*(?:allow\s+ssh\s+\S|accept\s+ssh\s+files)", t, re.I) \
                 or settings.parse_prompt(t):
             return True
     return False

@@ -103,7 +103,9 @@ def origin_of(url: object) -> str | None:
         return None
     if port == 0:
         return None
-    host = parts.hostname.lower()
+    host = parts.hostname.lower().rstrip(".")      # "gw.example." is the host "gw.example" (#234)
+    if not host:
+        return None
     if ":" in host:
         host = f"[{host}]"
     return f"https://{host}" + (f":{port}" if port and port != 443 else "")
@@ -149,7 +151,7 @@ def _servers_or_raise(deadline: float | None = None, with_connectors: bool = Fal
     if not with_connectors:
         return own
     _read_or_raise(_connectors_file(), deadline)
-    return {**connectors(), **own}
+    return {**connectors(deadline=deadline), **own}
 
 
 def own_servers() -> set:
@@ -182,8 +184,9 @@ def configured_names(cwd: object = None) -> set:
 # login for it succeeds (bind_connector, from `/maisecrets:sref login NAME`, whose line names the host); for a gateway
 # that names a pairing endpoint, only once the connector answered a nonce with the person's proof after that login
 # (#91, mark_login, sref_hooks.pair_connector). A binding is
-# never re-pointed, never takes an origin that a server of the config or another binding holds, never a configured
-# name; `/maisecrets:sref logout NAME` undoes it
+# never re-pointed, never takes an origin that another binding holds, never a configured name. An origin that a
+# server of the config holds only for the same MCP URL (#234), and only by a pairing proof with that server's login;
+# `/maisecrets:sref logout NAME` undoes it
 CONNECTOR_TOOL = "sensitive_references_resource"
 _CONNECTOR_KEY = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
@@ -221,27 +224,153 @@ def _connector_data() -> dict:
 PROPOSAL_TTL = 3600       # a proposal that no login took within an hour is gone
 
 
-def connectors(pending: bool = False) -> dict[str, str]:
+def connectors(pending: bool = False, deadline: float | None = None) -> dict[str, str]:
     """key -> MCP URL of each claude.ai connector bound in this profile; with `pending`, of each one proposed in the
-    last PROPOSAL_TTL and not yet bound (a typed login for it binds it)."""
+    last PROPOSAL_TTL and not yet bound (a typed login for it binds it). A binding counts only while the login of its
+    origin is the one it was bound with (its generation, sref_client.login_gen, #234): a deleted login, or one of
+    another account, ends it here, with no write of the file. `deadline` (time.monotonic): the store read for the
+    generation ends then; a read that does not end in time counts no binding."""
     part = _connector_data().get("pending" if pending else "bound")
     if not isinstance(part, dict):
         return {}
     now = time.time()
     out = {}
+    gens: dict = {}
     for k, v in part.items():
         url, t = (v.get("url"), v.get("t")) if isinstance(v, dict) else (v, None)
         if pending and not (isinstance(t, (int, float)) and now - PROPOSAL_TTL < t <= now + 60):
             continue
-        if isinstance(k, str) and _CONNECTOR_KEY.fullmatch(k) and origin_of(url):
-            out[k] = url
+        if not (isinstance(k, str) and _CONNECTOR_KEY.fullmatch(k) and origin_of(url)):
+            continue
+        if not pending:
+            gen = v.get("gen") if isinstance(v, dict) else None
+            if not (isinstance(gen, str) and gen):
+                continue                    # a binding from before generations: no store read for it
+            if origin_of(url) not in gens:
+                gens[origin_of(url)] = login_gen(origin_of(url), deadline=deadline)
+            if gen != gens[origin_of(url)]:
+                continue
+        out[k] = url
     return out
 
 
-def _held_origins(skip: str) -> set:
-    """The origins that a server of the config or another bound connector holds."""
-    own = {origin_of(u) for n, u in user_servers().items() if n not in connectors()}
-    return own | {origin_of(u) for k, u in connectors().items() if k != skip}
+def login_gen(origin: str | None, assign: bool = False, deadline: float | None = None) -> str | None:
+    """The generation of the login of `origin` in this computer's store, or None (no login, or a store that does not
+    answer: then no binding counts). `assign`: read the store, not the memo of this process, and give a login from
+    before generations one now."""
+    if not origin:
+        return None
+    try:
+        from .vault import load_config, make_backend
+        from . import sref_client
+        return sref_client.login_gen(make_backend(load_config()), origin, assign, deadline)
+    except (OSError, RuntimeError, ValueError, KeyError, AttributeError, ImportError):
+        return None
+
+
+def _bindings(data: dict, origin: str):
+    """(profile, key, generation) of each binding on `origin` in the connectors data, in every profile."""
+    for prof, mine in data.items():
+        bound = mine.get("bound") if isinstance(mine, dict) else None
+        for k, v in (bound.items() if isinstance(bound, dict) else []):
+            if origin_of(v.get("url") if isinstance(v, dict) else v) == origin:
+                yield prof, k, (v.get("gen") if isinstance(v, dict) else None)
+
+
+def live_bindings_at(origin: str, gen: str | None) -> list:
+    """(profile, key) of each binding on `origin`, in every profile, that the login of generation `gen` holds."""
+    if not gen:
+        return []
+    return sorted((p, k) for p, k, g in _bindings(_read_json(_connectors_file()) or {}, origin) if g == gen)
+
+
+_URL_ODD = re.compile(r"[\x00-\x20\x7f#]")
+
+
+def same_mcp_url(a: object, b: object) -> bool:
+    """Two MCP URLs name one server: the same origin (origin_of), the same path as sref_client.discover reads it
+    ("/" alone is none; "/mcp/" is not "/mcp", discovery asks another metadata document for it) and the same query
+    (discovery ignores it; the client sends it to the server). Whitespace around a URL (also a CR or LF at its end)
+    is stripped first, as origin_of strips it; a URL with a fragment, an empty "?", or a space or a control character
+    inside matches none."""
+    if not (isinstance(a, str) and isinstance(b, str)) or not origin_of(a) or origin_of(a) != origin_of(b):
+        return False
+    a, b = a.strip(), b.strip()
+    pa, pb = urlsplit(a), urlsplit(b)
+    if any(_URL_ODD.search(x) or ("?" in x and not p.query) for x, p in ((a, pa), (b, pb))):
+        return False
+    return (pa.path if pa.path != "/" else "", pa.query) == (pb.path if pb.path != "/" else "", pb.query)
+
+
+def config_servers() -> dict[str, str]:
+    """name -> URL of each server of the client's config (no connector)."""
+    bound = connectors()
+    return {n: u for n, u in user_servers().items() if n not in bound}
+
+
+def config_servers_at(origin: object, config: dict | None = None) -> dict[str, str]:
+    """name -> URL of each server of the client's config (no connector) on this origin. `config`: config_servers(),
+    when the caller read it once for many servers (the status)."""
+    config = config_servers() if config is None else config
+    return {n: u for n, u in config.items() if origin and origin_of(u) == origin}
+
+
+def config_server_of(url: object, config: dict | None = None) -> str | None:
+    """The name of the server of the client's config with this very MCP URL (same_mcp_url): a connector of the same
+    gateway uses its login (#234). None when there is none."""
+    return next((n for n, u in sorted(config_servers_at(origin_of(url), config).items()) if same_mcp_url(u, url)),
+                None)
+
+
+def login_holder(url: object) -> str | None:
+    """The server of the client's config whose login serves the gateway of `url`: the one with this very MCP URL
+    (config_server_of), else the first by name on its origin; None when there is none."""
+    return config_server_of(url) or next(iter(sorted(config_servers_at(origin_of(url)))), None)
+
+
+def login_name(key: str) -> str:
+    """The name a login command takes for the bound connector `key`: the server of the config that holds its
+    gateway (#234, its login serves the connector), else the key itself."""
+    return login_holder(connectors().get(key)) or key
+
+
+def held_reason(key: str, url: str) -> str | None:
+    """Why the connector `key` may not take the origin of `url`: another bound connector holds it, or a server of
+    the config holds it under another MCP URL. None when the origin is free or a server of the config has this very
+    URL: then the connector pairs with that server's login and never logs in itself (#234)."""
+    origin = origin_of(url)
+    if any(origin_of(u) == origin for k, u in connectors().items() if k != key):
+        return "another connector holds that gateway"
+    holder = login_holder(url)
+    if holder and not config_server_of(url):
+        return (f"its address is not the one of {holder}, the server of your configuration at that gateway, and "
+                "maisecrets keeps one login for each gateway")
+    return None
+
+
+def refused_connectors() -> dict[str, str]:
+    """key -> MCP URL of each connector that named, in the last PROPOSAL_TTL, another address of a gateway that a
+    server of the config holds (#234): `sref status` names it."""
+    part = _connector_data().get("refused")
+    now = time.time()
+    out = {}
+    for k, v in (part.items() if isinstance(part, dict) else []):
+        if isinstance(v, dict) and isinstance(v.get("t"), (int, float)) and now - PROPOSAL_TTL < v["t"] <= now + 60 \
+                and isinstance(k, str) and _CONNECTOR_KEY.fullmatch(k) and origin_of(v.get("url")):
+            out[k] = v["url"]
+    return out
+
+
+def _prune_refused(data: dict) -> None:
+    """Under the lock: a refusal older than PROPOSAL_TTL goes, in every profile (refused_connectors no longer reads
+    it)."""
+    now = time.time()
+    for mine in data.values():
+        part = mine.get("refused") if isinstance(mine, dict) else None
+        if isinstance(part, dict):
+            for k in [k for k, v in part.items() if not (isinstance(v, dict) and isinstance(v.get("t"), (int, float))
+                                                         and now - PROPOSAL_TTL < v["t"] <= now + 60)]:
+                del part[k]
 
 
 def _write_connectors(change) -> object:
@@ -251,6 +380,7 @@ def _write_connectors(change) -> object:
         data = _read_or_raise(path)
         mine = data.get(profile())
         mine = mine if isinstance(mine, dict) else {}
+        _prune_refused(data)
         for part in ("bound", "pending"):
             mine[part] = mine.get(part) if isinstance(mine.get(part), dict) else {}
         out = change(mine)
@@ -277,24 +407,40 @@ def propose_connector(server: object, answer: object, cwd: object = None) -> tup
     bound = connectors().get(key)
     if bound:
         return key, bound, None if bound == url else "this connector is bound to another URL"
-    if origin_of(url) in _held_origins(key):
-        return key, None, "a server of your configuration or another connector holds that gateway"
+    held = held_reason(key, url)
+    if held:
+        if login_holder(url) and held != "another connector holds that gateway":
+            def refuse(mine):
+                part = mine.get("refused") if isinstance(mine.get("refused"), dict) else {}
+                part[key] = {"url": url, "t": time.time()}
+                mine["refused"] = part
+                mine["pending"].pop(key, None)       # the connector names this address now, not the older one
+            _write_connectors(refuse)
+        return key, None, held
 
     def change(mine):
         mine["pending"][key] = {"url": url, "t": time.time()}
+        if isinstance(mine.get("refused"), dict):
+            mine["refused"].pop(key, None)
     _write_connectors(change)
     return key, url, None
 
 
-def bind_connector(key: str, url: str, mac: str | None = None) -> bool:
+def bind_connector(key: str, url: str, mac: str | None = None, gen: str | None = None) -> bool:
     """The person's login for a proposed connector succeeded: bind it. False when the proposal changed or another
-    binding or server now holds the origin. `mac`: the seal of a binding that a pairing proof made (deposit.seal, D7);
-    only such a binding takes a deposit (#100)."""
-    if connectors(pending=True).get(key) != url or origin_of(url) in _held_origins(key):
+    binding or a server of another URL now holds the origin (held_reason); a server of the config with this URL
+    lets only a binding with a pairing proof through (#234). `mac`: the seal of a binding that a pairing proof made
+    (deposit.seal, D7); only such a binding takes a deposit (#100). `gen`: the generation of the login that the
+    proof was made with (read before it); a login that changed since then binds nothing (#234)."""
+    if connectors(pending=True).get(key) != url or held_reason(key, url) or (config_server_of(url) and not mac):
         return False
+    now = login_gen(origin_of(url), assign=True)
+    if not now or (gen is not None and gen != now):
+        return False            # no login of the origin, or another one than the proof's: nothing to bind to
+    gen = now
 
     def change(mine):
-        mine["bound"][key] = {"url": url, "paired": True, "mac": mac} if mac else url
+        mine["bound"][key] = {"url": url, "gen": gen, **({"paired": True, "mac": mac} if mac else {})}
         mine["pending"].pop(key, None)
     _write_connectors(change)
     return True
@@ -390,8 +536,9 @@ def take_login_mark(key: str, nonce: str = "") -> tuple:
 
 
 def forget_connector(key: str) -> bool:
-    """`/maisecrets sref logout NAME` of a connector: its binding and its proposal go."""
-    if key not in connectors() and key not in connectors(pending=True):
+    """`/maisecrets sref logout NAME` of a connector: its binding (also one that no longer counts) and its proposal
+    go."""
+    if key not in (_connector_data().get("bound") or {}) and key not in connectors(pending=True):
         return False
 
     def change(mine):
@@ -399,6 +546,42 @@ def forget_connector(key: str) -> bool:
         mine["pending"].pop(key, None)
     _write_connectors(change)
     return True
+
+
+def unbind_at(origin: str, gen: str | None = None) -> list:
+    """Cleanup only, never needed for safety (connectors() already ends them): the bindings on `origin` that the login
+    of generation `gen` does not hold go, in every profile (all of them when `gen` is None). Proposals stay. Returns
+    (profile, key) of the ones that went; a file that cannot be changed now changes nothing (#234)."""
+    path = _connectors_file()
+    try:
+        if not path.exists():
+            return []
+        with _lock_for(path.parent / ".connectors.lock"):
+            data = _read_or_raise(path)
+            gone = sorted((p, k) for p, k, g in _bindings(data, origin) if not gen or g != gen)
+            for p, k in gone:
+                del data[p]["bound"][k]
+            if gone:
+                atomic_write(path, json.dumps(data, indent=1))
+        return gone
+    except (OSError, RuntimeError, ValueError, KeyError, AttributeError, TypeError):
+        return []
+
+
+def forget_connectors_at(origin: str) -> list:
+    """Cleanup after a logout of `origin`: the proposals of this profile on it, and every binding on it, go. Returns
+    the keys of this profile that went; errors change nothing (the bindings no longer count anyway, #234)."""
+    gone = sorted(k for k, u in connectors(pending=True).items() if origin_of(u) == origin)
+    try:
+        if gone:
+            def change(mine):
+                for k in gone:
+                    mine["pending"].pop(k, None)
+            _write_connectors(change)
+    except (OSError, RuntimeError, ValueError, AttributeError):
+        pass
+    unbind_at(origin)
+    return gone
 
 
 def server_key(payload: dict, servers: dict | None = None) -> str | None:
