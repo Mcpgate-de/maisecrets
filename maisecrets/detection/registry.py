@@ -156,7 +156,7 @@ def matcher_of(rule_id: str, source: str = "") -> str:
     end of a line with the next line), `windowed` (generic-api-key on a long text: windows around its keywords),
     `curl` (a curl command, split at its head), `list` (the values of a labelled list), `literal` (a password after a
     password label, judged by detect._judge_literal), `seed` (a BIP39 seed phrase by its checksum), `pem` (the
-    private-key rule, pem_matches.py)."""
+    private-key rule, pem_matches.py), `digest` (a Digest response, digest_auth.py)."""
     if source == "terms":
         return "term"      # one index of every list (maisecrets/terms.py), not a regex per term
     if source == "imports":
@@ -171,6 +171,8 @@ def matcher_of(rule_id: str, source: str = "") -> str:
         return "pem"       # pem_matches.py: over a next key, field by field in a record (#252)
     if rule_id == "crypto-seed-phrase":
         return "seed"
+    if rule_id == "auth-scheme-digest-response":
+        return "digest"    # digest_auth.py: the parameters of the list after the label (#282)
     if rule_id == "generic-api-key":
         return "windowed"
     if rule_id.startswith("ds-keyword"):

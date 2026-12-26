@@ -1,0 +1,148 @@
+# c21-after-an-unread-form-ask-the-agent-reads-the-readable-form: an invariant belief. Each mutation must turn at least one owning test red, and each owning test must be red under at least one mutation.
+belief = "c21-after-an-unread-form-ask-the-agent-reads-the-readable-form"
+kind = "invariant"
+control = "C21"
+serves = ["M3.4"]
+statement = "With ssh_consent on, when Claude Code's PreToolUse returns the ask for an ssh form the hook cannot read, it leaves a value-free record in a lesson store of its own (consent_lessons), keyed by a hash of a JSON array of session, agent and call id; the PostToolUse or PostToolUseFailure of that call takes it once and the agent reads one fixed text, chosen by the reason's category (Call.cat): the ssh form where ssh itself starts unread, shorten the command for a line over the limit, the file edit tool for a path certain to be under ~/.ssh, nothing for any other category (rsync with its own shell or RSYNC_RSH, a transport setting, a startup file, a name such as report.sshlog, none). Every unread reason names its category. No other call, agent or delivery gets it, a rewritten value route gets none, a malformed, oversized or unreadable lesson file costs the lesson only and never an approval, the store keeps at most 64 records for one hour, a miss reads once with no lock and no write, and a stalled disk or a held lock never delays the ask: the lock does not wait and each operation has a budget (#281)."
+runner = ["tests/test_ssh_consent.py::AgentLearnsTheReadableFormOfIssue281Tests::test_after_an_ask_for_an_unread_form_the_result_names_why_and_the_form_once", "tests/test_ssh_consent.py::AgentLearnsTheReadableFormOfIssue281Tests::test_each_unread_ssh_start_gets_the_form_lesson", "tests/test_ssh_consent.py::AgentLearnsTheReadableFormOfIssue281Tests::test_a_failed_call_after_the_ask_gets_the_lesson_once", "tests/test_ssh_consent.py::AgentLearnsTheReadableFormOfIssue281Tests::test_no_lesson_where_nothing_asked_about_the_form", "tests/test_ssh_consent.py::AgentLearnsTheReadableFormOfIssue281Tests::test_a_subagent_ask_teaches_only_that_subagent", "tests/test_ssh_consent.py::AgentLearnsTheReadableFormOfIssue281Tests::test_another_call_of_the_session_gets_no_lesson", "tests/test_ssh_consent.py::AgentLearnsTheReadableFormOfIssue281Tests::test_a_long_command_learns_to_shorten_and_a_transport_setting_learns_nothing", "tests/test_ssh_consent.py::AgentLearnsTheReadableFormOfIssue281Tests::test_a_script_that_names_a_path_under_dot_ssh_learns_the_file_tool_not_the_ssh_form", "tests/test_ssh_consent.py::AgentLearnsTheReadableFormOfIssue281Tests::test_the_record_decides_not_the_config_or_the_command_at_post_time", "tests/test_ssh_consent.py::AgentLearnsTheReadableFormOfIssue281Tests::test_malformed_lesson_records_leave_approvals_codes_and_valid_lessons_working", "tests/test_ssh_consent.py::AgentLearnsTheReadableFormOfIssue281Tests::test_an_unreadable_store_costs_the_lesson_only", "tests/test_ssh_consent.py::AgentLearnsTheReadableFormOfIssue281Tests::test_records_expire_after_the_window_and_the_store_keeps_at_most_the_cap", "tests/test_ssh_consent.py::AgentLearnsTheReadableFormOfIssue281Tests::test_the_key_has_unambiguous_parts_and_a_category_without_a_lesson_gives_none", "tests/test_ssh_consent.py::AgentLearnsTheReadableFormOfIssue281Tests::test_a_stalled_disk_or_a_held_lock_never_delays_the_ask", "tests/test_ssh_consent.py::AgentLearnsTheReadableFormOfIssue281Tests::test_a_miss_reads_once_and_takes_no_lock_and_writes_nothing", "tests/test_ssh_consent.py::AgentLearnsTheReadableFormOfIssue281Tests::test_every_unread_reason_names_its_category"]
+
+[[proof]]
+path = "the agent never reads the lesson"
+file = "maisecrets/hooks.py"
+find = '''    return consent_lessons.take(payload.get("session_id"), payload.get("agent_id"), payload.get("tool_use_id"))'''
+replace = '''    return None'''
+
+[[proof]]
+path = "a failed call gets no text"
+file = "maisecrets/hooks.py"
+find = '''    result = _with_lesson(payload, post_tool_failure(payload), "PostToolUseFailure")'''
+replace = '''    result = post_tool_failure(payload)'''
+
+[[proof]]
+path = "the plain ask leaves no record"
+file = "maisecrets/hooks.py"
+find = '''        _pend_lesson(payload, consent)
+        return _ask(dict(tool_input), _consent_ask_text(payload, consent))'''
+replace = '''        return _ask(dict(tool_input), _consent_ask_text(payload, consent))'''
+
+[[proof]]
+path = "a second delivery of the call gets the text again"
+file = "maisecrets/consent_lessons.py"
+find = '''        rec = (data or {}).pop(key, None)'''
+replace = '''        rec = (data or {}).get(key)'''
+
+[[proof]]
+path = "any record serves any call and agent"
+file = "maisecrets/consent_lessons.py"
+find = '''def _take(key: str) -> str | None:
+    data = _read()'''
+replace = '''def _take(key: str) -> str | None:
+    data = _read()
+    key = next(iter(data or {}), key)'''
+
+[[proof]]
+path = "every ask, a write with its host too, leaves the form lesson"
+file = "maisecrets/consent_lessons.py"
+find = '''    if not c or not (c.get("kind") == "unknown" or not c.get("hosts")):
+        return None'''
+replace = '''    if c:
+        return "form"'''
+
+[[proof]]
+path = "a category with no lesson gets the ssh form"
+file = "maisecrets/consent_lessons.py"
+find = '''    return BY_CATEGORY.get(cat) if isinstance(cat, str) else None'''
+replace = '''    return BY_CATEGORY.get(cat, "form") if isinstance(cat, str) else None'''
+
+[[proof]]
+path = "an unread ssh start in a nested shell or a pipe gets no category"
+file = "maisecrets/ssh_consent.py"
+find = '''    def __new__(cls, text: str, cat: str = "form") -> "_Why":'''
+replace = '''    def __new__(cls, text: str, cat: str = "") -> "_Why":'''
+
+[[proof]]
+path = "a long line gets the ssh form"
+file = "maisecrets/ssh_consent.py"
+find = '''"ssh; maisecrets does not read it", "length")],'''
+replace = '''"ssh; maisecrets does not read it", "form")],'''
+
+[[proof]]
+path = "a script that names ~/.ssh gets the ssh form"
+file = "maisecrets/ssh_consent.py"
+find = '''                              + _source_note(segs), _ssh_dir_cat(command[m.start():])))'''
+replace = '''                              + _source_note(segs), "form"))'''
+
+[[proof]]
+path = "a name such as report.sshlog gets the file edit lesson"
+file = "maisecrets/ssh_consent.py"
+find = '''    return "ssh-dir" if ".ssh" in parts[:-1] or parts[-1:] == [".ssh"] else "none"'''
+replace = '''    return "ssh-dir"'''
+
+[[proof]]
+path = "RSYNC_RSH and a changed rsync get the ssh form"
+file = "maisecrets/ssh_consent.py"
+find = '''    return "form" if cmd in _FORM_WORDS else "rsync-shell" if cmd == "rsync" else "none"'''
+replace = '''    return "form"'''
+
+[[proof]]
+path = "an unread reason with no category"
+file = "maisecrets/ssh_consent.py"
+find = '''            call = Call(cmd, "", "unknown", "mosh with its own ssh, server or client program", "none")'''
+replace = '''            call = Call(cmd, "", "unknown", "mosh with its own ssh, server or client program")'''
+
+[[proof]]
+path = "a malformed record stops the store"
+file = "maisecrets/consent_lessons.py"
+find = '''            and isinstance(v.get("kind"), str) and v["kind"] in LESSONS'''
+replace = '''            and v.get("kind") in LESSONS'''
+
+[[proof]]
+path = "a lesson file that cannot be read is overwritten"
+file = "maisecrets/consent_lessons.py"
+find = '''    except OSError:
+        return None
+    if len(raw) > MAX_BYTES:'''
+replace = '''    except OSError:
+        return {}
+    if len(raw) > MAX_BYTES:'''
+
+[[proof]]
+path = "an oversized file is parsed and rewritten"
+file = "maisecrets/consent_lessons.py"
+find = '''    if len(raw) > MAX_BYTES:
+        return None'''
+replace = '''    if False:
+        return None'''
+
+[[proof]]
+path = "the store grows past the cap"
+file = "maisecrets/consent_lessons.py"
+find = '''        if len(data) > MAX_RECORDS:'''
+replace = '''        if False:'''
+
+[[proof]]
+path = "the key joins its parts with no boundary"
+file = "maisecrets/consent_lessons.py"
+find = '''    return hashlib.sha256(json.dumps([session, agent or "", call]).encode()).hexdigest()'''
+replace = '''    return hashlib.sha256(f"{session}|{agent or ''}|{call}".encode()).hexdigest()'''
+
+[[proof]]
+path = "a held lessons lock delays the ask"
+file = "maisecrets/consent_lessons.py"
+find = '''    with _lock_for(HOME / LOCK).held(0):        # busy: LockTimeout, no lesson'''
+replace = '''    with _lock_for(HOME / LOCK).held(0.5):'''
+
+[[proof]]
+path = "a stalled disk delays the ask"
+file = "maisecrets/consent_lessons.py"
+find = '''    worker.join(BUDGET_SECONDS)'''
+replace = '''    worker.join()'''
+
+[[proof]]
+path = "a miss takes the lock and writes"
+file = "maisecrets/consent_lessons.py"
+find = '''    if not data or key not in data:
+        return None                             # a miss: one read, no lock, no write
+    with _lock_for(HOME / LOCK).held(0):'''
+replace = '''    with _lock_for(HOME / LOCK).held(0):
+        _write(data or {})'''

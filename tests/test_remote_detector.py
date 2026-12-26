@@ -460,6 +460,92 @@ class RemoteDetectorTests(unittest.TestCase):
         self.assertEqual(status.state, "ok")
         self.assertEqual([text[s:e] for s, e, _t, _sc in spans], [first, "Basic"])
 
+    def test_a_scheme_word_before_a_sref_that_a_late_pass_rewrote_is_no_name(self):
+        # a late credential pass of the gateway puts its pseudonym in place of the kind and id of an intact reference
+        # (sref:secret:<id> becomes sref:<API_KEY_ and 12 hex digits>); the scheme word before it is no person. Only a
+        # known credential type with 12 small hex digits in angle brackets, alone in the reference or before a hint
+        lb, rb = "\u27e6", "\u27e7"
+        hexd = "0123456789ab"
+
+        def sref(inner):
+            return lb + "sref" + ":" + inner + rb
+        good = [sref("<" + t + "_" + hexd + ">") for t in ("API_KEY", "CREDENTIAL", "LLM_API_KEY", "JWT",
+                                                          "GATEWAY_HANDOVER_TOKEN")]
+        good += [sref("<API_KEY_" + hexd + ">" + ":" + "ma\u2022\u2022\u2022"), "<API_KEY_" + hexd + ">"]
+        for word in ("Bearer", "bearer", "BEARER", "Basic", "basic", "BASIC"):
+            for after in good:
+                for head in ("Authorization: ", '{"authorization": "', ""):
+                    text = head + word + " " + after
+                    with self.subTest(text=text):
+                        self.assertTrue(rm.is_no_person_in(text, len(head), len(head) + len(word)))
+        bad = [sref(x) for x in ("<api_key_" + hexd + ">", "<Api_Key_" + hexd + ">", "<API_KEY>", "<API_KEY_>",
+                                 "<API_KEY_" + hexd[:11] + ">", "<API_KEY_" + hexd + "c>", "<API_KEY_0123456789AB>",
+                                 "<API_KEY_" + hexd[:10] + "xy>", "<EMAIL_" + hexd + ">", "<PHONE_" + hexd + ">",
+                                 "<FOO_BAR_" + hexd + ">", "<MY_API_KEY_" + hexd + ">", "API_KEY_" + hexd,
+                                 "<API_KEY_" + hexd, "API_KEY_" + hexd + ">", "x<API_KEY_" + hexd + ">",
+                                 "<API_KEY_" + hexd + ">x", "<API_KEY_" + hexd + "> draft", "<API_KEY_" + hexd + ">:",
+                                 "<API_KEY_" + hexd + ">:a\nb", " <API_KEY_" + hexd + ">")]
+        bad += ["API_KEY_" + hexd, "ABC_DEF_" + hexd, "<FOO_BAR_" + hexd + ">", "<api_key_" + hexd + ">"]
+        for word in ("Bearer", "basic"):
+            for after in bad:
+                text = "Authorization: " + word + " " + after
+                with self.subTest(text=text):
+                    self.assertFalse(rm.is_no_person_in(text, 15, 15 + len(word)))
+        # a person's name before the rewritten reference stays, and so do a title, a line break or a comma before it
+        first = NAME.split()[0]
+        for text, word in (("Ask " + first + " " + good[0] + " now.", first), ("Mr Bearer " + good[0], "Bearer"),
+                           ("Bearer\n" + good[0], "Bearer"), ("Bearer, " + good[0], "Bearer"),
+                           ("Bearers " + good[0], "Bearers")):
+            at = text.index(word)
+            with self.subTest(text=text):
+                self.assertFalse(rm.is_no_person_in(text, at, at + len(word)))
+        # the issue's line on the remote path: the service takes Bearer for a person, and no name span stays
+        text = "Authorization: Bearer " + good[0]
+
+        def answer(t):
+            at = t.index("Bearer")
+            return [{"entity_group": "PER", "start": at, "end": at + 6, "score": 0.9, "word": "Bearer"}]
+        svc = Service(answer=answer)
+        self.addCleanup(svc.close)
+        spans, status = rm.RemoteDetector(svc.url, timeout=PATIENT).ask(text, [])
+        self.assertEqual(status.state, "ok")
+        self.assertEqual(spans, [])
+
+    def test_each_guard_of_a_rewritten_sref_holds_on_its_own(self):
+        # Gate A and B of the rewritten reference: each credential type of the gateway, alone; the separator, the
+        # outer brackets, the underscore before ASCII hex digits, and the hint grammar of an intact reference
+        lb, rb = "\u27e6", "\u27e7"
+        hexd = "0123456789ab"
+        types = ("CREDENTIAL", "API_KEY", "JWT", "OAUTH_TOKEN", "AWS_KEY", "GITHUB_TOKEN", "GITHUB_FINE_GRAINED_PAT",
+                 "NPM_TOKEN", "SLACK_TOKEN", "STRIPE_KEY", "GOOGLE_API_KEY", "GITLAB_PAT", "GITLAB_TOKEN",
+                 "LLM_API_KEY", "GATEWAY_TOKEN", "GATEWAY_HANDOVER_TOKEN")
+
+        def sref(inner, hint=None):
+            return lb + "sref" + ":" + inner + ("" if hint is None else ":" + hint) + rb
+
+        def drops(after, word="Bearer"):
+            return rm.is_no_person_in("Authorization: " + word + after, 15, 15 + len(word))
+        for t in types:
+            pseudonym = "<" + t + "_" + hexd + ">"
+            for after in (" " + sref(pseudonym), " " + pseudonym):
+                with self.subTest(after=after):
+                    self.assertTrue(drops(after))
+        api = "<API_KEY_" + hexd + ">"
+        good = (" " + sref(api), "\t" + sref(api), " \t " + sref(api), " " + sref(api, "h"),
+                " " + sref(api, "h" * 256))
+        bad = (sref(api), "<API_KEY_" + hexd + ">",                           # no space or tab before the stand-in
+               " " + sref("<API_KEY" + hexd + ">"), " <API_KEY" + hexd + ">",  # no underscore before the hex
+               " " + sref("<API_KEY_" + hexd[:11] + "\u0663>"), " <API_KEY_" + hexd[:11] + "\uff13>",  # Unicode digits
+               " sref" + ":" + api + rb, " " + lb + "sref" + ":" + api, " sref" + ":" + api,  # an outer bracket missing
+               " " + sref(api, "h" * 257), " " + sref(api, ""),
+               " " + sref(api, "a" + lb + "b"),   # a closing bracket in a hint only ends the reference early
+               " " + sref(api, "a\rb"), " " + sref(api, "a\nb"),
+               " " + sref(api, "a\u2028b"), " " + sref(api, "a\u2029b"),
+               " " + sref("<AWS_KEYS_" + hexd + ">"), " " + sref("<KEY_" + hexd + ">"))
+        for after, want in [(g, True) for g in good] + [(b, False) for b in bad]:
+            with self.subTest(after=after[:48], want=want):
+                self.assertEqual(drops(after), want)
+
     def test_an_auth_scheme_word_is_dropped_on_the_remote_path_and_a_person_stays(self):
         text = "Authorization: Bearer \u27e6SECRET_c1\u27e7 was sent. Ask Token about it."
         phrases = (("Bearer", 0), ("Token", 0))

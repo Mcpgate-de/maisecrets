@@ -72,22 +72,34 @@ class ModGreenRunTests(unittest.TestCase):
 
     MOD = "guard one\nguard two {state}\n"
 
-    def replay(self, jobs, state="ok", second="", claude="claude"):
+    def replay(self, jobs, state="ok", second="", claude="claude", stateful=False, extra=(), green_here_only=False):
         import subprocess as sp
+        import time
         from unittest import mock
         import replay_can_fail as R
         root = Path(tempfile.mkdtemp(prefix="maisecrets-replay-mod-"))
         self.addCleanup(shutil.rmtree, root, True)
         (root / "mod.txt").write_text(self.MOD.format(state=state), encoding="utf-8")
         runs = []
+        self.trees = []   # per run: (its tree, the text of mod.txt, whether the state of a green run was there)
 
         def fake_run(cmd, cwd=None, **kw):
             if cmd[1:3] != ["plugin", "test"]:
                 raise AssertionError(f"unexpected command {cmd}")
-            text = (Path(cmd[3]) / "mod.txt").read_text(encoding="utf-8")
+            tree = Path(cmd[3])
+            text = (tree / "mod.txt").read_text(encoding="utf-8")
             runs.append(text)
+            if stateful and text == self.MOD.format(state=state):
+                (tree / "state.txt").write_text("made at the green run", encoding="utf-8")
+            has_state = (tree / "state.txt").exists()
+            self.trees.append((str(tree.resolve()), text, has_state))
+            if stateful and text != self.MOD.format(state=state):
+                time.sleep(0.3)   # the mutations overlap, each in its own copy
             out = "tests/a.test.ts:\n"
-            out += f"({'pass' if 'guard one' in text else 'fail'}) the first guard holds [1.00ms]\n"
+            if green_here_only and tree.resolve() != root.resolve():
+                text = "red in a copy"   # every test of the mod fails in a copy: each belief replays here
+            first = "guard one" in text and (has_state or not stateful)
+            out += f"({'pass' if first else 'fail'}) the first guard holds [1.00ms]\n"
             if second != "missing":
                 verdict = second or ('pass' if 'guard two ok' in text else 'fail')
                 out += f"({verdict}) the second guard holds [1.00ms]\n"
@@ -97,6 +109,7 @@ class ModGreenRunTests(unittest.TestCase):
              "proof": {"file": "mod.txt", "find": "guard one", "replace": "guard gone"}},
             {"belief": "two", "control": "C2", "runner": ["tests/a.test.ts::the second guard holds"],
              "proof": {"file": "mod.txt", "find": "guard two", "replace": "guard none"}},
+            *extra,
         ]
         child = _popen_of(lambda cmd, kw: fake_run(cmd, **kw))
         with mock.patch.object(R, "ROOT", root), mock.patch.object(R.subprocess, "Popen", child), \
@@ -110,10 +123,77 @@ class ModGreenRunTests(unittest.TestCase):
             with self.subTest(jobs=jobs):
                 verdicts, runs = self.replay(jobs)
                 self.assertEqual({k: ok for k, (ok, _w) in verdicts.items()}, {"one": True, "two": True}, verdicts)
-                # 1 green run and 2 mutations; a baseline per belief made it 4
-                self.assertEqual(len(runs), 3, runs)
                 self.assertEqual(sum("guard gone" in r for r in runs), 1)
                 self.assertEqual(sum("guard none" in r for r in runs), 1)
+                # one green run per tree that runs a belief of the mod, before its first mutation there; a baseline
+                # per belief made it 4 in one tree. With jobs 2 a copy that ran no green run of its own took the one
+                # of another copy (round 2, B1)
+                green = self.MOD.format(state="ok")
+                trees = {t for t, _text, _s in self.trees}
+                for tree in trees:
+                    mine = [text for t, text, _s in self.trees if t == tree]
+                    self.assertEqual(mine[0], green, f"the first run in {tree} is its green run")
+                    self.assertEqual(mine.count(green), 1, f"one green run in {tree}")
+                if jobs == 1:
+                    self.assertEqual(len(runs), 3, runs)
+
+    def test_a_mod_suite_cut_in_a_copy_fails_its_beliefs_with_no_run_here(self):
+        # round 3, H1: a mod suite cut at its timeout in a copy read as "broken", an ordinary failure, and the beliefs
+        # replayed here and passed
+        from unittest import mock
+        import replay_can_fail as R
+        root = Path(tempfile.mkdtemp(prefix="maisecrets-replay-mod-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        (root / "mod.txt").write_text(self.MOD.format(state="ok"), encoding="utf-8")
+        calls = []
+
+        def bounded(cmd, cwd):
+            tree = Path(cmd[3]).resolve()
+            text = (tree / "mod.txt").read_text(encoding="utf-8")
+            calls.append(tree)
+            if tree != root.resolve() and text == self.MOD.format(state="ok"):
+                return "", "", None, True     # the green run in a copy is cut at its timeout
+            out = "tests/a.test.ts:\n"
+            out += f"({'pass' if 'guard one' in text else 'fail'}) the first guard holds [1.00ms]\n"
+            out += f"({'pass' if 'guard two ok' in text else 'fail'}) the second guard holds [1.00ms]\n"
+            return out, "", 0, False
+        beliefs = [
+            {"belief": "one", "control": "C2", "runner": ["tests/a.test.ts::the first guard holds"],
+             "proof": {"file": "mod.txt", "find": "guard one", "replace": "guard gone"}},
+            {"belief": "two", "control": "C2", "runner": ["tests/a.test.ts::the second guard holds"],
+             "proof": {"file": "mod.txt", "find": "guard two", "replace": "guard none"}},
+        ]
+        with mock.patch.object(R, "ROOT", root), mock.patch.object(R, "_run_bounded", bounded), \
+                mock.patch("shutil.which", lambda name: "claude" if name == "claude" else None), \
+                mock.patch("builtins.print"):
+            results = R.replay_all(beliefs, 2)
+        self.assertEqual([ok for _b, ok, _w in results], [False, False], results)
+        self.assertNotIn(root.resolve(), calls, "nothing ran here")
+
+    def test_the_beliefs_that_replay_here_share_one_green_run_here(self):
+        # round 2, M1: each belief of the mod that replayed here ran the suite again for its baseline, unlike --jobs 1
+        serial, _runs = self.replay(1)
+        verdicts, runs = self.replay(2, green_here_only=True)
+        self.assertEqual(verdicts, serial)
+        green = self.MOD.format(state="ok")
+        mine = [text for t, text, _s in self.trees if not Path(t).name.startswith("tree-")]
+        self.assertEqual(mine.count(green), 1, mine)
+        self.assertEqual(sorted(mine), sorted([green, "guard gone\nguard two ok\n", "guard one\nguard none ok\n"]))
+
+    def test_a_mutation_without_effect_is_no_kill_in_a_copy_without_its_own_green_run(self):
+        # round 2, B1: the green run of the mod's suite in one copy left state there; a mutation without effect ran
+        # in another copy without that state, went red, and counted as a kill
+        same = [{"belief": f"same{i}", "control": "C2", "runner": ["tests/a.test.ts::the first guard holds"],
+                 "proof": {"file": "mod.txt", "find": "guard one", "replace": "guard one" + " " * i}}
+                for i in (1, 2)]
+        serial, _runs = self.replay(1, stateful=True, extra=same)
+        self.assertFalse(serial["same1"][0], serial)
+        self.assertIn("stayed GREEN", serial["same1"][1])
+        verdicts, _runs = self.replay(4, stateful=True, extra=same)
+        self.assertEqual(verdicts, serial)
+        mutated = [(t, s) for t, text, s in self.trees if text != self.MOD.format(state="ok")]
+        self.assertEqual(len(mutated), 4)
+        self.assertEqual([t for t, s in mutated if not s], [], "each copy ran its own green run first")
 
     def test_a_test_red_in_the_green_run_fails_its_belief_before_any_mutation(self):
         for jobs in (1, 2):
@@ -675,11 +755,18 @@ class CutRunTests(unittest.TestCase):
         import replay_can_fail as R
         R._LAST_RUN.clear()
         self.addCleanup(R._LAST_RUN.clear)
-        R._LAST_RUN["green"] = {"rc": 3, "timeout": False, "lines": 0, "tail": ["boom"], "what": "claude plugin test"}
-        R._LAST_RUN["/a/tree"] = {"rc": 1, "timeout": False, "lines": None, "tail": [], "what": "the Python tests"}
+        # keyed by str(root), as the replay keys them: on Windows str(Path("/a/tree")) is "\\a\\tree"
+        a, b = str(Path("/a/tree")), str(Path("/b/tree"))
+        R._LAST_RUN["green:" + a] = {"rc": 3, "timeout": False, "lines": 0, "tail": ["boom"],
+                                     "what": "claude plugin test"}
+        R._LAST_RUN["green:" + b] = {"rc": 7, "timeout": False, "lines": 0, "tail": ["bang"],
+                                     "what": "claude plugin test"}
+        R._LAST_RUN[a] = {"rc": 1, "timeout": False, "lines": None, "tail": [], "what": "the Python tests"}
         note = R.run_note(Path("/a/tree"), ["tests/a.test.ts::the guard holds"], {}, green=True)
         self.assertIn("claude plugin test ended with exit code 3", note, "not the tree's own Python run")
         self.assertIn("boom", note)
+        # round 3, L2: the green run of another copy is not this copy's
+        self.assertNotIn("bang", note)
 
 
 @unittest.skipIf(tomllib is None, "tomllib is Python 3.11+, like the replay")
@@ -912,6 +999,533 @@ class MissingOutcomeTests(unittest.TestCase):
                 self.assertIn("gave no verdict before the mutation (a timeout)", why)
                 self.assertIn("the test running at the cut: test_always_slow; tests that ended: 1; not started: 0",
                               why)
+
+
+PAR_TEST = '''import json
+import os
+import time
+import unittest
+from pathlib import Path
+
+GUARD = Path(__file__).resolve().parent.parent / "guard.txt"
+
+
+def seen(name):
+    text = GUARD.read_text()
+    start = time.time()
+    time.sleep(2.5 if "slow" in text else float(os.environ.get("PAR_SLEEP", "0")))
+    rec = {"test": name, "guard": text.strip(), "tree": str(GUARD.parent), "start": start, "end": time.time()}
+    with open(os.path.join(os.environ["PAR_DIR"], f"{os.getpid()}-{name}.json"), "w") as fh:
+        json.dump(rec, fh)
+    return text
+
+
+class T(unittest.TestCase):
+    def test_a(self):
+        self.assertNotIn("a-off", seen("a"))
+
+    def test_b(self):
+        self.assertNotIn("b-off", seen("b"))
+'''
+STATE_TEST = '''import json
+import os
+import time
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent.parent
+GUARD = HERE / "guard.txt"
+FIXTURE = HERE / "fixture.txt"
+
+
+def note(name, text, green=True):
+    rec = {"test": name, "guard": text.strip(), "tree": str(HERE), "fixture": FIXTURE.exists(), "green": green}
+    with open(os.path.join(os.environ["PAR_DIR"], f"{os.getpid()}-{name}.json"), "w") as fh:
+        json.dump(rec, fh)
+
+
+class T(unittest.TestCase):
+    def test_c(self):
+        text = GUARD.read_text()
+        if text == "guard\\n":
+            FIXTURE.write_text("made at the green run")   # state that the green run leaves in its tree
+        time.sleep(float(os.environ.get("PAR_SLEEP", "0")))
+        note("c", text)
+        self.assertTrue(FIXTURE.exists(), "no fixture")
+        self.assertNotIn("c-off", text)
+
+    def test_g(self):
+        text = GUARD.read_text()
+        note("g", text)
+        if os.environ.get("PAR_SIGNAL") and text == "g-off one\\n":
+            import signal
+            os.kill(os.getppid(), signal.SIGTERM)   # the replay is stopped while its mutation is in this tree
+            time.sleep(5)
+        self.assertTrue((HERE / ".git").is_dir(), "no repository")
+        self.assertNotIn("g-off", text)
+
+    def test_h(self):
+        # green in this tree and in the first copy that runs it green, red in any other copy
+        text = GUARD.read_text()
+        token = Path(os.environ["PAR_DIR"]) / "token.txt"
+        green = (text != "guard\\n" or str(HERE) == os.environ["PAR_ROOT"] or not token.exists()
+                 or token.read_text() == str(HERE))
+        if text == "guard\\n" and green and str(HERE) != os.environ["PAR_ROOT"]:
+            token.write_text(str(HERE))
+        note("h", text, green)
+        self.assertTrue(green, "red in this copy")
+        self.assertNotIn("h-off", text)
+'''
+
+
+@unittest.skipIf(tomllib is None, "tomllib is Python 3.11+, like the replay")
+class OneBeliefManyWorkersTests(unittest.TestCase):
+    """One belief with many mutations ran one mutation after the other in this tree, whatever --jobs said (CI job
+    19304728940: 31 mutations, 28 min). Now its mutations share the workers; each worker mutates its own copy of the
+    tree, so two mutations of the same file never meet, and the answer is the serial one."""
+
+    def setUp(self):
+        from unittest import mock
+        import replay_can_fail as R
+        self.R = R
+        self.root = _tree(PAR_TEST, "test_par.py")
+        self.addCleanup(shutil.rmtree, self.root, True)
+        (self.root / "guard.txt").write_text("guard\n", encoding="utf-8")
+        self.notes = Path(tempfile.mkdtemp(prefix="maisecrets-replay-par-"))
+        self.addCleanup(shutil.rmtree, self.notes, True)
+        p = mock.patch.dict(os.environ, {"PAR_DIR": str(self.notes)})
+        p.start()
+        self.addCleanup(p.stop)
+
+    def belief(self, *replacements, runner=("a", "b"), module="test_par"):
+        proofs = [{"file": "guard.txt", "find": "guard", "replace": r, "path": f"m{i}"}
+                  for i, r in enumerate(replacements, 1)]
+        return {"belief": "b", "control": "C1", "kind": "invariant",
+                "runner": [f"tests/{module}.py::T::test_{n}" for n in runner], "proof": proofs}
+
+    def replay(self, belief, jobs, copies=True):
+        import json
+        from unittest import mock
+        for p in self.notes.glob("*.json"):
+            p.unlink()
+        (self.root / "fixture.txt").unlink(missing_ok=True)
+        stamp = (self.root / "guard.txt").stat().st_mtime_ns
+        with mock.patch.object(self.R, "ROOT", self.root), mock.patch("builtins.print"):
+            [(_b, ok, why)] = self.R.replay_all([belief], jobs)
+        self.assertEqual((self.root / "guard.txt").read_text(encoding="utf-8"), "guard\n")
+        if jobs > 1 and copies:
+            self.assertEqual((self.root / "guard.txt").stat().st_mtime_ns, stamp, "this tree was never mutated")
+        return (ok, why), [json.loads(p.read_text()) for p in self.notes.glob("*.json")]
+
+    def state_tree(self):
+        (self.root / "tests" / "test_state.py").write_text(STATE_TEST, encoding="utf-8")
+
+    def cli(self, belief, jobs):
+        import contextlib
+        import io
+        from unittest import mock
+        out = io.StringIO()
+        with mock.patch.object(self.R, "ROOT", self.root), mock.patch.object(self.R, "load", lambda: [belief]), \
+                contextlib.redirect_stdout(out):
+            rc = self.R.main(["--belief", "b", "--jobs", str(jobs)])
+        return rc, out.getvalue()
+
+    def test_the_mutations_of_one_belief_run_at_once_each_in_its_own_tree(self):
+        from unittest import mock
+        p = mock.patch.dict(os.environ, {"PAR_SLEEP": "0.8"})
+        p.start()
+        self.addCleanup(p.stop)
+        belief = self.belief("a-off one", "a-off two", "b-off three", "b-off four")
+        verdict, runs = self.replay(belief, 4)
+        self.assertEqual(verdict, (True, "red under each of 4 mutations, every owning test killed, green restored"))
+        from collections import Counter
+        mutated = [r for r in runs if r["guard"] != "guard"]
+        # each mutation runs both owning tests, whole, once (Gate A review, L1: two runs of one mutation and none
+        # of another passed a count of 8)
+        self.assertEqual(Counter((r["guard"], r["test"]) for r in mutated),
+                         Counter((g, t) for g in ("a-off one", "a-off two", "b-off three", "b-off four")
+                                 for t in ("a", "b")))
+        greens = [r for r in runs if r["guard"] == "guard"]
+        for tree in {r["tree"] for r in mutated}:
+            self.assertEqual(sorted(r["test"] for r in greens if r["tree"] == tree), ["a", "b"],
+                             "a copy runs a mutation only after one green run of the belief there")
+        for r in mutated:
+            # one mutation, never two: the guard of a run holds its own mutation only
+            self.assertEqual(sum(w in r["guard"] for w in ("one", "two", "three", "four")), 1, r)
+            self.assertNotEqual(Path(r["tree"]).resolve(), self.root.resolve(), "a worker mutates its own copy")
+        spans = sorted((r["start"], r["end"], r["guard"]) for r in mutated)
+        overlap = any(b[0] < a[1] and a[2] != b[2] for a, b in zip(spans, spans[1:]))
+        self.assertTrue(overlap, f"two mutations ran at the same time: {spans}")
+        self.assertGreater(len({r["tree"] for r in mutated}), 1, "more than one worker")
+
+    def test_the_answer_is_the_serial_one_for_every_count_of_jobs(self):
+        cases = (
+            self.belief("a-off b-off", "b-off"),
+            self.belief("a-off", "a-off "),                       # b is never red: ballast
+            self.belief("nothing slow", "nothing"),               # green under m1, which ends last
+            self.belief("a-off slow", "nothing", "also nothing"),  # the first that failed is m2, not m3
+        )
+        for belief in cases:
+            serial, _runs = self.replay(belief, 1)
+            for jobs in (2, 3):
+                with self.subTest(replace=[p["replace"] for p in belief["proof"]], jobs=jobs):
+                    self.assertEqual(self.replay(belief, jobs)[0], serial)
+        self.assertTrue(self.replay(cases[2], 2)[0][1].startswith("m1 (guard.txt): the owning tests stayed GREEN"))
+
+    def no_copy(self):
+        from unittest import mock
+
+        def refused(*_a):
+            raise AssertionError("a copy of the tree was made")
+        p = mock.patch.object(self.R, "_tree_copy", refused)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_one_job_or_one_mutation_stays_in_this_tree(self):
+        one = self.belief("a-off b-off")
+        self.assertTrue(self.R._serial([one], 4), "one mutation in all")
+        single = dict(one, proof=one["proof"][0], kind="mechanism")
+        self.assertTrue(self.R._serial([single], 4))
+        self.assertTrue(self.R._serial([one, one], 1))
+        self.assertFalse(self.R._serial([self.belief("a-off", "b-off")], 2))
+        # and the replay itself (Gate A review, L2): one mutation with two jobs runs here, with no copy
+        self.no_copy()
+        verdict, runs = self.replay(one, 2, copies=False)
+        self.assertEqual(verdict, (True, "red under each of 1 mutations, every owning test killed, green restored"))
+        self.assertEqual({Path(r["tree"]).resolve() for r in runs}, {self.root.resolve()})
+        self.assertEqual(len(runs), 4, "the green run and the mutation, each of both tests")
+
+    def test_a_copy_runs_a_mutation_only_after_a_green_run_there(self):
+        # Gate A review, B1: the green run ran in one copy, and a mutation without any effect ran in another, where
+        # the state of the green run was missing: a red there read as a kill
+        from unittest import mock
+        p = mock.patch.dict(os.environ, {"PAR_SLEEP": "0.5"})
+        p.start()
+        self.addCleanup(p.stop)
+        self.state_tree()
+        belief = self.belief("same one", "same two", "same three", "c-off", runner=("c",), module="test_state")
+        serial, _runs = self.replay(belief, 1)
+        self.assertTrue(serial[1].startswith("m1 (guard.txt): the owning tests stayed GREEN"), serial)
+        verdict, runs = self.replay(belief, 4)
+        self.assertEqual(verdict, serial)
+        mutated = [r for r in runs if r["guard"] != "guard"]
+        self.assertEqual(len(mutated), 4)
+        self.assertEqual([r for r in mutated if not r["fixture"]], [], "each copy ran the green run first")
+
+    def test_a_belief_that_is_not_green_in_a_copy_replays_here(self):
+        # Gate A review, H1: a copy has no .git; a test that needs it was red in the copy and failed the belief
+        self.state_tree()
+        (self.root / ".git").mkdir()
+        belief = self.belief("g-off one", "g-off two", runner=("g",), module="test_state")
+        serial, _runs = self.replay(belief, 1)
+        self.assertEqual(serial, (True, "red under each of 2 mutations, every owning test killed, green restored"))
+        verdict, runs = self.replay(belief, 2, copies=False)
+        self.assertEqual(verdict, serial)
+        here = [r for r in runs if Path(r["tree"]).resolve() == self.root.resolve()]
+        self.assertEqual(sorted(r["guard"] for r in here), ["g-off one", "g-off two", "guard"])
+
+    def test_no_mutation_runs_in_a_copy_where_the_belief_is_red(self):
+        # B1: the green run in a second copy is red; a mutation must not run there, the belief replays here
+        from unittest import mock
+        self.state_tree()
+        p = mock.patch.dict(os.environ, {"PAR_ROOT": str(self.root.resolve())})
+        p.start()
+        self.addCleanup(p.stop)
+        for replacements, ok in ((("h-off one", "h-off two"), True), (("h-off one", "same"), False)):
+            belief = self.belief(*replacements, runner=("h",), module="test_state")
+            serial, _runs = self.replay(belief, 1)
+            self.assertEqual(serial[0], ok, serial)
+            (self.notes / "token.txt").unlink(missing_ok=True)
+            with self.subTest(replace=replacements):
+                verdict, runs = self.replay(belief, 2, copies=False)
+                self.assertEqual(verdict, serial)
+                self.assertIn(False, [r["green"] for r in runs], "a second copy ran the belief red")
+                for tree in {r["tree"] for r in runs if r["guard"] != "guard"}:
+                    self.assertIn(True, [r["green"] for r in runs if r["tree"] == tree and r["guard"] == "guard"],
+                                  f"a mutation ran in {tree}, where the belief was not green")
+                # round 2, L1: the belief replayed here, whole: its green run and each of its mutations (the set; the
+                # records of test_h hold no time)
+                here = [r["guard"] for r in runs if Path(r["tree"]).resolve() == self.root.resolve()]
+                self.assertEqual(sorted(here), sorted(["guard", *replacements]))
+
+    def test_a_timeout_in_a_copy_fails_the_belief_with_no_replay_here(self):
+        # round 2, HIGH-1: each belief whose green run timed out in a copy replayed here, one after the other
+        verdict, here = self.fake_runs(self.belief("a-off", "b-off"), 2, {"tree-0": "timeout", "tree-1": "timeout"})
+        self.assertTrue(verdict[1].startswith("the owning tests gave no verdict before the mutation (a timeout)"),
+                        verdict)
+        self.assertFalse(verdict[0])
+        self.assertEqual(here, [], "nothing ran here")
+
+    def fake_runs(self, belief, jobs, unmutated, then=()):
+        """replay_all with run_tests replaced: in a copy named in `unmutated` the green run is red ("red") or cut
+        ("timeout"); a run of a mutation fails every owning test after 0.3 s. Returns the verdict and the runs here."""
+        import time
+        from unittest import mock
+        here, calls, lock = [], [], __import__("threading").Lock()
+
+        def run_tests(ids, root, belief_name=""):
+            root = Path(root).resolve()
+            guard = (root / "guard.txt").read_text(encoding="utf-8")
+            if root == self.root.resolve():
+                with lock:
+                    here.append(guard.strip())
+            if guard != "guard\n":
+                time.sleep(0.3)
+                return 1, {self.R.outcome_id(t): "fail" for t in ids}
+            how = None
+            if root != self.root.resolve():
+                with lock:
+                    calls.append(root.name)
+                    # by copy name, or by the order of the green runs in copies: "then" holds the answers after the
+                    # first green run (the one before the mutations)
+                    how = unmutated.get(root.name) or (then[len(calls) - 2] if 2 <= len(calls) < len(then) + 2
+                                                       else None)
+            if how == "timeout":
+                return self.R.TIMED_OUT, {self.R.outcome_id(t): "timeout" for t in ids}
+            if how == "red":
+                return 1, {self.R.outcome_id(t): "fail" for t in ids}
+            return 0, {self.R.outcome_id(t): "pass" for t in ids}
+        with mock.patch.object(self.R, "run_tests", run_tests), mock.patch.object(self.R, "ROOT", self.root), \
+                mock.patch("builtins.print"):
+            [(_b, ok, why)] = self.R.replay_all([belief], jobs)
+        return (ok, why), here
+
+    def test_a_timeout_in_any_copy_fails_the_belief_whatever_came_first(self):
+        # round 3, H2: only the first copy that was not green was looked at; an ordinary red in one copy hid a timeout
+        # in another, and the belief replayed here and passed
+        belief = self.belief("a-off b-off", "a-off b-off ", "a-off b-off  ")
+        # two copies: tree-0 is green and busy with a mutation; tree-1 answers red to m1 or m2 and, taken again at once
+        # by m3, a timeout: the ordinary red always comes first in proof order
+        verdict, here = self.fake_runs(belief, 2, {}, then=("red", "timeout"))
+        self.assertFalse(verdict[0], verdict)
+        self.assertIn("no verdict before the mutation (a timeout)", verdict[1])
+        self.assertEqual(here, [], "nothing ran here")
+
+    def test_two_beliefs_that_share_one_proof_keep_their_own_results(self):
+        # round 3, H3: the results were keyed by the identity of the proof dict; the second belief overwrote the first
+        from unittest import mock
+        proof = {"file": "guard.txt", "find": "guard", "replace": "a-off b-off"}
+        x = {"belief": "x", "control": "C1", "runner": ["tests/test_par.py::T::test_a"], "proof": proof}
+        y = dict(x, belief="y")
+        orig = self.R._replay_one
+
+        def raising_for_x(belief, p, root=self.R.ROOT):
+            if belief["belief"] == "x":
+                raise OSError("x could not write its mutation")
+            return orig(belief, p, root)
+        for jobs in (1, 2):
+            with self.subTest(jobs=jobs), mock.patch.object(self.R, "_replay_one", raising_for_x), \
+                    mock.patch.object(self.R, "ROOT", self.root), mock.patch("builtins.print"), \
+                    self.assertRaisesRegex(OSError, "x could not write"):
+                self.R.replay_all([x, y], jobs)
+
+    def test_a_stop_in_a_worker_makes_no_fresh_copy(self):
+        # Opus round 3, LOW-1: a copy was made again after a SystemExit
+        from unittest import mock
+        orig_copy, orig_one, copies = self.R._tree_copy, self.R._replay_one, []
+
+        def counted(tmp, n):
+            copies.append(n)
+            return orig_copy(tmp, n)
+
+        def stopping(belief, proof, root=self.R.ROOT):
+            if proof["path"] == "m1":
+                raise SystemExit("the replay was stopped")
+            return orig_one(belief, proof, root)
+        with mock.patch.object(self.R, "_tree_copy", counted), mock.patch.object(self.R, "_replay_one", stopping), \
+                self.assertRaises(SystemExit):
+            self.replay(self.belief("a-off", "b-off"), 2)
+        self.assertEqual(copies, [0, 1], "no copy after the stop")
+
+    def test_a_belief_with_one_mutation_runs_no_more_than_serially(self):
+        # round 2, MEDIUM-1: a green run in each copy added 19 to 42 % runs; with one mutation, the green run and the
+        # mutation are one task in one copy
+        import json
+        from unittest import mock
+        x = dict(self.belief("a-off", runner=("a",)), belief="x", kind="mechanism")
+        y = dict(self.belief("b-off", runner=("b",)), belief="y", kind="mechanism")
+        x["proof"], y["proof"] = x["proof"][0], y["proof"][0]
+        counts = {}
+        for jobs in (1, 2):
+            for p in self.notes.glob("*.json"):
+                p.unlink()
+            with mock.patch.object(self.R, "ROOT", self.root), mock.patch("builtins.print"):
+                verdicts = [(ok, why) for _b, ok, why in self.R.replay_all([x, y], jobs)]
+            self.assertEqual(verdicts, [(True, "red under the mutation, green restored")] * 2)
+            runs = [json.loads(p.read_text()) for p in self.notes.glob("*.json")]
+            counts[jobs] = len(runs)
+            for test in ("a", "b"):
+                trees = {r["tree"] for r in runs if r["test"] == test}
+                self.assertEqual(len(trees), 1, f"the green run and the mutation of test_{test} share one tree")
+        self.assertEqual(counts, {1: 4, 2: 4})
+
+    @unittest.skipUnless(os.name == "posix", "a SIGTERM to the parent process")
+    def test_a_signal_during_a_replay_here_stops_it_and_restores_the_file(self):
+        # round 2, LOW-1
+        from unittest import mock
+        self.state_tree()
+        (self.root / ".git").mkdir()
+        p = mock.patch.dict(os.environ, {"PAR_SIGNAL": "1"})
+        p.start()
+        self.addCleanup(p.stop)
+        belief = self.belief("g-off one", "g-off two", runner=("g",), module="test_state")
+        with self.assertRaises(SystemExit) as cut:
+            self.replay(belief, 2, copies=False)
+        self.assertEqual(cut.exception.code, 128 + 15)
+        self.assertEqual((self.root / "guard.txt").read_text(encoding="utf-8"), "guard\n")
+        import json
+        guards = [json.loads(p.read_text())["guard"] for p in self.notes.glob("*.json")]
+        self.assertIn("g-off one", guards)
+        self.assertNotIn("g-off two", guards, "the replay stopped at the signal")
+
+    def test_a_mutation_that_raised_is_not_hidden_by_a_replay_here(self):
+        # round 2, H1: mutation 1 raised in a copy, the other copy was not green, and the replay here passed: the
+        # exception was gone
+        from unittest import mock
+        self.state_tree()
+        p = mock.patch.dict(os.environ, {"PAR_ROOT": str(self.root.resolve())})
+        p.start()
+        self.addCleanup(p.stop)
+        orig = self.R._replay_one
+
+        def raising_in_a_copy(belief, proof, root=self.R.ROOT):
+            if Path(root).resolve() != self.root.resolve():
+                raise OSError("the restore failed")
+            return orig(belief, proof, root)
+        p = mock.patch.object(self.R, "_replay_one", raising_in_a_copy)
+        p.start()
+        self.addCleanup(p.stop)
+        belief = self.belief("h-off one", "h-off two", runner=("h",), module="test_state")
+        self.assertTrue(self.replay(belief, 1)[0][0])
+        (self.notes / "token.txt").unlink(missing_ok=True)
+        with self.assertRaisesRegex(OSError, "the restore failed"):
+            self.replay(belief, 2, copies=False)
+
+    def test_a_copy_is_not_used_again_after_a_mutation_raised_or_was_not_restored(self):
+        # round 2, H1: the copy went back to the queue and could hold the mutation
+        import json
+        import time
+        from unittest import mock
+        import threading
+        orig = self.R._replay_one
+        for how in ("raise", "unrestored"):
+            cut, after_cut = {}, threading.Event()
+
+            def first_breaks(belief, proof, root=self.R.ROOT):
+                if proof["path"] == "m1":
+                    cut.update(tree=str(Path(root).resolve()), at=time.time())
+                    after_cut.set()
+                    if how == "raise":
+                        raise OSError("the restore failed")
+                    return False, "the file was not restored", set()
+                # every other mutation waits for the cut, so mutations are still to run when it comes: on a slow
+                # runner (Windows) the other worker ran m2..m6 before the green run of m1 ended
+                after_cut.wait(120)
+                return orig(belief, proof, root)
+            belief = self.belief("a-off b-off", "a-off", "b-off", "a-off b-off ", "a-off  ", "b-off  ")
+            with self.subTest(how=how), mock.patch.object(self.R, "_replay_one", first_breaks):
+                for p in self.notes.glob("*.json"):
+                    p.unlink()
+                if how == "raise":
+                    with self.assertRaisesRegex(OSError, "the restore failed"):
+                        self.replay(belief, 2)
+                else:
+                    self.assertEqual(self.replay(belief, 2)[0], (False, "m1 (guard.txt): the file was not restored"))
+                runs = [json.loads(p.read_text()) for p in self.notes.glob("*.json")]
+                later = [r for r in runs if r["start"] > cut["at"]]
+                self.assertTrue(later, "other mutations ran after the cut")
+                self.assertEqual([r for r in later if str(Path(r["tree"]).resolve()) == cut["tree"]], [],
+                                 "no run in the copy of the cut")
+
+    def test_a_temporary_folder_inside_the_tree_keeps_the_replay_here(self):
+        # Gate A review, M1: TMPDIR=$PWD/tmp made the copy of the tree copy itself
+        from unittest import mock
+        inner = self.root / "tmp"
+        inner.mkdir()
+        p = mock.patch.object(tempfile, "tempdir", str(inner))
+        p.start()
+        self.addCleanup(p.stop)
+        self.no_copy()
+        belief = self.belief("a-off", "b-off")
+        with mock.patch.object(self.R, "ROOT", self.root):
+            self.assertTrue(self.R._serial([belief], 2))
+        self.assertFalse(self.R._serial([belief], 2), "a temporary folder outside the tree")
+        verdict, runs = self.replay(belief, 2, copies=False)
+        self.assertEqual(verdict, (True, "red under each of 2 mutations, every owning test killed, green restored"))
+        self.assertEqual({Path(r["tree"]).resolve() for r in runs}, {self.root.resolve()})
+        self.assertEqual([p.name for p in inner.glob("maisecrets-replay-*")], [], "no folder for copies")
+
+    def test_one_belief_prints_the_same_lines_for_every_count_of_jobs(self):
+        # Gate A review, M2: with two jobs a failure printed a second line, "failed: ..."
+        for belief in (self.belief("nothing", "a-off b-off"), self.belief("a-off", "b-off")):
+            rc1, out1 = self.cli(belief, 1)
+            with self.subTest(replace=[p["replace"] for p in belief["proof"]]):
+                self.assertEqual(len(out1.splitlines()), 2, out1)
+                self.assertEqual(self.cli(belief, 2), (rc1, out1.replace("(1 job(s))", "(2 job(s))")))
+
+    def test_a_later_mutation_that_raises_does_not_hide_an_earlier_failure(self):
+        # Gate A review, M3: replay() stops at its first failure and never meets a later error
+        from unittest import mock
+        orig = self.R._replay_one
+
+        def raising(belief, proof, root=self.R.ROOT):
+            if proof["path"] == "m2":
+                raise OSError("the mutation could not be written")
+            return orig(belief, proof, root)
+        p = mock.patch.object(self.R, "_replay_one", raising)
+        p.start()
+        self.addCleanup(p.stop)
+        first_fails = self.belief("nothing", "a-off b-off")
+        serial, _runs = self.replay(first_fails, 1)
+        self.assertTrue(serial[1].startswith("m1 (guard.txt): the owning tests stayed GREEN"), serial)
+        self.assertEqual(self.replay(first_fails, 2)[0], serial)
+        for jobs in (1, 2):
+            with self.subTest(jobs=jobs), self.assertRaisesRegex(OSError, "could not be written"):
+                self.replay(self.belief("a-off", "b-off"), jobs)
+
+
+@unittest.skipUnless(os.environ.get("MAISECRETS_REPLAY_STRESS") == "1" and tomllib is not None,
+                     "a stress check of about 6 minutes: MAISECRETS_REPLAY_STRESS=1")
+class TimingStressTests(unittest.TestCase):
+    """The timing beliefs under the load of their own workers. A test of c1 that crosses a deadline of wall time (7 s
+    a call in tests/_timing.py, the 60 s of finishes() in tests/test_scan_never_backtracks.py) fails like a kill, so a
+    mutation without any effect would read as killed. Six such mutations run here among the 31 of c1, with --jobs 6
+    (or MAISECRETS_REPLAY_STRESS_JOBS); none may be red. Measured 2026-12-26: 12 of them at a load of up to 66, none
+    red. Run it again on a new runner or after a change to the timing tests."""
+
+    BELIEF = "c1-a-long-run-after-a-label-scans-in-linear-time"
+    NOOPS = (("maisecrets/detection/value_checks.py", "import bisect\n"),
+             ("maisecrets/detection/own_rules.py", "from .lazy_regex import LazyRx as _LazyRx\n"),
+             ("maisecrets/detection/core.py", "import contextlib\n"))
+
+    def test_no_mutation_without_effect_is_red_under_the_load_of_the_workers(self):
+        from unittest import mock
+        import replay_can_fail as R
+        tmp = tempfile.mkdtemp(prefix="maisecrets-replay-stress-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        copy = R._tree_copy(tmp, 0)
+        [c1] = [b for b in R.load() if b["belief"] == self.BELIEF]
+        noops = [{"file": f, "find": a, "replace": f"{a}_STRESS_NOOP_{k} = 0\n", "path": f"noop {k}"}
+                 for k, (f, a) in enumerate(self.NOOPS * 2)]
+        proofs = list(R.proofs_of(c1))
+        belief = dict(c1, proof=noops[:2] + proofs[:15] + noops[2:4] + proofs[15:] + noops[4:])
+        seen = {}
+        orig = R._replay_one
+
+        def logged(b, proof, root=R.ROOT):
+            result = orig(b, proof, root)
+            if proof["path"].startswith("noop "):
+                seen[proof["path"]] = result
+            return result
+        jobs = int(os.environ.get("MAISECRETS_REPLAY_STRESS_JOBS", "6"))
+        with mock.patch.object(R, "ROOT", copy), mock.patch.object(R, "_replay_one", logged), \
+                mock.patch("builtins.print"):
+            R.replay_all([belief], jobs)
+        self.assertEqual(sorted(seen), [f"noop {k}" for k in range(6)])
+        for path, (ok, why, red) in sorted(seen.items()):
+            with self.subTest(path=path):
+                self.assertEqual((ok, red), (False, set()), why)
+                self.assertIn("stayed GREEN", why)
 
 
 if __name__ == "__main__":

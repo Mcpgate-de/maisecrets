@@ -9,8 +9,8 @@ runner = ["tests/test_detect_rules.py::AuthSchemeAnyCaseTests::test_a_scheme_wor
 [[proof]]
 path = "the scheme word in exact case only"
 file = "maisecrets/detection/own_rules.py"
-find = '''r"(?<![\w-])(?ai:Bearer|Basic)[ \t]+([A-Za-z0-9._~+/=-]{16,})"},'''
-replace = '''r"(?<![\w-])(?:Bearer|Basic)[ \t]+([A-Za-z0-9._~+/=-]{16,})"},'''
+find = '''r"(?<![\w-])(?:(?ai:Bearer|Basic)[ \t]+|'''
+replace = '''r"(?<![\w-])(?:(?:Bearer|Basic)[ \t]+|'''
 
 [[proof]]
 path = "the rule has no filter of auth-scheme"
@@ -61,7 +61,7 @@ replace = '''            got = run(text, mine_on, mine, plain) if label and not 
 [[proof]]
 path = "a short rest is a hit"
 file = "maisecrets/detection/late_rules.py"
-find = '''            if b - a >= _MIN_REST]'''
+find = '''            if b - a >= _MIN_REST or _ESCAPED_SLASH_RE.match(text, a)]'''
 replace = '''            if b - a >= 1]'''
 
 [[proof]]
@@ -118,7 +118,8 @@ replace = '''    from .fields import label_words
 [[proof]]
 path = "Proxy-Authorization is no Authorization field"
 file = "maisecrets/detection/late_rules.py"
-find = '''_AUTH_NAMES = frozenset(("authorization", "proxy-authorization", "proxy_authorization", "proxyauthorization"))'''
+find = '''_AUTH_NAMES = frozenset(("authorization", "proxy-authorization", "proxy_authorization", "proxyauthorization",
+                         "http_authorization", "http_proxy_authorization"))'''
 replace = '''_AUTH_NAMES = frozenset(("authorization",))'''
 
 [[proof]]
@@ -150,7 +151,7 @@ replace = '''for m in run(_AUTH_LABEL + text[x:y].split(chr(0x200b))[0], mine_on
 [[proof]]
 path = "a part that the name service cut needs no minimum length"
 file = "maisecrets/detection/late_rules.py"
-find = '''           if m.kind != AUTH_ID or b - a >= _MIN_REST] if parts else []'''
+find = '''           if m.kind != AUTH_ID or b - a >= _MIN_REST or _ESCAPED_SLASH_RE.match(text, a)] if parts else []'''
 replace = '''           ] if parts else []'''
 
 [[proof]]
@@ -190,9 +191,11 @@ replace = '''                for x, y in [(a, b)]:'''
 [[proof]]
 path = "a scheme word in the run after another match is not read"
 file = "maisecrets/detection/late_rules.py"
-find = '''    parts = [(m.start(), _FIELD_TAIL_RE.match(text, m.end(), b).end()) for m in _FIELD_SCHEME_RE.finditer(text, a, b)]'''
+find = '''    parts = sorted((m.start(), _FIELD_TAIL_RE.match(text, m.end(), b).end())
+                   for rx in (_FIELD_SCHEME_RE, _FIELD_TOKEN_RE) for m in rx.finditer(text, a, b))'''
 replace = '''    out = []
-    for m in _FIELD_SCHEME_RE.finditer(text, a, b):
+    for m in sorted((m for rx in (_FIELD_SCHEME_RE, _FIELD_TOKEN_RE) for m in rx.finditer(text, a, b)),
+                    key=lambda m: m.start()):
         if not out or m.start() >= out[-1][1]:
             out.append((m.start(), _FIELD_TAIL_RE.match(text, m.end(), b).end()))
     parts = out'''
@@ -200,9 +203,10 @@ replace = '''    out = []
 [[proof]]
 path = "a scheme word inside an earlier match is read again"
 file = "maisecrets/detection/late_rules.py"
-find = '''for m in _FIELD_SCHEME_RE.finditer(text, a, b)]
+find = '''for rx in (_FIELD_SCHEME_RE, _FIELD_TOKEN_RE) for m in rx.finditer(text, a, b))
     if channel'''
-replace = '''for m in filter(None, (_FIELD_SCHEME_RE.match(text, i, b) for i in range(a, b)))]
+replace = '''for rx in (_FIELD_SCHEME_RE, _FIELD_TOKEN_RE)
+                   for m in filter(None, (rx.match(text, i, b) for i in range(a, b))))
     if channel'''
 
 [[proof]]

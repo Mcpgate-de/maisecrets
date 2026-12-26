@@ -1,0 +1,19 @@
+# c21-the-session-text-names-the-readable-ssh-form: an invariant belief. Each mutation must turn at least one owning test red, and each owning test must be red under at least one mutation.
+belief = "c21-the-session-text-names-the-readable-ssh-form"
+kind = "invariant"
+control = "C21"
+serves = ["M3.4"]
+statement = "With ssh_consent on, the Claude Code and Cowork session text names the ssh form the hook reads (ssh HOST 'remote command', no . or source, alias, eval or variable as the program in the same command); without consent, and for Codex, which reads the form in its refusal, it does not. The lesson module is imported only with consent on, and a failure to import it costs this sentence only, never the session start (#281)."
+runner = ["tests/test_ssh_consent.py::AgentLearnsTheReadableFormOfIssue281Tests::test_the_session_text_names_the_readable_form_where_consent_asks", "tests/test_ssh_consent.py::AgentLearnsTheReadableFormOfIssue281Tests::test_a_lesson_module_that_fails_to_import_never_stops_the_session_start"]
+
+[[proof]]
+path = "the session text never names the form"
+file = "maisecrets/hooks.py"
+find = '''        return " " + consent_lessons.FORM_RULE'''
+replace = '''        return ""'''
+
+[[proof]]
+path = "a failed import stops the session start"
+file = "maisecrets/hooks.py"
+find = '''    except Exception as exc:  # noqa: BLE001 - the session start must not depend on the lesson module'''
+replace = '''    except ZeroDivisionError as exc:'''

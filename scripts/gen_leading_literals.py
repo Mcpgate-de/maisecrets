@@ -32,7 +32,8 @@ def wanted() -> dict:
         for r in rules:
             matcher = registry.matcher_of(r.id, source)
             pattern = getattr(r.regex, "pattern", None)
-            if r.keywords or source == "user" or matcher not in ("", "regex") or not isinstance(pattern, str):
+            if (r.keywords or source == "user" or matcher not in prefilter.LITERAL_MATCHERS
+                    or not isinstance(pattern, str)):
                 continue
             lit, icase = prefilter.parsed_literal(r.regex)
             entry = [lit, bool(icase) if lit else False]

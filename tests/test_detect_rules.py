@@ -1490,9 +1490,9 @@ class AuthSchemeAnyCaseTests(unittest.TestCase):
     """#243: an HTTP auth scheme word is case-insensitive (RFC 9110 11.1). auth-scheme keeps `Bearer` and `Basic` as
     before; after an Authorization label, the late rule auth-scheme-any-case reads bearer, BASIC and the other cases
     exactly as auth-scheme reads the exact word: the same value class, length and filter, and the same fixture check.
-    It adds only where no other hit is. Digest, Token and Negotiate are no scheme of either rule: a docker digest, a
-    hash and a VIN followed the first two in the false-alarm bank, and the NTLM messages 1 and 2 after Negotiate hold
-    no secret."""
+    It adds only where no other hit is. With no label, Digest, Token and Negotiate are no scheme of either rule: a
+    docker digest, a hash and a VIN followed the first two in the false-alarm bank, and the NTLM messages 1 and 2 after
+    Negotiate hold no secret. After a label, Token and OAuth read as bearer, and Digest gives its response= (#282)."""
     TOK = "T243" + "9f3a7c1e5b" * 4
     FRAMES = ("{s} {t}", "{s} {t}\nnext line", "Authorization: {s} {t}", "Authorization: '{s} {t}'",
               '{{"authorization": "{s} {t}"}}', "{s}\t{t}", "[{s} {t}]", "({s} {t})",
@@ -1578,12 +1578,18 @@ class AuthSchemeAnyCaseTests(unittest.TestCase):
         self.assertEqual(base["corpus_sha256"], c.field_digest(), "the field texts changed: write the snapshot again")
         self.assertTrue(base["commit"].startswith(c.BASE))
         self.assertEqual(base["cases"]["17"]["scan"], [[6, 57]])
+        # a second gain (#282): token is a scheme word in a field, so in layout json, where no rule of the base reads
+        # `Bearer token <value>`, the value after token is one hit (in layout lines label-prose-key takes it first)
+        token_case = c.FIELD_TEXTS.index("{Be} token {T}")
         gains = 0
         for i in range(len(c.FIELD_TEXTS)):
             want = dict(base["cases"][str(i)])
             self.assertTrue(all(x in want["lines"] for x in want["json"]))
             gains += want["json"] != want["lines"]
             want["json"] = want["lines"]
+            if i == token_case:
+                self.assertEqual(want["json"], [])
+                want["json"] = [[13, 13 + len(c.TOK)]]
             for words in (c.FIELD_EXACT,) + c.FIELD_CASES:
                 text = c.field_text(i, words)
                 with self.subTest(text=text):
@@ -2114,7 +2120,8 @@ class AuthSchemeAnyCaseTests(unittest.TestCase):
         assert_linear(self, lambda t: detect.findings(t, channel="tool"),
                       lambda n: (line * (n // len(line) + 1))[:n], 64000)
 
-    def test_digest_token_and_negotiate_are_no_scheme_of_the_rules(self):
+    def test_a_lone_value_after_digest_negotiate_and_token_with_no_label_are_no_scheme_of_the_rules(self):
+        # #282: Token after a label and the response= of a Digest list are read (tests/test_auth_token_scheme.py)
         for text in ("FROM golang@sha256 digest public.ecr.aws/docker/library/golang",
                      "token 1HGBH41JXMN109186", "Authorization: Negotiate " + "TlRMTVNTUAAB" + "AAAAB4IIog" * 3,
                      "Authorization: Digest " + self.TOK):
