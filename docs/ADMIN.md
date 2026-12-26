@@ -384,7 +384,25 @@ nothing (#141). A comment after the remote words (`ssh lb1 uptime # note`) is no
   an approved alias elsewhere, and a list of writers is never complete
   (`rsync`, `tar -C`, `ln -s` …), so only reads are listed (`cat`, `ls`,
   `grep`, `head`, `diff` …), and a redirect into `.ss…` asks too. Write and
-  Edit on `~/.ssh` ask as well.
+  Edit on `~/.ssh` ask as well. In Claude Code the question goes to you
+  only. So for a Bash command the AI reads the form that maisecrets can
+  read (`ssh HOST 'remote command'`, ssh as its own command) at the session
+  start. After a question about an unreadable form that you allowed, it reads
+  the form again in the result of that call; after a no, only the session
+  start tells it. This is best effort: the lesson waits at most one hour for
+  the result, in a small file of its own (`consent-lessons.json`). A file
+  that is busy, slow or cannot be read costs the lesson, never an approval,
+  and it never delays the question. A subagent
+  does not get the session start text (maisecrets has no SubagentStart
+  hook); it reads the form only in the result of an allowed call. A command
+  over the length limit gets "shorten the command", a script whose text
+  names a path under `~/.ssh` (a path part exactly `.ssh`) gets "use the
+  file edit tool", and a startup file, `rsync -e` or `RSYNC_RSH`, a name
+  such as `report.sshlog`, a transport setting (`GIT_SSH_COMMAND`,
+  `core.sshCommand`) or any other reason gets nothing. Other questions (a
+  write, changed ssh files, a value) still come. Codex keeps its own
+  refusal, which names the form `ssh HOST 'remote command'` for every
+  unreadable form.
 - **An ssh word asks only where a command starts it** (#15): as the command
   word; after a launcher (`env`, `xargs`, `timeout`, `setsid`, `sshpass`,
   `tmux` …) or as an argument of its own of any other program, unless it

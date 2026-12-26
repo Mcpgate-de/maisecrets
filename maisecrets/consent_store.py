@@ -155,9 +155,14 @@ _AS_WRITTEN = ("An approval and an autonomous host hold for the host as maisecre
                "name. ")
 
 
+def unread_form(c: dict) -> bool:
+    """Whether an ask is for a form the hook cannot read (the first branch of ask_text)."""
+    return c["kind"] == "unknown" or not c["hosts"]
+
+
 def ask_text(c: dict, n: int = 1) -> str:
     """The question of a Claude Code ask for an ssh write (hooks._consent_ask_text counts n)."""
-    if c["kind"] == "unknown" or not c["hosts"]:
+    if unread_form(c):
         return (f"maisecrets: this command starts ssh in a form the hook cannot read ({c['why']}). Allow it only if "
                 "you know what it does on the remote side. The next one asks again.")
     named = ", ".join(c["named"])
