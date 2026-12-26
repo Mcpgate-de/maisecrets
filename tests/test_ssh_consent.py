@@ -9,6 +9,7 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -20,7 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _isolate  # noqa: E402,F401  first: a temp vault home, never the real one
 from _timing import SLACK, cpu_best, cpu_per_call  # noqa: E402
 
-from maisecrets import consent_store, hooks, ssh_consent  # noqa: E402
+from maisecrets import consent_lessons, consent_store, hooks, ssh_consent  # noqa: E402
 from maisecrets.vault import HOME  # noqa: E402
 import _hygiene  # noqa: E402
 from _hygiene import CLAUDE, CODEX  # noqa: E402
@@ -39,7 +40,7 @@ def tearDownModule():  # noqa: N802 - unittest hook
 
 def _reset() -> None:
     Path(HOME, "config.json").write_text(TEST_CONFIG)
-    for f in ("index.json", "vault.json", "audit.log", consent_store.STORE):
+    for f in ("index.json", "vault.json", "audit.log", consent_store.STORE, consent_lessons.STORE):
         try:
             os.unlink(Path(HOME, f))
         except FileNotFoundError:
@@ -2177,6 +2178,456 @@ class ConsentFlowTests(unittest.TestCase):
             self.assertTrue(cfg["ssh_consent"])
         finally:
             _reset()
+
+
+# #281 (field case, 2026-12-26): `. ./env.sh && ssh web1 'curl …/health'` asked the person, and the agent never learned
+# why: Claude Code shows the ask text to the person only. The host, the file and the URL are synthetic
+_UNREAD_281 = ". ./ms281-env.sh && ssh web1 'curl -s http://localhost:8080/health'"
+_FORM_281 = "ssh HOST 'remote command'"
+
+
+_OFF_281 = {"ssh_consent": False}
+
+
+def _post_281(command: str, client: dict = CLAUDE, cfg: dict | None = ON, failed: bool = False,
+              stdout: str = "ok", call: str = "tu281", agent: str | None = None) -> dict:
+    payload = {"tool_name": "Bash", "tool_input": {"command": command}, "session_id": "S1", "tool_use_id": call,
+               **client, **({"agent_id": agent} if agent else {})}
+    if failed:
+        payload.update(hook_event_name="PostToolUseFailure", error=f"Exit code 7\n{stdout}")
+    else:
+        payload.update(hook_event_name="PostToolUse",
+                       tool_response={"stdout": stdout, "stderr": "", "interrupted": False})
+    with mock.patch.object(hooks, "load_config", return_value={**hooks.load_config(), **(cfg or {})}):
+        return hooks.HANDLERS["post-tool-failure" if failed else "post-tool"](payload)
+
+
+def _context_281(out: dict) -> str:
+    return (out.get("hookSpecificOutput") or {}).get("additionalContext") or ""
+
+
+def _pair_281(command: str, cfg: dict | None = ON, client: dict = CLAUDE, agent: str | None = None,
+              post_agent: str | None = "same", call: str = "tu281", failed: bool = False, posts: int = 1,
+              post_cfg: dict | None = None, stdout: str = "ok") -> tuple[dict, list[dict]]:
+    """PreToolUse, then the client's PostToolUse (or PostToolUseFailure) of the same call: the input the client ran
+    (updatedInput when PreToolUse gave one), the same session, agent and tool_use_id."""
+    extra = {"tool_use_id": call, **({"agent_id": agent} if agent else {})}
+    pre = _pre(command, client=client, cfg=cfg, **extra)
+    ran = pre.get("hookSpecificOutput", {}).get("updatedInput", {}).get("command", command)
+    who = agent if post_agent == "same" else post_agent
+    outs = [_post_281(ran, client, cfg if post_cfg is None else post_cfg, failed=failed, stdout=stdout, call=call,
+                      agent=who) for _ in range(posts)]
+    return pre, outs
+
+
+def _asked_form(pre: dict) -> bool:
+    return _decision(pre) == "ask" and "a form the hook cannot read" in pre["hookSpecificOutput"].get(
+        "permissionDecisionReason", "")
+
+
+class AgentLearnsTheReadableFormOfIssue281Tests(unittest.TestCase):
+    """#281: a Claude Code agent learns the ssh form the hook reads: from the session text, and after an ask for a form
+    the hook cannot read from the result of that call. Codex is refused with the form and stays as it was."""
+
+    def setUp(self):
+        _reset()
+        self.addCleanup(_unserve_all)
+        # a loaded test machine must not cost a lesson that these tests expect; the budget tests set it back
+        budget = mock.patch.object(consent_lessons, "BUDGET_SECONDS", 10)
+        budget.start()
+        self.addCleanup(budget.stop)
+
+    def test_the_session_text_names_the_readable_form_where_consent_asks(self):
+        from maisecrets import cowork
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_ENTRYPOINT": "cli"}):
+            on = hooks.session_context(ON, "claude")
+            off = hooks.session_context({}, "claude")
+        self.assertIn(f"Start ssh as its own command, as {_FORM_281}.", on)
+        for word in (". ", "source", "alias", "eval", "variable as the program", "asks the user"):
+            self.assertIn(word, on[on.index("Start ssh"):])
+        self.assertNotIn(_FORM_281, off, "without ssh_consent nothing asks: the sentence is noise")
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_ENTRYPOINT": cowork.ENTRYPOINT}):
+            self.assertIn(_FORM_281, hooks.session_context(ON, "claude"), "Cowork runs Claude Code and asks too")
+        self.assertNotIn("Start ssh", hooks.session_context(ON, "codex"), "Codex reads the form in its refusal")
+
+    def test_a_lesson_module_that_fails_to_import_never_stops_the_session_start(self):
+        # Opus review round 3, LOW-2: imported only with consent on, and its failure costs the sentence only
+        import maisecrets
+        saved = maisecrets.__dict__.pop("consent_lessons")
+        self.addCleanup(setattr, maisecrets, "consent_lessons", saved)
+        with mock.patch.dict(sys.modules, {"maisecrets.consent_lessons": None}), \
+                mock.patch.dict(os.environ, {"CLAUDE_CODE_ENTRYPOINT": "cli"}):
+            off = hooks.session_context({}, "claude")
+            on = hooks.session_context(ON, "claude")
+        self.assertTrue(off and on)
+        self.assertNotIn("Start ssh", on, "the import failed: no sentence, and no error")
+        self.assertEqual(on, off)
+
+    def test_after_an_ask_for_an_unread_form_the_result_names_why_and_the_form_once(self):
+        pre, (out, again) = _pair_281(_UNREAD_281, posts=2)
+        self.assertTrue(_asked_form(pre), pre)
+        context = _context_281(out)
+        self.assertEqual(context.count(_FORM_281), 1, context)
+        self.assertEqual(context.count("asked the user before this command ran"), 1, context)
+        self.assertIn("a form the hook cannot read", context)
+        # it promises only the question it explains (Codex review of fad1ccef, MEDIUM-4)
+        self.assertIn("a read-only command gets no question about an unreadable ssh form; other approval rules still "
+                      "apply.", context)
+        self.assertNotIn("runs without a question", context)
+        # a fixed text: no host, file, URL or reason taken from the command
+        for part in ("web1", "ms281-env", "localhost", "8080", "curl"):
+            self.assertNotIn(part, context)
+        self.assertNotIn(_FORM_281, json.dumps(again), "a second delivery of the same call gets nothing")
+
+    def test_each_unread_ssh_start_gets_the_form_lesson(self):
+        # the reasons with the category "form" (Call.cat, _Why): ssh itself starts in a form the hook cannot read
+        for command in ('eval "ssh web1 uptime"', "bash <<< 'ssh web1 uptime'", "echo 'ssh web1 uptime' | bash",
+                        "PATH=./ms281-bin:$PATH; ssh web1 uptime", 'CMD=ssh; $CMD web1 uptime'):
+            with self.subTest(command):
+                pre, (out,) = _pair_281(command, call="tu281f")
+                self.assertTrue(_asked_form(pre), pre)
+                self.assertEqual(_context_281(out).count(_FORM_281), 1, pre)
+
+    def test_every_unread_reason_names_its_category(self):
+        # Codex review round 3, L1: a reason with no category and a reason with no advice look the same; "none" says
+        # it on purpose. Statically, every unread Call and every reason of _starts_here names one ...
+        import ast
+        tree = ast.parse(Path(ssh_consent.__file__).read_text(encoding="utf-8"))
+        bare = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "Call":
+                kind = node.args[2] if len(node.args) > 2 else None
+                fixed = isinstance(kind, ast.Constant) and kind.value in ("read", "write", "deny")
+                if not fixed and len(node.args) < 5 and not any(k.arg == "cat" for k in node.keywords):
+                    bare.append(node.lineno)
+        for fn in (n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)
+                   and n.name in ("_starts_here", "_write_runs")):     # _program_change: _start_cat at its caller
+            for ret in (n for n in ast.walk(fn) if isinstance(n, ast.Return) and n.value is not None):
+                values = [ret.value.body, ret.value.orelse] if isinstance(ret.value, ast.IfExp) else [ret.value]
+                bare += [ret.lineno for v in values if isinstance(v, ast.JoinedStr)
+                         or isinstance(v, ast.Constant) and v.value]
+        self.assertEqual(bare, [], "lines of maisecrets/ssh_consent.py with an unread reason and no category")
+        # ... and in real verdicts, each unknown call carries a category from the known set
+        known = {"form", "length", "ssh-dir", "startup", "rsync-shell", "transport", "none"}
+        commands = [_UNREAD_281, 'eval "ssh web1 uptime"', "echo 'ssh web1 uptime' | bash", "CMD=ssh; $CMD web1 x",
+                    "ssh -o ProxyCommand=x web1 uptime", "ssh", "ssh 'web$1' uptime", "ssh -l a b@web1 uptime",
+                    "sudo -u bob ssh web1 uptime", "mosh --ssh='ssh -p 2' web1", "sftp -b cmds web1",
+                    "scp 'a b':x .", "RSYNC_RSH=ssh rsync -a . web1:/x", "rsync -e 'ssh -p 2' . web1:/x",
+                    "PATH=./x:$PATH ssh web1 uptime", "export GIT_SSH_COMMAND='ssh -i k'; git push",
+                    "find . -exec ssh web1 uptime \\;", "docker run img ssh web1", "git -c core.sshCommand=x push",
+                    "echo ok > report.sshlog", "sed -i s/a/b/ ~/.ssh/ms281_known", 'echo "ssh web1" >> ~/.bashrc',
+                    "echo " + "a" * (ssh_consent.MAX_READ + 10) + "; ssh web1 uptime",
+                    "trap 'ssh web1 reboot' EXIT; eval x", "bash -c 'ssh web1 uptime'", "fish -C'ssh web1 uptime'"]
+        seen = set()
+        for command in commands:
+            verdict = ssh_consent.classify(command, parse)
+            for call in verdict.calls:
+                if call.kind == "unknown":
+                    with self.subTest(command, why=call.why):
+                        self.assertIn(call.cat, known)
+                    seen.add(call.cat)
+        self.assertTrue({"form", "length", "ssh-dir", "none", "rsync-shell", "transport"} <= seen, seen)
+
+    def test_the_record_of_an_ask_holds_no_session_host_call_or_command(self):
+        self.assertTrue(_asked_form(_pre(_UNREAD_281, tool_use_id="tu281")))
+        stored = Path(HOME, consent_lessons.STORE).read_text()
+        self.assertIn('"form"', stored)
+        for word in ("S1", "web1", "tu281", "curl", "ms281-env"):
+            self.assertNotIn(word, stored)
+        self.assertFalse(Path(HOME, consent_store.STORE).exists(), "the lesson never writes the consent store")
+
+    def test_the_record_decides_not_the_config_or_the_command_at_post_time(self):
+        # Codex review MEDIUM-3: consent switched off between the events still gets the lesson of the real ask
+        pre, (out,) = _pair_281(_UNREAD_281, post_cfg=_OFF_281)
+        self.assertTrue(_asked_form(pre))
+        self.assertEqual(_context_281(out).count(_FORM_281), 1)
+
+    def test_the_lesson_sits_beside_a_masked_result_and_holds_no_value(self):
+        token = "ghp_" + "Zq8mT3vK1pW7nR4xL0sY6uB9cD2eF5gH1jA3"
+        _pre_out, (out,) = _pair_281(_UNREAD_281, stdout=f"token={token}")
+        context = _context_281(out)
+        self.assertNotIn(token, json.dumps(out))
+        self.assertIn("maisecrets masked", context)
+        self.assertEqual(context.count(_FORM_281), 1, context)
+
+    def test_a_failed_call_after_the_ask_gets_the_lesson_once(self):
+        pre, (out, again) = _pair_281(_UNREAD_281, failed=True, posts=2, stdout="curl: (7) Failed to connect")
+        self.assertTrue(_asked_form(pre))
+        self.assertEqual(out["hookSpecificOutput"]["hookEventName"], "PostToolUseFailure")
+        self.assertEqual(_context_281(out).count(_FORM_281), 1)
+        self.assertNotIn(_FORM_281, json.dumps(again))
+
+    def test_a_subagent_ask_teaches_only_that_subagent(self):
+        pre, (main,) = _pair_281(_UNREAD_281, agent="sub281", post_agent=None)
+        self.assertTrue(_asked_form(pre))
+        self.assertNotIn(_FORM_281, json.dumps(main), "the main thread did not run that call")
+        _pre_out, (sub,) = _pair_281(_UNREAD_281, agent="sub281", call="tu281b")
+        self.assertEqual(_context_281(sub).count(_FORM_281), 1)
+
+    def test_another_call_of_the_session_gets_no_lesson(self):
+        self.assertTrue(_asked_form(_pre(_UNREAD_281, tool_use_id="tu281")))
+        self.assertNotIn(_FORM_281, json.dumps(_post_281(_UNREAD_281, call="tu281-other")))
+        self.assertEqual(_context_281(_post_281(_UNREAD_281)).count(_FORM_281), 1)
+
+    def test_no_lesson_where_nothing_asked_about_the_form(self):
+        cases = {"a read runs": ("ssh web1 'curl -s http://localhost:8080/health'", CLAUDE, ON),
+                 "a write asks with its host": ("ssh web1 'systemctl restart nginx'", CLAUDE, ON),
+                 "no ssh": ("ls -la", CLAUDE, ON),
+                 "a mention is no call": ("grep -n 'ssh web1' README.md", CLAUDE, ON),
+                 "consent off": (_UNREAD_281, CLAUDE, _OFF_281),
+                 "Codex is refused with the form": (_UNREAD_281, CODEX, ON)}
+        for name, (command, client, cfg) in cases.items():
+            for failed in (False, True):
+                with self.subTest(name, failed=failed):
+                    pre, (out,) = _pair_281(command, cfg=cfg, client=client, failed=failed)
+                    self.assertFalse(_asked_form(pre) and client is CLAUDE, "the premise")
+                    self.assertNotIn(_FORM_281, json.dumps(out))
+        payload = {"tool_name": "PowerShell", "tool_input": {"command": _UNREAD_281}, "session_id": "S1",
+                   "tool_use_id": "tu281", "tool_response": {"stdout": "ok"}, **CLAUDE}
+        with mock.patch.object(hooks, "load_config", return_value={**hooks.load_config(), **ON}):
+            hooks.pre_tool(payload)
+            self.assertNotIn(_FORM_281, json.dumps(hooks.HANDLERS["post-tool"](payload)),
+                             "PowerShell asks with its own text (_consent_gate)")
+
+    @unittest.skipIf(os.name == "nt", "the ssh value route (C18) is POSIX only; Windows refuses a value for ssh")
+    def test_a_rewritten_value_route_gets_no_lesson_on_an_autonomous_or_approved_host(self):
+        # Opus and Codex review of fad1ccef (HIGH-1): the C18 rewrite adds ControlMaster, ControlPath and ProxyCommand,
+        # which a second read of the ran command took for an unreadable form, with no ask before
+        from maisecrets.vault import Vault
+        cfg = {**hooks.load_config(), **ON}
+        key = Vault(cfg).put("ms281-route-value-qrs", "SECRET", "test", session="S1").key
+        command = f"printf '%s' ⟦{key}⟧ | ssh web1 'cat > /etc/app/token'"
+
+        def rewritten(pre: dict) -> None:
+            # Codex review L1: the case holds only where the route really rewrote the command it ran
+            # Codex review round 3, L3: the exact decision: none, the rewritten input goes to the client's own rules
+            self.assertEqual(_decision(pre), "none", pre)
+            self.assertFalse(_asked_form(pre))
+            ran = pre["hookSpecificOutput"]["updatedInput"]["command"]
+            self.assertNotEqual(ran, command)
+            for option in ("ControlMaster", "ControlPath", "ProxyCommand"):
+                self.assertIn(option, ran)
+
+        pre, outs = _pair_281(command, cfg={**ON, "ssh_autonomous_hosts": ["web1"]}, failed=False)
+        rewritten(pre)
+        self.assertNotIn(_FORM_281, json.dumps(outs))
+        with mock.patch.object(hooks, "load_config", return_value={**hooks.load_config(), **ON}):
+            hooks.user_prompt({"prompt": "maisecrets: allow ssh web1", "session_id": "S1", **CLAUDE})
+        self.assertTrue(consent_store.covered("S1", None, ["web1"]))
+        for failed in (False, True):
+            with self.subTest("session approval", failed=failed):
+                pre, outs = _pair_281(command, call=f"tu281-{failed}", failed=failed)
+                rewritten(pre)
+                self.assertNotIn(_FORM_281, json.dumps(outs))
+
+    def test_a_long_command_learns_to_shorten_and_a_transport_setting_learns_nothing(self):
+        long_text = "a" * (ssh_consent.MAX_READ + 10)
+        for name, command, call in (("with ssh", f"echo {long_text}; ssh web1 uptime", "tu281l"),
+                                    ("without an ssh call", f"echo {long_text} > notes/.sshrc-ms281", "tu281m")):
+            with self.subTest(name):
+                pre, (out,) = _pair_281(command, call=call)
+                self.assertTrue(_asked_form(pre), "the premise: a line over the limit asks")
+                context = _context_281(out)
+                self.assertIn("the command is too long for maisecrets to read. Shorten the command", context)
+                self.assertNotIn("ssh call", context, "a long line may hold no ssh call")
+                self.assertNotIn("a form the hook cannot read", context)
+        no_lesson = {"a transport setting": "export GIT_SSH_COMMAND='ssh -i ./ms281-key'; git push origin main",
+                     # Codex review M3: the existing fixtures of the classifier tests
+                     "a startup file": 'echo "ssh web1 reboot" >> ~/.bashrc',
+                     "rsync's own remote shell": "rsync -e 'ssh -p 2222' ms281-dir web1:/tmp/",
+                     # Codex review round 3: M1, the fixture of the classifier tests; M2, a name that is no ~/.ssh path
+                     "RSYNC_RSH": "RSYNC_RSH=ssh rsync -a . web1:/x",
+                     "a file name with .ssh in it": "echo ok > report.sshlog",
+                     "a script that names .sshrc": "sed -i s/a/b/ notes/.sshrc-ms281"}
+        for name, command in no_lesson.items():
+            for failed in (False, True):
+                with self.subTest(name, failed=failed):
+                    pre, (out,) = _pair_281(command, call=f"tu281n-{failed}", failed=failed)
+                    self.assertTrue(_asked_form(pre), "the premise: it asks about an unreadable form")
+                    self.assertNotIn("asked the user", json.dumps(out), "no advice fits: no lesson")
+
+    def test_a_script_that_names_a_path_under_dot_ssh_learns_the_file_tool_not_the_ssh_form(self):
+        # field case of the same day: an edit script whose text named a path under ~/.ssh asked, with no ssh call
+        cases = {"a command that can change ~/.ssh": ("sed -i 's/a/b/' ms281-notes.txt ~/.ssh/ms281_known", "tu281s"),
+                 "a write into ~/.ssh": ("cat ms281-notes.txt > ~/.ssh/ms281_note", "tu281w")}
+        for why, (command, call) in cases.items():
+            with self.subTest(why):
+                pre, (out,) = _pair_281(command, call=call)
+                self.assertIn(f"cannot read ({why}", pre["hookSpecificOutput"]["permissionDecisionReason"],
+                              "the premise: the reason as ssh_consent gives it")
+                context = _context_281(out)
+                self.assertIn("its text names a path under ~/.ssh", context)
+                self.assertIn("use the client's file edit tool", context)
+                self.assertIn("a real change to ~/.ssh still asks.", context)
+                self.assertNotIn(_FORM_281, context, "no ssh call: the ssh form is no help")
+                self.assertNotIn("ms281", context)
+
+    def test_malformed_lesson_records_leave_approvals_codes_and_valid_lessons_working(self):
+        # Codex review round 2, H1: a lesson record with a list as kind stopped every consent operation
+        consent_store.grant_typed("S1", ["web1"])
+        code = consent_store.new_code("S1", None, ["db1"])
+        good = consent_lessons._key("S1", "", "tu281v")
+        lessons = Path(HOME, consent_lessons.STORE)
+        far = time.time() + 600
+        for text in (json.dumps({"bad": {"kind": [], "until": far}, "odd": "x", "num": {"kind": {"a": 1}, "until": far},
+                                 good: {"kind": "form", "until": far}}), "{not json", "[]"):
+            with self.subTest(text[:12]):
+                lessons.write_text(text)
+                self.assertTrue(consent_store.covered("S1", None, ["web1"]))
+                pre, (out,) = _pair_281(_UNREAD_281, call="tu281x")
+                self.assertTrue(_asked_form(pre))
+                self.assertEqual(_context_281(out).count(_FORM_281), 1, "a malformed file costs no new lesson")
+        lessons.write_text(json.dumps({good: {"kind": "form", "until": far}, "bad": {"kind": [], "until": far}}))
+        self.assertEqual(_context_281(_post_281(_UNREAD_281, call="tu281v")).count(_FORM_281), 1)
+        self.assertTrue(consent_store.covered("S1", None, ["web1"]))
+        self.assertEqual(consent_store.grant_by_code("S1", "db1", code), ["db1"])
+
+    def test_an_unreadable_store_costs_the_lesson_only(self):
+        # Codex review round 2, H2 and M1: a read that fails never rewrites the approvals, and the post path does not
+        # wait through the retries of the consent store
+        consent_store.grant_typed("S1", ["web1"])
+        with mock.patch.object(consent_store, "read_text_retry", side_effect=OSError("busy")):
+            pre, (out,) = _pair_281(_UNREAD_281)
+        self.assertTrue(_asked_form(pre))
+        self.assertEqual(_context_281(out).count(_FORM_281), 1, "the lesson store is its own")
+        self.assertTrue(consent_store.covered("S1", None, ["web1"]), "the approval survives")
+        lessons = Path(HOME, consent_lessons.STORE)
+        lessons.write_text("{}")
+        real_open = Path.open
+
+        def locked(path, *a, **k):
+            if path.name == consent_lessons.STORE:
+                raise PermissionError("locked")
+            return real_open(path, *a, **k)
+
+        with mock.patch.object(Path, "open", locked), mock.patch("time.sleep") as sleep:
+            consent_lessons.pend("S1", None, "tu281u", "form")
+            self.assertIsNone(consent_lessons.take("S1", None, "tu281u"))
+        sleep.assert_not_called()               # Codex review round 3, L2: no retry
+        self.assertEqual(lessons.read_text(), "{}", "a file that cannot be read is left as it is")
+        lessons.write_text(json.dumps({"x" * 64: {"kind": "form", "until": time.time() + 600}}) + " " * 20000)
+        before = lessons.read_text()
+        consent_lessons.pend("S1", None, "tu281o", "form")
+        self.assertIsNone(consent_lessons.take("S1", None, "tu281o"))
+        self.assertEqual(lessons.read_text(), before, "a file over MAX_BYTES is neither parsed nor rewritten")
+        self.assertTrue(consent_store.covered("S1", None, ["web1"]))
+
+    def test_a_stalled_disk_or_a_held_lock_never_delays_the_ask(self):
+        # Codex review round 3, M3: pend runs on the path of the ask; the hook has a timeout that blocks the call
+        from maisecrets.vault import _lock_for
+        consent_lessons.BUDGET_SECONDS = 0.2    # the shipped budget (setUp raised it)
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def stalled(*_a, **_k):
+            release.wait(4)
+            raise OSError("stalled")
+
+        real_open = Path.open
+
+        def stalled_read(path, *a, **k):
+            return stalled() if path.name == consent_lessons.STORE else real_open(path, *a, **k)
+
+        for name, patch in (("a stalled read", mock.patch.object(Path, "open", stalled_read)),
+                            ("a stalled write", mock.patch.object(consent_lessons, "_write", stalled))):
+            with self.subTest(name), patch:
+                start = time.monotonic()
+                pre = _pre(_UNREAD_281, tool_use_id="tu281s")
+                spent = time.monotonic() - start
+                self.assertEqual(_decision(pre), "ask", "the ask stands")
+                self.assertLess(spent, 2.0, f"{name} took {spent:.2f}s")
+            release.set()
+            for t in threading.enumerate():
+                if t.name == "maisecrets-consent-lesson":
+                    t.join(5)
+            release.clear()
+        _reset()
+        consent_lessons.BUDGET_SECONDS = 10     # the lock alone: a waiting lock must show, not hide behind the budget
+        held, done = threading.Event(), threading.Event()
+
+        def holder():
+            with _lock_for(Path(HOME, consent_lessons.LOCK)).held(1):
+                held.set()
+                done.wait(30)
+
+        worker = threading.Thread(target=holder)
+        worker.start()
+        self.addCleanup(worker.join, 5)
+        self.addCleanup(done.set)
+        self.assertTrue(held.wait(5))
+        start = time.monotonic()
+        pre = _pre(_UNREAD_281, tool_use_id="tu281h")
+        out = _post_281(_UNREAD_281, call="tu281h")
+        spent = time.monotonic() - start
+        self.assertEqual(_decision(pre), "ask")
+        self.assertNotIn(_FORM_281, json.dumps(out), "a busy lock costs the lesson")
+        self.assertLess(spent, 0.4, f"a held lock cost {spent:.3f}s (Opus round 3: 511 ms)")
+
+    def test_a_miss_reads_once_and_takes_no_lock_and_writes_nothing(self):
+        # Codex review round 3, L2 and Opus LOW-3
+        consent_lessons.pend("S1", None, "tu281-there", "form")
+        lessons = Path(HOME, consent_lessons.STORE)
+        mtime = lessons.stat().st_mtime_ns
+        with mock.patch.object(consent_lessons, "_read", wraps=consent_lessons._read) as read, \
+                mock.patch.object(consent_lessons, "_lock_for") as lock, \
+                mock.patch.object(consent_lessons, "_write") as write:
+            self.assertIsNone(consent_lessons.take("S1", None, "tu281-none"))
+            self.assertEqual(_context_281(_post_281(_UNREAD_281, call="tu281-none")), "")
+        self.assertEqual(read.call_count, 2, "one read for each of the two misses")
+        lock.assert_not_called()
+        write.assert_not_called()
+        self.assertEqual(lessons.stat().st_mtime_ns, mtime)
+
+    def test_records_expire_after_the_window_and_the_store_keeps_at_most_the_cap(self):
+        clock = [1_000_000.0]
+        with mock.patch.object(consent_lessons, "_now", lambda: clock[0]):
+            consent_lessons.pend("S1", None, "tu281-old", "form")
+            clock[0] += consent_lessons.LESSON_SECONDS + 1
+            self.assertIsNone(consent_lessons.take("S1", None, "tu281-old"), "past the window")
+            consent_lessons.pend("S1", None, "tu281-late", "form")
+            stored = json.loads(Path(HOME, consent_lessons.STORE).read_text())
+            self.assertEqual(len(stored), 1, "a write drops the expired records")
+            for i in range(consent_lessons.MAX_RECORDS + 6):
+                clock[0] += 1
+                consent_lessons.pend("S1", None, f"tu281-{i}", "form")
+            stored = json.loads(Path(HOME, consent_lessons.STORE).read_text())
+            self.assertEqual(len(stored), consent_lessons.MAX_RECORDS)
+            self.assertIsNone(consent_lessons.take("S1", None, "tu281-late"), "the earliest expiry went first")
+            self.assertIsNone(consent_lessons.take("S1", None, "tu281-0"))
+            last = consent_lessons.MAX_RECORDS + 5
+            self.assertEqual(consent_lessons.take("S1", None, f"tu281-{last}"), consent_lessons.LESSONS["form"])
+
+    def test_the_key_has_unambiguous_parts_and_a_category_without_a_lesson_gives_none(self):
+        self.assertNotEqual(consent_lessons._key("s", "a|b", "c"), consent_lessons._key("s|a", "b", "c"))
+        self.assertNotEqual(consent_lessons._key("s", None, "c"), consent_lessons._key("s", "c", ""))
+        base = {"kind": "unknown", "hosts": []}
+        for cat, want in (("form", "form"), ("length", "length"), ("ssh-dir", "ssh-dir"), ("startup", None),
+                          ("rsync-shell", None), ("transport", None), ("", None), ("a new one", None), (["form"], None),
+                          (None, None)):
+            with self.subTest(cat=cat):
+                self.assertEqual(consent_lessons.kind_of({**base, "cat": cat}), want)
+        self.assertIsNone(consent_lessons.kind_of({"kind": "write", "hosts": ["web1"], "cat": "form"}))
+
+    def test_a_miss_on_a_full_store_costs_one_small_read(self):
+        # Opus review MEDIUM-2: the second parse cost up to 0.6 s; a miss now reads at most MAX_RECORDS records
+        for i in range(consent_lessons.MAX_RECORDS):
+            consent_lessons.pend("S1", None, f"tu281-full-{i}", "form")
+        self.assertLess(cpu_per_call(consent_lessons.take, "S1", None, "tu281-none"), 0.005)
+
+    def test_a_result_with_no_record_parses_nothing(self):
+        # Opus review MEDIUM-2: the second parse cost up to 0.6 s per result; with no record nothing is classified
+        boom = mock.Mock(side_effect=AssertionError("classified at post time"))
+        with mock.patch.object(ssh_consent, "classify", boom), mock.patch.object(hooks, "_parse_for_consent", boom):
+            for failed in (False, True):
+                out = _post_281(_UNREAD_281, failed=failed)
+                self.assertNotIn(_FORM_281, json.dumps(out))
+        boom.assert_not_called()
+
+    def test_codex_keeps_its_refusal_with_the_form(self):
+        out = _pre(_UNREAD_281, client=CODEX)
+        self.assertEqual(_decision(out), "deny")
+        self.assertIn("Write the call directly, as ssh HOST 'remote command', so maisecrets can read its host.",
+                      out["hookSpecificOutput"]["permissionDecisionReason"])
 
 
 # #231 (field data, 2026-12-19): a replay of 513 Bash commands of one day found 8 ssh calls whose remote command only
