@@ -23,9 +23,9 @@ path = "no header context is needed"
 file = "maisecrets/detection/own_rules.py"
 find = '''r"(?:(?:(?<=(?<!\\)\\[nrt])|(?<=(?<!\\)\\\\\\[nrt])|(?<=(?<!\\)\\\\\\\\\\[nrt])"
               r"|(?<![\w!#$%&*+.^|~-])(?<![\w!#$%&'*+.^|~`-]['`]))"
-              r"(?ai:(?:proxy-)?authorization)'''
+              r"(?ai:(?:http_)?(?:proxy[-_])?authorization)'''
 replace = '''r"(?:\A|(?<=[\"'`])|(?<![\w!#$%&*+.^|~-])(?<![\w!#$%&'*+.^|~`-]['`]))"
-              r"(?:(?i:(?:proxy-)?authorization))?'''
+              r"(?:(?i:(?:http_)?(?:proxy[-_])?authorization))?'''
 
 [[proof]]
 path = "a header name that ends in the word is a label"
@@ -38,14 +38,17 @@ replace = '''r"(?:(?<![\w-])"'''
 path = "at most 16 blanks after the label"
 file = "maisecrets/detection/own_rules.py"
 find = '''\]?[ \t]*[:=]"
-              r"[ \t\u200b-\u200d\u2060\ufeff]*(?:'''
+              r"|\\?[\"'][ \t]*,[ \t]*(?:\\?[\"'](?ai:value)\\?[\"'][ \t]*:)?)"
+              r"[ \t\u200b-\u200d\u2060\ufeff]*)"'''
 replace = '''\]?[ \t]{0,16}[:=]"
-              r"[ \t\u200b-\u200d\u2060\ufeff]{0,16}(?:'''
+              r"|\\?[\"'][ \t]*,[ \t]*(?:\\?[\"'](?ai:value)\\?[\"'][ \t]*:)?)"
+              r"[ \t\u200b-\u200d\u2060\ufeff]{0,16})"'''
 
 [[proof]]
 path = "the late hint takes authorization inside a word"
 file = "maisecrets/detection/late_rules.py"
-find = '''_AUTH_HINT_RE = _LazyRx(r"(?:(?<![A-Za-z0-9_])|" + _AUTH_ESC + r")(?ai:authorization)(?![A-Za-z0-9_])")'''
+find = '''_AUTH_HINT_RE = _LazyRx(r"(?:(?<![A-Za-z0-9_])|(?<=(?ai:http_))|(?<=(?ai:proxy_))|" + _AUTH_ESC
+                        + r")(?ai:authorization)(?![A-Za-z0-9_])")'''
 replace = '''_AUTH_HINT_RE = _LazyRx(r"(?ai:authorization)")'''
 
 [[proof]]
@@ -58,20 +61,20 @@ replace = '''r"(?:(?<![\w!#$%&*+.^|~-])"'''
 [[proof]]
 path = "a zero-width character before the scheme word stops the rule"
 file = "maisecrets/detection/own_rules.py"
-find = '''r"[ \t\u200b-\u200d\u2060\ufeff]*(?:'''
-replace = '''r"[ \t]*(?:'''
+find = '''r"[ \t\u200b-\u200d\u2060\ufeff]*)"'''
+replace = '''r"[ \t]*)"'''
 
 [[proof]]
 path = "the label matches in Unicode case"
 file = "maisecrets/detection/own_rules.py"
-find = '''r"(?ai:(?:proxy-)?authorization)(?:'''
-replace = '''r"(?i:(?:proxy-)?authorization)(?:'''
+find = '''r"(?ai:(?:http_)?(?:proxy[-_])?authorization)(?:'''
+replace = '''r"(?i:(?:http_)?(?:proxy[-_])?authorization)(?:'''
 
 [[proof]]
 path = "the scheme word matches in Unicode case"
 file = "maisecrets/detection/own_rules.py"
-find = '''r"(?<![\w-])(?ai:Bearer|Basic)[ \t]+'''
-replace = '''r"(?<![\w-])(?i:Bearer|Basic)[ \t]+'''
+find = '''r"(?<![\w-])(?:(?ai:Bearer|Basic)[ \t]+'''
+replace = '''r"(?<![\w-])(?:(?i:Bearer|Basic)[ \t]+'''
 
 [[proof]]
 path = "a label after an escaped line break is no label"
@@ -84,8 +87,10 @@ replace = '''r"(?:(?:"
 [[proof]]
 path = "the late hint skips the word after an escaped line break"
 file = "maisecrets/detection/late_rules.py"
-find = '''_AUTH_HINT_RE = _LazyRx(r"(?:(?<![A-Za-z0-9_])|" + _AUTH_ESC + r")(?ai:authorization)(?![A-Za-z0-9_])")'''
-replace = '''_AUTH_HINT_RE = _LazyRx(r"(?:(?<![A-Za-z0-9_]))(?ai:authorization)(?![A-Za-z0-9_])")'''
+find = '''|(?<=(?ai:proxy_))|" + _AUTH_ESC
+                        + r")(?ai:authorization)'''
+replace = '''|(?<=(?ai:proxy_))"
+                        + r")(?ai:authorization)'''
 
 [[proof]]
 path = "an escaped backslash before n counts as a line break"

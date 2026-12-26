@@ -1,0 +1,212 @@
+# c1-token-oauth-and-a-digest-response-are-masked-after-an-authorization-label: an invariant belief. Each mutation must turn at least one owning test red, and each owning test must be red under at least one mutation.
+belief = "c1-token-oauth-and-a-digest-response-are-masked-after-an-authorization-label"
+kind = "invariant"
+control = "C1"
+serves = ["M1.3"]
+statement = "Since #282, auth-scheme-any-case reads the scheme words Token and OAuth in any ASCII case where it reads bearer: after an Authorization or Proxy-Authorization label (a header line, a quoted or JSON or escaped JSON value, curl -H, an assignment, after an escaped line break, with an HTTP_ prefix, and as a quoted name before a comma: a header pair, a HAR or Postman entry) and anywhere in the value of a field of that name (also HTTP_AUTHORIZATION), at core.scan, core.findings, Detector.findings_with, findings_by_leaf and in the PostToolUse hook, with the value class, minimum length and filter of auth-scheme, so each value that a review of #243 named reads after Token and OAuth as after the exact word Bearer. The Token and OAuth parts of a field are found apart from the Bearer and Basic parts, so no Bearer value that next masks is lost. An OAuth 1.0 parameter (oauth_name=value) gives no value to the word; an opaque value with the prefix oauth_ is a value. A JSON-escaped slash is part of the value. Each match of auth-scheme-any-case is tried from its own label, so a value that runs into a next label leaves no value after that label in the clear. auth-scheme-digest-response (digest_auth.py), a label rule that no token step widens, gives the response parameter of a Digest list after the same label: the list is read parameter by parameter (username* and x.ext are parameter names, as RFC 9110 allows; a response= inside a quoted value is none; a quote after an odd run of escaped backslashes of its level is escaped, after an even run it closes), it is read to its end after the response (a label in a later quoted value starts no list), it ends at the end of its header or field (a line break with no blank after it, a quote with fewer backslashes, a text that starts no parameter), a continued header line goes on only with a comma before or after the break, a fold right after the word Digest starts the list, a list after a label inside a value that never closes is read (in linear time), and the response is 32, 40, 64 or 128 hex digits with no prose filter. A lone value after Digest and a Digest list with no label give no hit. Without a label, Token and OAuth are words. The name service's OAuth before a credential stand-in is no person; after a title, in a span of two words or before another stand-in it stays a name."
+runner = ["tests/test_auth_token_scheme.py::TokenAndOAuthSchemeTests::test_a_value_after_token_or_oauth_in_any_case_after_the_label_is_one_hit", "tests/test_auth_token_scheme.py::TokenAndOAuthSchemeTests::test_the_rule_itself_reads_token_and_oauth_in_any_case", "tests/test_auth_token_scheme.py::TokenAndOAuthSchemeTests::test_every_entry_point_reads_a_field_named_authorization", "tests/test_auth_token_scheme.py::TokenAndOAuthSchemeTests::test_a_scheme_word_later_in_an_authorization_field_reads_as_bearer", "tests/test_auth_token_scheme.py::TokenAndOAuthSchemeTests::test_the_hook_masks_the_value_in_a_command_output_and_a_tool_result", "tests/test_auth_token_scheme.py::TokenAndOAuthSchemeTests::test_every_gate_value_after_token_or_oauth_reads_as_after_the_exact_word_bearer", "tests/test_auth_token_scheme.py::TokenAndOAuthSchemeTests::test_an_oauth_one_list_is_no_value_after_the_word", "tests/test_auth_token_scheme.py::TokenAndOAuthSchemeTests::test_an_opaque_value_that_starts_with_oauth_is_masked", "tests/test_auth_token_scheme.py::TokenAndOAuthSchemeTests::test_a_bearer_value_inside_a_token_or_oauth_field_is_still_masked", "tests/test_auth_token_scheme.py::TokenAndOAuthSchemeTests::test_a_json_escaped_slash_inside_the_value_is_masked_with_it", "tests/test_auth_token_scheme.py::TokenAndOAuthSchemeTests::test_a_header_pair_a_har_entry_and_a_cgi_name_read_as_a_label", "tests/test_auth_token_scheme.py::TokenAndOAuthSchemeTests::test_an_auth_scheme_word_oauth_before_a_stand_in_is_no_person", "tests/test_auth_token_scheme.py::TokenAndOAuthSchemeTests::test_the_late_hint_of_a_field_reads_the_new_words", "tests/test_auth_token_scheme.py::DigestTests::test_the_response_of_a_digest_header_is_masked_in_any_case", "tests/test_auth_token_scheme.py::DigestTests::test_the_response_of_a_digest_field_is_masked_at_every_entry_point", "tests/test_auth_token_scheme.py::DigestTests::test_only_a_parameter_of_the_list_is_the_response", "tests/test_auth_token_scheme.py::DigestTests::test_the_list_ends_at_its_header_or_field", "tests/test_auth_token_scheme.py::DigestTests::test_a_long_or_continued_list_gives_its_response", "tests/test_auth_token_scheme.py::DigestTests::test_a_hex_response_of_a_digest_length_is_masked_and_no_other", "tests/test_auth_token_scheme.py::DigestTests::test_a_lone_value_after_digest_and_a_digest_list_with_no_label_give_no_hit_of_the_rule", "tests/test_auth_token_scheme.py::DigestTests::test_a_response_is_a_label_hit_that_starts_no_second_scan_of_the_text","tests/test_auth_token_scheme.py::NoLossTests::test_the_tree_covers_every_character_that_next_covers", "tests/test_auth_token_scheme.py::TokenAndOAuthSchemeTests::test_the_value_after_a_next_label_inside_a_value_is_masked", "tests/test_auth_token_scheme.py::DigestTests::test_an_extended_or_extension_parameter_name_is_a_parameter", "tests/test_auth_token_scheme.py::DigestTests::test_a_quote_after_an_even_run_of_escaped_backslashes_closes_the_value", "tests/test_auth_token_scheme.py::DigestTests::test_a_label_in_a_quoted_value_after_the_response_starts_no_list", "tests/test_auth_token_scheme.py::DigestTests::test_an_indented_line_after_a_list_is_no_parameter_without_a_comma","tests/test_auth_token_scheme.py::DigestTests::test_a_list_inside_a_value_that_never_closes_gives_its_response"]
+
+[[proof]]
+path = "Token and OAuth are no scheme words of the rule"
+file = "maisecrets/detection/own_rules.py"
+find = '''|(?ai:Token|OAuth)[ \t]+"
+              r"(?!(?ai:oauth)_[a-z_]+[ \t]*=[ \t]*(?:\\{0,5}[\"'])?[\w%.~+/-]))"'''
+replace = '''"
+              r")"'''
+
+[[proof]]
+path = "Token and OAuth in exact case only"
+file = "maisecrets/detection/own_rules.py"
+find = '''|(?ai:Token|OAuth)[ \t]+'''
+replace = '''|(?:Token|OAuth)[ \t]+'''
+
+[[proof]]
+path = "an OAuth 1.0 list gives its first pair as the value"
+file = "maisecrets/detection/own_rules.py"
+find = '''r"(?!(?ai:oauth)_[a-z_]+[ \t]*=[ \t]*(?:\\{0,5}[\"'])?[\w%.~+/-]))"'''
+replace = '''r")"'''
+
+[[proof]]
+path = "every value with the prefix oauth_ is refused"
+file = "maisecrets/detection/own_rules.py"
+find = '''r"(?!(?ai:oauth)_[a-z_]+[ \t]*=[ \t]*(?:\\{0,5}[\"'])?[\w%.~+/-]))"'''
+replace = '''r"(?!(?ai:oauth_)))"'''
+
+[[proof]]
+path = "a JSON-escaped slash ends the value"
+file = "maisecrets/detection/own_rules.py"
+find = '''r"((?:[A-Za-z0-9._~+/=-]|\\{1,3}/){16,})"},'''
+replace = '''r"([A-Za-z0-9._~+/=-]{16,})"},'''
+
+[[proof]]
+path = "a short rest from an escaped slash on is no hit"
+file = "maisecrets/detection/late_rules.py"
+find = '''            if b - a >= _MIN_REST or _ESCAPED_SLASH_RE.match(text, a)]'''
+replace = '''            if b - a >= _MIN_REST]'''
+
+[[proof]]
+path = "Token or OAuth after the start of a field is not read"
+file = "maisecrets/detection/late_rules.py"
+find = '''for rx in (_FIELD_SCHEME_RE, _FIELD_TOKEN_RE) for m in rx.finditer(text, a, b))'''
+replace = '''for rx in (_FIELD_SCHEME_RE,) for m in rx.finditer(text, a, b))'''
+
+[[proof]]
+path = "a Token or OAuth match in a field hides the Bearer match inside it"
+file = "maisecrets/detection/late_rules.py"
+find = '''_FIELD_SCHEME_RE = _LazyRx(r"(?<![\w-])(?ai:bearer|basic)[ \t]+'''
+replace = '''_FIELD_SCHEME_RE = _LazyRx(r"(?<![\w-])(?ai:bearer|basic|token|oauth)[ \t]+'''
+
+[[proof]]
+path = "a field with Token or OAuth is not scanned"
+file = "maisecrets/detection/late_rules.py"
+find = '''_SCHEME_RE = _LazyRx(r"(?ai:bearer|basic|token|oauth|digest)")'''
+replace = '''_SCHEME_RE = _LazyRx(r"(?ai:bearer|basic)")'''
+
+[[proof]]
+path = "OAuth before a stand-in stays a name"
+file = "maisecrets/detection/remote.py"
+find = '''token oauth apikey'''
+replace = '''token apikey'''
+
+[[proof]]
+path = "an HTTP_ prefix stops the label"
+file = "maisecrets/detection/own_rules.py"
+find = '''r"(?ai:(?:http_)?(?:proxy[-_])?authorization)'''
+replace = '''r"(?ai:(?:proxy[-_])?authorization)'''
+
+[[proof]]
+path = "the late hint skips HTTP_AUTHORIZATION"
+file = "maisecrets/detection/late_rules.py"
+find = '''|(?<=(?ai:http_))|'''
+replace = '''|'''
+
+[[proof]]
+path = "a quoted name before a comma is no label"
+file = "maisecrets/detection/own_rules.py"
+find = '''r"|\\?[\"'][ \t]*,[ \t]*(?:\\?[\"'](?ai:value)\\?[\"'][ \t]*:)?)"'''
+replace = '''r")"'''
+
+[[proof]]
+path = "a field named HTTP_AUTHORIZATION is no Authorization field"
+file = "maisecrets/detection/late_rules.py"
+find = '''"proxyauthorization",
+                         "http_authorization", "http_proxy_authorization"))'''
+replace = '''"proxyauthorization"))'''
+
+[[proof]]
+path = "the Digest list is not read: the regex runs on its own"
+file = "maisecrets/detection/core.py"
+find = '''    if matcher == "digest":
+        from .digest_auth import matches as _digest
+        yield from _digest(text)
+        return
+'''
+replace = ''''''
+
+[[proof]]
+path = "the Digest rule is not in the late auth pass"
+file = "maisecrets/detection/late_rules.py"
+find = '''on - AUTH_IDS - {PEM_ID} - LAST_IDS, on & AUTH_IDS, on & {PEM_ID}'''
+replace = '''on - {AUTH_ID, PEM_ID} - LAST_IDS, on & {AUTH_ID}, on & {PEM_ID}'''
+
+[[proof]]
+path = "a Digest list with no label is read"
+file = "maisecrets/detection/digest_auth.py"
+find = '''_LABEL_END_RE = _LazyRx(AUTH_LABEL + r"(\\?)([\"'`])?\Z")'''
+replace = '''_LABEL_END_RE = _LazyRx(r"()()\Z")'''
+
+[[proof]]
+path = "a list inside a quoted value of a list is read again"
+file = "maisecrets/detection/digest_auth.py"
+find = '''        if d.start() < done:'''
+replace = '''        if False:'''
+
+[[proof]]
+path = "an escaped quote closes a quoted value"
+file = "maisecrets/detection/digest_auth.py"
+find = '''        if (n - level) % step == 0 and (n - level) // step % 2 == 0:'''
+replace = '''        if True:'''
+
+[[proof]]
+path = "a quote after an even run of escaped backslashes is read as escaped"
+file = "maisecrets/detection/digest_auth.py"
+find = '''        if (n - level) % step == 0 and (n - level) // step % 2 == 0:'''
+replace = '''        if n == level:'''
+
+[[proof]]
+path = "a line break with no blank after it continues the list"
+file = "maisecrets/detection/digest_auth.py"
+find = '''_BREAK = r"(?:\r?\n|(?:\\{1,3}r)?\\{1,3}n)(?:[ \t]|\\{1,3}t)+"'''
+replace = '''_BREAK = r"(?:\r?\n|(?:\\{1,3}r)?\\{1,3}n)(?:[ \t]|\\{1,3}t)*"'''
+
+[[proof]]
+path = "a continued header line ends the list"
+file = "maisecrets/detection/digest_auth.py"
+find = '''_SEP_RE = _LazyRx(r"[ \t]*(?:,[ \t]*(?:" + _BREAK + r")?|" + _BREAK + r",[ \t]*)")'''
+replace = '''_SEP_RE = _LazyRx(r"[ \t]*,[ \t]*")'''
+
+[[proof]]
+path = "an indented line with no comma continues the list"
+file = "maisecrets/detection/digest_auth.py"
+find = '''+ _BREAK + r",[ \t]*)")'''
+replace = '''+ _BREAK + r"(?:,[ \t]*)?)")'''
+
+[[proof]]
+path = "a fold right after the word Digest starts no list"
+file = "maisecrets/detection/digest_auth.py"
+find = '''(?ai:digest)(?:[ \t]*" + _BREAK + r"|[ \t]+)")'''
+replace = '''(?ai:digest)[ \t]+")'''
+
+[[proof]]
+path = "a parameter name is a word: username* and x.ext end the list"
+file = "maisecrets/detection/digest_auth.py"
+find = '''_PARAM_RE = _LazyRx(r"([A-Za-z0-9!#$%&*+.^_|~-]+)[ \t]*=[ \t]*")'''
+replace = '''_PARAM_RE = _LazyRx(r"(\w+)[ \t]*=[ \t]*")'''
+
+[[proof]]
+path = "a single quote in a token value ends the list"
+file = "maisecrets/detection/digest_auth.py"
+find = '''_TOKEN_RE = _LazyRx(r"(?:[^\s,\"'`\\]+|'+(?=[^\s,\"'`\\]))*")'''
+replace = '''_TOKEN_RE = _LazyRx(r"[^\s,\"'`\\]*")'''
+
+[[proof]]
+path = "the list ends at its response, so a label in a later quoted value starts a second list"
+file = "maisecrets/detection/digest_auth.py"
+find = '''            found = (a, b)'''
+replace = '''            return (a, b), end'''
+
+[[proof]]
+path = "a list after a label inside a value that never closes is not read"
+file = "maisecrets/detection/digest_auth.py"
+find = '''                return found, a   # a value that never closes'''
+replace = '''                return found, b   # a value that never closes'''
+
+[[proof]]
+path = "finditer goes on after a value that took the start of the next label"
+file = "maisecrets/detection/core.py"
+find = '''yield from _late.overlapping(rule.regex, text) if rule.id == _late.AUTH_ID else rule.regex.finditer(text)'''
+replace = '''yield from rule.regex.finditer(text)'''
+
+[[proof]]
+path = "the search from each label starts after the match before"
+file = "maisecrets/detection/late_rules.py"
+find = '''        pos = m.start() + 1'''
+replace = '''        pos = m.end()'''
+
+[[proof]]
+path = "a response of any length is read"
+file = "maisecrets/detection/digest_auth.py"
+find = '''HEX_LENGTHS = frozenset((32, 40, 64, 128))'''
+replace = '''HEX_LENGTHS = frozenset(range(16, 200))'''
+
+[[proof]]
+path = "a response that is no hex is read"
+file = "maisecrets/detection/digest_auth.py"
+find = '''_HEX_RE.fullmatch(text, a, b) is not None'''
+replace = '''True'''
+
+[[proof]]
+path = "the response is a shape hit that the token step scans the text again for"
+file = "maisecrets/detection/registry.py"
+find = '''LABEL_PREFIXES = ("ds-keyword", "label-", "generic-api-key", "url-query-secret", "auth-scheme")'''
+replace = '''LABEL_PREFIXES = ("ds-keyword", "label-", "generic-api-key", "url-query-secret", "auth-scheme-a")'''
