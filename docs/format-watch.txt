@@ -161,6 +161,7 @@ etsy-open-api-key
 exoscale-api-key
 exoscale-api-secret
 facebook-access-token
+facebook-client-id
 facebook-page-access-token
 facebook-secret
 fal-api-key.1
@@ -168,6 +169,9 @@ fastly-api-token
 figma-personal-access-header-token
 figma-personal-access-token
 finicity-api-token
+finicity-app-key
+finicity-app-token
+finicity-client-id
 finicity-client-secret
 finnhub-access-token
 firecrawl-api-key
@@ -198,6 +202,7 @@ github-oauth
 github-pat
 github-refresh-token
 gitlab-cicd-job-token
+gitlab-client-id
 gitlab-deploy-token
 gitlab-feature-flag-client-token
 gitlab-feed-token
@@ -240,6 +245,7 @@ infracost-api-token
 infura-api-key
 instantly-api-key.1
 intercom-api-key
+intra42-client-id
 intra42-client-secret
 ionic-personal-access-token
 jina-ai-api-key
@@ -265,9 +271,12 @@ launchdarkly-access-token
 lichess-personal-access-token
 lighton-paradigm-api-key
 linear-api-key
+linear-client-id
 linear-client-secret
 linkedin-client-id
+linkedin-client-id.2
 linkedin-client-secret
+linkedin-client-secret.2
 llama-cloud-api-key.1
 lob-api-key
 looker-client-id
@@ -429,6 +438,7 @@ square-access-token
 squarespace-access-token
 sslmate-api-key.1
 stability-ai-api-key
+stackradar-api-token
 stripe-access-token
 sumologic-access-id
 sumologic-access-token
@@ -460,6 +470,8 @@ twitter-access-token
 twitter-api-key
 twitter-api-secret
 twitter-bearer-token
+twitter-oauth2-client-id
+twitter-oauth2-client-secret
 typeform-api-token
 unkey-root-key.1
 upcloud-api-token
