@@ -129,6 +129,30 @@ a to-do.
   (fields=) that starts inside such a value is read from its own start. A string of a JSON object in layout
   json now gives the hit of layout lines where the JSON text writes a tab or a line break as an escape
   (`Basic  Bearer\t<value>`), also for the exact word: a hit that the code before #243 did not give.
+- **Token, OAuth and Digest (#282).** `Token` and `OAuth` in any case mark the value after them only where
+  `bearer` does: after an Authorization label or in the value of a field of that name, with the same value class,
+  length and filter. With no label they are words (`Token expired <value>` stays in the clear unless another rule
+  finds the value). An OAuth 1.0 list (`OAuth oauth_consumer_key="…", oauth_signature="…"`) gives no value to the
+  word; its pairs are read by the other rules, and `oauth_signature` stays in the clear. After `Digest` only the
+  `response` parameter is masked (32, 40, 64 or 128 hex digits); nonce, cnonce, opaque and uri stay text. A lone
+  value after `Digest` is no Digest credential and stays in the clear unless its shape is a known token. In a field,
+  a Digest list is read only at the start of the value. The label must stand at most 96 characters before `Digest`
+  (blanks included). These shapes stay in the clear:
+  - the value of a HAR or Postman entry in a parsed object (findings_by_leaf): `{"name": "Authorization", "value":
+    "Token <value>"}` gives the value a field of its own, named `value`, and the name is in the sibling field. In
+    the raw text the quoted name before the comma counts as the label. In layout json a header pair of Sentry
+    (`[["Authorization", "Token <value>"]]`) is a list of its own too.
+  - a scheme word and its value on two lines (`Authorization: Token` and the value on a continued line).
+  - the name service drops a name `OAuth` (or `Token`, since #243) right before the stand-in of a credential, also
+    outside a header; after a title, in a span of two words or before another stand-in it stays a name.
+  - in raw text, a value after `bearer` that follows an `OAuth` word and a text with the prefix `oauth_` and no `=`
+    (`OAuth oauth_x/bearer <value>`). The rule reads `oauth_x/bearer` as the opaque value of `OAuth`, and the blank
+    ends it. Shorter than 16 characters, it gives no hit. Longer (`oauth_testprefix/bearer`), only that part is
+    masked. In a field (fields=) the value after `bearer` is masked.
+  - a label after a line break that JSON inside JSON writes (`\\n`, an even run of backslashes) or after an escaped
+    `\n` of the raw text inside JSON. As before #282, the label counts only after an odd run of backslashes.
+  - a value that runs into a next label (`<value>/Authorization: bearer <value>`, also with `=`) is masked with
+    that label up to its colon, as before #282; the value after the next label is a hit of its own.
 - **A name that is a scheme word, right before a credential stand-in (#243, #285).** The name service does not mask
   a first name or a surname such as Basic, Bearer or Token when spaces and the stand-in of a credential follow it (a
   secret key, an intact reference, `<CREDENTIAL_` and 12 hex digits, or a reference that a gateway pass rewrote). The

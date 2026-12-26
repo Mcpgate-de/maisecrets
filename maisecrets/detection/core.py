@@ -2185,6 +2185,10 @@ def _matches(rule: Rule, text: str, channel: str = "prompt"):
         yield from (_pem.pem_added(rule.regex, text) if _pem.ADD.get()
                     else _pem.pem_matches(text, _matches(_pem.as_matcher(rule, "regex"), text, channel)))
         return
+    if matcher == "digest":
+        from .digest_auth import matches as _digest
+        yield from _digest(text)
+        return
     if matcher == "seed":
         for a, b, words in checksums.bip39_spans(text):
             # the context word stands outside the phrase: seed, phrase and wallet are words of the list
@@ -2206,7 +2210,7 @@ def _matches(rule: Rule, text: str, channel: str = "prompt"):
         yield from near
         return
     if matcher != "lines" or not _newlines(text):
-        yield from rule.regex.finditer(text)
+        yield from _late.overlapping(rule.regex, text) if rule.id == _late.AUTH_ID else rule.regex.finditer(text)
         return
     pos = 0
     lines, low = _split_lines(text)

@@ -1201,9 +1201,9 @@ def is_import_target(text: str, start: int, end: int) -> bool:
 _CREDENTIAL_PSEUDONYMS = (
     "CREDENTIAL API_KEY JWT OAUTH_TOKEN AWS_KEY GITHUB_TOKEN GITHUB_FINE_GRAINED_PAT NPM_TOKEN SLACK_TOKEN STRIPE_KEY "
     "GOOGLE_API_KEY GITLAB_PAT GITLAB_TOKEN LLM_API_KEY GATEWAY_TOKEN GATEWAY_HANDOVER_TOKEN").split()
+_AUTH_SCHEME_WORDS = frozenset("bearer basic digest negotiate token oauth apikey x-api-key".split())
 _CREDENTIAL_PSEUDONYM = (r"<(?:" + "|".join(sorted(_CREDENTIAL_PSEUDONYMS, key=len, reverse=True))
                          + r")_[0-9a-f]{12}>")
-_AUTH_SCHEME_WORDS = frozenset("bearer basic digest negotiate token apikey x-api-key".split())
 _STAND_IN_AFTER_RE = re.compile(
     r"[ \t]+(?:\u27e6(?:SECRET_c?[1-9][0-9]{0,8}(?::[^\u27e6\u27e7\n]{1,200})?"
     r"|sref:(?:(?:secret|credential|token|password|api_key):(?:[A-Za-z0-9_-]{20,128})|" + _CREDENTIAL_PSEUDONYM + r")"

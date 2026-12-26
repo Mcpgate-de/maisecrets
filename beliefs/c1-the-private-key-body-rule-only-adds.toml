@@ -50,7 +50,7 @@ replace = '''        return occupied + hidden, {}'''
 path = "the key parts are added whole over a name of the service"
 file = "maisecrets/detection/late_rules.py"
 find = '''    new = [core.Match(m.kind, m.type, text[a:b], a, b) for m, a, b in pieces(text, hits, parts)
-           if m.kind != AUTH_ID or b - a >= _MIN_REST] if parts else []'''
+           if m.kind != AUTH_ID or b - a >= _MIN_REST or _ESCAPED_SLASH_RE.match(text, a)] if parts else []'''
 replace = '''    new = list(parts)'''
 
 [[proof]]
