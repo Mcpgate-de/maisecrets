@@ -2,11 +2,53 @@
 
 ## Unreleased
 
+## [0.9.67] - 2026-12-26
+
 - `Detector.findings_with` now adds its key parts (the DER key body of #236, and the Authorization value of #243)
   under the rules and the allow list of the detector you call it on. Before, it used the active detector. If your
   detector's allow list switches a rule off, or holds the value itself, while the active detector has neither, that
   rule no longer adds a key part there; in the opposite case it now adds one. With one detector, or the default
   detector, nothing changes.
+
+### Features
+
+- masks a mcpgate gateway service-account secret (svc_secret_) (5b129a4)
+- the AI history audit also reads the prompt history, paste cache, file history, debug logs and blocked calls (d3d37de)
+- finds Gitea and Forgejo tokens and OAuth2 client secrets by their context (5c9316e)
+- finds GitLab health check and job runner tokens, Tuist API tokens, and GC Notify keys with a hyphen in the name (7aff886)
+
+### Fixes
+
+- a large tool result is cleaned once and the Gitea name rule reads only its keywords (0878870)
+- a private key in a later field of a record is masked whole (91056b3)
+- the format watch reads its issues once and waits out a rate limit (677f8e1)
+- a long grep prefix and many field starts on one line cost one pass (3da7001)
+- a password export or table with VT, FF, NEL, U+2028 or U+2029 line ends is masked (2edd19b)
+- a value after its label is masked whole with CRLF or CR line ends (88e2537)
+- the late scan of a hinted string charges the gzip pool once, and a disguised gzip key body is masked (482a696)
+- a word such as "recommended" after a token label and a grep context line of a test file are no secret (69a778e)
+- a password alone on the first line of a field is masked (990c3b9)
+- a password row in the field before its header or alone in a bar row is masked (5463c0d)
+- a password export whose header is coloured, encoded or fullwidth is found in a field behind its label (b5dc737)
+- a redis.conf requirepass or masterauth password is masked in tool output (58b2083)
+- the detection fingerprint records the detector tests again (02cc09b)
+- a stored value with @, : or + is masked where it stands in a path or a query (2378c4f)
+- a result with thousands of stored values is masked fast, and each value is masked whole (6f37333)
+- gzip data in a tool result no longer keeps a base64 key out of the check (a95b8dd)
+- a password table with carriage-return line ends at the start of a field is found behind its label (36e597a)
+- the transcript cleanup in a hook ends before the hook's time runs out, so a masked result is not withheld (0a385e2)
+- half an emoji in a tool result or a prompt no longer withholds the whole result (cc3b2e2)
+- a token inside a password keeps the whole password masked, not only the token (ac544c3)
+- a base64 key that gzip data pushes out of the decode budget is withheld, not passed unread (51a2ae3)
+- a gzip run in a tool result is mostly unpacked once, also when the late rules read it again (8924a76)
+- a field start counts as a line start for every anchored rule (181434d)
+- a ToolSearch result no longer breaks the session when the name service is down (5cc51e3)
+- a scan never backtracks on a long run of backticks, quotes or Thai letters (5433e7a)
+- an auth scheme word matches in any case after an Authorization label, and is no person before a masked credential (2797808)
+
+### Dependencies
+
+- betterleaks v2.0.3 loads with our sentence end, without its slow label forms (718af79)
 
 ## [0.9.66] - 2026-12-20
 
