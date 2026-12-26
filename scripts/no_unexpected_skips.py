@@ -29,7 +29,9 @@ ALLOWED = ("MAISECRETS_NATIVE_BACKEND_TEST", "MAISECRETS_NATIVE_CLIPBOARD_TEST",
            # same path runs with a stub pdftotext in a trusted test folder on every runner
            "no pdftotext that maisecrets trusts",
            # an access control list made with chmod +a (tests/test_file_reads.py); the Linux branch has its own test
-           "chmod +a is macOS")
+           "chmod +a is macOS",
+           # the replay timing stress check (tests/test_replay_can_fail.py): about 6 minutes, run by hand on a runner
+           "MAISECRETS_REPLAY_STRESS=1")
 
 
 def main(path: str, *extra: str) -> int:
