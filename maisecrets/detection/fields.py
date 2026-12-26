@@ -352,8 +352,9 @@ class _Spans:
 
 # a row of a two-column Markdown table whose first cell names the second: | Date of Birth | 1984-07-12 |. The cell is
 # a label as `Date of Birth: 1984-07-12` would be (the field rule of this module), and only personal data comes of it
-_MD_KV_ROW_RE = _LazyRx(r"(?m)^[ \t]*\|[ \t]*(\*{0,2})([A-Za-z][A-Za-z ()/#.'_-]{1,40}?)\1[ \t]*:?[ \t]*\|[ \t]*"
-                        r"([^|\n]{1,120}?)[ \t]*\|[ \t]*$")
+# One blank run at each place, and the value starts at no blank: `| ab` and 8,000 blanks took 5.3 s (#246)
+_MD_KV_ROW_RE = _LazyRx(r"(?m)^[ \t]*\|[ \t]*(\*{0,2})([A-Za-z][A-Za-z ()/#.'_-]{1,40}?)\1[ \t]*(?::[ \t]*)?\|[ \t]*"
+                        r"([^|\n \t][^|\n]{0,119}?)[ \t]*\|[ \t]*$")
 
 
 def md_key_value_hits(text: str, hits: list, scanner) -> list:

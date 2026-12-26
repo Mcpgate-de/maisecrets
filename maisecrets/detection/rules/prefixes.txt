@@ -182,7 +182,7 @@ baidu-qianfan-api-key-bce-v3                               bce\-v3\/ALTAK\-(?:(?
 bitbucket-data-center-http-access-token     BBDC-  [A-Za-z0-9+/@_\-]{40,50}
 brevo-smtp-key-standard                     xsmtpsib-  [a-f0-9]{64}\-[A-Za-z0-9]{16}
 buildkite-portal-token-long-lived-ephemeral-user-invoked   bkpat_(?:(?<![A-Za-z0-9_-]bkpat_)|(?<=\\[nrt]bkpat_))[A-Za-z0-9_\-]{54}(?![A-Za-z0-9_-])
-canadian-digital-service-gc-notify-api-key  gcntfy-  [a-z0-9_]+\-[0-9a-f]{8}\-[0-9a-f]{4}\-[0-9a-f]{4}\-[0-9a-f]{4}\-[0-9a-f]{12}\-[0-9a-f]{8}\-[0-9a-f]{4}\-[0-9a-f]{4}\-[0-9a-f]{4}\-[0-9a-f]{12}
+canadian-digital-service-gc-notify-api-key  gcntfy-  (?:[^\W_A-Z]|[_-]){1,765}\-[0-9a-f]{8}\-[0-9a-f]{4}\-[0-9a-f]{4}\-[0-9a-f]{4}\-[0-9a-f]{12}\-[0-9a-f]{8}\-[0-9a-f]{4}\-[0-9a-f]{4}\-[0-9a-f]{4}\-[0-9a-f]{12}
 cashfree-secret-key-production              cfsk_ma_prod_  [A-Za-z0-9_]{20,}
 cashfree-secret-key-sandbox                 cfsk_ma_test_  [A-Za-z0-9_]{20,}
 checkout-com-sandbox-secret-key-current     sk_sbox_  [a-z0-9]{27}
@@ -466,3 +466,16 @@ lightfield-api-key                          sk_lf_  [A-Za-z0-9_-]{20,}
 # 0.9.55, from the format watch (trufflehog unkey, #177): an Unkey root key, unkey_, 8 base58 characters, unkeyv1 and
 # 42 base58 characters (the structure of trufflehog's regex).
 unkey-api-key                               unkey_  [1-9A-HJ-NP-Za-km-z]{8}unkeyv1[1-9A-HJ-NP-Za-km-z]{42}
+# 0.9.67, from the format intake of 2026-12-21 (bench/formats/research-2026-12-21.jsonl): GitLab's own patterns
+# (secret_detection_patterns.js) and Tuist's token code (tuist_, the token id, 20 random bytes in base64). GitLab may
+# put an instance prefix `<alnum>-` before a token (PrefixHelper); the span starts at glhcat- or gljsrt-. A job token
+# is an HS256 JWT (job_scoped_runner_token.rb): a header of 20 to 80 characters (alg and typ give 36), claims of 40
+# to 8103 (GitLab refuses a job token over 8192 bytes), a signature of 43. Bounded, so each start fails fast.
+gitlab-health-check-access-token            glhcat-(?:(?<![A-Za-z0-9_-]glhcat-)|(?<=\\[nrt]glhcat-)|(?<=[A-Za-z0-9]-glhcat-))[0-9A-Za-z_-]{23,300}\.[0-9a-z]{2}\.[0-9a-z]{2}[0-9a-z]{7}(?![A-Za-z0-9_-])
+gitlab-job-scoped-runner-token              gljsrt-(?:(?<![A-Za-z0-9_-]gljsrt-)|(?<=\\[nrt]gljsrt-)|(?<=[A-Za-z0-9]-gljsrt-))eyJ[0-9A-Za-z_-]{17,77}\.eyJ[0-9A-Za-z_-]{37,8100}\.[0-9A-Za-z_-]{43}(?![A-Za-z0-9_-])
+tuist-api-token                             tuist_  [0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}_[A-Za-z0-9+/]{26}[AEIMQUYcgkosw048]=
+# 0.9.67 (#269): a service-account secret of the mcpgate gateway, svc_secret_ and secrets.token_urlsafe(32): exactly
+# 43 base64url characters, the last one of the 16 that end 32 bytes. One capital letter or digit in it, so a name of
+# lower-case words is no hit. A single - before it (a removed line of a diff) is no token character; a- is. After it,
+# a - may follow (value-backup), no other token character.
+mcpgate-service-account-secret              svc_secret_(?:(?<![A-Za-z0-9_-]svc_secret_)|(?<=\\[nrt]svc_secret_)|(?<=(?<![A-Za-z0-9_-])-svc_secret_)|(?<=\\[nrt]-svc_secret_))(?=[a-z_-]{0,42}[A-Z0-9])[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048](?![A-Za-z0-9_])

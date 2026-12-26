@@ -12,7 +12,6 @@ Events:
 """
 from __future__ import annotations
 
-import dataclasses
 import functools
 import json
 import os
@@ -51,8 +50,9 @@ from .shell_commands import (  # noqa: F401
     only_mentions, data_hint, runs_maisecrets_code,
 )
 from .tool_output import (  # noqa: F401
+    escape_lone_surrogates,
     _TOKEN_SPLIT_RE, _FINE_SPLIT_RE, _EXACT_MIN_LEN, _candidates, _HEX_RE, _B64_RE, _decoded, _derived_forms,
-    _resolved_values, _inserted_values, _exact_redact, _inside_server_values, _put_server_tokens, _raw_form, _TAGS_RE,
+    _resolved_values, _inserted_values, _exact_redact, _raw_form, _TAGS_RE,
     _FLAG_TAGS, _VS_RE, _cjk, _selector_kept, strip_hidden, _HIDDEN_BYTES_RE, _escaped_backslash,
     _mask_hidden_in_transcript, _BINARY_READ_TYPES, _DATA_URI_RE, _IMAGE_MAGIC, _IMAGE_TRAILER, _is_image_data_uri,
     _binary_paths, _kept_paths, _keep,
@@ -120,25 +120,6 @@ def _out(obj: dict) -> None:
     sys.stdout.flush()
 
 
-
-
-def _replace(text: str, matches: list[detect.Match], vault: Vault, session: str | None,
-             tool: bool = False, found_in: str = "") -> tuple[str, list]:
-    """Replace every match with its reference, right to left so offsets hold. Keys are minted in
-    text order, in one vault transaction; above the per-result cap a value is masked as
-    ⟦TYPE⟧ without a key (it is not stored and cannot be resolved). tool: the text is a tool result
-    or a file, where a word after a label is stored weak (vault.is_weak)."""
-    ordered = sorted(matches, key=lambda x: x.start)
-    # a term (terms.py) goes into the store as its entity id: every spelling gets the entity's one placeholder, and
-    # the store never holds the term. An imported value (values.py) goes in as its import id and value id
-    entries = vault.put_many([(term_files.store_value(m.kind) if term_files.is_term_kind(m.kind)
-                               else value_files.store_value(m.kind) if value_files.is_import_kind(m.kind) else m.value,
-                               m.type, m.kind) for m in ordered], session=session, tool=tool,
-                             found=found_in and value_origin.found(text, ordered, found_in))
-    out = text
-    for m, e in sorted(zip(ordered, entries), key=lambda me: me[0].start, reverse=True):
-        out = out[: m.start] + (e.ref if e is not None else f"⟦{m.type}⟧") + out[m.end:]
-    return out, [e for e in entries if e is not None]
 
 
 def _walk_strings(node: Any, fn) -> Any:
@@ -299,88 +280,10 @@ def _prompt_hits(prompt: str) -> list:
 
 
 def _exact_spans(text: str, vault, session: str | None, resolved: list | None, prompt: bool = False) -> list:
-    """The spans of `text` that the exact redaction replaces (stored and resolved values), longest first, no
-    overlap. A dry run: its count, entries and values are thrown away. prompt: as _exact_redact (a typed prompt does
-    not hunt a quiet entry, so its span must not drop a hit either)."""
-    found: list = []
-    _exact_redact(text, vault, session, {"n": 0}, [], resolved, found, prompt=prompt)
-    spans: list = []
-    for raw in sorted(set(found), key=len, reverse=True):
-        at = text.find(raw) if raw else -1
-        while at >= 0:
-            end = at + len(raw)
-            if not any(a < end and at < b for a, b in spans):
-                spans.append((at, end))
-            at = text.find(raw, at + 1)
-    return spans
-
-
-_WORD_CHAR_RE = _LazyRx(r"\w")
-
-
-def _longest_wins(text: str, matches: list, vault, session: str | None, resolved: list | None,
-                  prompt: bool = False) -> list:
-    """The detector hits after the rule that the longest span wins against a stored or resolved value (C2, C26). A hit
-    inside a stored value is dropped: the exact redaction takes the value whole (a listed name inside a stored
-    password split it, and the rest stayed in clear). A hit that holds a stored value, or that overlaps one, takes
-    the whole union: a resolved value inside a ghp_ token cut the shape, and the rest of the token went out."""
-    if not matches or vault is None or not any(value_files.is_mask_only(m.kind) for m in matches):
-        # without a term hit the detector's spans are taken first, as before the terms, and the exact redaction
-        # runs on the rest: no second pass over the text (the hook time without terms stays what it was)
-        return matches
-    spans = _exact_spans(text, vault, session, resolved, prompt)
-    if not spans:
-        return matches
-    out: list = []
-    absorbed: list = []
-    for m in matches:
-        cover = [(a, b) for a, b in spans if a < m.end and m.start < b]
-        if cover and value_files.is_import_kind(m.kind):
-            # an import only adds masking: a stored value keeps its own placeholder, so one that resolves still
-            # resolves (an import must not turn it into a mask-only one, as a term does). The parts of the imported
-            # value outside the stored ones stay hits of the import
-            out += _import_rest(text, m, cover)
-            continue
-        inside = [(a, b) for a, b in cover if a <= m.start and m.end <= b]
-        if inside and not (term_files.is_term_kind(m.kind) and not any(
-                _WORD_CHAR_RE.search(text, a, m.start) or _WORD_CHAR_RE.search(text, m.end, b) for a, b in inside)):
-            # a hit inside a longer stored value: the exact redaction takes the value whole. A term that a stored
-            # value only equals stays a term: an address stored before the list named it kept its resolvable
-            # placeholder (Gate A, round 2)
-            continue
-        a = min([m.start] + [x[0] for x in cover])
-        b = max([m.end] + [x[1] for x in cover])
-        if out and a < out[-1].end:          # two hits that a value joins become one
-            last = out.pop()
-            a, b = min(a, last.start), max(b, last.end)
-            # the union keeps the term's kind when one of them is a term: else the store kept the name in a value
-            # that can be resolved into a command (Gate A and Gate B, review of the rebase)
-            m = m if term_files.is_term_kind(m.kind) and not term_files.is_term_kind(last.kind) else last
-        out.append(m if (a, b) == (m.start, m.end) else dataclasses.replace(m, value=text[a:b], start=a, end=b))
-    for u in out:
-        if term_files.is_term_kind(u.kind):
-            absorbed += [x for x in matches if not term_files.is_term_kind(x.kind) and u.start <= x.start
-                         and x.end <= u.end]
-    if absorbed:
-        # the secret in a union with a term is stored as its own entry, so a later output that holds it alone is
-        # masked by the exact match (Gate B, round 2)
-        vault.put_many([(x.value, x.type, x.kind) for x in absorbed], session=session, tool=not prompt)
-    return out
-
-
-def _import_rest(text: str, m, cover: list) -> list:
-    """The parts of an import hit outside the stored spans `cover`, each a hit of the import when it holds a word
-    character (as detect._term_rest for a span that a rule took)."""
-    out, pos = [], m.start
-    for a, b in sorted(cover) + [(m.end, m.end)]:
-        words = [w.span() for w in _WORD_CHAR_RE.finditer(text, pos, min(a, m.end))]
-        if words:
-            # from its first to its last word character: the separators next to a stored value stay, so the
-            # exact redaction after this still finds the stored value as a token of its own
-            lo, hi = words[0][0], words[-1][1]
-            out.append(dataclasses.replace(m, value=text[lo:hi], start=lo, end=hi))
-        pos = max(pos, b)
-    return out
+    """The spans of `text` that hold a stored or resolved value (redaction.places, on the text as it came). prompt: a
+    typed prompt does not hunt a quiet entry."""
+    from . import redaction
+    return [(p.start, p.end) for p in redaction.places(text, vault, resolved, prompt)]
 
 
 def _take_values_out(prompt: str, matches: list, cfg: dict, vault, session: str | None) -> tuple:
@@ -395,11 +298,16 @@ def _take_values_out(prompt: str, matches: list, cfg: dict, vault, session: str 
         # the model (invariant I1, 2026-09-28). Values this session resolved match as substrings
         # from 8 characters; a shorter one would block ordinary words in a prompt.
         resolved = [(v, r) for v, r in _resolved_values(vault, session, prompt=True) if len(v) >= _EXACT_MIN_LEN]
-        matches = _longest_wins(prompt, matches, vault, session, resolved, prompt=True)    # (C26)
-    rewritten, entries = _replace(prompt, matches, vault, session) if matches else (prompt, [])
-    values = [m.value for m in matches]
-    if resolved is not None:
-        rewritten = _exact_redact(rewritten, vault, session, stored, entries, resolved, values, prompt=True)
+    if not matches and resolved is None:
+        return prompt, [], [], stored, matches
+    from . import redaction
+    entries: list = []
+    values: list = []
+    count = {"n": 0}
+    # one discovery on the prompt as typed, one replacement (redaction.py, C26)
+    rewritten, matches = redaction.redact(prompt, matches, vault, session, resolved, prompt=True,
+                                          exact=resolved is not None, hit=count, entries=entries, values=values)
+    stored["n"] = count["n"] - len(matches)
     return rewritten, entries, values, stored, matches
 
 
@@ -472,6 +380,7 @@ def rewrite_prompt(payload: dict) -> dict:
     the prompt as it is, and the settings hook, which runs after the mod on what the mod passes on,
     decides it as without the mod: a clean prompt, an @file mention, a subagent report, a setting
     that turns the rewrite off. The answer carries placeholders, never a value."""
+    payload = escape_lone_surrogates(payload)     # half a surrogate pair has no UTF-8 form (#268)
     if payload.get("fill_check") is True:
         return _pc().fill_check(payload)     # a command the mod puts into the box: its values masked, nothing run
     if payload.get("origin") == "scheduled-trigger":
@@ -626,6 +535,7 @@ def _name_ttl(cfg: dict) -> int:
 
 
 def user_prompt(payload: dict) -> dict:
+    payload = escape_lone_surrogates(payload)     # half a surrogate pair has no UTF-8 form (#268)
     typed_form = payload
     payload = _pc().with_canonical(payload)     # the entry forms read as the colon form (prompt_commands.canonical)
     groups = check_value.parse_all(payload.get("prompt"))
@@ -2421,8 +2331,8 @@ def _images_as_notes(resp, paths: set, at: tuple = ()):
 # #119: the gzip output that one tool result may inflate in all its strings above each run's own part (GZIP_OWN
 # bytes per encoded character). Field data (584,426 local tool results): 2 held gzip, the largest inflated to 26 bytes
 GZIP_POOL = 1_048_576
-GZIP_HELD = ("[maisecrets withheld this text: it holds compressed data that the masking could not unpack in full (too "
-             "much for one tool result, or a second compressed part), so it could not check all of it.]")
+GZIP_HELD = ("[maisecrets withheld this text: it holds compressed data, and the masking could not unpack and check all "
+             "of it (too much for one tool result, or a second compressed part).]")
 
 
 HELD_LINE_MIN = 20   # a shorter line of a withheld text stays in a transcript: it is likely to stand elsewhere too
@@ -2437,6 +2347,7 @@ def held_forms(texts: list) -> list:
 
 
 def post_tool(payload: dict) -> dict:
+    payload = escape_lone_surrogates(payload)     # half a surrogate pair has no UTF-8 form (#268)
     from . import remote_layer as _rl, second_net as _sn, tool_withhold as _tw
     _rl.NER_DOWN["v"] = False
     _rl.NER_DOWN["unchecked"] = False
@@ -2516,23 +2427,14 @@ def post_tool(payload: dict) -> dict:
             # the server values the exact redaction does not hunt: under 8 characters, or a word such as a name
             short_server = [(v, r) for v, r in released_values.released(vault.backend, session)
                             if v and (len(v) < _EXACT_MIN_LEN or detect.reads_as_word(v))]
-        out = s
-        if matches and _has_live(cfg):
-            matches, server_hits = _inside_server_values(s, matches, resolved, short_server)
-            matches = _longest_wins(s, matches, vault, session, resolved)    # (C26)
-            if server_hits:
-                # an unhunted server value (short, or a word) only at the place a rule found it
-                s, matches, put = _put_server_tokens(s, matches, server_hits)
-                out = s
-                hit["n"] += len(put)
-                values.extend(put)
-        if matches:
-            out, ents = _replace(s, matches, vault, session, tool=True,
-                                    found_in=str(payload.get("tool_name") or ""))
-            hit["n"] += len(matches)
-            values.extend(m.value for m in matches)
-            entries.extend(ents)
-        return _exact_redact(out, vault, session, hit, entries, resolved, values) + tail
+        from . import redaction
+        # one discovery on the text as it came, one replacement (redaction.py, C26); an unhunted server value (short,
+        # or a word) only at the place a rule found it
+        out, _shown = redaction.redact(s, matches, vault, session, resolved, tool=True,
+                                       found_in=str(payload.get("tool_name") or ""),
+                                       short_server=short_server if _has_live(cfg) else (),
+                                       hit=hit, entries=entries, values=values)
+        return out + tail
 
     # a result with many objects repeats its keys: each key text is redacted once, and what it removed is counted
     # for every place it stands (codex review, 2026-10-06)
@@ -2602,8 +2504,8 @@ def post_tool(payload: dict) -> dict:
     if swap and not hit["n"] and not hidden["n"]:
         if client_of(payload) == "codex":
             return {"decision": "block", "reason": f"[maisecrets: {swap[2]}]\n\n{file_reads.as_text(new_response)}"}
-        return {"systemMessage": swap[2] + (f" It withheld {gz_held['n']} text(s) whose compressed data it could not "
-                                            "unpack in full." if gz_held["n"] else ""),
+        return {"systemMessage": swap[2] + (f" It withheld {gz_held['n']} text(s) with compressed data that it could "
+                                            "not unpack and check in full." if gz_held["n"] else ""),
                 "hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedToolOutput": new_response}}
     if not hit["n"] and not hidden["n"]:
         return _tw.rest_only(payload, new_response, held=bool(gz_held["n"]))
@@ -2681,8 +2583,8 @@ def post_tool(payload: dict) -> dict:
         "systemMessage": f"maisecrets masked {hit['n']} value(s) in this {tool} "
                          f"result before the AI saw it: {shown}."
                          + (f" It also removed {hidden['n']} invisible character(s)." if hidden["n"] else "")
-                         + (f" It withheld {gz_held['n']} text(s) whose compressed data it could not unpack in full."
-                            if gz_held["n"] else "")
+                         + (f" It withheld {gz_held['n']} text(s) with compressed data that it could not unpack and "
+                            "check in full." if gz_held["n"] else "")
                          + (f" {swap[2]}" if swap else "")
                          + not_a_secret.hint(entries),
         "hookSpecificOutput": {
@@ -2837,6 +2739,8 @@ def _with_notice(result: dict, notice: str) -> dict:
 
 def _post_tool_guarded_rest(payload: dict) -> dict:
     from . import tool_withhold as _tw
+    if _tw.definitions_only(payload):
+        return {}       # #255: the API gets only the tool names; any added block makes it refuse them
     try:
         result = post_tool(payload)
     except ConfigError as exc:
@@ -2866,6 +2770,7 @@ def post_tool_failure(payload: dict) -> dict:
     printed reaches the model as it is. What is left to do: store each value, so a later output, file or command
     that repeats it is redacted exactly; clean the transcript on disk; tell the model not to use the values and the
     person what happened. Measured over one user's transcripts: 14 such outputs with a hit in 105,241 Bash calls."""
+    payload = escape_lone_surrogates(payload)     # half a surrogate pair has no UTF-8 form (#268)
     from .deposit import post_tool_failure as deposit_line
     error = payload.get("error")
     if not isinstance(error, str) or not error or client_of(payload) == "codex":
@@ -2882,14 +2787,9 @@ def post_tool_failure(payload: dict) -> dict:
     entries: list = []
     values: list[str] = []
     resolved = _resolved_values(vault, session)
-    matches = _longest_wins(error, matches, vault, session, resolved)     # (C26)
-    out = error
-    if matches:
-        out, entries = _replace(error, matches, vault, session, tool=True,
-                                found_in=str(payload.get("tool_name") or ""))
-        hit["n"] += len(matches)
-        values.extend(m.value for m in matches)
-    _exact_redact(out, vault, session, hit, entries, resolved, values)
+    from . import redaction
+    redaction.redact(error, matches, vault, session, resolved, tool=True, found_in=str(payload.get("tool_name") or ""),
+                     hit=hit, entries=entries, values=values)     # (C26)
     if not hit["n"]:
         return {}
     refs = list(dict.fromkeys(e.ref for e in entries if getattr(e, "ref", None)))
@@ -2907,7 +2807,7 @@ def post_tool_failure(payload: dict) -> dict:
                  else "maisecrets cleans the transcript on disk shortly after" if later else
                  "maisecrets cleaned the transcript on disk now, but could not start the later pass" if now else
                  "maisecrets could not clean the transcript on disk")
-    unkeyed = max(0, len(dict.fromkeys(values)) - len(refs)) if matches else 0
+    unkeyed = hit.get("unkeyed", 0)      # the shown values the budget left without a key, not the hits inside them
     cap = (f" {unkeyed} more were not stored (too many in one result), so a repeat of those is found only by its "
            "format." if unkeyed else "")
     from . import events

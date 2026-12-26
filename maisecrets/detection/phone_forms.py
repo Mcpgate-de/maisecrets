@@ -30,8 +30,9 @@ _PHONE_DE_CUE_RE = _LazyRx(
     r"(?:[^\n.;!?]|\.(?=\S)){0,40}?(?=" + _DE_UNTER + ")"
     r"|(?=" + _DE_UNTER + _DE_NUMBER + _DE_END + r"[^\n\d]{0,30}?(?<![\w-])(?:erreichen|erreichbar|anrufen|anzurufen"
     r"|zurückrufen|zurückzurufen|kontaktieren)\b))" + _DE_UNTER + "(" + _DE_NUMBER + ")" + _DE_END)
-# a second number right after the first (unter 030 … 0171 …, unter 030 … oder 0171 …)
-_PHONE_DE_NEXT_RE = _LazyRx(r"(?i)[ \t]*(?:,|;|oder|und)?[ \t]*(" + _DE_NUMBER + ")" + _DE_END)
+# a second number right after the first (unter 030 … 0171 …, unter 030 … oder 0171 …); one blank run on each side
+# of the word (#246)
+_PHONE_DE_NEXT_RE = _LazyRx(r"(?i)[ \t]*(?:(?:,|;|oder|und)[ \t]*)?(" + _DE_NUMBER + ")" + _DE_END)
 # the country calling codes of ITU-T E.164 in use, by their first digits: codes of 1 digit (1, 7), of 2 and of 3
 _CC1 = frozenset("17")
 _CC2 = frozenset({"20", "27", "30", "31", "32", "33", "34", "36", "39", "40", "41", "43", "44", "45", "46", "47", "48",

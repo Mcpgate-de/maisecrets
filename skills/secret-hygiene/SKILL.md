@@ -148,6 +148,17 @@ Claude Code and Codex keep every session on this computer. A secret in a prompt,
 or a model answer there was sent to the provider. This is the fastest way to answer "what did
 my agents already leak?".
 
+The audit reads the active and the archived sessions of Codex as transcripts: a value there reached OpenAI, and
+`--scrub` changes them. It also reads the other files where the clients keep a typed or tool value as text: the
+prompt history, the paste cache, the file history, the debug logs, the blocked calls of the auto mode, the saved
+tool output and the shell snapshots of Claude Code, and the prompt history and the log of Codex. A value found only
+there is a copy on this computer, not proof that it was sent: its row names the files that keep it and their dates,
+no provider and no session. A copy never changes where a value went, its dates or its class. The settings and
+approvals are step 5. The plans and todos of Claude Code and SQLite databases are not read. The audit never follows
+a link in the client folders. The report names each link, each binary file, and each file or folder it could not
+open or list. If no secret is found, the summary still names these and the report, so "no secret found" holds only
+for what it read.
+
 1. Ask for the period: the last 30 days (the default) or all sessions. Then get the estimate first:
    `python3 scripts/audit_transcripts.py --estimate` (the last 30 days; add `--all` for all). It prints the size
    and the estimated time on stderr; it scans a sample of files for 15 seconds at the speed of this computer
@@ -165,11 +176,13 @@ my agents already leak?".
    - By default it is the fast scan: the rules run only near a line with a rule's prefix (such as `ghp_`) or a
      label that a value can follow (such as `password:` or `--token`). It can miss a value whose label stands more
      than three lines away from it, and a weak shape that needs a word farther away. `--full` reads each record as
-     one text, as before, with every rule: it is slower, and the user can ask for it after a fast scan. Neither scan finds a random value
-     with no label and no prefix.
+     one text, as before, and each part of about 0.5 MB of a text store whole, with every rule: it is slower, and
+     the user can ask for it after a fast scan. Neither scan finds a random value with no label and no prefix.
 3. When the scan ends, show its stdout AS IS, in a code block: the verdict line, at most 10 real tokens (type,
    sessions, last date, the page to revoke it), an "Also check" line when a token in a provider's format was seen
-   only in test files, and one "Not shown" line with the full report. Add
+   only in test files, an "Also kept on this computer" line with the count per store when a value that is no test value
+   was found outside the transcripts ("BY STORE" in the report counts the test values too), and one "Not shown"
+   line with the full report. Add
    nothing before it, and do not restate, sort or explain it. Do not add counts, ids or rules from the report.
    - The script sorts each value into a class: REAL (it is in the person's maisecrets store, or it has a
      provider's token format and was sent in a prompt or a tool result: rotate it), TEST (it names itself a test
@@ -183,12 +196,13 @@ my agents already leak?".
      For each one, give the page from the summary and the steps from `references/rotation.md`, and wait until the
      person says it is done or skips it.
    - "Clean the local copies": run `--scrub` (with the same `--all`, `--claude` or `--codex` as the scan). It lists
-     the files. Then ask for an explicit yes, and only then run `--scrub --yes`. Say every time that this cleans
-     only this computer: the provider keeps what it received, so rotation comes first.
-   - "Show details": read the "BY RULE" part of the report file and give, per rule, the counts of TEST and
-     UNKNOWN with their reasons, at most 15 lines. Name the rows of "provider format, only in test code" first:
-     those are the "Also check" tokens, and the person decides whether each one is a fixture or a real token. No
-     value is in the report.
+     the transcript files. Then ask for an explicit yes, and only then run `--scrub --yes`. Say every time that this
+     cleans only this computer: the provider keeps what it received, so rotation comes first. `--scrub` changes no
+     file of the other stores; it says how many hold a value, and "BY STORE" in the report names the stores.
+   - "Show details": read the "BY STORE" and "BY RULE" parts of the report file and give the count per store,
+     then, per rule, the counts of TEST and UNKNOWN with their reasons, at most 15 lines. Name the rows of
+     "provider format, only in test code" first: those are the "Also check" tokens, and the person decides
+     whether each one is a fixture or a real token. No value is in the report.
    - "Done".
 5. The approvals are part of this task. While the scan runs, run them with all output to files:
    `python3 scripts/audit_approvals.py --out <file> > <summary-file> 2>&1`. Do not read either file until the

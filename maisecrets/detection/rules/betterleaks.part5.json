@@ -1,0 +1,1001 @@
+{
+ "rules": [
+  {
+   "confidence": "medium",
+   "description": "Identified a Squarespace Access Token, which may compromise website management and content control on Squarespace.",
+   "id": "squarespace-access-token",
+   "keywords": [
+    "squarespace"
+   ],
+   "regex": "(?i)(?:(?i:(?:squarespace)(?:[ \\t\\w.-]{0,20})[\\s'\"]{0,3})(?:=|>|:{1,3}=|\\|\\||:|=>|\\?=|,)[\\x60'\"\\s=]{0,5}|(?i:(?:(?:(?:(?m:^)|[^=!\\s\"'\\x60]|[^=!]=)[ \\t]*[\"'\\x60]?\\b(?:new|create|make|init|configure|setup|async)?_?(?:squarespace)[^\\n(){}\\[\\];,]*(?:\\r?\\n[ \\t]*(?:\\.|::)[^\\n(){}\\[\\];,]*)?[({\\[]|(?m:^)[ \\t]*\\[\\[?[^\\]\\n]*?\\b(?:squarespace)[\\w-]*[\"']?(?:\\.(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client))?[ \\t]*\\]\\]?[ \\t]*(?:#[^\\n]*)?\\r?\\n)(?:(?:[^\\n()\\]}\"'\\x60]|\"[^\"\\n]*\"|'[^'\\n]*'|\\x60[^\\x60\\n]*\\x60|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}|[^\\n()\\]}\"'\\x60]\\[[^\\[\\]\\n]*\\])*?\\(?\\r?\\n){0,8}?(?:(?:[^\\n()\\]}\"'\\x60]|\"[^\"\\n]*\"|'[^'\\n]*'|\\x60[^\\x60\\n]*\\x60|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}|[^\\n()\\]}\"'\\x60]\\[[^\\[\\]\\n]*\\])*?(?:[^\\w\\n\"'\\x60()\\]}.-]|(?:options|config(?:uration)?|settings|credentials|auth|dict)\\())??(?:(?:self|this|config|options|opts)\\.)?|(?m:^)[ \\t]*[\"']?(?:squarespace)[\\w-]*[\"']?[ \\t]*:[ \\t]*(?:#[^\\n]*)?\\r?\\n(?:[ \\t]+[\"']?(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client)[\"']?[ \\t]*:[ \\t]*(?:#[^\\n]*)?\\r?\\n)?(?:(?:[ \\t]+[\"']?[\\w.-]+[\"']?[ \\t]*:[ \\t]+[^\\s#][^\\n]*)?[ \\t]*(?:#[^\\n]*)?\\r?\\n){0,8}?[ \\t]+)[\"'\\x60]?(?:(?:x[ _.-]?)?(?:(?:api|access|auth|client|app|private|secret|consumer)[ _.-]?)*(?:key|token|secret)|secret[ _.-]?value|(?:bearer|oauth2[_.-]?access)[_.-]?token)[\"'\\x60]?[ \\t]*(?:=>|[:=])[ \\t]*(?:\\r?\\n[ \\t]*)?[\"'\\x60]?|\\b(?:name|key)[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"']?(?:squarespace)(?:[\\w.-]|:\\w)*[\"']?(?:[ \\t]*,[ \\t]*|[ \\t]*\\r?\\n[ \\t]*|[ \\t]+)[\"']?value[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"']?))([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)"
+  },
+  {
+   "confidence": "high",
+   "description": "SSLMate API key.",
+   "filter": "entropy(finding[\"secret\"]) < 3.5 || tokenRatio(finding[\"secret\"]) >= 2.5\n",
+   "id": "sslmate-api-key.1",
+   "keywords": [
+    "sslmate"
+   ],
+   "regex": "(?i:(?:sslmate(?:[_. -]*(?:api))?[_. -]*(?:secret|key|token))(?:[ \\t\\w.-]{0,20})[\\s'\"]{0,3})(?:=|>|:{1,3}=|\\|\\||:|=>|\\?=|,)[\\x60'\"\\s=]{0,5}([A-Za-z0-9]{36})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)",
+   "validate": "let r = http.get(\"https://sslmate.com/api/v2/certs/example.com\", {\n    \"Authorization\": \"Basic \" + base64.encode(bytes(finding[\"secret\"] + \":\")),\n    \"Accept\": \"application/json\"\n  }); r.status == 200 && (r.body contains \"\\\"cn\\\"\")\n    && (r.body contains \"\\\"exists\\\"\") ? {\n    \"result\": \"valid\"\n  } : r.status == 401 && (r.json?.reason ?? \"\") == \"bad_credentials\" ? {\n    \"result\": \"invalid\",\n    \"reason\": \"Bad credentials\"\n  } : validate.unknown(r)\n"
+  },
+  {
+   "confidence": "medium",
+   "description": "Detected a Stability AI API Key, which may expose AI image generation services to unauthorized access.",
+   "filter": "entropy(finding[\"secret\"]) <= 3.5\n",
+   "id": "stability-ai-api-key",
+   "keywords": [
+    "stability"
+   ],
+   "regex": "(?i)(?:(?i:(?:stability)(?:[ \\t\\w.-]{0,20})[\\s'\"]{0,3})(?:=|>|:{1,3}=|\\|\\||:|=>|\\?=|,)[\\x60'\"\\s=]{0,5}|(?i:(?:(?:(?:(?m:^)|[^=!\\s\"'\\x60]|[^=!]=)[ \\t]*[\"'\\x60]?\\b(?:new|create|make|init|configure|setup|async)?_?(?:stability)[^\\n(){}\\[\\];,]*(?:\\r?\\n[ \\t]*(?:\\.|::)[^\\n(){}\\[\\];,]*)?[({\\[]|(?m:^)[ \\t]*\\[\\[?[^\\]\\n]*?\\b(?:stability)[\\w-]*[\"']?(?:\\.(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client))?[ \\t]*\\]\\]?[ \\t]*(?:#[^\\n]*)?\\r?\\n)(?:(?:[^\\n()\\]}\"'\\x60]|\"[^\"\\n]*\"|'[^'\\n]*'|\\x60[^\\x60\\n]*\\x60|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}|[^\\n()\\]}\"'\\x60]\\[[^\\[\\]\\n]*\\])*?\\(?\\r?\\n){0,8}?(?:(?:[^\\n()\\]}\"'\\x60]|\"[^\"\\n]*\"|'[^'\\n]*'|\\x60[^\\x60\\n]*\\x60|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}|[^\\n()\\]}\"'\\x60]\\[[^\\[\\]\\n]*\\])*?(?:[^\\w\\n\"'\\x60()\\]}.-]|(?:options|config(?:uration)?|settings|credentials|auth|dict)\\())??(?:(?:self|this|config|options|opts)\\.)?|(?m:^)[ \\t]*[\"']?(?:stability)[\\w-]*[\"']?[ \\t]*:[ \\t]*(?:#[^\\n]*)?\\r?\\n(?:[ \\t]+[\"']?(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client)[\"']?[ \\t]*:[ \\t]*(?:#[^\\n]*)?\\r?\\n)?(?:(?:[ \\t]+[\"']?[\\w.-]+[\"']?[ \\t]*:[ \\t]+[^\\s#][^\\n]*)?[ \\t]*(?:#[^\\n]*)?\\r?\\n){0,8}?[ \\t]+)[\"'\\x60]?(?:(?:x[ _.-]?)?(?:(?:api|access|auth|client|app|private|secret|consumer)[ _.-]?)*(?:key|token|secret)|secret[ _.-]?value|(?:bearer|oauth2[_.-]?access)[_.-]?token)[\"'\\x60]?[ \\t]*(?:=>|[:=])[ \\t]*(?:\\r?\\n[ \\t]*)?[\"'\\x60]?|\\b(?:name|key)[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"']?(?:stability)(?:[\\w.-]|:\\w)*[\"']?(?:[ \\t]*,[ \\t]*|[ \\t]*\\r?\\n[ \\t]*|[ \\t]+)[\"']?value[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"']?))(sk-[A-Za-z0-9]{48})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)"
+  },
+  {
+   "analyze": "let input = validation.analysis;\n{\n  \"identity\": {\n    \"account\": {\"id\": input[\"id\"] ?? \"\", \"name\": input[\"name\"] ?? \"\"}\n  },\n  \"capabilities\": []\n}\n",
+   "confidence": "high",
+   "description": "Found a Stripe Access Token, posing a risk to payment processing services and sensitive financial data.",
+   "filter": "matchesAny(finding[\"secret\"], [\"^sk_live_a2V5Xz\"])\n|| entropy(finding[\"secret\"]) <= 2.0\n",
+   "id": "stripe-access-token",
+   "keywords": [
+    "sk_test",
+    "sk_live",
+    "sk_prod",
+    "rk_test",
+    "rk_live",
+    "rk_prod"
+   ],
+   "regex": "\\b((?:sk|rk)_(?:test|live|prod)_[a-zA-Z0-9]{10,99})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)",
+   "validate": "let r = http.get(\"https://api.stripe.com/v1/account\", {\n  \"Authorization\": \"Bearer \" + finding[\"secret\"], \"Accept\": \"application/json\"\n});\nlet body = type(r.json) == \"map\" ? r.json : {};\nlet business = type(body?.business_profile) == \"map\" ? body.business_profile : {};\nr.status == 200 && (body?.object == \"account\" && type(body?.id) == \"string\" && body.id != \"\") ? {\n  \"result\": \"valid\", \"analysis\": {\n    \"id\": body.id,\n    \"name\": type(business?.name) == \"string\" ? business?.name : \"\"\n  }\n} : r.status == 401 ? {\"result\": \"invalid\", \"reason\": \"Unauthorized\"} : validate.unknown(r)\n"
+  },
+  {
+   "confidence": "medium",
+   "description": "Discovered a SumoLogic Access ID, potentially compromising log management services and data analytics integrity.",
+   "filter": "entropy(finding[\"secret\"]) < 3.0 || tokenRatio(finding[\"secret\"]) >= 2.5\n",
+   "id": "sumologic-access-id",
+   "keywords": [
+    "sumo"
+   ],
+   "regex": "(?i)(?:(?-i:[Ss]umo|SUMO))(?:[ \\t\\w.-]{0,20})[\\s'\"]{0,3}(?:=|>|:{1,3}=|\\|\\||:|=>|\\?=|,)[\\x60'\"\\s=]{0,5}((?-i:su)[a-zA-Z0-9]{12})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)"
+  },
+  {
+   "confidence": "medium",
+   "description": "Uncovered a SumoLogic Access Token, which could lead to unauthorized access to log data and analytics insights.",
+   "filter": "entropy(finding[\"secret\"]) < 3.5 || tokenRatio(finding[\"secret\"]) >= 2.5\n",
+   "id": "sumologic-access-token",
+   "keywords": [
+    "sumo"
+   ],
+   "regex": "(?i)(?:(?i:(?:(?-i:[Ss]umo|SUMO))(?:[ \\t\\w.-]{0,20})[\\s'\"]{0,3})(?:=|>|:{1,3}=|\\|\\||:|=>|\\?=|,)[\\x60'\"\\s=]{0,5}|(?i:(?:(?:(?:(?m:^)|[^=!\\s\"'\\x60]|[^=!]=)[ \\t]*[\"'\\x60]?\\b(?:new|create|make|init|configure|setup|async)?_?(?:(?-i:[Ss]umo|SUMO))[^\\n(){}\\[\\];,]*(?:\\r?\\n[ \\t]*(?:\\.|::)[^\\n(){}\\[\\];,]*)?[({\\[]|(?m:^)[ \\t]*\\[\\[?[^\\]\\n]*?\\b(?:(?-i:[Ss]umo|SUMO))[\\w-]*[\"']?(?:\\.(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client))?[ \\t]*\\]\\]?[ \\t]*(?:#[^\\n]*)?\\r?\\n)(?:(?:[^\\n()\\]}\"'\\x60]|\"[^\"\\n]*\"|'[^'\\n]*'|\\x60[^\\x60\\n]*\\x60|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}|[^\\n()\\]}\"'\\x60]\\[[^\\[\\]\\n]*\\])*?\\(?\\r?\\n){0,8}?(?:(?:[^\\n()\\]}\"'\\x60]|\"[^\"\\n]*\"|'[^'\\n]*'|\\x60[^\\x60\\n]*\\x60|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}|[^\\n()\\]}\"'\\x60]\\[[^\\[\\]\\n]*\\])*?(?:[^\\w\\n\"'\\x60()\\]}.-]|(?:options|config(?:uration)?|settings|credentials|auth|dict)\\())??(?:(?:self|this|config|options|opts)\\.)?|(?m:^)[ \\t]*[\"']?(?:(?-i:[Ss]umo|SUMO))[\\w-]*[\"']?[ \\t]*:[ \\t]*(?:#[^\\n]*)?\\r?\\n(?:[ \\t]+[\"']?(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client)[\"']?[ \\t]*:[ \\t]*(?:#[^\\n]*)?\\r?\\n)?(?:(?:[ \\t]+[\"']?[\\w.-]+[\"']?[ \\t]*:[ \\t]+[^\\s#][^\\n]*)?[ \\t]*(?:#[^\\n]*)?\\r?\\n){0,8}?[ \\t]+)[\"'\\x60]?(?:(?:x[ _.-]?)?(?:(?:api|access|auth|client|app|private|secret|consumer)[ _.-]?)*(?:key|token|secret)|secret[ _.-]?value|(?:bearer|oauth2[_.-]?access)[_.-]?token)[\"'\\x60]?[ \\t]*(?:=>|[:=])[ \\t]*(?:\\r?\\n[ \\t]*)?[\"'\\x60]?|\\b(?:name|key)[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"']?(?:(?-i:[Ss]umo|SUMO))(?:[\\w.-]|:\\w)*[\"']?(?:[ \\t]*,[ \\t]*|[ \\t]*\\r?\\n[ \\t]*|[ \\t]+)[\"']?value[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"']?))([a-z0-9]{64})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)"
+  },
+  {
+   "confidence": "high",
+   "description": "Detected a Supabase Management Token, which may allow unauthorized access to Supabase organizations and projects.",
+   "filter": "entropy(finding[\"secret\"]) <= 3.5\n|| !matchesAny(finding[\"secret\"], [`^sbp_[a-z0-9_-]*[0-9][a-z0-9_-]*[0-9][a-z0-9_-]*$`])\n",
+   "id": "supabase-management-token",
+   "keywords": [
+    "sbp_"
+   ],
+   "regex": "\\b(sbp_[a-z0-9_-]{40})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)",
+   "validate": "let r = http.get(\"https://api.supabase.com/v1/organizations\", {\n    \"Authorization\": \"Bearer \" + finding[\"secret\"]\n  }); r.status == 200 ? {\n    \"result\": \"valid\"\n  } : r.status in [401, 403] ? {\n    \"result\": \"invalid\",\n    \"reason\": \"Unauthorized\"\n  } : validate.unknown(r)\n"
+  },
+  {
+   "components": [
+    {
+     "id": "supabase-project-url"
+    }
+   ],
+   "confidence": "high",
+   "description": "Detected a Supabase Project API Key, which may expose project data through Supabase APIs when paired with a project URL.",
+   "filter": "entropy(finding[\"secret\"]) <= 4.0\n",
+   "id": "supabase-project-api-key",
+   "keywords": [
+    "sb_secret_"
+   ],
+   "regex": "\\b(sb_secret_[A-Za-z0-9_-]{31})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)",
+   "validate": "let r = http.get((components[\"supabase-project-url\"]?.secret ?? \"\") + \"/rest/v1/?select=*\", {\n    \"Apikey\": finding[\"secret\"],\n    \"User-Agent\": \"\"\n  }); r.status == 200 && (r.body contains \"\\\"host\\\":\") ? {\n    \"result\": \"valid\"\n  } : r.status in [401, 403] ? {\n    \"result\": \"invalid\",\n    \"reason\": \"Unauthorized\"\n  } : validate.unknown(r)\n"
+  },
+  {
+   "confidence": "high",
+   "description": "Detected a Supabase project URL, used as a component of the supabase-project-api-key composite rule.",
+   "filter": "entropy(finding[\"secret\"]) <= 3.0\n",
+   "id": "supabase-project-url",
+   "keywords": [
+    "supabase.co"
+   ],
+   "regex": "\\b(https://[a-z0-9]{16,32}\\.supabase\\.co)\\b",
+   "skipReport": true
+  },
+  {
+   "confidence": "high",
+   "description": "Tableau personal access-token name, used as a component of the token rule.",
+   "id": "tableau-personal-access-token-name.1",
+   "keywords": [
+    "tableau"
+   ],
+   "regex": "(?i:(?:tableau(?:[_. -]*(?:personal[_. -]*access|pat))?[_. -]*(?:token[_. -]*)?name)(?:[ \\t\\w.-]{0,20})[\\s'\"]{0,3})(?:=|>|:{1,3}=|\\|\\||:|=>|\\?=|,)[\\x60'\"\\s=]{0,5}([A-Za-z][A-Za-z0-9_-]{2,50})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)",
+   "skipReport": true
+  },
+  {
+   "analyze": "let input = validation.analysis;\n{\n  \"identity\": {\n    \"id\": input[\"id\"] ?? \"\",\n    \"account\": {\"id\": input[\"site_id\"] ?? \"\"}\n  },\n  \"capabilities\": [],\n  \"metadata\": fromPairs(filter(toPairs({\n    \"site_content_url\": input[\"site_content_url\"] ?? \"\"\n  }), {#[1] != nil && #[1] != \"\" && #[1] != []}))\n}\n",
+   "components": [
+    {
+     "id": "tableau-personal-access-token-name.1",
+     "within": "20L"
+    },
+    {
+     "id": "tableau-server-host.1",
+     "within": "20L"
+    }
+   ],
+   "confidence": "high",
+   "description": "Tableau personal access token.",
+   "filter": "entropy(finding[\"secret\"]) < 3.5\n",
+   "id": "tableau-personal-access-token.1",
+   "keywords": [
+    "tableau"
+   ],
+   "regex": "(?:^|[^A-Za-z0-9+/])([A-Za-z0-9+/]{22}==:[A-Za-z0-9]{32})\\b",
+   "validate": "let contentURL = env.getOrDefault(\"TABLEAU_SITE_CONTENT_URL\", \"\");\nlet r = contentURL == \"\" ? {} : http.post(\"https://\" + (components[\"tableau-server-host.1\"]?.secret ?? \"\") + \"/api/3.26/auth/signin\", {\n  \"Content-Type\": \"application/json\", \"Accept\": \"application/json\"\n}, toJSON({\"credentials\": {\n  \"personalAccessTokenName\": components[\"tableau-personal-access-token-name.1\"]?.secret ?? \"\",\n  \"personalAccessTokenSecret\": finding[\"secret\"], \"site\": {\"contentUrl\": contentURL}\n}}));\nlet body = type(r?.json) == \"map\" ? r.json : {};\nlet credentials = type(body?.credentials) == \"map\" ? body.credentials : {};\nlet user = type(credentials?.user) == \"map\" ? credentials.user : {};\nlet site = type(credentials?.site) == \"map\" ? credentials.site : {};\ncontentURL == \"\" ? {\n  \"result\": \"needs_validation\", \"reason\": \"Tableau Cloud requires TABLEAU_SITE_CONTENT_URL; set it and allowlist it with --provider-env-vars\"\n} : r.status == 200 && (type(credentials?.token) == \"string\" && credentials.token != \"\") ? {\n  \"result\": \"valid\", \"analysis\": {\n    \"id\": type(user?.id) == \"string\" ? user?.id : \"\",\n    \"site_id\": type(site?.id) == \"string\" ? site?.id : \"\",\n    \"site_content_url\": type(site?.contentUrl) == \"string\" ? site?.contentUrl : \"\"\n  }\n} : validate.unknown(r)\n"
+  },
+  {
+   "confidence": "high",
+   "description": "Tableau Online server host, used as a component of the personal access-token rule.",
+   "id": "tableau-server-host.1",
+   "keywords": [
+    "online.tableau.com"
+   ],
+   "regex": "(?i)\\b([a-z0-9-]+\\.online\\.tableau\\.com)\\b",
+   "skipReport": true
+  },
+  {
+   "analyze": "let input = validation.analysis;\nlet scopes = input[\"scopes\"] ?? [];\nlet writable = [\"all\", \"acl\", \"devices\", \"dns\", \"routes\", \"policy_file\", \"devices:core\", \"devices:posture_attributes\", \"devices:routes\", \"devices_invites\", \"api_access_tokens\", \"auth_keys\", \"oauth_keys\", \"federated_keys\", \"webhooks\", \"log_streaming\", \"logs:network\", \"account_settings\", \"feature_settings\"];\nlet readable = [\"all:read\", \"acl:read\", \"devices:read\", \"dns:read\", \"routes:read\", \"logs:read\", \"policy_file:read\", \"devices:core:read\", \"devices:posture_attributes:read\", \"devices:routes:read\", \"devices_invites:read\", \"api_access_tokens:read\", \"auth_keys:read\", \"oauth_keys:read\", \"federated_keys:read\", \"webhooks:read\", \"log_streaming:read\", \"logs:configuration:read\", \"logs:network:read\", \"account_settings:read\", \"feature_settings:read\"];\n{\n  \"identity\": {\"id\": input[\"user_id\"] ?? \"\"},\n  \"metadata\": {\n    \"key_id\": input[\"metadata\"]?.key_id ?? \"\",\n    \"key_type\": input[\"metadata\"]?.key_type ?? \"\",\n    \"description\": input[\"metadata\"]?.description ?? \"\",\n    \"created\": input[\"metadata\"]?.created ?? \"\",\n    \"expires\": input[\"metadata\"]?.expires ?? \"\",\n    \"client_id\": input[\"metadata\"]?.client_id ?? \"\",\n    \"token_type\": input[\"metadata\"]?.token_type ?? \"\",\n    \"token_ttl_seconds\": input[\"metadata\"]?.token_ttl_seconds ?? 0,\n    \"scopes\": scopes\n  },\n  \"capabilities\": analysis.capabilities({\n    \"read\": intersects(scopes, readable) || intersects(scopes, writable),\n    \"write\": intersects(scopes, writable),\n    \"create_credentials\": intersects(scopes, [\"all\", \"auth_keys\", \"devices\", \"webhooks\"]),\n    \"manage_users\": \"all\" in scopes,\n    \"admin\": \"all\" in scopes\n  })\n}\n",
+   "confidence": "high",
+   "description": "Tailscale API access token.",
+   "filter": "entropy(finding[\"secret\"]) < 3.5\n",
+   "id": "tailscale-api-key.1",
+   "keywords": [
+    "tskey-api-k"
+   ],
+   "regex": "\\b(tskey-api-k[A-Za-z0-9]{4,16}CNTRL-[A-Za-z0-9]{28,40})\\b",
+   "tags": [
+    "provider:tailscale"
+   ],
+   "validate": "let parts = split(finding[\"secret\"], \"-\");\nlet key_id = parts[len(parts) - 2];\nlet r = http.get(\"https://api.tailscale.com/api/v2/tailnet/-/keys/\" + key_id, {\n  \"Authorization\": \"Bearer \" + finding[\"secret\"],\n  \"Accept\": \"application/json\"\n});\nr.status == 200 && type(r.json) == \"map\" && (r.json?.id ?? \"\") == key_id ? {\n  \"result\": \"valid\",\n  \"analysis\": {\n    \"user_id\": string(r.json?.userId ?? \"\"),\n    \"scopes\": r.json?.scopes ?? [],\n    \"metadata\": {\n      \"key_id\": key_id,\n      \"key_type\": r.json?.keyType ?? \"\",\n      \"description\": r.json?.description ?? \"\",\n      \"created\": r.json?.created ?? \"\",\n      \"expires\": r.json?.expires ?? \"\"\n    }\n  }\n} : r.status == 403 ? {\n  \"result\": \"valid\",\n  \"reason\": \"Authenticated but key metadata is forbidden\",\n  \"analysis\": {\"metadata\": {\"key_id\": key_id}}\n} : r.status == 401 ? {\n  \"result\": \"invalid\", \"reason\": \"Invalid or expired Tailscale API token\"\n} : validate.unknown(r)\n"
+  },
+  {
+   "analyze": "{\n  \"metadata\": validation.analysis[\"metadata\"] ?? {},\n  \"capabilities\": []\n}\n",
+   "confidence": "high",
+   "description": "Tailscale device enrollment key.",
+   "filter": "entropy(finding[\"secret\"]) < 3.5\n",
+   "id": "tailscale-auth-key",
+   "keywords": [
+    "tskey-auth-k"
+   ],
+   "regex": "\\b(tskey-auth-k[A-Za-z0-9]{4,16}CNTRL-[A-Za-z0-9]{28,40})\\b",
+   "tags": [
+    "provider:tailscale"
+   ],
+   "validate": "let parts = split(finding[\"secret\"], \"-\");\nlet r = http.post(\"https://api.tailscale.com/api/v2/secret-scanning/verify\", {\n  \"Content-Type\": \"application/x-www-form-urlencoded\",\n  \"Accept\": \"application/json\"\n}, \"key=\" + finding[\"secret\"]);\nr.status == 204 ? {\n  \"result\": \"valid\",\n  \"analysis\": {\"metadata\": {\"key_id\": parts[len(parts) - 2]}}\n} : r.status == 401 ? {\n  \"result\": \"invalid\", \"reason\": \"Invalid or expired Tailscale key\"\n} : validate.unknown(r)\n"
+  },
+  {
+   "analyze": "{\n  \"metadata\": validation.analysis[\"metadata\"] ?? {},\n  \"capabilities\": []\n}\n",
+   "confidence": "high",
+   "description": "Tailscale legacy untyped credential.",
+   "filter": "entropy(finding[\"secret\"]) < 3.5\n",
+   "id": "tailscale-key",
+   "keywords": [
+    "tskey-k"
+   ],
+   "regex": "\\b(tskey-k[A-Za-z0-9]{4,16}CNTRL-[A-Za-z0-9]{20,40})\\b",
+   "tags": [
+    "provider:tailscale"
+   ],
+   "validate": "let parts = split(finding[\"secret\"], \"-\");\nlet r = http.post(\"https://api.tailscale.com/api/v2/secret-scanning/verify\", {\n  \"Content-Type\": \"application/x-www-form-urlencoded\",\n  \"Accept\": \"application/json\"\n}, \"key=\" + finding[\"secret\"]);\nr.status == 204 ? {\n  \"result\": \"valid\",\n  \"analysis\": {\"metadata\": {\"key_id\": parts[len(parts) - 2]}}\n} : r.status == 401 ? {\n  \"result\": \"invalid\", \"reason\": \"Invalid or expired Tailscale key\"\n} : validate.unknown(r)\n"
+  },
+  {
+   "analyze": "let input = validation.analysis;\nlet scopes = input[\"scopes\"] ?? [];\nlet writable = [\"all\", \"acl\", \"devices\", \"dns\", \"routes\", \"policy_file\", \"devices:core\", \"devices:posture_attributes\", \"devices:routes\", \"devices_invites\", \"api_access_tokens\", \"auth_keys\", \"oauth_keys\", \"federated_keys\", \"webhooks\", \"log_streaming\", \"logs:network\", \"account_settings\", \"feature_settings\"];\nlet readable = [\"all:read\", \"acl:read\", \"devices:read\", \"dns:read\", \"routes:read\", \"logs:read\", \"policy_file:read\", \"devices:core:read\", \"devices:posture_attributes:read\", \"devices:routes:read\", \"devices_invites:read\", \"api_access_tokens:read\", \"auth_keys:read\", \"oauth_keys:read\", \"federated_keys:read\", \"webhooks:read\", \"log_streaming:read\", \"logs:configuration:read\", \"logs:network:read\", \"account_settings:read\", \"feature_settings:read\"];\n{\n  \"identity\": {\"id\": input[\"user_id\"] ?? \"\"},\n  \"metadata\": {\n    \"key_id\": input[\"metadata\"]?.key_id ?? \"\",\n    \"key_type\": input[\"metadata\"]?.key_type ?? \"\",\n    \"description\": input[\"metadata\"]?.description ?? \"\",\n    \"created\": input[\"metadata\"]?.created ?? \"\",\n    \"expires\": input[\"metadata\"]?.expires ?? \"\",\n    \"client_id\": input[\"metadata\"]?.client_id ?? \"\",\n    \"token_type\": input[\"metadata\"]?.token_type ?? \"\",\n    \"token_ttl_seconds\": input[\"metadata\"]?.token_ttl_seconds ?? 0,\n    \"scopes\": scopes\n  },\n  \"capabilities\": analysis.capabilities({\n    \"read\": intersects(scopes, readable) || intersects(scopes, writable),\n    \"write\": intersects(scopes, writable),\n    \"create_credentials\": intersects(scopes, [\"all\", \"auth_keys\", \"devices\", \"webhooks\"]),\n    \"manage_users\": \"all\" in scopes,\n    \"admin\": \"all\" in scopes\n  })\n}\n",
+   "confidence": "high",
+   "description": "Tailscale OAuth credential for minting scoped API tokens.",
+   "filter": "entropy(finding[\"secret\"]) < 3.5\n",
+   "id": "tailscale-oauth-client-secret",
+   "keywords": [
+    "tskey-client-k"
+   ],
+   "regex": "\\b(tskey-client-k[A-Za-z0-9]{4,16}CNTRL-[A-Za-z0-9]{28,40})\\b",
+   "tags": [
+    "provider:tailscale",
+    "category:oauth"
+   ],
+   "validate": "let parts = split(finding[\"secret\"], \"-\");\nlet client_id = parts[len(parts) - 2];\nlet r = http.post(\"https://api.tailscale.com/api/v2/oauth/token\", {\n  \"Content-Type\": \"application/x-www-form-urlencoded\",\n  \"Accept\": \"application/json\"\n}, \"grant_type=client_credentials&client_id=\" + client_id + \"&client_secret=\" + finding[\"secret\"]);\nr.status == 200 && type(r.json) == \"map\" && type(r.json?.access_token) == \"string\" && (r.json?.access_token ?? \"\") != \"\" ? {\n  \"result\": \"valid\",\n  \"analysis\": {\n    \"scopes\": strings.splitTrim(r.json?.scope ?? \"\", \" \"),\n    \"metadata\": {\n      \"client_id\": client_id,\n      \"token_type\": r.json?.token_type ?? \"\",\n      \"token_ttl_seconds\": r.json?.expires_in ?? 0\n    }\n  }\n} : r.status == 401 ? {\n  \"result\": \"invalid\", \"reason\": \"Invalid Tailscale OAuth client secret\"\n} : validate.unknown(r)\n"
+  },
+  {
+   "analyze": "{\n  \"metadata\": validation.analysis[\"metadata\"] ?? {},\n  \"capabilities\": []\n}\n",
+   "confidence": "high",
+   "description": "Tailscale user provisioning credential.",
+   "filter": "entropy(finding[\"secret\"]) < 3.5\n",
+   "id": "tailscale-scim-key",
+   "keywords": [
+    "tskey-scim-"
+   ],
+   "regex": "\\b(tskey-scim-[A-Za-z0-9]{8,24}-[A-Za-z0-9]{28,40})\\b",
+   "tags": [
+    "provider:tailscale"
+   ],
+   "validate": "let parts = split(finding[\"secret\"], \"-\");\nlet r = http.post(\"https://api.tailscale.com/api/v2/secret-scanning/verify\", {\n  \"Content-Type\": \"application/x-www-form-urlencoded\",\n  \"Accept\": \"application/json\"\n}, \"key=\" + finding[\"secret\"]);\nr.status == 204 ? {\n  \"result\": \"valid\",\n  \"analysis\": {\"metadata\": {\"key_id\": parts[len(parts) - 2]}}\n} : r.status == 401 ? {\n  \"result\": \"invalid\", \"reason\": \"Invalid or expired Tailscale key\"\n} : validate.unknown(r)\n"
+  },
+  {
+   "analyze": "{\n  \"metadata\": validation.analysis[\"metadata\"] ?? {},\n  \"capabilities\": []\n}\n",
+   "confidence": "high",
+   "description": "Tailscale webhook signing secret.",
+   "filter": "entropy(finding[\"secret\"]) < 3.5\n",
+   "id": "tailscale-webhook-secret",
+   "keywords": [
+    "tskey-webhook-k"
+   ],
+   "regex": "\\b(tskey-webhook-k[A-Za-z0-9]{4,16}CNTRL-[A-Za-z0-9]{28,40})\\b",
+   "tags": [
+    "provider:tailscale"
+   ],
+   "validate": "let parts = split(finding[\"secret\"], \"-\");\nlet r = http.post(\"https://api.tailscale.com/api/v2/secret-scanning/verify\", {\n  \"Content-Type\": \"application/x-www-form-urlencoded\",\n  \"Accept\": \"application/json\"\n}, \"key=\" + finding[\"secret\"]);\nr.status == 204 ? {\n  \"result\": \"valid\",\n  \"analysis\": {\"metadata\": {\"key_id\": parts[len(parts) - 2]}}\n} : r.status == 401 ? {\n  \"result\": \"invalid\", \"reason\": \"Invalid or expired Tailscale key\"\n} : validate.unknown(r)\n"
+  },
+  {
+   "confidence": "high",
+   "description": "Detected a Tavily API key, which may allow access to Tavily AI search APIs and account usage details.",
+   "filter": "entropy(finding[\"secret\"]) <= 3.5\n",
+   "id": "tavily-api-key",
+   "keywords": [
+    "tvly-"
+   ],
+   "regex": "\\b((?:tvly-[A-Za-z0-9]{32}|tvly-[A-Za-z0-9]{6}-[A-Za-z0-9]{42}))(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)",
+   "validate": "let r = http.get(\"https://api.tavily.com/usage\", {\"Authorization\": \"Bearer \" + finding[\"secret\"]});\n(r.status in [200]) ? {\n    \"result\": \"valid\"\n  } :\n(r.status in [401]) ? {\"result\": \"invalid\"} :\nvalidate.unknown(r)\n"
+  },
+  {
+   "confidence": "high",
+   "description": "Detected a Telegram Bot API Token, risking unauthorized bot operations and message interception on Telegram.",
+   "id": "telegram-bot-api-token",
+   "keywords": [
+    "telegr"
+   ],
+   "regex": "(?i)(?:(?i:(?:telegr)(?:[ \\t\\w.-]{0,20})[\\s'\"]{0,3})(?:=|>|:{1,3}=|\\|\\||:|=>|\\?=|,)[\\x60'\"\\s=]{0,5}|(?i:(?:(?:(?:(?m:^)|[^=!\\s\"'\\x60]|[^=!]=)[ \\t]*[\"'\\x60]?\\b(?:new|create|make|init|configure|setup|async)?_?(?:telegr)[^\\n(){}\\[\\];,]*(?:\\r?\\n[ \\t]*(?:\\.|::)[^\\n(){}\\[\\];,]*)?[({\\[]|(?m:^)[ \\t]*\\[\\[?[^\\]\\n]*?\\b(?:telegr)[\\w-]*[\"']?(?:\\.(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client))?[ \\t]*\\]\\]?[ \\t]*(?:#[^\\n]*)?\\r?\\n)(?:(?:[^\\n()\\]}\"'\\x60]|\"[^\"\\n]*\"|'[^'\\n]*'|\\x60[^\\x60\\n]*\\x60|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}|[^\\n()\\]}\"'\\x60]\\[[^\\[\\]\\n]*\\])*?\\(?\\r?\\n){0,8}?(?:(?:[^\\n()\\]}\"'\\x60]|\"[^\"\\n]*\"|'[^'\\n]*'|\\x60[^\\x60\\n]*\\x60|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}|[^\\n()\\]}\"'\\x60]\\[[^\\[\\]\\n]*\\])*?(?:[^\\w\\n\"'\\x60()\\]}.-]|(?:options|config(?:uration)?|settings|credentials|auth|dict)\\())??(?:(?:self|this|config|options|opts)\\.)?|(?m:^)[ \\t]*[\"']?(?:telegr)[\\w-]*[\"']?[ \\t]*:[ \\t]*(?:#[^\\n]*)?\\r?\\n(?:[ \\t]+[\"']?(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client)[\"']?[ \\t]*:[ \\t]*(?:#[^\\n]*)?\\r?\\n)?(?:(?:[ \\t]+[\"']?[\\w.-]+[\"']?[ \\t]*:[ \\t]+[^\\s#][^\\n]*)?[ \\t]*(?:#[^\\n]*)?\\r?\\n){0,8}?[ \\t]+)[\"'\\x60]?(?:(?:x[ _.-]?)?(?:(?:api|access|auth|client|app|private|secret|consumer)[ _.-]?)*(?:key|token|secret)|secret[ _.-]?value|(?:bearer|oauth2[_.-]?access)[_.-]?token)[\"'\\x60]?[ \\t]*(?:=>|[:=])[ \\t]*(?:\\r?\\n[ \\t]*)?[\"'\\x60]?|\\b(?:name|key)[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"']?(?:telegr)(?:[\\w.-]|:\\w)*[\"']?(?:[ \\t]*,[ \\t]*|[ \\t]*\\r?\\n[ \\t]*|[ \\t]+)[\"']?value[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"']?))([0-9]{5,16}:(?-i:A)[a-z0-9_\\-]{34})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)"
+  },
+  {
+   "confidence": "high",
+   "description": "Telnyx API v2 key.",
+   "filter": "entropy(finding[\"secret\"]) < 3.5\n",
+   "id": "telnyx-api-v2-key.1",
+   "keywords": [
+    "telnyx"
+   ],
+   "regex": "(?i:(?:telnyx(?:[_. -]*(?:api))?[_. -]*(?:secret|key|token))(?:[ \\t\\w.-]{0,20})[\\s'\"]{0,3})(?:=|>|:{1,3}=|\\|\\||:|=>|\\?=|,)[\\x60'\"\\s=]{0,5}(KEY[0-9A-Za-z_-]{55})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)",
+   "validate": "let r = http.get(\"https://api.telnyx.com/v2/balance\", {\n    \"Authorization\": \"Bearer \" + finding[\"secret\"],\n    \"Accept\": \"application/json\"\n  }); r.status == 200 && (r.body contains \"\\\"balance\\\"\") ? {\n    \"result\": \"valid\"\n  } : r.status == 403 ? {\n    \"result\": \"valid\",\n    \"reason\": \"Authenticated but balance access is restricted\"\n  } : r.status == 401 ? {\n    \"result\": \"invalid\",\n    \"reason\": \"Authentication failed\"\n  } : validate.unknown(r)\n"
+  },
+  {
+   "confidence": "high",
+   "description": "Temporal Cloud API key.",
+   "filter": "entropy(finding[\"secret\"]) < 3.2\n|| !matchesAny(finding[\"secret\"], [\"^(?:[^0-9]*[0-9]){3}\"])\n",
+   "id": "temporal-cloud-api-key.1",
+   "keywords": [
+    "inrlbxbvcmfslmlv"
+   ],
+   "regex": "\\b(eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]*Y2NvdW50X2lk[A-Za-z0-9_-]*InRlbXBvcmFsLmlv[A-Za-z0-9_-]*(?:ICJrZXlfaWQiOi|a2V5X2lk|rZXlfaWQi)[A-Za-z0-9_-]{20,}\\.[A-Za-z0-9_-]{20,})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)",
+   "validate": "let r = http.get(\"https://saas-api.tmprl.cloud/cloud/current-identity\", {\n    \"Authorization\": \"Bearer \" + finding[\"secret\"],\n    \"Accept\": \"application/json\"\n  }); r.status == 200 && ((r.body contains \"\\\"user\\\"\") || (r.body contains \"\\\"serviceAccount\\\"\")) ? {\n    \"result\": \"valid\"\n  } : r.status == 401 ? {\n    \"result\": \"invalid\",\n    \"reason\": \"Request not authenticated\"\n  } : validate.unknown(r)\n"
+  },
+  {
+   "confidence": "high",
+   "description": "Thunderstore API token.",
+   "filter": "entropy(finding[\"secret\"]) < 3.5\n|| !matchesAny(finding[\"secret\"], [\"^(?:[^0-9]*[0-9]){2}\"])\n",
+   "id": "thunderstore-api-token.1",
+   "keywords": [
+    "tss_"
+   ],
+   "regex": "\\b(tss_[A-Za-z0-9_-]{20,80})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)",
+   "validate": "let r = http.get(\"https://thunderstore.io/api/experimental/current-user/\", {\n    \"Authorization\": \"Bearer \" + finding[\"secret\"],\n    \"Accept\": \"application/json\"\n  }); r.status == 200 && (r.body contains \"\\\"username\\\"\") ? {\n    \"result\": \"valid\"\n  } : r.status == 401 ? {\n    \"result\": \"invalid\",\n    \"reason\": \"Invalid Service Account token\"\n  } : validate.unknown(r)\n"
+  },
+  {
+   "confidence": "high",
+   "description": "Detected a Together.ai API Key, which may expose access to open-source AI models and inference services.",
+   "filter": "entropy(finding[\"secret\"]) <= 3.0\n",
+   "id": "togetherai-api-key",
+   "keywords": [
+    "tgp_v1_"
+   ],
+   "regex": "(?i)\\b(tgp_v1_[A-Za-z0-9_-]{43})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)",
+   "validate": "let r = http.get(\"https://api.together.xyz/v1/models\", {\n    \"Authorization\": \"Bearer \" + finding[\"secret\"],\n    \"Accept\": \"application/json\"\n  }); r.status == 200 && (r.body contains '\"id\"') && (r.body contains '\"object\"') ? {\n    \"result\": \"valid\"\n  } : r.status in [401, 403] ? {\n    \"result\": \"invalid\",\n    \"reason\": \"Unauthorized\"\n  } : validate.unknown(r)\n"
+  },
+  {
+   "confidence": "medium",
+   "description": "Identified a Travis CI Access Token, potentially compromising continuous integration services and codebase security.",
+   "filter": "entropy(finding[\"secret\"]) < 3.0 || tokenRatio(finding[\"secret\"]) >= 2.5\n",
+   "id": "travisci-access-token",
+   "keywords": [
+    "travis"
+   ],
+   "regex": "(?i)(?:(?i:(?:travis)(?:[ \\t\\w.-]{0,20})[\\s'\"]{0,3})(?:=|>|:{1,3}=|\\|\\||:|=>|\\?=|,)[\\x60'\"\\s=]{0,5}|(?i:(?:(?:(?:(?m:^)|[^=!\\s\"'\\x60]|[^=!]=)[ \\t]*[\"'\\x60]?\\b(?:new|create|make|init|configure|setup|async)?_?(?:travis)[^\\n(){}\\[\\];,]*(?:\\r?\\n[ \\t]*(?:\\.|::)[^\\n(){}\\[\\];,]*)?[({\\[]|(?m:^)[ \\t]*\\[\\[?[^\\]\\n]*?\\b(?:travis)[\\w-]*[\"']?(?:\\.(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client))?[ \\t]*\\]\\]?[ \\t]*(?:#[^\\n]*)?\\r?\\n)(?:(?:[^\\n()\\]}\"'\\x60]|\"[^\"\\n]*\"|'[^'\\n]*'|\\x60[^\\x60\\n]*\\x60|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}|[^\\n()\\]}\"'\\x60]\\[[^\\[\\]\\n]*\\])*?\\(?\\r?\\n){0,8}?(?:(?:[^\\n()\\]}\"'\\x60]|\"[^\"\\n]*\"|'[^'\\n]*'|\\x60[^\\x60\\n]*\\x60|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}|[^\\n()\\]}\"'\\x60]\\[[^\\[\\]\\n]*\\])*?(?:[^\\w\\n\"'\\x60()\\]}.-]|(?:options|config(?:uration)?|settings|credentials|auth|dict)\\())??(?:(?:self|this|config|options|opts)\\.)?|(?m:^)[ \\t]*[\"']?(?:travis)[\\w-]*[\"']?[ \\t]*:[ \\t]*(?:#[^\\n]*)?\\r?\\n(?:[ \\t]+[\"']?(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client)[\"']?[ \\t]*:[ \\t]*(?:#[^\\n]*)?\\r?\\n)?(?:(?:[ \\t]+[\"']?[\\w.-]+[\"']?[ \\t]*:[ \\t]+[^\\s#][^\\n]*)?[ \\t]*(?:#[^\\n]*)?\\r?\\n){0,8}?[ \\t]+)[\"'\\x60]?(?:(?:x[ _.-]?)?(?:(?:api|access|auth|client|app|private|secret|consumer)[ _.-]?)*(?:key|token|secret)|secret[ _.-]?value|(?:bearer|oauth2[_.-]?access)[_.-]?token)[\"'\\x60]?[ \\t]*(?:=>|[:=])[ \\t]*(?:\\r?\\n[ \\t]*)?[\"'\\x60]?|\\b(?:name|key)[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"']?(?:travis)(?:[\\w.-]|:\\w)*[\"']?(?:[ \\t]*,[ \\t]*|[ \\t]*\\r?\\n[ \\t]*|[ \\t]+)[\"']?value[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"']?))([a-z0-9]{22})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)"
+  },
+  {
+   "confidence": "high",
+   "description": "Detected a Tuist API token, which may allow access to Tuist Cloud projects, builds, and preview updates.",
+   "filter": "entropy(finding[\"secret\"]) <= 3.8\n",
+   "id": "tuist-api-token",
+   "keywords": [
+    "tuist_"
+   ],
+   "regex": "\\b(tuist_[0-9a-zA-Z]{8}-[0-9a-zA-Z]{4}-[0-9a-zA-Z]{4}-[0-9a-zA-Z]{4}-[0-9a-zA-Z]{12}_[A-Za-z0-9+/=]{8,28})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)",
+   "validate": "let r = http.get(\"https://tuist.dev/api/projects/betterleaks-probe/betterleaks-probe/previews/tracks\", {\"Authorization\": \"Bearer \" + finding[\"secret\"]});\n(r.status in [404]) ? {\"result\": \"valid\"} :\n(r.status in [401]) ? {\"result\": \"invalid\"} :\nvalidate.unknown(r)\n"
+  },
+  {
+   "confidence": "medium",
+   "description": "Detected a Tumblr API key, which may allow unauthorized access to read and query Tumblr blog and API data.",
+   "filter": "entropy(finding[\"secret\"]) <= 3.5\n",
+   "id": "tumblr-api-key",
+   "keywords": [
+    "tumblr"
+   ],
+   "regex": "(?:(?i:(?:tumblr)(?:[ \\t\\w.-]{0,20})[\\s'\"]{0,3})(?:=|>|:{1,3}=|\\|\\||:|=>|\\?=|,)[\\x60'\"\\s=]{0,5}|(?i:(?:(?:(?:(?m:^)|[^=!\\s\"'\\x60]|[^=!]=)[ \\t]*[\"'\\x60]?\\b(?:new|create|make|init|configure|setup|async)?_?(?:tumblr)[^\\n(){}\\[\\];,]*(?:\\r?\\n[ \\t]*(?:\\.|::)[^\\n(){}\\[\\];,]*)?[({\\[]|(?m:^)[ \\t]*\\[\\[?[^\\]\\n]*?\\b(?:tumblr)[\\w-]*[\"']?(?:\\.(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client))?[ \\t]*\\]\\]?[ \\t]*(?:#[^\\n]*)?\\r?\\n)(?:(?:[^\\n()\\]}\"'\\x60]|\"[^\"\\n]*\"|'[^'\\n]*'|\\x60[^\\x60\\n]*\\x60|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}|[^\\n()\\]}\"'\\x60]\\[[^\\[\\]\\n]*\\])*?\\(?\\r?\\n){0,8}?(?:(?:[^\\n()\\]}\"'\\x60]|\"[^\"\\n]*\"|'[^'\\n]*'|\\x60[^\\x60\\n]*\\x60|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}|[^\\n()\\]}\"'\\x60]\\[[^\\[\\]\\n]*\\])*?(?:[^\\w\\n\"'\\x60()\\]}.-]|(?:options|config(?:uration)?|settings|credentials|auth|dict)\\())??(?:(?:self|this|config|options|opts)\\.)?|(?m:^)[ \\t]*[\"']?(?:tumblr)[\\w-]*[\"']?[ \\t]*:[ \\t]*(?:#[^\\n]*)?\\r?\\n(?:[ \\t]+[\"']?(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client)[\"']?[ \\t]*:[ \\t]*(?:#[^\\n]*)?\\r?\\n)?(?:(?:[ \\t]+[\"']?[\\w.-]+[\"']?[ \\t]*:[ \\t]+[^\\s#][^\\n]*)?[ \\t]*(?:#[^\\n]*)?\\r?\\n){0,8}?[ \\t]+)[\"'\\x60]?(?:(?:x[ _.-]?)?(?:(?:api|access|auth|client|app|private|secret|consumer)[ _.-]?)*(?:key|token|secret)|secret[ _.-]?value|(?:bearer|oauth2[_.-]?access)[_.-]?token)[\"'\\x60]?[ \\t]*(?:=>|[:=])[ \\t]*(?:\\r?\\n[ \\t]*)?[\"'\\x60]?|\\b(?:name|key)[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"']?(?:tumblr)(?:[\\w.-]|:\\w)*[\"']?(?:[ \\t]*,[ \\t]*|[ \\t]*\\r?\\n[ \\t]*|[ \\t]+)[\"']?value[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"']?))([A-Za-z0-9]{50})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)",
+   "validate": "let r = http.get(\"https://api.tumblr.com/v2/blog/staff.tumblr.com/info?\" + \"api_key=\" + strings.urlQueryEscape(finding[\"secret\"]), {});\n(r.status in [200]) ? {\"result\": \"valid\"} :\n(r.status in [401]) ? {\"result\": \"invalid\"} :\nvalidate.unknown(r)\n"
+  },
+  {
+   "confidence": "high",
+   "description": "Found a Twilio API Key, posing a risk to communication services and sensitive customer interaction data.",
+   "filter": "entropy(finding[\"secret\"]) <= 3.0\n",
+   "id": "twilio-api-key",
+   "keywords": [
+    "twilio"
+   ],
+   "regex": "SK[0-9a-fA-F]{32}"
+  },
+  {
+   "analyze": "let input = validation.analysis;\nlet scopes = input[\"scopes\"] ?? [];\nlet capabilities = analysis.capabilities({\n  \"read\": matchesAny(scopes, [\"^(?:user|channel|moderator):read:[a-z_]+$\"]) || any(scopes, {# in [\"analytics:read:extensions\", \"analytics:read:games\", \"bits:read\", \"chat:read\", \"whispers:read\", \"user:manage:whispers\"]}),\n  \"write\": matchesAny(scopes, [\"^(?:user|channel|moderator):manage:[a-z_]+$\"]) || any(scopes, {# in [\"user:edit\", \"user:edit:broadcast\", \"user:edit:follows\", \"user:write:chat\", \"chat:edit\", \"clips:edit\", \"whispers:edit\", \"channel:edit:commercial\", \"channel:moderate\"]}),\n  \"read_secrets\": \"channel:read:stream_key\" in scopes,\n  \"manage_users\": any(scopes, {# in [\"channel:manage:moderators\", \"channel:manage:vips\"]})\n});\n{\n  \"identity\": {\"id\": input[\"user_id\"] ?? \"\", \"username\": input[\"username\"] ?? \"\"},\n  \"metadata\": {\"client_id\": input[\"client_id\"] ?? \"\", \"scopes\": scopes, \"expires_in\": input[\"expires_in\"] ?? nil},\n  \"capabilities\": capabilities\n}\n",
+   "confidence": "medium",
+   "description": "Discovered a Twitch API token, which could compromise streaming services and account integrations.",
+   "filter": "entropy(finding[\"secret\"]) < 3.5 || tokenRatio(finding[\"secret\"]) >= 2.5\n",
+   "id": "twitch-api-token",
+   "keywords": [
+    "twitch"
+   ],
+   "regex": "(?i)(?:(?i:(?:twitch)(?:[ \\t\\w.-]{0,20})[\\s'\"]{0,3})(?:=|>|:{1,3}=|\\|\\||:|=>|\\?=|,)[\\x60'\"\\s=]{0,5}|(?i:(?:(?:(?:(?m:^)|[^=!\\s\"'\\x60]|[^=!]=)[ \\t]*[\"'\\x60]?\\b(?:new|create|make|init|configure|setup|async)?_?(?:twitch)[^\\n(){}\\[\\];,]*(?:\\r?\\n[ \\t]*(?:\\.|::)[^\\n(){}\\[\\];,]*)?[({\\[]|(?m:^)[ \\t]*\\[\\[?[^\\]\\n]*?\\b(?:twitch)[\\w-]*[\"']?(?:\\.(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client))?[ \\t]*\\]\\]?[ \\t]*(?:#[^\\n]*)?\\r?\\n)(?:(?:[^\\n()\\]}\"'\\x60]|\"[^\"\\n]*\"|'[^'\\n]*'|\\x60[^\\x60\\n]*\\x60|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}|[^\\n()\\]}\"'\\x60]\\[[^\\[\\]\\n]*\\])*?\\(?\\r?\\n){0,8}?(?:(?:[^\\n()\\]}\"'\\x60]|\"[^\"\\n]*\"|'[^'\\n]*'|\\x60[^\\x60\\n]*\\x60|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}|[^\\n()\\]}\"'\\x60]\\[[^\\[\\]\\n]*\\])*?(?:[^\\w\\n\"'\\x60()\\]}.-]|(?:options|config(?:uration)?|settings|credentials|auth|dict)\\())??(?:(?:self|this|config|options|opts)\\.)?|(?m:^)[ \\t]*[\"']?(?:twitch)[\\w-]*[\"']?[ \\t]*:[ \\t]*(?:#[^\\n]*)?\\r?\\n(?:[ \\t]+[\"']?(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client)[\"']?[ \\t]*:[ \\t]*(?:#[^\\n]*)?\\r?\\n)?(?:(?:[ \\t]+[\"']?[\\w.-]+[\"']?[ \\t]*:[ \\t]+[^\\s#][^\\n]*)?[ \\t]*(?:#[^\\n]*)?\\r?\\n){0,8}?[ \\t]+)[\"'\\x60]?(?:(?:x[ _.-]?)?(?:(?:api|access|auth|client|app|private|secret|consumer)[ _.-]?)*(?:key|token|secret)|secret[ _.-]?value|(?:bearer|oauth2[_.-]?access)[_.-]?token)[\"'\\x60]?[ \\t]*(?:=>|[:=])[ \\t]*(?:\\r?\\n[ \\t]*)?[\"'\\x60]?|\\b(?:name|key)[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"']?(?:twitch)(?:[\\w.-]|:\\w)*[\"']?(?:[ \\t]*,[ \\t]*|[ \\t]*\\r?\\n[ \\t]*|[ \\t]+)[\"']?value[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"']?))([a-z0-9]{30})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)",
+   "revoke": "let lookup = http.get(\"https://id.twitch.tv/oauth2/validate\", {\n  \"Authorization\": \"OAuth \" + finding[\"secret\"]\n});\nlookup.status != 200 ? revoke.unknown(lookup) : (\n  let client_id = lookup.json?.client_id ?? \"\";\n  type(client_id) != \"string\" || client_id == \"\" ? {\n    \"result\": \"unknown\", \"reason\": \"Twitch did not return a client ID\"\n  } : (\n    let r = http.post(\"https://id.twitch.tv/oauth2/revoke\", {\n      \"Content-Type\": \"application/x-www-form-urlencoded\"\n    }, \"client_id=\" + strings.urlQueryEscape(client_id) + \"&token=\" + strings.urlQueryEscape(finding[\"secret\"]));\n    r.status == 200 ? {\"result\": \"revoked\"} : revoke.unknown(r)\n  )\n)\n",
+   "validate": "let r = http.get(\"https://id.twitch.tv/oauth2/validate\", {\n  \"Authorization\": \"OAuth \" + finding[\"secret\"],\n  \"Accept\": \"application/json\"\n});\nr.status == 200 && type(r.json) == \"map\" && type(r.json?.client_id) == \"string\" && r.json.client_id != \"\" ? {\n  \"result\": \"valid\",\n  \"analysis\": {\n    \"user_id\": string(r.json?.user_id ?? \"\"),\n    \"username\": string(r.json?.login ?? \"\"),\n    \"client_id\": string(r.json?.client_id ?? \"\"),\n    \"scopes\": type(r.json?.scopes) == \"array\" ? filter(r.json.scopes, {type(#) == \"string\"}) : [],\n    \"expires_in\": r.json?.expires_in\n  }\n} : r.status == 401 ? {\"result\": \"invalid\", \"reason\": \"Unauthorized\"} : validate.unknown(r)\n"
+  },
+  {
+   "confidence": "high",
+   "description": "Uncovered a Twitter Access Secret, potentially risking unauthorized Twitter integrations and data breaches.",
+   "filter": "entropy(finding[\"secret\"]) < 3.5 || tokenRatio(finding[\"secret\"]) >= 2.5\n",
+   "id": "twitter-access-secret",
+   "keywords": [
+    "twitter"
+   ],
+   "regex": "(?i)(?:(?i:(?:twitter)(?:[ \\t\\w.-]{0,20})[\\s'\"]{0,3})(?:=|>|:{1,3}=|\\|\\||:|=>|\\?=|,)[\\x60'\"\\s=]{0,5}|(?i:(?:(?:(?:(?m:^)|[^=!\\s\"'\\x60]|[^=!]=)[ \\t]*[\"'\\x60]?\\b(?:new|create|make|init|configure|setup|async)?_?(?:twitter)[^\\n(){}\\[\\];,]*(?:\\r?\\n[ \\t]*(?:\\.|::)[^\\n(){}\\[\\];,]*)?[({\\[]|(?m:^)[ \\t]*\\[\\[?[^\\]\\n]*?\\b(?:twitter)[\\w-]*[\"']?(?:\\.(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client))?[ \\t]*\\]\\]?[ \\t]*(?:#[^\\n]*)?\\r?\\n)(?:(?:[^\\n()\\]}\"'\\x60]|\"[^\"\\n]*\"|'[^'\\n]*'|\\x60[^\\x60\\n]*\\x60|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}|[^\\n()\\]}\"'\\x60]\\[[^\\[\\]\\n]*\\])*?\\(?\\r?\\n){0,8}?(?:(?:[^\\n()\\]}\"'\\x60]|\"[^\"\\n]*\"|'[^'\\n]*'|\\x60[^\\x60\\n]*\\x60|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}|[^\\n()\\]}\"'\\x60]\\[[^\\[\\]\\n]*\\])*?(?:[^\\w\\n\"'\\x60()\\]}.-]|(?:options|config(?:uration)?|settings|credentials|auth|dict)\\())??(?:(?:self|this|config|options|opts)\\.)?|(?m:^)[ \\t]*[\"']?(?:twitter)[\\w-]*[\"']?[ \\t]*:[ \\t]*(?:#[^\\n]*)?\\r?\\n(?:[ \\t]+[\"']?(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client)[\"']?[ \\t]*:[ \\t]*(?:#[^\\n]*)?\\r?\\n)?(?:(?:[ \\t]+[\"']?[\\w.-]+[\"']?[ \\t]*:[ \\t]+[^\\s#][^\\n]*)?[ \\t]*(?:#[^\\n]*)?\\r?\\n){0,8}?[ \\t]+)[\"'\\x60]?(?:(?:x[ _.-]?)?(?:(?:api|access|auth|client|app|private|secret|consumer)[ _.-]?)*(?:key|token|secret)|secret[ _.-]?value|(?:bearer|oauth2[_.-]?access)[_.-]?token)[\"'\\x60]?[ \\t]*(?:=>|[:=])[ \\t]*(?:\\r?\\n[ \\t]*)?[\"'\\x60]?|\\b(?:name|key)[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"']?(?:twitter)(?:[\\w.-]|:\\w)*[\"']?(?:[ \\t]*,[ \\t]*|[ \\t]*\\r?\\n[ \\t]*|[ \\t]+)[\"']?value[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"']?))([a-z0-9]{45})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)"
+  },
+  {
+   "confidence": "high",
+   "description": "Detected a Twitter Access Token, posing a risk of unauthorized account operations and social media data exposure.",
+   "filter": "entropy(finding[\"secret\"]) < 3.5 || tokenRatio(finding[\"secret\"]) >= 2.5\n",
+   "id": "twitter-access-token",
+   "keywords": [
+    "twitter"
+   ],
+   "regex": "(?i)(?:(?i:(?:twitter)(?:[ \\t\\w.-]{0,20})[\\s'\"]{0,3})(?:=|>|:{1,3}=|\\|\\||:|=>|\\?=|,)[\\x60'\"\\s=]{0,5}|(?i:(?:(?:(?:(?m:^)|[^=!\\s\"'\\x60]|[^=!]=)[ \\t]*[\"'\\x60]?\\b(?:new|create|make|init|configure|setup|async)?_?(?:twitter)[^\\n(){}\\[\\];,]*(?:\\r?\\n[ \\t]*(?:\\.|::)[^\\n(){}\\[\\];,]*)?[({\\[]|(?m:^)[ \\t]*\\[\\[?[^\\]\\n]*?\\b(?:twitter)[\\w-]*[\"']?(?:\\.(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client))?[ \\t]*\\]\\]?[ \\t]*(?:#[^\\n]*)?\\r?\\n)(?:(?:[^\\n()\\]}\"'\\x60]|\"[^\"\\n]*\"|'[^'\\n]*'|\\x60[^\\x60\\n]*\\x60|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}|[^\\n()\\]}\"'\\x60]\\[[^\\[\\]\\n]*\\])*?\\(?\\r?\\n){0,8}?(?:(?:[^\\n()\\]}\"'\\x60]|\"[^\"\\n]*\"|'[^'\\n]*'|\\x60[^\\x60\\n]*\\x60|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}|[^\\n()\\]}\"'\\x60]\\[[^\\[\\]\\n]*\\])*?(?:[^\\w\\n\"'\\x60()\\]}.-]|(?:options|config(?:uration)?|settings|credentials|auth|dict)\\())??(?:(?:self|this|config|options|opts)\\.)?|(?m:^)[ \\t]*[\"']?(?:twitter)[\\w-]*[\"']?[ \\t]*:[ \\t]*(?:#[^\\n]*)?\\r?\\n(?:[ \\t]+[\"']?(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client)[\"']?[ \\t]*:[ \\t]*(?:#[^\\n]*)?\\r?\\n)?(?:(?:[ \\t]+[\"']?[\\w.-]+[\"']?[ \\t]*:[ \\t]+[^\\s#][^\\n]*)?[ \\t]*(?:#[^\\n]*)?\\r?\\n){0,8}?[ \\t]+)[\"'\\x60]?(?:(?:x[ _.-]?)?(?:(?:api|access|auth|client|app|private|secret|consumer)[ _.-]?)*(?:key|token|secret)|secret[ _.-]?value|(?:bearer|oauth2[_.-]?access)[_.-]?token)[\"'\\x60]?[ \\t]*(?:=>|[:=])[ \\t]*(?:\\r?\\n[ \\t]*)?[\"'\\x60]?|\\b(?:name|key)[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"']?(?:twitter)(?:[\\w.-]|:\\w)*[\"']?(?:[ \\t]*,[ \\t]*|[ \\t]*\\r?\\n[ \\t]*|[ \\t]+)[\"']?value[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"']?))([0-9]{15,25}-[a-zA-Z0-9]{20,40})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)"
+  },
+  {
+   "confidence": "high",
+   "description": "Identified a Twitter API Key, which may compromise Twitter application integrations and user data security.",
+   "filter": "entropy(finding[\"secret\"]) < 3.0 || tokenRatio(finding[\"secret\"]) >= 2.5\n",
+   "id": "twitter-api-key",
+   "keywords": [
+    "twitter"
+   ],
+   "regex": "(?i)(?:(?i:(?:twitter)(?:[ \\t\\w.-]{0,20})[\\s'\"]{0,3})(?:=|>|:{1,3}=|\\|\\||:|=>|\\?=|,)[\\x60'\"\\s=]{0,5}|(?i:(?:(?:(?:(?m:^)|[^=!\\s\"'\\x60]|[^=!]=)[ \\t]*[\"'\\x60]?\\b(?:new|create|make|init|configure|setup|async)?_?(?:twitter)[^\\n(){}\\[\\];,]*(?:\\r?\\n[ \\t]*(?:\\.|::)[^\\n(){}\\[\\];,]*)?[({\\[]|(?m:^)[ \\t]*\\[\\[?[^\\]\\n]*?\\b(?:twitter)[\\w-]*[\"']?(?:\\.(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client))?[ \\t]*\\]\\]?[ \\t]*(?:#[^\\n]*)?\\r?\\n)(?:(?:[^\\n()\\]}\"'\\x60]|\"[^\"\\n]*\"|'[^'\\n]*'|\\x60[^\\x60\\n]*\\x60|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}|[^\\n()\\]}\"'\\x60]\\[[^\\[\\]\\n]*\\])*?\\(?\\r?\\n){0,8}?(?:(?:[^\\n()\\]}\"'\\x60]|\"[^\"\\n]*\"|'[^'\\n]*'|\\x60[^\\x60\\n]*\\x60|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}|[^\\n()\\]}\"'\\x60]\\[[^\\[\\]\\n]*\\])*?(?:[^\\w\\n\"'\\x60()\\]}.-]|(?:options|config(?:uration)?|settings|credentials|auth|dict)\\())??(?:(?:self|this|config|options|opts)\\.)?|(?m:^)[ \\t]*[\"']?(?:twitter)[\\w-]*[\"']?[ \\t]*:[ \\t]*(?:#[^\\n]*)?\\r?\\n(?:[ \\t]+[\"']?(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client)[\"']?[ \\t]*:[ \\t]*(?:#[^\\n]*)?\\r?\\n)?(?:(?:[ \\t]+[\"']?[\\w.-]+[\"']?[ \\t]*:[ \\t]+[^\\s#][^\\n]*)?[ \\t]*(?:#[^\\n]*)?\\r?\\n){0,8}?[ \\t]+)[\"'\\x60]?(?:(?:x[ _.-]?)?(?:(?:api|access|auth|client|app|private|secret|consumer)[ _.-]?)*(?:key|token|secret)|secret[ _.-]?value|(?:bearer|oauth2[_.-]?access)[_.-]?token)[\"'\\x60]?[ \\t]*(?:=>|[:=])[ \\t]*(?:\\r?\\n[ \\t]*)?[\"'\\x60]?|\\b(?:name|key)[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"']?(?:twitter)(?:[\\w.-]|:\\w)*[\"']?(?:[ \\t]*,[ \\t]*|[ \\t]*\\r?\\n[ \\t]*|[ \\t]+)[\"']?value[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"']?))([a-z0-9]{25})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)"
+  },
+  {
+   "confidence": "high",
+   "description": "Found a Twitter API Secret, risking the security of Twitter app integrations and sensitive data access.",
+   "filter": "entropy(finding[\"secret\"]) < 3.5 || tokenRatio(finding[\"secret\"]) >= 2.5\n",
+   "id": "twitter-api-secret",
+   "keywords": [
+    "twitter"
+   ],
+   "regex": "(?i)(?:(?i:(?:twitter)(?:[ \\t\\w.-]{0,20})[\\s'\"]{0,3})(?:=|>|:{1,3}=|\\|\\||:|=>|\\?=|,)[\\x60'\"\\s=]{0,5}|(?i:(?:(?:(?:(?m:^)|[^=!\\s\"'\\x60]|[^=!]=)[ \\t]*[\"'\\x60]?\\b(?:new|create|make|init|configure|setup|async)?_?(?:twitter)[^\\n(){}\\[\\];,]*(?:\\r?\\n[ \\t]*(?:\\.|::)[^\\n(){}\\[\\];,]*)?[({\\[]|(?m:^)[ \\t]*\\[\\[?[^\\]\\n]*?\\b(?:twitter)[\\w-]*[\"']?(?:\\.(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client))?[ \\t]*\\]\\]?[ \\t]*(?:#[^\\n]*)?\\r?\\n)(?:(?:[^\\n()\\]}\"'\\x60]|\"[^\"\\n]*\"|'[^'\\n]*'|\\x60[^\\x60\\n]*\\x60|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}|[^\\n()\\]}\"'\\x60]\\[[^\\[\\]\\n]*\\])*?\\(?\\r?\\n){0,8}?(?:(?:[^\\n()\\]}\"'\\x60]|\"[^\"\\n]*\"|'[^'\\n]*'|\\x60[^\\x60\\n]*\\x60|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}|[^\\n()\\]}\"'\\x60]\\[[^\\[\\]\\n]*\\])*?(?:[^\\w\\n\"'\\x60()\\]}.-]|(?:options|config(?:uration)?|settings|credentials|auth|dict)\\())??(?:(?:self|this|config|options|opts)\\.)?|(?m:^)[ \\t]*[\"']?(?:twitter)[\\w-]*[\"']?[ \\t]*:[ \\t]*(?:#[^\\n]*)?\\r?\\n(?:[ \\t]+[\"']?(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client)[\"']?[ \\t]*:[ \\t]*(?:#[^\\n]*)?\\r?\\n)?(?:(?:[ \\t]+[\"']?[\\w.-]+[\"']?[ \\t]*:[ \\t]+[^\\s#][^\\n]*)?[ \\t]*(?:#[^\\n]*)?\\r?\\n){0,8}?[ \\t]+)[\"'\\x60]?(?:(?:x[ _.-]?)?(?:(?:api|access|auth|client|app|private|secret|consumer)[ _.-]?)*(?:key|token|secret)|secret[ _.-]?value|(?:bearer|oauth2[_.-]?access)[_.-]?token)[\"'\\x60]?[ \\t]*(?:=>|[:=])[ \\t]*(?:\\r?\\n[ \\t]*)?[\"'\\x60]?|\\b(?:name|key)[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"']?(?:twitter)(?:[\\w.-]|:\\w)*[\"']?(?:[ \\t]*,[ \\t]*|[ \\t]*\\r?\\n[ \\t]*|[ \\t]+)[\"']?value[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"']?))([a-z0-9]{50})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)"
+  },
+  {
+   "confidence": "high",
+   "description": "Discovered a Twitter Bearer Token, potentially compromising API access and data retrieval from Twitter.",
+   "filter": "entropy(finding[\"secret\"]) < 3.0 || tokenRatio(finding[\"secret\"]) >= 2.5\n",
+   "id": "twitter-bearer-token",
+   "keywords": [
+    "twitter"
+   ],
+   "regex": "(?i)(?:(?i:(?:twitter)(?:[ \\t\\w.-]{0,20})[\\s'\"]{0,3})(?:=|>|:{1,3}=|\\|\\||:|=>|\\?=|,)[\\x60'\"\\s=]{0,5}|(?i:(?:(?:(?:(?m:^)|[^=!\\s\"'\\x60]|[^=!]=)[ \\t]*[\"'\\x60]?\\b(?:new|create|make|init|configure|setup|async)?_?(?:twitter)[^\\n(){}\\[\\];,]*(?:\\r?\\n[ \\t]*(?:\\.|::)[^\\n(){}\\[\\];,]*)?[({\\[]|(?m:^)[ \\t]*\\[\\[?[^\\]\\n]*?\\b(?:twitter)[\\w-]*[\"']?(?:\\.(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client))?[ \\t]*\\]\\]?[ \\t]*(?:#[^\\n]*)?\\r?\\n)(?:(?:[^\\n()\\]}\"'\\x60]|\"[^\"\\n]*\"|'[^'\\n]*'|\\x60[^\\x60\\n]*\\x60|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}|[^\\n()\\]}\"'\\x60]\\[[^\\[\\]\\n]*\\])*?\\(?\\r?\\n){0,8}?(?:(?:[^\\n()\\]}\"'\\x60]|\"[^\"\\n]*\"|'[^'\\n]*'|\\x60[^\\x60\\n]*\\x60|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}|[^\\n()\\]}\"'\\x60]\\[[^\\[\\]\\n]*\\])*?(?:[^\\w\\n\"'\\x60()\\]}.-]|(?:options|config(?:uration)?|settings|credentials|auth|dict)\\())??(?:(?:self|this|config|options|opts)\\.)?|(?m:^)[ \\t]*[\"']?(?:twitter)[\\w-]*[\"']?[ \\t]*:[ \\t]*(?:#[^\\n]*)?\\r?\\n(?:[ \\t]+[\"']?(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client)[\"']?[ \\t]*:[ \\t]*(?:#[^\\n]*)?\\r?\\n)?(?:(?:[ \\t]+[\"']?[\\w.-]+[\"']?[ \\t]*:[ \\t]+[^\\s#][^\\n]*)?[ \\t]*(?:#[^\\n]*)?\\r?\\n){0,8}?[ \\t]+)[\"'\\x60]?(?:(?:x[ _.-]?)?(?:(?:api|access|auth|client|app|private|secret|consumer)[ _.-]?)*(?:key|token|secret)|secret[ _.-]?value|(?:bearer|oauth2[_.-]?access)[_.-]?token)[\"'\\x60]?[ \\t]*(?:=>|[:=])[ \\t]*(?:\\r?\\n[ \\t]*)?[\"'\\x60]?|\\b(?:name|key)[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"']?(?:twitter)(?:[\\w.-]|:\\w)*[\"']?(?:[ \\t]*,[ \\t]*|[ \\t]*\\r?\\n[ \\t]*|[ \\t]+)[\"']?value[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"']?))(A{22}[a-zA-Z0-9%]{80,100})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)"
+  },
+  {
+   "confidence": "high",
+   "description": "Uncovered a Typeform API token, which could lead to unauthorized survey management and data collection.",
+   "id": "typeform-api-token",
+   "keywords": [
+    "tfp_"
+   ],
+   "regex": "(?i)(?:(?i:(?:typeform)(?:[ \\t\\w.-]{0,20})[\\s'\"]{0,3})(?:=|>|:{1,3}=|\\|\\||:|=>|\\?=|,)[\\x60'\"\\s=]{0,5}|(?i:(?:(?:(?:(?m:^)|[^=!\\s\"'\\x60]|[^=!]=)[ \\t]*[\"'\\x60]?\\b(?:new|create|make|init|configure|setup|async)?_?(?:typeform)[^\\n(){}\\[\\];,]*(?:\\r?\\n[ \\t]*(?:\\.|::)[^\\n(){}\\[\\];,]*)?[({\\[]|(?m:^)[ \\t]*\\[\\[?[^\\]\\n]*?\\b(?:typeform)[\\w-]*[\"']?(?:\\.(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client))?[ \\t]*\\]\\]?[ \\t]*(?:#[^\\n]*)?\\r?\\n)(?:(?:[^\\n()\\]}\"'\\x60]|\"[^\"\\n]*\"|'[^'\\n]*'|\\x60[^\\x60\\n]*\\x60|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}|[^\\n()\\]}\"'\\x60]\\[[^\\[\\]\\n]*\\])*?\\(?\\r?\\n){0,8}?(?:(?:[^\\n()\\]}\"'\\x60]|\"[^\"\\n]*\"|'[^'\\n]*'|\\x60[^\\x60\\n]*\\x60|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}|[^\\n()\\]}\"'\\x60]\\[[^\\[\\]\\n]*\\])*?(?:[^\\w\\n\"'\\x60()\\]}.-]|(?:options|config(?:uration)?|settings|credentials|auth|dict)\\())??(?:(?:self|this|config|options|opts)\\.)?|(?m:^)[ \\t]*[\"']?(?:typeform)[\\w-]*[\"']?[ \\t]*:[ \\t]*(?:#[^\\n]*)?\\r?\\n(?:[ \\t]+[\"']?(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client)[\"']?[ \\t]*:[ \\t]*(?:#[^\\n]*)?\\r?\\n)?(?:(?:[ \\t]+[\"']?[\\w.-]+[\"']?[ \\t]*:[ \\t]+[^\\s#][^\\n]*)?[ \\t]*(?:#[^\\n]*)?\\r?\\n){0,8}?[ \\t]+)[\"'\\x60]?(?:(?:x[ _.-]?)?(?:(?:api|access|auth|client|app|private|secret|consumer)[ _.-]?)*(?:key|token|secret)|secret[ _.-]?value|(?:bearer|oauth2[_.-]?access)[_.-]?token)[\"'\\x60]?[ \\t]*(?:=>|[:=])[ \\t]*(?:\\r?\\n[ \\t]*)?[\"'\\x60]?|\\b(?:name|key)[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"']?(?:typeform)(?:[\\w.-]|:\\w)*[\"']?(?:[ \\t]*,[ \\t]*|[ \\t]*\\r?\\n[ \\t]*|[ \\t]+)[\"']?value[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"']?))(tfp_[a-z0-9\\-_\\.=]{59})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)"
+  },
+  {
+   "confidence": "high",
+   "description": "Unkey administrative root key.",
+   "filter": "entropy(finding[\"secret\"]) < 3.5\n|| !matchesAny(finding[\"secret\"], [\"[0-9]\"])\n|| !matchesAny(finding[\"secret\"], [\"[A-Z]\"])\n|| !matchesAny(finding[\"secret\"], [\"[a-z]\"])\n",
+   "id": "unkey-root-key.1",
+   "keywords": [
+    "unkey_"
+   ],
+   "regex": "\\b(unkey_[A-Za-z0-9]{20,32})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)",
+   "validate": "let r = http.post(\"https://api.unkey.com/v2/keys.verifyKey\", {\n    \"Authorization\": \"Bearer \" + finding[\"secret\"],\n    \"Content-Type\": \"application/json\",\n    \"Accept\": \"application/json\"\n  }, \"{\\\"key\\\":\\\"betterleaks_validation_key\\\"}\"); r.status == 200 && (r.body contains \"\\\"data\\\"\") ? {\n    \"result\": \"valid\"\n  } : r.status == 401 ? {\n    \"result\": \"invalid\",\n    \"reason\": \"Invalid root key\"\n  } : validate.unknown(r)\n"
+  },
+  {
+   "confidence": "high",
+   "description": "Identified an UpCloud API token, which may expose cloud infrastructure resources to unauthorized access.",
+   "filter": "entropy(finding[\"secret\"]) < 3.0\n",
+   "id": "upcloud-api-token",
+   "keywords": [
+    "ucat_"
+   ],
+   "regex": "\\b(ucat_[0-9A-Za-z]{24,32})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)",
+   "validate": "let r = http.get(\"https://api.upcloud.com/1.3/account\", {\n    \"Authorization\": \"Bearer \" + finding[\"secret\"]\n  }); r.status == 200 && (r.body contains '\"account\"') ? {\n    \"result\": \"valid\"\n  } : r.status in [401, 403] ? {\n    \"result\": \"invalid\",\n    \"reason\": \"Unauthorized\"\n  } : validate.unknown(r)\n"
+  },
+  {
+   "confidence": "medium",
+   "description": "Detected an Upstage AI API key, which may expose Solar language models and document AI services to unauthorized access.",
+   "filter": "entropy(finding[\"secret\"]) < 3.5 || tokenRatio(finding[\"secret\"]) >= 2.5\n",
+   "id": "upstage-api-key",
+   "keywords": [
+    "upstage"
+   ],
+   "regex": "(?i)(?:(?i:(?:upstage)(?:[ \\t\\w.-]{0,20})[\\s'\"]{0,3})(?:=|>|:{1,3}=|\\|\\||:|=>|\\?=|,)[\\x60'\"\\s=]{0,5}|(?i:(?:(?:(?:(?m:^)|[^=!\\s\"'\\x60]|[^=!]=)[ \\t]*[\"'\\x60]?\\b(?:new|create|make|init|configure|setup|async)?_?(?:upstage)[^\\n(){}\\[\\];,]*(?:\\r?\\n[ \\t]*(?:\\.|::)[^\\n(){}\\[\\];,]*)?[({\\[]|(?m:^)[ \\t]*\\[\\[?[^\\]\\n]*?\\b(?:upstage)[\\w-]*[\"']?(?:\\.(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client))?[ \\t]*\\]\\]?[ \\t]*(?:#[^\\n]*)?\\r?\\n)(?:(?:[^\\n()\\]}\"'\\x60]|\"[^\"\\n]*\"|'[^'\\n]*'|\\x60[^\\x60\\n]*\\x60|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}|[^\\n()\\]}\"'\\x60]\\[[^\\[\\]\\n]*\\])*?\\(?\\r?\\n){0,8}?(?:(?:[^\\n()\\]}\"'\\x60]|\"[^\"\\n]*\"|'[^'\\n]*'|\\x60[^\\x60\\n]*\\x60|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}|[^\\n()\\]}\"'\\x60]\\[[^\\[\\]\\n]*\\])*?(?:[^\\w\\n\"'\\x60()\\]}.-]|(?:options|config(?:uration)?|settings|credentials|auth|dict)\\())??(?:(?:self|this|config|options|opts)\\.)?|(?m:^)[ \\t]*[\"']?(?:upstage)[\\w-]*[\"']?[ \\t]*:[ \\t]*(?:#[^\\n]*)?\\r?\\n(?:[ \\t]+[\"']?(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client)[\"']?[ \\t]*:[ \\t]*(?:#[^\\n]*)?\\r?\\n)?(?:(?:[ \\t]+[\"']?[\\w.-]+[\"']?[ \\t]*:[ \\t]+[^\\s#][^\\n]*)?[ \\t]*(?:#[^\\n]*)?\\r?\\n){0,8}?[ \\t]+)[\"'\\x60]?(?:(?:x[ _.-]?)?(?:(?:api|access|auth|client|app|private|secret|consumer)[ _.-]?)*(?:key|token|secret)|secret[ _.-]?value|(?:bearer|oauth2[_.-]?access)[_.-]?token)[\"'\\x60]?[ \\t]*(?:=>|[:=])[ \\t]*(?:\\r?\\n[ \\t]*)?[\"'\\x60]?|\\b(?:name|key)[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"']?(?:upstage)(?:[\\w.-]|:\\w)*[\"']?(?:[ \\t]*,[ \\t]*|[ \\t]*\\r?\\n[ \\t]*|[ \\t]+)[\"']?value[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"']?))([A-Za-z0-9]{40,50})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)",
+   "validate": "let r = http.get(\"https://api.upstage.ai/v1/models\", {\n    \"Authorization\": \"Bearer \" + finding[\"secret\"]\n  }); r.status == 200 && (r.body contains '\"data\"') ? {\n    \"result\": \"valid\"\n  } : r.status in [401, 403] ? {\n    \"result\": \"invalid\",\n    \"reason\": \"Unauthorized\"\n  } : validate.unknown(r)\n"
+  },
+  {
+   "confidence": "high",
+   "description": "Upstash Blob bucket token, which may grant access to a Blob bucket.",
+   "id": "upstash-blob-token.1",
+   "keywords": [
+    "agakadam"
+   ],
+   "regex": "\\b(AgAkADAM[A-Za-z0-9+/_-]{128})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)",
+   "validate": "let r = http.post(\"https://blob.upstash.io/v1/presign\", {\n  \"Authorization\": \"Bearer \" + finding.secret,\n  \"Content-Type\": \"application/json\"\n}, \"{\"); r.status == 400 && r.json?.error == \"body must be JSON\" ? {\"result\": \"valid\"} :\n  r.status == 401 ? {\"result\": \"invalid\", \"reason\": \"Unauthorized\"} : validate.unknown(r)\n"
+  },
+  {
+   "confidence": "high",
+   "description": "Upstash Box API key, which may allow access to cloud sandboxes.",
+   "filter": "entropy(finding[\"secret\"]) < 3.0\n",
+   "id": "upstash-box-api-key.1",
+   "keywords": [
+    "box_"
+   ],
+   "regex": "\\b(box_[0-9a-f]{64})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)",
+   "validate": "let r = http.get(\"https://us-east-1.box.upstash.com/v2/box\", {\n  \"X-Box-Api-Key\": finding.secret,\n  \"Accept\": \"application/json\"\n}); r.status == 200 && type(r.json) == \"array\" ? {\"result\": \"valid\"} :\n  r.status == 401 ? {\"result\": \"invalid\", \"reason\": \"Unauthorized\"} : validate.unknown(r)\n"
+  },
+  {
+   "confidence": "high",
+   "description": "Upstash Developer API key, which may grant management access to Upstash services.",
+   "filter": "let secret = finding.secret;\nlet decoded = secret contains \":\" ? secret : fromBase64(secret);\n!(decoded matches '(?i)^[a-z0-9_+%.-]+@[a-z0-9-]+(?:[.][a-z0-9-]+)+:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$') || entropy(split(decoded, \":\")[1]) < 3.0\n",
+   "id": "upstash-developer-api-key.1",
+   "keywords": [
+    "upstash"
+   ],
+   "regex": "(?i)(?:upstash[_. -](?:developer[_. -])?api[_. -](?:key|token))(?:[ \\t\\w.-]{0,20})[\\s'\"]{0,3}(?:=|>|:{1,3}=|\\|\\||:|=>|\\?=|,)[\\x60'\"\\s=]{0,5}((?:[a-z0-9_+%.-]+@[a-z0-9-]+(?:[.][a-z0-9-]+)+:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|(?:[a-z0-9+/]{4}){14,100}(?:[a-z0-9+/]{2}==|[a-z0-9+/]{3}=)?))(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)|(?i:\\bhttps://api\\.upstash\\.com(?:[/\\s'\"\\x60?#]|$)[\\s\\S]{0,300}?\\b(?:([a-z0-9_+%.-]+@[a-z0-9-]+(?:[.][a-z0-9-]+)+:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})|basic[ \\t]+((?:[a-z0-9+/]{4}){14,100}(?:[a-z0-9+/]{2}==|[a-z0-9+/]{3}=)?))(?:[\\s'\"\\x60,;)}\\]]|$))|(?i:\\b(?:([a-z0-9_+%.-]+@[a-z0-9-]+(?:[.][a-z0-9-]+)+:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})|basic[ \\t]+((?:[a-z0-9+/]{4}){14,100}(?:[a-z0-9+/]{2}==|[a-z0-9+/]{3}=)?))(?:[\\s'\"\\x60,;)}\\]]|$)[\\s\\S]{0,300}?\\bhttps://api\\.upstash\\.com(?:[/\\s'\"\\x60?#]|$))",
+   "validate": "let secret = finding.secret;\nlet auth = secret contains \":\" ? base64.encode(bytes(secret)) : secret;\nlet r = http.get(\"https://api.upstash.com/v2/teams\", {\n  \"Authorization\": \"Basic \" + auth,\n  \"Accept\": \"application/json\"\n}); r.status == 200 && type(r.json) == \"array\" ? {\"result\": \"valid\"} :\n  r.status == 401 ? {\"result\": \"invalid\", \"reason\": \"Unauthorized\"} : validate.unknown(r)\n"
+  },
+  {
+   "confidence": "high",
+   "description": "Upstash QStash current or next signing key, used to verify messages and Workflow requests.",
+   "filter": "entropy(finding[\"secret\"]) < 3.5\n",
+   "id": "upstash-qstash-signing-key.1",
+   "keywords": [
+    "upstash",
+    "qstash"
+   ],
+   "regex": "\\b(sig_[A-Za-z0-9]{27,28})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)"
+  },
+  {
+   "confidence": "high",
+   "description": "Upstash QStash bearer token, used by QStash and Workflow clients.",
+   "id": "upstash-qstash-token.1",
+   "keywords": [
+    "upstash",
+    "qstash"
+   ],
+   "regex": "\\b(eyJVc2VySUQiOi[IJ][A-Za-z0-9_-]{112}(?:=?|[A-Za-z0-9_-]{25}))(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)",
+   "validate": "let headers = {\"Authorization\": \"Bearer \" + finding.secret, \"Accept\": \"application/json\"};\nlet r = http.get(\"https://qstash.upstash.io/v2/schedules\", headers);\nlet wrongRegion = r.status == 404 && (r.body contains \"not found in this region\");\nr.status == 200 || wrongRegion ? {\"result\": \"valid\"} :\nr.status == 401 ? {\"result\": \"invalid\", \"reason\": \"Unauthorized\"} : validate.unknown(r)\n"
+  },
+  {
+   "components": [
+    {
+     "id": "upstash-redis-rest-url.1",
+     "within": "5L"
+    }
+   ],
+   "confidence": "high",
+   "description": "Upstash Redis REST token, which may grant read-only or full access to an Upstash database.",
+   "filter": "entropy(finding[\"secret\"]) < 3.5\n",
+   "id": "upstash-redis-rest-token.1",
+   "keywords": [
+    "upstash"
+   ],
+   "regex": "(?i:(?:upstash)(?:[ \\t\\w.-]{0,20})[\\s'\"]{0,3})(?:=|>|:{1,3}=|\\|\\||:|=>|\\?=|,)[\\x60'\"\\s=]{0,5}((?:[A-Za-z0-9]{32,48}|AYNgAS[A-Za-z0-9+/_-]{26,90}={0,2})|[A-Za-z0-9_\\-]{58,100})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)",
+   "validate": "let endpoint = (components[\"upstash-redis-rest-url.1\"]?.secret ?? \"\");\nlet r = http.get(endpoint + \"/ping\", {\n  \"Authorization\": \"Bearer \" + finding[\"secret\"],\n  \"Accept\": \"application/json\"\n}); r.status == 200 && (r.body contains \"PONG\") ? {\n  \"result\": \"valid\"\n} : r.status == 401 ? {\n  \"result\": \"invalid\",\n  \"reason\": \"Unauthorized\"\n} : validate.unknown(r)\n"
+  },
+  {
+   "confidence": "high",
+   "description": "Upstash Redis REST URL, used as a component of the Upstash REST-token composite rule.",
+   "filter": "lower(finding.secret) endsWith \"-vector.upstash.io\"\n",
+   "id": "upstash-redis-rest-url.1",
+   "keywords": [
+    "upstash.io"
+   ],
+   "regex": "(?i)\\b(https://[a-z0-9][a-z0-9-]{2,63}\\.upstash\\.io)(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)",
+   "skipReport": true
+  },
+  {
+   "components": [
+    {
+     "id": "upstash-vector-rest-url.1",
+     "optional": true,
+     "within": "5L"
+    }
+   ],
+   "confidence": "high",
+   "description": "Upstash Vector REST token, which may grant read-only or full access to a Vector index.",
+   "filter": "entropy(finding[\"secret\"]) < 3.5\n",
+   "id": "upstash-vector-rest-token.1",
+   "keywords": [
+    "upstash"
+   ],
+   "regex": "\\b(A[A-D][AEIMQUYcgkosw048][FI]M[A-H][A-Za-z0-9+/_-]{74,161}={0,2})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)",
+   "validate": "let endpoint = components[\"upstash-vector-rest-url.1\"]?.secret ?? \"\";\nendpoint == \"\" ? {\"result\": \"unknown\", \"reason\": \"Missing Vector index URL\"} : (\n  let r = http.get(endpoint + \"/info\", {\n    \"Authorization\": \"Bearer \" + finding.secret,\n    \"Accept\": \"application/json\"\n  }); r.status == 200 && r.json?.result != nil ? {\"result\": \"valid\"} :\n      r.status == 401 || (r.status == 403 && r.json?.error == \"Unauthorized: invalid name or password\") ?\n        {\"result\": \"invalid\", \"reason\": \"Unauthorized\"} : validate.unknown(r))\n"
+  },
+  {
+   "confidence": "high",
+   "description": "Upstash Vector index URL used to validate Vector REST tokens.",
+   "id": "upstash-vector-rest-url.1",
+   "keywords": [
+    "upstash.io"
+   ],
+   "regex": "(?i)\\b(https://[a-z0-9](?:[a-z0-9-]{0,54}[a-z0-9])?-vector\\.upstash\\.io|https://[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.vector\\.upstash\\.io)(?:[/?#\\s'\"\\x60,;)}\\]]|$)",
+   "skipReport": true
+  },
+  {
+   "confidence": "high",
+   "description": "Val Town API token.",
+   "filter": "entropy(finding[\"secret\"]) < 3.5\n|| !matchesAny(finding[\"secret\"], [\"^(?:[^0-9]*[0-9]){2}\"])\n",
+   "id": "val-town-api-token.1",
+   "keywords": [
+    "vtwn_"
+   ],
+   "regex": "\\b(vtwn_[A-Za-z0-9_-]{20,80})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)",
+   "validate": "let r = http.get(\"https://api.val.town/v1/me\", {\n    \"Authorization\": \"Bearer \" + finding[\"secret\"],\n    \"Accept\": \"application/json\"\n  }); r.status == 200 && (r.body contains \"\\\"id\\\"\") ? {\n    \"result\": \"valid\"\n  } : r.status == 401 ? {\n    \"result\": \"invalid\",\n    \"reason\": \"Unauthorized\"\n  } : validate.unknown(r)\n"
+  },
+  {
+   "confidence": "high",
+   "description": "Detected a Vault Batch Token, risking unauthorized access to secret management services and sensitive data.",
+   "filter": "entropy(finding[\"secret\"]) <= 4.0\n",
+   "id": "vault-batch-token",
+   "keywords": [
+    "hvb."
+   ],
+   "regex": "\\b(hvb\\.[\\w-]{138,300})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)"
+  },
+  {
+   "confidence": "high",
+   "description": "Identified a Vault Service Token, potentially compromising infrastructure security and access to sensitive credentials.",
+   "filter": "entropy(finding[\"secret\"]) <= 3.5\n|| matchesAny(finding[\"secret\"], [`s\\.[A-Za-z]{24}`])\n",
+   "id": "vault-service-token",
+   "keywords": [
+    "hvs.",
+    "vault"
+   ],
+   "regex": "\\b((?:hvs\\.[\\w-]{90,120}|s\\.(?i:[a-z0-9]{24})))(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)"
+  },
+  {
+   "confidence": "high",
+   "description": "Detected a Vercel AI Gateway API Key (vck_), which may expose AI model routing and gateway access to unauthorized parties.",
+   "filter": "entropy(finding[\"secret\"]) < 3.5 || tokenRatio(finding[\"secret\"]) >= 2.5\n",
+   "id": "vercel-ai-gateway-key",
+   "keywords": [
+    "vck_"
+   ],
+   "regex": "(?i)\\b(vck_[A-Za-z0-9_-]{56})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)",
+   "validate": "let r = http.post(\"https://ai-gateway.vercel.sh/v1/chat/completions\", {\n    \"Authorization\": \"Bearer \" + finding[\"secret\"],\n    \"Content-Type\": \"application/json\"\n  }, \"{\\\"model\\\":\\\"openai/gpt-3.5-turbo\\\",\\\"messages\\\":[{\\\"role\\\":\\\"user\\\",\\\"content\\\":\\\"x\\\"}],\\\"max_tokens\\\":1}\"); r.status in [200, 403] ? {\n    \"result\": \"valid\"\n  } : r.status in [401] ? {\n    \"result\": \"invalid\",\n    \"reason\": \"Unauthorized\"\n  } : validate.unknown(r)\n"
+  },
+  {
+   "analyze": "let input = validation.analysis;\nlet r = http.get(\"https://api.vercel.com/v5/user/tokens/current\", {\n  \"Authorization\": \"Bearer \" + finding[\"secret\"],\n  \"Accept\": \"application/json\"\n});\nlet details_ok = r.status == 200 && (r.json?.token?.id ?? \"\") != \"\";\nlet token = details_ok ? (r.json?.token ?? {}) : {};\nlet scopes = token[\"scopes\"] ?? [];\n{\n  \"identity\": {\n    \"id\": input[\"user_id\"] ?? \"\",\n    \"email\": input[\"email\"] ?? \"\",\n    \"username\": input[\"username\"] ?? \"\",\n    \"name\": input[\"name\"] ?? \"\",\n    \"account\": len(scopes) == 1 && (scopes[0]?.type ?? \"\") == \"team\" ? {\n      \"id\": scopes[0]?.teamId ?? \"\"\n    } : {}\n  },\n  \"metadata\": {\n    \"notes\": !details_ok ? [\"Vercel token metadata could not be retrieved\"] : [],\n    \"token_id\": token[\"id\"] ?? \"\",\n    \"token_name\": token[\"name\"] ?? \"\",\n    \"token_type\": token[\"type\"] ?? \"\",\n    \"scopes\": map(scopes, {{\n      \"type\": #.type ?? \"\",\n      \"team_id\": #.teamId ?? \"\",\n      \"created_at\": #.createdAt ?? nil,\n      \"expires_at\": #.expiresAt ?? nil\n    }}),\n    \"created_at\": token[\"createdAt\"] ?? nil,\n    \"expires_at\": token[\"expiresAt\"] ?? nil\n  },\n  \"capabilities\": []\n}\n",
+   "confidence": "high",
+   "description": "Detected a Vercel API Token, which may expose deployment and serverless infrastructure to unauthorized access.",
+   "filter": "entropy(finding[\"secret\"]) < 3.5 || tokenRatio(finding[\"secret\"]) >= 2.5\n",
+   "id": "vercel-api-token",
+   "keywords": [
+    "vercel"
+   ],
+   "regex": "(?i)(?:(?i:(?:vercel)(?:[ \\t\\w.-]{0,20})[\\s'\"]{0,3})(?:=|>|:{1,3}=|\\|\\||:|=>|\\?=|,)[\\x60'\"\\s=]{0,5}|(?i:(?:(?:(?:(?m:^)|[^=!\\s\"'\\x60]|[^=!]=)[ \\t]*[\"'\\x60]?\\b(?:new|create|make|init|configure|setup|async)?_?(?:vercel)[^\\n(){}\\[\\];,]*(?:\\r?\\n[ \\t]*(?:\\.|::)[^\\n(){}\\[\\];,]*)?[({\\[]|(?m:^)[ \\t]*\\[\\[?[^\\]\\n]*?\\b(?:vercel)[\\w-]*[\"']?(?:\\.(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client))?[ \\t]*\\]\\]?[ \\t]*(?:#[^\\n]*)?\\r?\\n)(?:(?:[^\\n()\\]}\"'\\x60]|\"[^\"\\n]*\"|'[^'\\n]*'|\\x60[^\\x60\\n]*\\x60|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}|[^\\n()\\]}\"'\\x60]\\[[^\\[\\]\\n]*\\])*?\\(?\\r?\\n){0,8}?(?:(?:[^\\n()\\]}\"'\\x60]|\"[^\"\\n]*\"|'[^'\\n]*'|\\x60[^\\x60\\n]*\\x60|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}|[^\\n()\\]}\"'\\x60]\\[[^\\[\\]\\n]*\\])*?(?:[^\\w\\n\"'\\x60()\\]}.-]|(?:options|config(?:uration)?|settings|credentials|auth|dict)\\())??(?:(?:self|this|config|options|opts)\\.)?|(?m:^)[ \\t]*[\"']?(?:vercel)[\\w-]*[\"']?[ \\t]*:[ \\t]*(?:#[^\\n]*)?\\r?\\n(?:[ \\t]+[\"']?(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client)[\"']?[ \\t]*:[ \\t]*(?:#[^\\n]*)?\\r?\\n)?(?:(?:[ \\t]+[\"']?[\\w.-]+[\"']?[ \\t]*:[ \\t]+[^\\s#][^\\n]*)?[ \\t]*(?:#[^\\n]*)?\\r?\\n){0,8}?[ \\t]+)[\"'\\x60]?(?:(?:x[ _.-]?)?(?:(?:api|access|auth|client|app|private|secret|consumer)[ _.-]?)*(?:key|token|secret)|secret[ _.-]?value|(?:bearer|oauth2[_.-]?access)[_.-]?token)[\"'\\x60]?[ \\t]*(?:=>|[:=])[ \\t]*(?:\\r?\\n[ \\t]*)?[\"'\\x60]?|\\b(?:name|key)[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"']?(?:vercel)(?:[\\w.-]|:\\w)*[\"']?(?:[ \\t]*,[ \\t]*|[ \\t]*\\r?\\n[ \\t]*|[ \\t]+)[\"']?value[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"']?))([A-Z0-9]{24})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)",
+   "validate": "let r = http.get(\"https://api.vercel.com/v2/user\", {\n  \"Authorization\": \"Bearer \" + finding[\"secret\"]\n}); r.status == 200 && (r.json?.user?.id ?? \"\") != \"\" ? {\n  \"result\": \"valid\",\n  \"analysis\": {\n    \"user_id\": r.json?.user?.id ?? \"\",\n    \"email\": r.json?.user?.email ?? \"\",\n    \"username\": r.json?.user?.username ?? \"\",\n    \"name\": r.json?.user?.name ?? \"\"\n  }\n} : r.status in [401, 403] ? {\n  \"result\": \"invalid\",\n  \"reason\": \"Unauthorized\"\n} : validate.unknown(r)\n"
+  },
+  {
+   "confidence": "high",
+   "description": "Detected a Vercel App Access Token (vca_), which may allow Sign in with Vercel apps to access user resources.",
+   "filter": "entropy(finding[\"secret\"]) < 3.5 || tokenRatio(finding[\"secret\"]) >= 2.5\n",
+   "id": "vercel-app-access-token",
+   "keywords": [
+    "vca_"
+   ],
+   "regex": "(?i)\\b(vca_[A-Za-z0-9_-]{56})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)",
+   "validate": "let r = http.post(\"https://api.vercel.com/login/oauth/userinfo\", {\n    \"Authorization\": \"Bearer \" + finding[\"secret\"]\n  }, \"\"); r.status == 200 && (r.body contains \"\\\"sub\\\"\") ? {\n    \"result\": \"valid\",\n    \"metadata\": {\"email\": (r.json?.email ?? \"\"), \"user_id\": (r.json?.sub ?? \"\")}\n  } : r.status in [401, 403] ? {\n    \"result\": \"invalid\",\n    \"reason\": \"Unauthorized\"\n  } : validate.unknown(r)\n"
+  },
+  {
+   "confidence": "high",
+   "description": "Detected a Vercel App Refresh Token (vcr_), which may allow persistent unauthorized access through token refresh flows.",
+   "filter": "entropy(finding[\"secret\"]) < 3.5 || tokenRatio(finding[\"secret\"]) >= 2.5\n",
+   "id": "vercel-app-refresh-token",
+   "keywords": [
+    "vcr_"
+   ],
+   "regex": "(?i)\\b(vcr_[A-Za-z0-9_-]{56})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)",
+   "validate": "let r = http.post(\"https://api.vercel.com/login/oauth/token/introspect\", {\n    \"Content-Type\": \"application/x-www-form-urlencoded\"\n  }, \"token=\" + finding[\"secret\"]); r.status == 200 && (r.body contains \"\\\"active\\\":true\") ? {\n    \"result\": \"valid\"\n  } : r.status == 200 && (r.body contains \"\\\"active\\\":false\") ? {\n    \"result\": \"invalid\",\n    \"reason\": \"Token inactive\"\n  } : r.status in [401, 403] ? {\n    \"result\": \"invalid\",\n    \"reason\": \"Unauthorized\"\n  } : validate.unknown(r)\n"
+  },
+  {
+   "confidence": "high",
+   "description": "Detected a Vercel Integration Token (vci_), which may allow third-party service integrations to act on behalf of users.",
+   "filter": "entropy(finding[\"secret\"]) < 3.5 || tokenRatio(finding[\"secret\"]) >= 2.5\n",
+   "id": "vercel-integration-token",
+   "keywords": [
+    "vci_"
+   ],
+   "regex": "(?i)\\b(vci_[A-Za-z0-9_-]{56})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)",
+   "validate": "let r = http.get(\"https://api.vercel.com/v2/user\", {\n    \"Authorization\": \"Bearer \" + finding[\"secret\"]\n  }); r.status == 200 && (r.body contains \"\\\"user\\\"\") ? {\n    \"result\": \"valid\",\n    \"metadata\": {\"email\": (r.json?.user?.email ?? \"\"), \"username\": (r.json?.user?.username ?? \"\"), \"user_id\": (r.json?.user?.id ?? \"\")}\n  } : r.status in [401, 403] ? {\n    \"result\": \"invalid\",\n    \"reason\": \"Unauthorized\"\n  } : validate.unknown(r)\n"
+  },
+  {
+   "analyze": "let input = validation.analysis;\nlet r = http.get(\"https://api.vercel.com/v5/user/tokens/current\", {\n  \"Authorization\": \"Bearer \" + finding[\"secret\"],\n  \"Accept\": \"application/json\"\n});\nlet details_ok = r.status == 200 && (r.json?.token?.id ?? \"\") != \"\";\nlet token = details_ok ? (r.json?.token ?? {}) : {};\nlet scopes = token[\"scopes\"] ?? [];\n{\n  \"identity\": {\n    \"id\": input[\"user_id\"] ?? \"\",\n    \"email\": input[\"email\"] ?? \"\",\n    \"username\": input[\"username\"] ?? \"\",\n    \"name\": input[\"name\"] ?? \"\",\n    \"account\": len(scopes) == 1 && (scopes[0]?.type ?? \"\") == \"team\" ? {\n      \"id\": scopes[0]?.teamId ?? \"\"\n    } : {}\n  },\n  \"metadata\": {\n    \"notes\": !details_ok ? [\"Vercel token metadata could not be retrieved\"] : [],\n    \"token_id\": token[\"id\"] ?? \"\",\n    \"token_name\": token[\"name\"] ?? \"\",\n    \"token_type\": token[\"type\"] ?? \"\",\n    \"scopes\": map(scopes, {{\n      \"type\": #.type ?? \"\",\n      \"team_id\": #.teamId ?? \"\",\n      \"created_at\": #.createdAt ?? nil,\n      \"expires_at\": #.expiresAt ?? nil\n    }}),\n    \"created_at\": token[\"createdAt\"] ?? nil,\n    \"expires_at\": token[\"expiresAt\"] ?? nil\n  },\n  \"capabilities\": []\n}\n",
+   "confidence": "high",
+   "description": "Detected a Vercel Personal Access Token (vcp_), which may expose full account and deployment management capabilities.",
+   "filter": "entropy(finding[\"secret\"]) < 3.5 || tokenRatio(finding[\"secret\"]) >= 2.5\n",
+   "id": "vercel-personal-access-token",
+   "keywords": [
+    "vcp_"
+   ],
+   "regex": "(?i)\\b(vcp_[A-Za-z0-9_-]{56})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)",
+   "validate": "let r = http.get(\"https://api.vercel.com/v2/user\", {\n  \"Authorization\": \"Bearer \" + finding[\"secret\"]\n}); r.status == 200 && (r.json?.user?.id ?? \"\") != \"\" ? {\n  \"result\": \"valid\",\n  \"analysis\": {\n    \"user_id\": r.json?.user?.id ?? \"\",\n    \"email\": r.json?.user?.email ?? \"\",\n    \"username\": r.json?.user?.username ?? \"\",\n    \"name\": r.json?.user?.name ?? \"\"\n  }\n} : r.status in [401, 403] ? {\n  \"result\": \"invalid\",\n  \"reason\": \"Unauthorized\"\n} : validate.unknown(r)\n"
+  },
+  {
+   "confidence": "high",
+   "description": "VirusTotal API key, which may expose private submissions, intelligence, or account API access.",
+   "filter": "entropy(finding[\"secret\"]) < 3.5\n",
+   "id": "virustotal-api-key.1",
+   "keywords": [
+    "virustotal"
+   ],
+   "regex": "(?i)(?:(?i:(?:virustotal)(?:[ \\t\\w.-]{0,20})[\\s'\"]{0,3})(?:=|>|:{1,3}=|\\|\\||:|=>|\\?=|,)[\\x60'\"\\s=]{0,5}|(?i:(?:(?:(?:(?m:^)|[^=!\\s\"'\\x60]|[^=!]=)[ \\t]*[\"'\\x60]?\\b(?:new|create|make|init|configure|setup|async)?_?(?:virustotal)[^\\n(){}\\[\\];,]*(?:\\r?\\n[ \\t]*(?:\\.|::)[^\\n(){}\\[\\];,]*)?[({\\[]|(?m:^)[ \\t]*\\[\\[?[^\\]\\n]*?\\b(?:virustotal)[\\w-]*[\"']?(?:\\.(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client))?[ \\t]*\\]\\]?[ \\t]*(?:#[^\\n]*)?\\r?\\n)(?:(?:[^\\n()\\]}\"'\\x60]|\"[^\"\\n]*\"|'[^'\\n]*'|\\x60[^\\x60\\n]*\\x60|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}|[^\\n()\\]}\"'\\x60]\\[[^\\[\\]\\n]*\\])*?\\(?\\r?\\n){0,8}?(?:(?:[^\\n()\\]}\"'\\x60]|\"[^\"\\n]*\"|'[^'\\n]*'|\\x60[^\\x60\\n]*\\x60|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}|[^\\n()\\]}\"'\\x60]\\[[^\\[\\]\\n]*\\])*?(?:[^\\w\\n\"'\\x60()\\]}.-]|(?:options|config(?:uration)?|settings|credentials|auth|dict)\\())??(?:(?:self|this|config|options|opts)\\.)?|(?m:^)[ \\t]*[\"']?(?:virustotal)[\\w-]*[\"']?[ \\t]*:[ \\t]*(?:#[^\\n]*)?\\r?\\n(?:[ \\t]+[\"']?(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client)[\"']?[ \\t]*:[ \\t]*(?:#[^\\n]*)?\\r?\\n)?(?:(?:[ \\t]+[\"']?[\\w.-]+[\"']?[ \\t]*:[ \\t]+[^\\s#][^\\n]*)?[ \\t]*(?:#[^\\n]*)?\\r?\\n){0,8}?[ \\t]+)[\"'\\x60]?(?:(?:x[ _.-]?)?(?:(?:api|access|auth|client|app|private|secret|consumer)[ _.-]?)*(?:key|token|secret)|secret[ _.-]?value|(?:bearer|oauth2[_.-]?access)[_.-]?token)[\"'\\x60]?[ \\t]*(?:=>|[:=])[ \\t]*(?:\\r?\\n[ \\t]*)?[\"'\\x60]?|\\b(?:name|key)[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"']?(?:virustotal)(?:[\\w.-]|:\\w)*[\"']?(?:[ \\t]*,[ \\t]*|[ \\t]*\\r?\\n[ \\t]*|[ \\t]+)[\"']?value[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"']?))([a-f0-9]{64})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)",
+   "validate": "let r = http.get(\"https://www.virustotal.com/api/v3/domains/google.com\", {\n    \"x-apikey\": finding[\"secret\"],\n    \"Accept\": \"application/json\"\n  }); let errorCode = (r.json?.error?.code ?? \"\");\nr.status == 200 && (r.body contains \"\\\"data\\\"\") ? {\n  \"result\": \"valid\"\n} : r.status == 403 && errorCode == \"ForbiddenError\" ? {\n  \"result\": \"valid\",\n  \"reason\": \"Authenticated but operation is forbidden\"\n} : r.status == 401 && errorCode == \"UserNotActiveError\" ? {\n  \"result\": \"valid\",\n  \"reason\": \"Authenticated inactive VirusTotal account\"\n} : r.status == 401 && errorCode == \"WrongCredentialsError\" ? {\n  \"result\": \"invalid\",\n  \"reason\": \"Wrong credentials\"\n} : validate.unknown(r)\n"
+  },
+  {
+   "confidence": "medium",
+   "description": "Detected a Voyage AI API key, which may expose embedding and retrieval model access to unauthorized parties.",
+   "filter": "entropy(finding[\"secret\"]) < 4.0\n",
+   "id": "voyageai-api-key",
+   "keywords": [
+    "voyage"
+   ],
+   "regex": "(?:(?i:(?:voyage)(?:[ \\t\\w.-]{0,20})[\\s'\"]{0,3})(?:=|>|:{1,3}=|\\|\\||:|=>|\\?=|,)[\\x60'\"\\s=]{0,5}|(?i:(?:(?:(?:(?m:^)|[^=!\\s\"'\\x60]|[^=!]=)[ \\t]*[\"'\\x60]?\\b(?:new|create|make|init|configure|setup|async)?_?(?:voyage)[^\\n(){}\\[\\];,]*(?:\\r?\\n[ \\t]*(?:\\.|::)[^\\n(){}\\[\\];,]*)?[({\\[]|(?m:^)[ \\t]*\\[\\[?[^\\]\\n]*?\\b(?:voyage)[\\w-]*[\"']?(?:\\.(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client))?[ \\t]*\\]\\]?[ \\t]*(?:#[^\\n]*)?\\r?\\n)(?:(?:[^\\n()\\]}\"'\\x60]|\"[^\"\\n]*\"|'[^'\\n]*'|\\x60[^\\x60\\n]*\\x60|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}|[^\\n()\\]}\"'\\x60]\\[[^\\[\\]\\n]*\\])*?\\(?\\r?\\n){0,8}?(?:(?:[^\\n()\\]}\"'\\x60]|\"[^\"\\n]*\"|'[^'\\n]*'|\\x60[^\\x60\\n]*\\x60|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}|[^\\n()\\]}\"'\\x60]\\[[^\\[\\]\\n]*\\])*?(?:[^\\w\\n\"'\\x60()\\]}.-]|(?:options|config(?:uration)?|settings|credentials|auth|dict)\\())??(?:(?:self|this|config|options|opts)\\.)?|(?m:^)[ \\t]*[\"']?(?:voyage)[\\w-]*[\"']?[ \\t]*:[ \\t]*(?:#[^\\n]*)?\\r?\\n(?:[ \\t]+[\"']?(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client)[\"']?[ \\t]*:[ \\t]*(?:#[^\\n]*)?\\r?\\n)?(?:(?:[ \\t]+[\"']?[\\w.-]+[\"']?[ \\t]*:[ \\t]+[^\\s#][^\\n]*)?[ \\t]*(?:#[^\\n]*)?\\r?\\n){0,8}?[ \\t]+)[\"'\\x60]?(?:(?:x[ _.-]?)?(?:(?:api|access|auth|client|app|private|secret|consumer)[ _.-]?)*(?:key|token|secret)|secret[ _.-]?value|(?:bearer|oauth2[_.-]?access)[_.-]?token)[\"'\\x60]?[ \\t]*(?:=>|[:=])[ \\t]*(?:\\r?\\n[ \\t]*)?[\"'\\x60]?|\\b(?:name|key)[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"']?(?:voyage)(?:[\\w.-]|:\\w)*[\"']?(?:[ \\t]*,[ \\t]*|[ \\t]*\\r?\\n[ \\t]*|[ \\t]+)[\"']?value[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"']?))((?:pa|al)-[A-Za-z0-9_-]{43})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)",
+   "validate": "let r = http.post(\"https://api.voyageai.com/v1/embeddings\", {\n    \"Authorization\": \"Bearer \" + finding[\"secret\"],\n    \"Content-Type\": \"application/json\"\n  }, \"{\\\"input\\\":\\\"hi\\\",\\\"model\\\":\\\"nonexistent-model-xyz-12345\\\"}\");\n  let invalidResponse = (r.body contains \"Provided API key is invalid\") ||\n    (r.body contains \"cannot access this endpoint\");\n  r.status == 401 || invalidResponse ? {\n    \"result\": \"invalid\",\n    \"reason\": \"Unauthorized\"\n  } : r.status in [200, 400, 403] ? {\n    \"result\": \"valid\"\n  } : validate.unknown(r)\n"
+  },
+  {
+   "analyze": "let input = validation.analysis;\nlet acls = input[\"acls\"] ?? [];\nlet capabilities = analysis.capabilities({\n  \"read\": any(acls, {# in [\"subscriptions_view\", \"subscriptions\", \"billing\"]}),\n  \"write\": any(acls, {# in [\"provisioning\", \"dns\", \"upgrade\", \"objstore\", \"loadbalancer\"]}),\n  \"manage_users\": \"manage_users\" in acls\n});\n{\n  \"identity\": {\"name\": input[\"name\"] ?? \"\", \"email\": input[\"email\"] ?? \"\"},\n  \"metadata\": fromPairs(filter(toPairs({\"acls\": acls}), {#[1] != nil && #[1] != \"\" && #[1] != []})), \"capabilities\": capabilities\n}\n",
+   "confidence": "medium",
+   "description": "Vultr API key, which may allow management of cloud account resources.",
+   "filter": "entropy(finding[\"secret\"]) < 3.4\n",
+   "id": "vultr-api-key.1",
+   "keywords": [
+    "vultr"
+   ],
+   "regex": "(?i)(?:(?i:(?:vultr)(?:[ \\t\\w.-]{0,20})[\\s'\"]{0,3})(?:=|>|:{1,3}=|\\|\\||:|=>|\\?=|,)[\\x60'\"\\s=]{0,5}|(?i:(?:(?:(?:(?m:^)|[^=!\\s\"'\\x60]|[^=!]=)[ \\t]*[\"'\\x60]?\\b(?:new|create|make|init|configure|setup|async)?_?(?:vultr)[^\\n(){}\\[\\];,]*(?:\\r?\\n[ \\t]*(?:\\.|::)[^\\n(){}\\[\\];,]*)?[({\\[]|(?m:^)[ \\t]*\\[\\[?[^\\]\\n]*?\\b(?:vultr)[\\w-]*[\"']?(?:\\.(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client))?[ \\t]*\\]\\]?[ \\t]*(?:#[^\\n]*)?\\r?\\n)(?:(?:[^\\n()\\]}\"'\\x60]|\"[^\"\\n]*\"|'[^'\\n]*'|\\x60[^\\x60\\n]*\\x60|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}|[^\\n()\\]}\"'\\x60]\\[[^\\[\\]\\n]*\\])*?\\(?\\r?\\n){0,8}?(?:(?:[^\\n()\\]}\"'\\x60]|\"[^\"\\n]*\"|'[^'\\n]*'|\\x60[^\\x60\\n]*\\x60|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}|[^\\n()\\]}\"'\\x60]\\[[^\\[\\]\\n]*\\])*?(?:[^\\w\\n\"'\\x60()\\]}.-]|(?:options|config(?:uration)?|settings|credentials|auth|dict)\\())??(?:(?:self|this|config|options|opts)\\.)?|(?m:^)[ \\t]*[\"']?(?:vultr)[\\w-]*[\"']?[ \\t]*:[ \\t]*(?:#[^\\n]*)?\\r?\\n(?:[ \\t]+[\"']?(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client)[\"']?[ \\t]*:[ \\t]*(?:#[^\\n]*)?\\r?\\n)?(?:(?:[ \\t]+[\"']?[\\w.-]+[\"']?[ \\t]*:[ \\t]+[^\\s#][^\\n]*)?[ \\t]*(?:#[^\\n]*)?\\r?\\n){0,8}?[ \\t]+)[\"'\\x60]?(?:(?:x[ _.-]?)?(?:(?:api|access|auth|client|app|private|secret|consumer)[ _.-]?)*(?:key|token|secret)|secret[ _.-]?value|(?:bearer|oauth2[_.-]?access)[_.-]?token)[\"'\\x60]?[ \\t]*(?:=>|[:=])[ \\t]*(?:\\r?\\n[ \\t]*)?[\"'\\x60]?|\\b(?:name|key)[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"']?(?:vultr)(?:[\\w.-]|:\\w)*[\"']?(?:[ \\t]*,[ \\t]*|[ \\t]*\\r?\\n[ \\t]*|[ \\t]+)[\"']?value[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"']?))([a-f0-9]{36})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)",
+   "validate": "let r = http.get(\"https://api.vultr.com/v2/account\", {\n  \"Authorization\": \"Bearer \" + finding[\"secret\"], \"Accept\": \"application/json\"\n});\nlet body = type(r.json) == \"map\" ? r.json : {};\nlet account = type(body?.account) == \"map\" ? body.account : {};\nr.status == 200 && type(account?.email) == \"string\" && account.email != \"\" ? {\n  \"result\": \"valid\", \"analysis\": {\n    \"email\": account.email,\n    \"name\": type(account?.name) == \"string\" ? account.name : \"\",\n    \"acls\": type(account?.acls) == \"array\" ? filter(account.acls, {type(#) == \"string\"}) : []\n  }\n} : r.status == 401 ? {\"result\": \"invalid\", \"reason\": \"Unauthorized\"} : validate.unknown(r)\n"
+  },
+  {
+   "analyze": "let input = validation.analysis;\n{\n  \"identity\": input[\"identity\"] ?? {},\n  \"metadata\": input[\"metadata\"] ?? {},\n  \"capabilities\": []\n}\n",
+   "confidence": "high",
+   "description": "WakaTime API key version 1 (UUID format).",
+   "filter": "entropy(finding[\"secret\"]) < 3.0\n",
+   "id": "wakatime-api-key.1",
+   "keywords": [
+    "wakatime",
+    "waka_time",
+    "waka-time",
+    "waka time",
+    "waka.time"
+   ],
+   "regex": "(?i:(?:waka[_. -]?time(?:[_. -]*(?:api))?[_. -]*(?:secret|key|token))(?:[ \\t\\w.-]{0,20})[\\s'\"]{0,3})(?:=|>|:{1,3}=|\\|\\||:|=>|\\?=|,)[\\x60'\"\\s=]{0,5}([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)",
+   "validate": "let r = http.get(\"https://api.wakatime.com/api/v1/users/current?api_key=\" + finding[\"secret\"], {\"Accept\": \"application/json\"});\nr.status == 200 && type(r.json) == \"map\" && type(r.json?.data) == \"map\" && (r.json?.data?.id ?? \"\") != \"\" ? {\n  \"result\": \"valid\",\n  \"analysis\": {\n    \"identity\": {\n      \"id\": string(r.json?.data?.id ?? \"\"),\n      \"username\": string(r.json?.data?.username ?? \"\"),\n      \"name\": string(r.json?.data?.display_name ?? \"\"),\n      \"email\": string(r.json?.data?.email ?? \"\")\n    },\n    \"metadata\": {}\n  }\n} : r.status == 401 ? {\n  \"result\": \"invalid\", \"reason\": \"Unauthorized\"\n} : validate.unknown(r)\n"
+  },
+  {
+   "analyze": "let input = validation.analysis;\n{\n  \"identity\": input[\"identity\"] ?? {},\n  \"metadata\": input[\"metadata\"] ?? {},\n  \"capabilities\": []\n}\n",
+   "confidence": "high",
+   "description": "WakaTime API key version 2 (waka_ format).",
+   "filter": "entropy(finding[\"secret\"]) < 3.0\n",
+   "id": "wakatime-api-key.2",
+   "keywords": [
+    "waka_"
+   ],
+   "regex": "(?i)\\b(waka_[a-z0-9]{36,64})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)",
+   "validate": "let r = http.get(\"https://api.wakatime.com/api/v1/users/current?api_key=\" + finding[\"secret\"], {\"Accept\": \"application/json\"});\nr.status == 200 && type(r.json) == \"map\" && type(r.json?.data) == \"map\" && (r.json?.data?.id ?? \"\") != \"\" ? {\n  \"result\": \"valid\",\n  \"analysis\": {\n    \"identity\": {\n      \"id\": string(r.json?.data?.id ?? \"\"),\n      \"username\": string(r.json?.data?.username ?? \"\"),\n      \"name\": string(r.json?.data?.display_name ?? \"\"),\n      \"email\": string(r.json?.data?.email ?? \"\")\n    },\n    \"metadata\": {}\n  }\n} : r.status == 401 ? {\n  \"result\": \"invalid\", \"reason\": \"Unauthorized\"\n} : validate.unknown(r)\n"
+  },
+  {
+   "confidence": "medium",
+   "description": "Weatherstack API key.",
+   "filter": "entropy(finding[\"secret\"]) < 3.3 || tokenRatio(finding[\"secret\"]) >= 2.5\n",
+   "id": "weatherstack-api-key.1",
+   "keywords": [
+    "weatherstack"
+   ],
+   "regex": "(?i:(?:weatherstack(?:[_. -]*(?:api))?[_. -]*(?:secret|key|token))(?:[ \\t\\w.-]{0,20})[\\s'\"]{0,3})(?:=|>|:{1,3}=|\\|\\||:|=>|\\?=|,)[\\x60'\"\\s=]{0,5}([0-9a-z]{32})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)",
+   "validate": "let r = http.get(\"https://api.weatherstack.com/current?access_key=\" + finding[\"secret\"] + \"&query=Los%20Angeles\", {\n    \"Accept\": \"application/json\"\n  }); r.status == 200 && ((r.body contains \"\\\"location\\\"\") || (r.body contains \"Access Restricted - Your current Subscription Plan does not support HTTPS Encryption\")) ? {\n    \"result\": \"valid\"\n  } : r.status == 401 && (r.body contains \"\\\"invalid_access_key\\\"\") ? {\n    \"result\": \"invalid\",\n    \"reason\": \"Invalid access key\"\n  } : validate.unknown(r)\n"
+  },
+  {
+   "analyze": "let input = validation.analysis;\n{\n  \"identity\": {\n    \"id\": input[\"id\"] ?? \"\",\n    \"username\": input[\"username\"] ?? \"\",\n    \"email\": input[\"email\"] ?? \"\"\n  },\n  \"capabilities\": [],\n  \"metadata\": fromPairs(filter(toPairs({\n    \"entity\": input[\"entity\"] ?? \"\"\n  }), {#[1] != nil && #[1] != \"\" && #[1] != []}))\n}\n",
+   "confidence": "medium",
+   "description": "Detected a Weights & Biases API Key, which may expose ML experiment tracking and model registry access to unauthorized parties.",
+   "filter": "entropy(finding[\"secret\"]) < 3.5 || tokenRatio(finding[\"secret\"]) >= 2.5\n",
+   "id": "weights-and-biases-api-key",
+   "keywords": [
+    "wandb",
+    "weightsandbiases"
+   ],
+   "regex": "(?i)(?:(?i:(?:wandb|weightsandbiases)(?:[ \\t\\w.-]{0,20})[\\s'\"]{0,3})(?:=|>|:{1,3}=|\\|\\||:|=>|\\?=|,)[\\x60'\"\\s=]{0,5}|(?i:(?:(?:(?:(?m:^)|[^=!\\s\"'\\x60]|[^=!]=)[ \\t]*[\"'\\x60]?\\b(?:new|create|make|init|configure|setup|async)?_?(?:wandb|weightsandbiases)[^\\n(){}\\[\\];,]*(?:\\r?\\n[ \\t]*(?:\\.|::)[^\\n(){}\\[\\];,]*)?[({\\[]|(?m:^)[ \\t]*\\[\\[?[^\\]\\n]*?\\b(?:wandb|weightsandbiases)[\\w-]*[\"']?(?:\\.(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client))?[ \\t]*\\]\\]?[ \\t]*(?:#[^\\n]*)?\\r?\\n)(?:(?:[^\\n()\\]}\"'\\x60]|\"[^\"\\n]*\"|'[^'\\n]*'|\\x60[^\\x60\\n]*\\x60|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}|[^\\n()\\]}\"'\\x60]\\[[^\\[\\]\\n]*\\])*?\\(?\\r?\\n){0,8}?(?:(?:[^\\n()\\]}\"'\\x60]|\"[^\"\\n]*\"|'[^'\\n]*'|\\x60[^\\x60\\n]*\\x60|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}|[^\\n()\\]}\"'\\x60]\\[[^\\[\\]\\n]*\\])*?(?:[^\\w\\n\"'\\x60()\\]}.-]|(?:options|config(?:uration)?|settings|credentials|auth|dict)\\())??(?:(?:self|this|config|options|opts)\\.)?|(?m:^)[ \\t]*[\"']?(?:wandb|weightsandbiases)[\\w-]*[\"']?[ \\t]*:[ \\t]*(?:#[^\\n]*)?\\r?\\n(?:[ \\t]+[\"']?(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client)[\"']?[ \\t]*:[ \\t]*(?:#[^\\n]*)?\\r?\\n)?(?:(?:[ \\t]+[\"']?[\\w.-]+[\"']?[ \\t]*:[ \\t]+[^\\s#][^\\n]*)?[ \\t]*(?:#[^\\n]*)?\\r?\\n){0,8}?[ \\t]+)[\"'\\x60]?(?:(?:x[ _.-]?)?(?:(?:api|access|auth|client|app|private|secret|consumer)[ _.-]?)*(?:key|token|secret)|secret[ _.-]?value|(?:bearer|oauth2[_.-]?access)[_.-]?token)[\"'\\x60]?[ \\t]*(?:=>|[:=])[ \\t]*(?:\\r?\\n[ \\t]*)?[\"'\\x60]?|\\b(?:name|key)[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"']?(?:wandb|weightsandbiases)(?:[\\w.-]|:\\w)*[\"']?(?:[ \\t]*,[ \\t]*|[ \\t]*\\r?\\n[ \\t]*|[ \\t]+)[\"']?value[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"']?))([a-f0-9]{40})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)",
+   "validate": "let r = http.post(\"https://api.wandb.ai/graphql\", {\n  \"Authorization\": \"Basic \" + base64.encode(bytes(\"api:\" + finding[\"secret\"])), \"Content-Type\": \"application/json\"\n}, toJSON({\"query\": \"query { viewer { id email username entity } }\"}));\nlet body = type(r.json) == \"map\" ? r.json : {};\nlet data = type(body?.data) == \"map\" ? body.data : {};\nlet viewer = type(data?.viewer) == \"map\" ? data.viewer : {};\nr.status == 200 && ((body?.errors == nil || body.errors == []) && type(viewer?.id) == \"string\" && viewer.id != \"\") ? {\n  \"result\": \"valid\", \"analysis\": {\n    \"id\": viewer.id,\n    \"username\": type(viewer?.username) == \"string\" ? viewer?.username : \"\",\n    \"email\": type(viewer?.email) == \"string\" ? viewer?.email : \"\",\n    \"entity\": type(viewer?.entity) == \"string\" ? viewer?.entity : \"\"\n  }\n} : r.status == 401 ? {\"result\": \"invalid\", \"reason\": \"Unauthorized\"} : validate.unknown(r)\n"
+  },
+  {
+   "analyze": "let input = validation.analysis;\n{\n  \"identity\": {\n    \"id\": input[\"id\"] ?? \"\",\n    \"username\": input[\"username\"] ?? \"\",\n    \"email\": input[\"email\"] ?? \"\"\n  },\n  \"capabilities\": [],\n  \"metadata\": fromPairs(filter(toPairs({\n    \"entity\": input[\"entity\"] ?? \"\"\n  }), {#[1] != nil && #[1] != \"\" && #[1] != []}))\n}\n",
+   "confidence": "high",
+   "description": "Detected a Weights & Biases v1 API Key (wandb_v1_), which may expose ML experiment tracking and artifact storage to unauthorized access.",
+   "filter": "entropy(finding[\"secret\"]) < 3.5 || tokenRatio(finding[\"secret\"]) >= 2.5\n",
+   "id": "weights-and-biases-api-key-v1",
+   "keywords": [
+    "wandb_v1_"
+   ],
+   "regex": "(?i)\\b(wandb_v1_[A-Za-z0-9_]{77})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)",
+   "validate": "let r = http.post(\"https://api.wandb.ai/graphql\", {\n  \"Authorization\": \"Basic \" + base64.encode(bytes(\"api:\" + finding[\"secret\"])), \"Content-Type\": \"application/json\"\n}, toJSON({\"query\": \"query { viewer { id email username entity } }\"}));\nlet body = type(r.json) == \"map\" ? r.json : {};\nlet data = type(body?.data) == \"map\" ? body.data : {};\nlet viewer = type(data?.viewer) == \"map\" ? data.viewer : {};\nr.status == 200 && ((body?.errors == nil || body.errors == []) && type(viewer?.id) == \"string\" && viewer.id != \"\") ? {\n  \"result\": \"valid\", \"analysis\": {\n    \"id\": viewer.id,\n    \"username\": type(viewer?.username) == \"string\" ? viewer?.username : \"\",\n    \"email\": type(viewer?.email) == \"string\" ? viewer?.email : \"\",\n    \"entity\": type(viewer?.entity) == \"string\" ? viewer?.entity : \"\"\n  }\n} : r.status == 401 ? {\"result\": \"invalid\", \"reason\": \"Unauthorized\"} : validate.unknown(r)\n"
+  },
+  {
+   "confidence": "medium",
+   "description": "Wiz OAuth client ID, used as a component of the Wiz client-secret composite rule.",
+   "filter": "entropy(finding[\"secret\"]) < 4.0\n",
+   "id": "wiz-client-id.1",
+   "keywords": [
+    "wiz"
+   ],
+   "regex": "(?i:(?:wiz)(?:[ \\t\\w.-]{0,20})[\\s'\"]{0,3})(?:=|>|:{1,3}=|\\|\\||:|=>|\\?=|,)[\\x60'\"\\s=]{0,5}([A-Za-z0-9]{53,56})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)",
+   "skipReport": true
+  },
+  {
+   "components": [
+    {
+     "id": "wiz-client-id.1",
+     "within": "5L"
+    }
+   ],
+   "confidence": "high",
+   "description": "Wiz OAuth client secret, which may allow access to the Wiz API when paired with its client ID.",
+   "filter": "entropy(finding[\"secret\"]) < 4.0\n",
+   "id": "wiz-client-secret.1",
+   "keywords": [
+    "wiz"
+   ],
+   "regex": "(?i:(?:wiz)(?:[ \\t\\w.-]{0,20})[\\s'\"]{0,3})(?:=|>|:{1,3}=|\\|\\||:|=>|\\?=|,)[\\x60'\"\\s=]{0,5}([A-Za-z0-9]{64})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)",
+   "validate": "let r = http.post(\"https://auth.app.wiz.io/oauth/token\", {\n    \"Accept\": \"application/json\",\n    \"Content-Type\": \"application/x-www-form-urlencoded\"\n  }, \"grant_type=client_credentials\" +\n    \"&audience=wiz-api\" +\n    \"&client_id=\" + strings.urlQueryEscape((components[\"wiz-client-id.1\"]?.secret ?? \"\")) +\n    \"&client_secret=\" + strings.urlQueryEscape(finding[\"secret\"]));\n  r.status == 200 && (r.json?.access_token ?? \"\") != \"\" ? {\n    \"result\": \"valid\"\n  } : r.status == 401 ? {\n    \"result\": \"invalid\",\n    \"reason\": \"Unauthorized\"\n  } : validate.unknown(r)\n"
+  },
+  {
+   "confidence": "high",
+   "description": "WooCommerce REST API consumer secret, which may allow read or write access to a store with the associated consumer key.",
+   "filter": "entropy(finding[\"secret\"]) < 3.5\n",
+   "id": "woocommerce-consumer-secret.1",
+   "keywords": [
+    "wooc",
+    "woo-",
+    "woo_",
+    "cs_"
+   ],
+   "regex": "(?i)(?:(?i:(?:woo)(?:[ \\t\\w.-]{0,20})[\\s'\"]{0,3})(?:=|>|:{1,3}=|\\|\\||:|=>|\\?=|,)[\\x60'\"\\s=]{0,5}|(?i:(?:(?:(?:(?m:^)|[^=!\\s\"'\\x60]|[^=!]=)[ \\t]*[\"'\\x60]?\\b(?:new|create|make|init|configure|setup|async)?_?(?:woo)[^\\n(){}\\[\\];,]*(?:\\r?\\n[ \\t]*(?:\\.|::)[^\\n(){}\\[\\];,]*)?[({\\[]|(?m:^)[ \\t]*\\[\\[?[^\\]\\n]*?\\b(?:woo)[\\w-]*[\"']?(?:\\.(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client))?[ \\t]*\\]\\]?[ \\t]*(?:#[^\\n]*)?\\r?\\n)(?:(?:[^\\n()\\]}\"'\\x60]|\"[^\"\\n]*\"|'[^'\\n]*'|\\x60[^\\x60\\n]*\\x60|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}|[^\\n()\\]}\"'\\x60]\\[[^\\[\\]\\n]*\\])*?\\(?\\r?\\n){0,8}?(?:(?:[^\\n()\\]}\"'\\x60]|\"[^\"\\n]*\"|'[^'\\n]*'|\\x60[^\\x60\\n]*\\x60|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}|[^\\n()\\]}\"'\\x60]\\[[^\\[\\]\\n]*\\])*?(?:[^\\w\\n\"'\\x60()\\]}.-]|(?:options|config(?:uration)?|settings|credentials|auth|dict)\\())??(?:(?:self|this|config|options|opts)\\.)?|(?m:^)[ \\t]*[\"']?(?:woo)[\\w-]*[\"']?[ \\t]*:[ \\t]*(?:#[^\\n]*)?\\r?\\n(?:[ \\t]+[\"']?(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client)[\"']?[ \\t]*:[ \\t]*(?:#[^\\n]*)?\\r?\\n)?(?:(?:[ \\t]+[\"']?[\\w.-]+[\"']?[ \\t]*:[ \\t]+[^\\s#][^\\n]*)?[ \\t]*(?:#[^\\n]*)?\\r?\\n){0,8}?[ \\t]+)[\"'\\x60]?(?:(?:x[ _.-]?)?(?:(?:api|access|auth|client|app|private|secret|consumer)[ _.-]?)*(?:key|token|secret)|secret[ _.-]?value|(?:bearer|oauth2[_.-]?access)[_.-]?token)[\"'\\x60]?[ \\t]*(?:=>|[:=])[ \\t]*(?:\\r?\\n[ \\t]*)?[\"'\\x60]?|\\b(?:name|key)[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"']?(?:woo)(?:[\\w.-]|:\\w)*[\"']?(?:[ \\t]*,[ \\t]*|[ \\t]*\\r?\\n[ \\t]*|[ \\t]+)[\"']?value[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"']?))(cs_[a-f0-9]{40})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)"
+  },
+  {
+   "confidence": "high",
+   "description": "Workato Developer API token.",
+   "filter": "entropy(finding[\"secret\"]) < 4.0\n",
+   "id": "workato-developer-api-token.1",
+   "keywords": [
+    "wrka"
+   ],
+   "regex": "\\b(wrka(?:[a-z]{2})?-eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{16,}\\.[A-Za-z0-9_-]{64,})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)",
+   "validate": "let token = finding[\"secret\"];\nlet host = matchesAny(token, [\"^wrkaeu-\"]) ? \"https://app.eu.workato.com\" :\n  matchesAny(token, [\"^wrkajp-\"]) ? \"https://app.jp.workato.com\" :\n  matchesAny(token, [\"^wrkasg-\"]) ? \"https://app.sg.workato.com\" :\n  matchesAny(token, [\"^wrkaau-\"]) ? \"https://app.au.workato.com\" :\n  matchesAny(token, [\"^wrkail-\"]) ? \"https://app.il.workato.com\" :\n  matchesAny(token, [\"^wrkacn-\"]) ? \"https://app.workatoapp.cn\" :\n  matchesAny(token, [\"^wrkakr-\"]) ? \"https://app.kr.workato.com\" :\n  \"https://www.workato.com\";\nlet r = http.get(host + \"/api/users/me\", {\n    \"Authorization\": \"Bearer \" + token,\n    \"Accept\": \"application/json\"\n  }); r.status == 200 && (r.body contains \"\\\"id\\\"\") ? {\n    \"result\": \"valid\"\n  } : r.status == 403 ? {\n    \"result\": \"valid\",\n    \"reason\": \"Authenticated but workspace-details access is restricted\"\n  } : r.status == 401 ? {\n    \"result\": \"invalid\",\n    \"reason\": \"Unauthorized\"\n  } : validate.unknown(r)\n"
+  },
+  {
+   "confidence": "high",
+   "description": "WorkOS production API key.",
+   "filter": "entropy(finding[\"secret\"]) < 3.5\n|| matchesAny(finding[\"secret\"], [\"(?i)example\"])\n",
+   "id": "workos-production-api-key.1",
+   "keywords": [
+    "workos"
+   ],
+   "regex": "(?i:(?:workos(?:[_. -]*(?:api))?[_. -]*(?:secret|key|token))(?:[ \\t\\w.-]{0,20})[\\s'\"]{0,3})(?:=|>|:{1,3}=|\\|\\||:|=>|\\?=|,)[\\x60'\"\\s=]{0,5}(sk_live_a2V5Xz[A-Za-z0-9+/]{69}={0,2})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)",
+   "validate": "let r = http.get(\"https://api.workos.com/organizations\", {\n    \"Authorization\": \"Bearer \" + finding[\"secret\"],\n    \"Accept\": \"application/json\"\n  }); r.status == 200 && (r.body contains \"\\\"data\\\"\") ? {\n    \"result\": \"valid\"\n  } : r.status == 403 ? {\n    \"result\": \"valid\",\n    \"reason\": \"Authenticated but organization access is restricted\"\n  } : r.status == 401 ? {\n    \"result\": \"invalid\",\n    \"reason\": \"Unauthorized\"\n  } : validate.unknown(r)\n"
+  },
+  {
+   "analyze": "let input = validation.analysis;\n{\n  \"identity\": {\"id\": input[\"user_id\"] ?? \"\", \"account\": {\"id\": input[\"team_id\"] ?? \"\"}},\n  \"metadata\": {\n    \"token_id\": input[\"token_id\"] ?? \"\", \"token_name\": input[\"token_name\"] ?? \"\",\n    \"acls\": input[\"acls\"] ?? [], \"created_at\": input[\"created_at\"] ?? \"\", \"modified_at\": input[\"modified_at\"] ?? \"\",\n    \"api_key_disabled\": input[\"api_key_disabled\"] ?? nil, \"api_key_blocked\": input[\"api_key_blocked\"] ?? nil, \"team_blocked\": input[\"team_blocked\"] ?? nil\n  },\n  \"capabilities\": []\n}\n",
+   "confidence": "high",
+   "description": "Detected an xAI (Grok) API Key, which may expose Grok AI model access to unauthorized parties.",
+   "filter": "entropy(finding[\"secret\"]) <= 3.5\n",
+   "id": "xai-api-key",
+   "keywords": [
+    "xai-"
+   ],
+   "regex": "(?i)\\b(xai-[A-Za-z0-9_-]{70,120})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)",
+   "validate": "let r = http.get(\"https://api.x.ai/v1/api-key\", {\n  \"Authorization\": \"Bearer \" + finding[\"secret\"],\n  \"Accept\": \"application/json\"\n});\nr.status == 200 && type(r.json) == \"map\" && type(r.json?.api_key_id) == \"string\" && r.json.api_key_id != \"\" &&\n  (r.json?.api_key_disabled == true || r.json?.api_key_blocked == true || r.json?.team_blocked == true) ? {\n  \"result\": \"invalid\",\n  \"reason\": \"xAI API key or owning team is disabled/blocked\",\n  \"metadata\": {\n    \"token_id\": r.json.api_key_id,\n    \"api_key_disabled\": r.json?.api_key_disabled,\n    \"api_key_blocked\": r.json?.api_key_blocked,\n    \"team_blocked\": r.json?.team_blocked\n  }\n} : r.status == 200 && type(r.json) == \"map\" && type(r.json?.api_key_id) == \"string\" && r.json.api_key_id != \"\" ? {\n  \"result\": \"valid\",\n  \"analysis\": {\n    \"user_id\": string(r.json?.user_id ?? \"\"),\n    \"team_id\": string(r.json?.team_id ?? \"\"),\n    \"token_id\": string(r.json?.api_key_id ?? \"\"),\n    \"token_name\": string(r.json?.name ?? \"\"),\n    \"acls\": type(r.json?.acls) == \"array\" ? filter(r.json.acls, {type(#) == \"string\"}) : [],\n    \"created_at\": string(r.json?.create_time ?? \"\"),\n    \"modified_at\": string(r.json?.modify_time ?? \"\"),\n    \"api_key_disabled\": r.json?.api_key_disabled,\n    \"api_key_blocked\": r.json?.api_key_blocked,\n    \"team_blocked\": r.json?.team_blocked\n  }\n} : r.status == 401 ? {\"result\": \"invalid\", \"reason\": \"Unauthorized\"} : validate.unknown(r)\n"
+  },
+  {
+   "confidence": "high",
+   "description": "Xendit production API key, which may allow access to payment and balance APIs.",
+   "filter": "entropy(finding[\"secret\"]) < 3.0\n",
+   "id": "xendit-production-api-key.1",
+   "keywords": [
+    "xnd_production_"
+   ],
+   "regex": "\\b(xnd_production_[A-Za-z0-9]{56,72})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)",
+   "validate": "let r = http.get(\"https://api.xendit.co/balance\", {\n    \"Authorization\": \"Basic \" + base64.encode(bytes(finding[\"secret\"] + \":\")),\n    \"Accept\": \"application/json\"\n  }); r.status == 200 && (r.body contains \"\\\"balance\\\"\") ? {\n    \"result\": \"valid\"\n  } : r.status == 401 && (r.json?.error_code ?? \"\") == \"INVALID_API_KEY\" ? {\n    \"result\": \"invalid\",\n    \"reason\": \"Invalid API key\"\n  } : validate.unknown(r)\n"
+  },
+  {
+   "confidence": "high",
+   "description": "Found a Yandex Access Token, posing a risk to Yandex service integrations and user data privacy.",
+   "id": "yandex-access-token",
+   "keywords": [
+    "yandex"
+   ],
+   "regex": "(?i)(?:(?i:(?:yandex)(?:[ \\t\\w.-]{0,20})[\\s'\"]{0,3})(?:=|>|:{1,3}=|\\|\\||:|=>|\\?=|,)[\\x60'\"\\s=]{0,5}|(?i:(?:(?:(?:(?m:^)|[^=!\\s\"'\\x60]|[^=!]=)[ \\t]*[\"'\\x60]?\\b(?:new|create|make|init|configure|setup|async)?_?(?:yandex)[^\\n(){}\\[\\];,]*(?:\\r?\\n[ \\t]*(?:\\.|::)[^\\n(){}\\[\\];,]*)?[({\\[]|(?m:^)[ \\t]*\\[\\[?[^\\]\\n]*?\\b(?:yandex)[\\w-]*[\"']?(?:\\.(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client))?[ \\t]*\\]\\]?[ \\t]*(?:#[^\\n]*)?\\r?\\n)(?:(?:[^\\n()\\]}\"'\\x60]|\"[^\"\\n]*\"|'[^'\\n]*'|\\x60[^\\x60\\n]*\\x60|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}|[^\\n()\\]}\"'\\x60]\\[[^\\[\\]\\n]*\\])*?\\(?\\r?\\n){0,8}?(?:(?:[^\\n()\\]}\"'\\x60]|\"[^\"\\n]*\"|'[^'\\n]*'|\\x60[^\\x60\\n]*\\x60|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}|[^\\n()\\]}\"'\\x60]\\[[^\\[\\]\\n]*\\])*?(?:[^\\w\\n\"'\\x60()\\]}.-]|(?:options|config(?:uration)?|settings|credentials|auth|dict)\\())??(?:(?:self|this|config|options|opts)\\.)?|(?m:^)[ \\t]*[\"']?(?:yandex)[\\w-]*[\"']?[ \\t]*:[ \\t]*(?:#[^\\n]*)?\\r?\\n(?:[ \\t]+[\"']?(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client)[\"']?[ \\t]*:[ \\t]*(?:#[^\\n]*)?\\r?\\n)?(?:(?:[ \\t]+[\"']?[\\w.-]+[\"']?[ \\t]*:[ \\t]+[^\\s#][^\\n]*)?[ \\t]*(?:#[^\\n]*)?\\r?\\n){0,8}?[ \\t]+)[\"'\\x60]?(?:(?:x[ _.-]?)?(?:(?:api|access|auth|client|app|private|secret|consumer)[ _.-]?)*(?:key|token|secret)|secret[ _.-]?value|(?:bearer|oauth2[_.-]?access)[_.-]?token)[\"'\\x60]?[ \\t]*(?:=>|[:=])[ \\t]*(?:\\r?\\n[ \\t]*)?[\"'\\x60]?|\\b(?:name|key)[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"']?(?:yandex)(?:[\\w.-]|:\\w)*[\"']?(?:[ \\t]*,[ \\t]*|[ \\t]*\\r?\\n[ \\t]*|[ \\t]+)[\"']?value[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"']?))(t1\\.[A-Z0-9a-z_-]+[=]{0,2}\\.[A-Z0-9a-z_-]{86}[=]{0,2})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)"
+  },
+  {
+   "confidence": "high",
+   "description": "Discovered a Yandex API Key, which could lead to unauthorized access to Yandex services and data manipulation.",
+   "id": "yandex-api-key",
+   "keywords": [
+    "yandex"
+   ],
+   "regex": "(?i)(?:(?i:(?:yandex)(?:[ \\t\\w.-]{0,20})[\\s'\"]{0,3})(?:=|>|:{1,3}=|\\|\\||:|=>|\\?=|,)[\\x60'\"\\s=]{0,5}|(?i:(?:(?:(?:(?m:^)|[^=!\\s\"'\\x60]|[^=!]=)[ \\t]*[\"'\\x60]?\\b(?:new|create|make|init|configure|setup|async)?_?(?:yandex)[^\\n(){}\\[\\];,]*(?:\\r?\\n[ \\t]*(?:\\.|::)[^\\n(){}\\[\\];,]*)?[({\\[]|(?m:^)[ \\t]*\\[\\[?[^\\]\\n]*?\\b(?:yandex)[\\w-]*[\"']?(?:\\.(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client))?[ \\t]*\\]\\]?[ \\t]*(?:#[^\\n]*)?\\r?\\n)(?:(?:[^\\n()\\]}\"'\\x60]|\"[^\"\\n]*\"|'[^'\\n]*'|\\x60[^\\x60\\n]*\\x60|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}|[^\\n()\\]}\"'\\x60]\\[[^\\[\\]\\n]*\\])*?\\(?\\r?\\n){0,8}?(?:(?:[^\\n()\\]}\"'\\x60]|\"[^\"\\n]*\"|'[^'\\n]*'|\\x60[^\\x60\\n]*\\x60|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}|[^\\n()\\]}\"'\\x60]\\[[^\\[\\]\\n]*\\])*?(?:[^\\w\\n\"'\\x60()\\]}.-]|(?:options|config(?:uration)?|settings|credentials|auth|dict)\\())??(?:(?:self|this|config|options|opts)\\.)?|(?m:^)[ \\t]*[\"']?(?:yandex)[\\w-]*[\"']?[ \\t]*:[ \\t]*(?:#[^\\n]*)?\\r?\\n(?:[ \\t]+[\"']?(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client)[\"']?[ \\t]*:[ \\t]*(?:#[^\\n]*)?\\r?\\n)?(?:(?:[ \\t]+[\"']?[\\w.-]+[\"']?[ \\t]*:[ \\t]+[^\\s#][^\\n]*)?[ \\t]*(?:#[^\\n]*)?\\r?\\n){0,8}?[ \\t]+)[\"'\\x60]?(?:(?:x[ _.-]?)?(?:(?:api|access|auth|client|app|private|secret|consumer)[ _.-]?)*(?:key|token|secret)|secret[ _.-]?value|(?:bearer|oauth2[_.-]?access)[_.-]?token)[\"'\\x60]?[ \\t]*(?:=>|[:=])[ \\t]*(?:\\r?\\n[ \\t]*)?[\"'\\x60]?|\\b(?:name|key)[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"']?(?:yandex)(?:[\\w.-]|:\\w)*[\"']?(?:[ \\t]*,[ \\t]*|[ \\t]*\\r?\\n[ \\t]*|[ \\t]+)[\"']?value[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"']?))(AQVN[A-Za-z0-9_\\-]{35,38})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)"
+  },
+  {
+   "confidence": "high",
+   "description": "Uncovered a Yandex AWS Access Token, potentially compromising cloud resource access and data security on Yandex Cloud.",
+   "id": "yandex-aws-access-token",
+   "keywords": [
+    "yandex"
+   ],
+   "regex": "(?i)(?:(?i:(?:yandex)(?:[ \\t\\w.-]{0,20})[\\s'\"]{0,3})(?:=|>|:{1,3}=|\\|\\||:|=>|\\?=|,)[\\x60'\"\\s=]{0,5}|(?i:(?:(?:(?:(?m:^)|[^=!\\s\"'\\x60]|[^=!]=)[ \\t]*[\"'\\x60]?\\b(?:new|create|make|init|configure|setup|async)?_?(?:yandex)[^\\n(){}\\[\\];,]*(?:\\r?\\n[ \\t]*(?:\\.|::)[^\\n(){}\\[\\];,]*)?[({\\[]|(?m:^)[ \\t]*\\[\\[?[^\\]\\n]*?\\b(?:yandex)[\\w-]*[\"']?(?:\\.(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client))?[ \\t]*\\]\\]?[ \\t]*(?:#[^\\n]*)?\\r?\\n)(?:(?:[^\\n()\\]}\"'\\x60]|\"[^\"\\n]*\"|'[^'\\n]*'|\\x60[^\\x60\\n]*\\x60|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}|[^\\n()\\]}\"'\\x60]\\[[^\\[\\]\\n]*\\])*?\\(?\\r?\\n){0,8}?(?:(?:[^\\n()\\]}\"'\\x60]|\"[^\"\\n]*\"|'[^'\\n]*'|\\x60[^\\x60\\n]*\\x60|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}|[^\\n()\\]}\"'\\x60]\\[[^\\[\\]\\n]*\\])*?(?:[^\\w\\n\"'\\x60()\\]}.-]|(?:options|config(?:uration)?|settings|credentials|auth|dict)\\())??(?:(?:self|this|config|options|opts)\\.)?|(?m:^)[ \\t]*[\"']?(?:yandex)[\\w-]*[\"']?[ \\t]*:[ \\t]*(?:#[^\\n]*)?\\r?\\n(?:[ \\t]+[\"']?(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client)[\"']?[ \\t]*:[ \\t]*(?:#[^\\n]*)?\\r?\\n)?(?:(?:[ \\t]+[\"']?[\\w.-]+[\"']?[ \\t]*:[ \\t]+[^\\s#][^\\n]*)?[ \\t]*(?:#[^\\n]*)?\\r?\\n){0,8}?[ \\t]+)[\"'\\x60]?(?:(?:x[ _.-]?)?(?:(?:api|access|auth|client|app|private|secret|consumer)[ _.-]?)*(?:key|token|secret)|secret[ _.-]?value|(?:bearer|oauth2[_.-]?access)[_.-]?token)[\"'\\x60]?[ \\t]*(?:=>|[:=])[ \\t]*(?:\\r?\\n[ \\t]*)?[\"'\\x60]?|\\b(?:name|key)[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"']?(?:yandex)(?:[\\w.-]|:\\w)*[\"']?(?:[ \\t]*,[ \\t]*|[ \\t]*\\r?\\n[ \\t]*|[ \\t]+)[\"']?value[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"']?))(YC[a-zA-Z0-9_\\-]{38})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)"
+  },
+  {
+   "confidence": "medium",
+   "description": "Detected a Z.ai API key, which may expose GLM model access and usage to unauthorized parties.",
+   "filter": "entropy(finding[\"secret\"]) <= 3.5\n",
+   "id": "zai-api-key",
+   "keywords": [
+    "zai",
+    "z_ai",
+    "z.ai",
+    "glm",
+    "zlm"
+   ],
+   "regex": "(?i)(?:zai|z_ai|z\\.ai|glm|zlm)(?:[ \\t\\w.-]{0,20})[\\s'\"]{0,3}(?:=|>|:{1,3}=|\\|\\||:|=>|\\?=|,)[\\x60'\"\\s=]{0,5}([a-f0-9]{32}\\.[a-z0-9]{16})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)",
+   "validate": "let r = http.post(\"https://api.z.ai/api/paas/v4/tokenizer\", {\n    \"Authorization\": \"Bearer \" + finding[\"secret\"],\n    \"Accept\": \"application/json\",\n    \"Content-Type\": \"application/json\"\n  },\n  \"{\" +\n    \"\\\"model\\\":\\\"glm-4.6\\\",\" +\n    \"\\\"messages\\\":[{\\\"role\\\":\\\"user\\\",\\\"content\\\":\\\"hello\\\"}]\" +\n  \"}\"); r.status == 200 && (r.body contains '\"usage\"') ? {\n    \"result\": \"valid\"\n  } : r.status == 429 && (r.body contains \"Insufficient balance\") ? {\n    \"result\": \"valid\",\n    \"reason\": \"Insufficient balance but still valid\"\n  } : r.status in [401, 403] ? {\n    \"result\": \"invalid\",\n    \"reason\": \"Unauthorized\"\n  } : validate.unknown(r)\n"
+  },
+  {
+   "confidence": "high",
+   "description": "Detected a Zendesk Secret Key, risking unauthorized access to customer support services and sensitive ticketing data.",
+   "filter": "entropy(finding[\"secret\"]) < 3.5 || tokenRatio(finding[\"secret\"]) >= 2.5\n",
+   "id": "zendesk-secret-key",
+   "keywords": [
+    "zendesk"
+   ],
+   "regex": "(?i)(?:(?i:(?:zendesk)(?:[ \\t\\w.-]{0,20})[\\s'\"]{0,3})(?:=|>|:{1,3}=|\\|\\||:|=>|\\?=|,)[\\x60'\"\\s=]{0,5}|(?i:(?:(?:(?:(?m:^)|[^=!\\s\"'\\x60]|[^=!]=)[ \\t]*[\"'\\x60]?\\b(?:new|create|make|init|configure|setup|async)?_?(?:zendesk)[^\\n(){}\\[\\];,]*(?:\\r?\\n[ \\t]*(?:\\.|::)[^\\n(){}\\[\\];,]*)?[({\\[]|(?m:^)[ \\t]*\\[\\[?[^\\]\\n]*?\\b(?:zendesk)[\\w-]*[\"']?(?:\\.(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client))?[ \\t]*\\]\\]?[ \\t]*(?:#[^\\n]*)?\\r?\\n)(?:(?:[^\\n()\\]}\"'\\x60]|\"[^\"\\n]*\"|'[^'\\n]*'|\\x60[^\\x60\\n]*\\x60|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}|[^\\n()\\]}\"'\\x60]\\[[^\\[\\]\\n]*\\])*?\\(?\\r?\\n){0,8}?(?:(?:[^\\n()\\]}\"'\\x60]|\"[^\"\\n]*\"|'[^'\\n]*'|\\x60[^\\x60\\n]*\\x60|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}|[^\\n()\\]}\"'\\x60]\\[[^\\[\\]\\n]*\\])*?(?:[^\\w\\n\"'\\x60()\\]}.-]|(?:options|config(?:uration)?|settings|credentials|auth|dict)\\())??(?:(?:self|this|config|options|opts)\\.)?|(?m:^)[ \\t]*[\"']?(?:zendesk)[\\w-]*[\"']?[ \\t]*:[ \\t]*(?:#[^\\n]*)?\\r?\\n(?:[ \\t]+[\"']?(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client)[\"']?[ \\t]*:[ \\t]*(?:#[^\\n]*)?\\r?\\n)?(?:(?:[ \\t]+[\"']?[\\w.-]+[\"']?[ \\t]*:[ \\t]+[^\\s#][^\\n]*)?[ \\t]*(?:#[^\\n]*)?\\r?\\n){0,8}?[ \\t]+)[\"'\\x60]?(?:(?:x[ _.-]?)?(?:(?:api|access|auth|client|app|private|secret|consumer)[ _.-]?)*(?:key|token|secret)|secret[ _.-]?value|(?:bearer|oauth2[_.-]?access)[_.-]?token)[\"'\\x60]?[ \\t]*(?:=>|[:=])[ \\t]*(?:\\r?\\n[ \\t]*)?[\"'\\x60]?|\\b(?:name|key)[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"']?(?:zendesk)(?:[\\w.-]|:\\w)*[\"']?(?:[ \\t]*,[ \\t]*|[ \\t]*\\r?\\n[ \\t]*|[ \\t]+)[\"']?value[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"']?))([a-z0-9]{40})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)"
+  },
+  {
+   "confidence": "high",
+   "description": "Detected a Zhipu AI API key, which may allow unauthorized access to BigModel GLM services and resources.",
+   "filter": "entropy(finding[\"secret\"]) <= 3.5\n",
+   "id": "zhipu-api-key",
+   "keywords": [
+    "zhipu",
+    "bigmodel"
+   ],
+   "regex": "(?i)(?:(?i:(?:zhipu|bigmodel)(?:[ \\t\\w.-]{0,20})[\\s'\"]{0,3})(?:=|>|:{1,3}=|\\|\\||:|=>|\\?=|,)[\\x60'\"\\s=]{0,5}|(?i:(?:(?:(?:(?m:^)|[^=!\\s\"'\\x60]|[^=!]=)[ \\t]*[\"'\\x60]?\\b(?:new|create|make|init|configure|setup|async)?_?(?:zhipu|bigmodel)[^\\n(){}\\[\\];,]*(?:\\r?\\n[ \\t]*(?:\\.|::)[^\\n(){}\\[\\];,]*)?[({\\[]|(?m:^)[ \\t]*\\[\\[?[^\\]\\n]*?\\b(?:zhipu|bigmodel)[\\w-]*[\"']?(?:\\.(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client))?[ \\t]*\\]\\]?[ \\t]*(?:#[^\\n]*)?\\r?\\n)(?:(?:[^\\n()\\]}\"'\\x60]|\"[^\"\\n]*\"|'[^'\\n]*'|\\x60[^\\x60\\n]*\\x60|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}|[^\\n()\\]}\"'\\x60]\\[[^\\[\\]\\n]*\\])*?\\(?\\r?\\n){0,8}?(?:(?:[^\\n()\\]}\"'\\x60]|\"[^\"\\n]*\"|'[^'\\n]*'|\\x60[^\\x60\\n]*\\x60|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}|[^\\n()\\]}\"'\\x60]\\[[^\\[\\]\\n]*\\])*?(?:[^\\w\\n\"'\\x60()\\]}.-]|(?:options|config(?:uration)?|settings|credentials|auth|dict)\\())??(?:(?:self|this|config|options|opts)\\.)?|(?m:^)[ \\t]*[\"']?(?:zhipu|bigmodel)[\\w-]*[\"']?[ \\t]*:[ \\t]*(?:#[^\\n]*)?\\r?\\n(?:[ \\t]+[\"']?(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client)[\"']?[ \\t]*:[ \\t]*(?:#[^\\n]*)?\\r?\\n)?(?:(?:[ \\t]+[\"']?[\\w.-]+[\"']?[ \\t]*:[ \\t]+[^\\s#][^\\n]*)?[ \\t]*(?:#[^\\n]*)?\\r?\\n){0,8}?[ \\t]+)[\"'\\x60]?(?:(?:x[ _.-]?)?(?:(?:api|access|auth|client|app|private|secret|consumer)[ _.-]?)*(?:key|token|secret)|secret[ _.-]?value|(?:bearer|oauth2[_.-]?access)[_.-]?token)[\"'\\x60]?[ \\t]*(?:=>|[:=])[ \\t]*(?:\\r?\\n[ \\t]*)?[\"'\\x60]?|\\b(?:name|key)[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"']?(?:zhipu|bigmodel)(?:[\\w.-]|:\\w)*[\"']?(?:[ \\t]*,[ \\t]*|[ \\t]*\\r?\\n[ \\t]*|[ \\t]+)[\"']?value[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"']?))([a-f0-9]{32}\\.[A-Za-z0-9]{16,17})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)",
+   "validate": "let r = http.get(\"https://open.bigmodel.cn/api/paas/v4/models\", {\"Authorization\": \"Bearer \" + finding[\"secret\"]});\n(r.status in [200]) ? {\"result\": \"valid\"} :\n(r.status in [401]) ? {\"result\": \"invalid\"} :\nvalidate.unknown(r)\n"
+  },
+  {
+   "confidence": "medium",
+   "description": "Zoho OAuth client ID, used as a component of the zoho-client-secret.1 composite rule.",
+   "filter": "entropy(finding[\"secret\"]) < 3.0\n",
+   "id": "zoho-client-id.1",
+   "keywords": [
+    "zoho"
+   ],
+   "regex": "(?i)(?:zoho)(?:[ \\t\\w.-]{0,20})[\\s'\"]{0,3}(?:=|>|:{1,3}=|\\|\\||:|=>|\\?=|,)[\\x60'\"\\s=]{0,5}(1000\\.[a-z0-9]{30})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)",
+   "skipReport": true
+  },
+  {
+   "components": [
+    {
+     "id": "zoho-client-id.1",
+     "within": "5L"
+    }
+   ],
+   "confidence": "high",
+   "description": "Zoho OAuth client secret, which may allow OAuth client authentication when paired with the associated client ID.",
+   "filter": "entropy(finding[\"secret\"]) < 3.5\n",
+   "id": "zoho-client-secret.1",
+   "keywords": [
+    "zoho"
+   ],
+   "regex": "(?i)(?:zoho)(?:[ \\t\\w.-]{0,20})[\\s'\"]{0,3}(?:=|>|:{1,3}=|\\|\\||:|=>|\\?=|,)[\\x60'\"\\s=]{0,5}([a-f0-9]{42})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)",
+   "validate": "let r = http.post(\"https://accounts.zoho.com/oauth/v2/token\", {\n    \"Accept\": \"application/json\",\n    \"Content-Type\": \"application/x-www-form-urlencoded\"\n  }, \"client_id=\" + strings.urlQueryEscape((components[\"zoho-client-id.1\"]?.secret ?? \"\")) +\n  \"&client_secret=\" + strings.urlQueryEscape(finding[\"secret\"]) +\n  \"&grant_type=authorization_code\" +\n  \"&code=betterleaks_invalid_code\" +\n  \"&redirect_uri=https%3A%2F%2Fexample.com%2Fbetterleaks\");\n  r.status == 200 && (r.json?.error ?? \"\") == \"invalid_code\" ? {\n    \"result\": \"valid\"\n  } : validate.unknown(r)\n"
+  },
+  {
+   "confidence": "high",
+   "description": "Zoho OAuth access or refresh token, which may allow access to Zoho APIs or minting of new access tokens.",
+   "filter": "entropy(finding[\"secret\"]) < 3.5\n",
+   "id": "zoho-oauth-token.1",
+   "keywords": [
+    "zoho"
+   ],
+   "regex": "(?i)(?:(?i:(?:zoho)(?:[ \\t\\w.-]{0,20})[\\s'\"]{0,3})(?:=|>|:{1,3}=|\\|\\||:|=>|\\?=|,)[\\x60'\"\\s=]{0,5}|(?i:(?:(?:(?:(?m:^)|[^=!\\s\"'\\x60]|[^=!]=)[ \\t]*[\"'\\x60]?\\b(?:new|create|make|init|configure|setup|async)?_?(?:zoho)[^\\n(){}\\[\\];,]*(?:\\r?\\n[ \\t]*(?:\\.|::)[^\\n(){}\\[\\];,]*)?[({\\[]|(?m:^)[ \\t]*\\[\\[?[^\\]\\n]*?\\b(?:zoho)[\\w-]*[\"']?(?:\\.(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client))?[ \\t]*\\]\\]?[ \\t]*(?:#[^\\n]*)?\\r?\\n)(?:(?:[^\\n()\\]}\"'\\x60]|\"[^\"\\n]*\"|'[^'\\n]*'|\\x60[^\\x60\\n]*\\x60|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}|[^\\n()\\]}\"'\\x60]\\[[^\\[\\]\\n]*\\])*?\\(?\\r?\\n){0,8}?(?:(?:[^\\n()\\]}\"'\\x60]|\"[^\"\\n]*\"|'[^'\\n]*'|\\x60[^\\x60\\n]*\\x60|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}|[^\\n()\\]}\"'\\x60]\\[[^\\[\\]\\n]*\\])*?(?:[^\\w\\n\"'\\x60()\\]}.-]|(?:options|config(?:uration)?|settings|credentials|auth|dict)\\())??(?:(?:self|this|config|options|opts)\\.)?|(?m:^)[ \\t]*[\"']?(?:zoho)[\\w-]*[\"']?[ \\t]*:[ \\t]*(?:#[^\\n]*)?\\r?\\n(?:[ \\t]+[\"']?(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client)[\"']?[ \\t]*:[ \\t]*(?:#[^\\n]*)?\\r?\\n)?(?:(?:[ \\t]+[\"']?[\\w.-]+[\"']?[ \\t]*:[ \\t]+[^\\s#][^\\n]*)?[ \\t]*(?:#[^\\n]*)?\\r?\\n){0,8}?[ \\t]+)[\"'\\x60]?(?:(?:x[ _.-]?)?(?:(?:api|access|auth|client|app|private|secret|consumer)[ _.-]?)*(?:key|token|secret)|secret[ _.-]?value|(?:bearer|oauth2[_.-]?access)[_.-]?token)[\"'\\x60]?[ \\t]*(?:=>|[:=])[ \\t]*(?:\\r?\\n[ \\t]*)?[\"'\\x60]?|\\b(?:name|key)[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"']?(?:zoho)(?:[\\w.-]|:\\w)*[\"']?(?:[ \\t]*,[ \\t]*|[ \\t]*\\r?\\n[ \\t]*|[ \\t]+)[\"']?value[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"']?))(1000\\.[a-f0-9]{32}\\.[a-f0-9]{32})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)",
+   "validate": "let r = http.get(\"https://www.zohoapis.com/crm/v8/users?type=CurrentUser\", {\n    \"Authorization\": \"Zoho-oauthtoken \" + finding[\"secret\"],\n    \"Accept\": \"application/json\"\n  }); r.status == 200 && (r.body contains \"\\\"users\\\"\") ? {\n    \"result\": \"valid\"\n  } : validate.unknown(r)\n"
+  },
+  {
+   "confidence": "high",
+   "description": "Zoho ZAPI key, which may authorize CRM functions, extensions, webhooks, or other Zoho APIs.",
+   "filter": "entropy(finding[\"secret\"]) < 3.5\n",
+   "id": "zoho-zapi-key.1",
+   "keywords": [
+    "zoho"
+   ],
+   "regex": "(?i)(?:(?i:(?:zoho)(?:[ \\t\\w.-]{0,20})[\\s'\"]{0,3})(?:=|>|:{1,3}=|\\|\\||:|=>|\\?=|,)[\\x60'\"\\s=]{0,5}|(?i:(?:(?:(?:(?m:^)|[^=!\\s\"'\\x60]|[^=!]=)[ \\t]*[\"'\\x60]?\\b(?:new|create|make|init|configure|setup|async)?_?(?:zoho)[^\\n(){}\\[\\];,]*(?:\\r?\\n[ \\t]*(?:\\.|::)[^\\n(){}\\[\\];,]*)?[({\\[]|(?m:^)[ \\t]*\\[\\[?[^\\]\\n]*?\\b(?:zoho)[\\w-]*[\"']?(?:\\.(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client))?[ \\t]*\\]\\]?[ \\t]*(?:#[^\\n]*)?\\r?\\n)(?:(?:[^\\n()\\]}\"'\\x60]|\"[^\"\\n]*\"|'[^'\\n]*'|\\x60[^\\x60\\n]*\\x60|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}|[^\\n()\\]}\"'\\x60]\\[[^\\[\\]\\n]*\\])*?\\(?\\r?\\n){0,8}?(?:(?:[^\\n()\\]}\"'\\x60]|\"[^\"\\n]*\"|'[^'\\n]*'|\\x60[^\\x60\\n]*\\x60|\\([^()\\n]*\\)|\\{[^{}\\n]*\\}|[^\\n()\\]}\"'\\x60]\\[[^\\[\\]\\n]*\\])*?(?:[^\\w\\n\"'\\x60()\\]}.-]|(?:options|config(?:uration)?|settings|credentials|auth|dict)\\())??(?:(?:self|this|config|options|opts)\\.)?|(?m:^)[ \\t]*[\"']?(?:zoho)[\\w-]*[\"']?[ \\t]*:[ \\t]*(?:#[^\\n]*)?\\r?\\n(?:[ \\t]+[\"']?(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client)[\"']?[ \\t]*:[ \\t]*(?:#[^\\n]*)?\\r?\\n)?(?:(?:[ \\t]+[\"']?[\\w.-]+[\"']?[ \\t]*:[ \\t]+[^\\s#][^\\n]*)?[ \\t]*(?:#[^\\n]*)?\\r?\\n){0,8}?[ \\t]+)[\"'\\x60]?(?:(?:x[ _.-]?)?(?:(?:api|access|auth|client|app|private|secret|consumer)[ _.-]?)*(?:key|token|secret)|secret[ _.-]?value|(?:bearer|oauth2[_.-]?access)[_.-]?token)[\"'\\x60]?[ \\t]*(?:=>|[:=])[ \\t]*(?:\\r?\\n[ \\t]*)?[\"'\\x60]?|\\b(?:name|key)[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"']?(?:zoho)(?:[\\w.-]|:\\w)*[\"']?(?:[ \\t]*,[ \\t]*|[ \\t]*\\r?\\n[ \\t]*|[ \\t]+)[\"']?value[\"']?[ \\t]*(?:=>|[:=])[ \\t]*[\"']?))((?:1001\\.[a-f0-9]{32}\\.[a-f0-9]{32}(?:-d)?|1003\\.[a-f0-9]{32,64}))(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)"
+  },
+  {
+   "confidence": "medium",
+   "description": "Detected a Zoom client ID, used alongside a client secret to authenticate Zoom API requests.",
+   "filter": "entropy(finding[\"secret\"]) <= 3.0\n",
+   "id": "zoom-client-id",
+   "keywords": [
+    "zoom"
+   ],
+   "regex": "(?i:(?:zoom)(?:[ \\t\\w.-]{0,20})[\\s'\"]{0,3})(?:=|>|:{1,3}=|\\|\\||:|=>|\\?=|,)[\\x60'\"\\s=]{0,5}([A-Za-z0-9_\\-]{21,22})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)",
+   "skipReport": true
+  },
+  {
+   "analyze": "let input = validation.analysis;\n{\n  \"metadata\": {\n    \"scopes\": input[\"scopes\"] ?? \"\"\n  },\n}\n",
+   "components": [
+    {
+     "id": "zoom-client-id",
+     "optional": true,
+     "within": "5L"
+    }
+   ],
+   "confidence": "medium",
+   "description": "Detected a Zoom client secret, which may allow unauthorized access to Zoom APIs when paired with a client ID.",
+   "filter": "entropy(finding[\"secret\"]) <= 3.5\n",
+   "id": "zoom-client-secret",
+   "keywords": [
+    "zoom"
+   ],
+   "regex": "(?i:(?:zoom)(?:[ \\t\\w.-]{0,20})[\\s'\"]{0,3})(?:=|>|:{1,3}=|\\|\\||:|=>|\\?=|,)[\\x60'\"\\s=]{0,5}([A-Za-z0-9]{32})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)",
+   "validate": "(components[\"zoom-client-id\"]?.secret ?? \"\") == \"\" ? {\"result\": \"needs_validation\", \"reason\": \"validation needs the zoom-client-id value set beside the key\"} : (\nlet r = http.post(\"https://zoom.us/oauth/token\", {\"Content-Type\": \"application/x-www-form-urlencoded\", \"Authorization\": \"Basic \" + base64.encode(bytes((components[\"zoom-client-id\"]?.secret ?? \"\") + \":\" + finding[\"secret\"])), \"User-Agent\": \"Go-http-client/1.1\"}, \"grant_type=client_credentials\");\n(r.status in [200]) ? {\n    \"result\": \"valid\",\n    \"analysis\": {\n      \"scopes\": string(r.json?.scope ?? \"\"),\n    }\n  } :\n(r.status in [400] && (r.json?.reason == \"The app has been disabled by the developer\")) ? {\"result\": \"valid\"} :\n(r.status in [400] && (r.json?.reason == \"Invalid client_id or client_secret\")) ? {\"result\": \"invalid\"} :\nvalidate.unknown(r)\n)\n"
+  },
+  {
+   "confidence": "high",
+   "description": "Zuplo consumer API key.",
+   "filter": "entropy(finding[\"secret\"]) < 3.3\n",
+   "id": "zuplo-consumer-api-key.1",
+   "keywords": [
+    "zpka_"
+   ],
+   "regex": "\\b(zpka_[a-z0-9]{32}_[0-9a-f]{8})(?:\\\\?['\"\\x60]|[\\s;)]|\\\\[nr]|$)",
+   "validate": "let r = http.get(\"https://dev.zuplo.com/v1/who-am-i\", {\n    \"Authorization\": \"Bearer \" + finding[\"secret\"],\n    \"x-api-key\": finding[\"secret\"],\n    \"Accept\": \"application/json\"\n  }); r.status == 200 ? {\n    \"result\": \"valid\"\n  } : r.status == 401 ? {\n    \"result\": \"invalid\",\n    \"reason\": \"Authorization failed\"\n  } : validate.unknown(r)\n"
+  }
+ ]
+}

@@ -4,7 +4,6 @@ a transcript, and the places of a result that hold a file as base64. hooks.py im
 hooks.<name> is the same object."""
 from __future__ import annotations
 
-import dataclasses
 import json
 import os
 import re
@@ -18,11 +17,60 @@ from .vault import Vault
 
 _TOKEN_SPLIT_RE = _LazyRx(r"[\s\"'`<>()\[\]{},;]+")
 _FINE_SPLIT_RE = _LazyRx(r"[/?&#=:@,;+|\\]")
+# half of a surrogate pair: a character that has no UTF-8 form (#268)
+_LONE_RE = _LazyRx("[\ud800-\udfff]")
+# from the first backslash of a run only: a try at each backslash of a long run was quadratic (Gate B, #268)
+_ESCAPE_SPLIT_RE = _LazyRx(r"(?<!\\)\\+(?:u[0-9A-Fa-f]{4}|[nrtbf\"/])")
+_PATH_SPLIT_RE = _LazyRx(r"[/?&#]")    # the parts of a path or a query: a value keeps its own `@`, `:` or `+` (#266)
 _EXACT_MIN_LEN = 8
 _RESOLVED_MIN_LEN = 4      # a value this session resolved is masked as it is from this length on
 
 
+class EscapedKeyCollision(ValueError):
+    """Two keys of one object are the same once half a pair is written as its escape text: one field would go
+    unchecked, so the hook fails closed (#268)."""
+
+
+def escape_lone_surrogates(node: Any) -> Any:
+    """node with each half of a surrogate pair in its strings and keys written as its JSON escape text, the same object
+    when it holds none. Such a character has no UTF-8 form: a fingerprint, the store and a pending prompt raised on
+    it, and the hook withheld the whole result (#268). The escape text is ASCII, and the scan reads it as text.
+    Raises EscapedKeyCollision when a key so written equals another key of the same object."""
+    if isinstance(node, str):
+        return _LONE_RE.sub(lambda m: f"\\u{ord(m[0]):04x}", node) if _LONE_RE.search(node) else node
+    if isinstance(node, list):
+        new = [escape_lone_surrogates(v) for v in node]
+        return new if any(a is not b for a, b in zip(new, node)) else node
+    if isinstance(node, dict):
+        pairs = [(escape_lone_surrogates(k), escape_lone_surrogates(v)) for k, v in node.items()]
+        if len({k for k, _ in pairs}) < len(pairs):
+            raise EscapedKeyCollision("two keys are the same once half a surrogate pair is escaped")
+        return dict(pairs) if any(a is not k or b is not v for (a, b), (k, v) in zip(pairs, node.items())) else node
+    return node
+
+
+def _between_escapes(token: str):
+    """The pieces of a token between its JSON escapes: an escape before or after a value (`\\n`, a pair, half a pair)
+    left it in one piece with the escape, and the decoded copy joined it to the character (#268)."""
+    for piece in _ESCAPE_SPLIT_RE.split(token):
+        for p in (piece, *_FINE_SPLIT_RE.split(piece)):
+            yield p
+            if p.rstrip(".,;:)") != p:
+                yield p.rstrip(".,;:)")     # the same strip as the token's (_some_candidates)
+
+
 def _candidates(token: str):
+    """_some_candidates, without a piece that has no UTF-8 form: a JSON escape of half a surrogate pair, decoded, is a
+    lone surrogate, and its fingerprint stopped the whole result (#268). No stored value has one."""
+    for cand in _some_candidates(token):
+        try:
+            cand.encode("utf-8")
+        except UnicodeEncodeError:
+            continue
+        yield cand
+
+
+def _some_candidates(token: str):
     """The token and the pieces a value usually sits in: after KEY=, inside user:pass@host, in
     a URL path or query, without trailing punctuation, JSON-unescaped and URL-decoded. A base64
     value keeps its '=' padding because the split at '=' is a second candidate, not a
@@ -37,6 +85,7 @@ def _candidates(token: str):
     for piece in _FINE_SPLIT_RE.split(token):
         if len(piece) >= _EXACT_MIN_LEN and piece != token:
             yield piece
+    yield from _path_parts(token)
     if "%" in token:
         from urllib.parse import unquote
         dec = unquote(token)
@@ -45,6 +94,7 @@ def _candidates(token: str):
             for piece in _FINE_SPLIT_RE.split(dec):
                 if len(piece) >= _EXACT_MIN_LEN and piece != dec:
                     yield piece
+            yield from _path_parts(dec)
             # a value with an encoded separator (`?t=pa%40ss…`) splits apart once decoded
             for piece in _FINE_SPLIT_RE.split(token):
                 if "%" in piece and unquote(piece) != piece:
@@ -56,7 +106,23 @@ def _candidates(token: str):
             dec = None
         if dec and dec != token:
             yield dec
+        for piece in _between_escapes(token):
+            if len(piece) >= _EXACT_MIN_LEN and piece != token:
+                yield piece
     yield from _decoded(token)
+
+
+def _path_parts(token: str):
+    """Each part of a path or a query in `token` that holds a character of the fine split, also without trailing
+    punctuation, and the part after its first `=` or `:`: the fine split cut `/srv/<user@host>/logs` at the value's
+    own `@` (#266)."""
+    for part in _PATH_SPLIT_RE.split(token):
+        for piece in dict.fromkeys((part, part.rstrip(".,;:)"))):     # also before trailing punctuation
+            if len(piece) >= _EXACT_MIN_LEN and piece != token and _FINE_SPLIT_RE.search(piece):
+                yield piece
+                for sep in ("=", ":"):          # the value of `k=<v>` or `k:<v>`
+                    if sep in piece:
+                        yield piece.split(sep, 1)[1]
 
 
 _HEX_RE = _LazyRx(r"(?:[0-9a-fA-F]{2}){6,}")
@@ -140,76 +206,9 @@ def _resolved_values(vault: Vault, session: str | None, prompt: bool = False) ->
             out.append((v, t))
         elif v:
             # its encoded forms are no word: `| base64` of a short address went out in clear (Codex review,
-            # 2026-11-06). The value itself stays unhunted; a rule hit of it gets the token (hooks._put_server_tokens)
+            # 2026-11-06). The value itself stays unhunted; a rule hit of it gets the token (redaction.redact)
             out.extend((_Form(f), t) for f in _derived_forms(v) if f != v and not detect.reads_as_word(f))
     return out
-
-
-def _inside_server_values(text: str, matches: list, resolved: list | None, short: list) -> tuple[list, list]:
-    """The hits without those inside a value a server gave this session (a Sensitive Reference): the exact
-    redaction gives that value back as the same reference. A rule hit made it a new placeholder of this computer
-    and stored the value here. A hit that reaches into a value and past it becomes one hit with the whole value.
-    short: (value, token) of the server values the exact redaction does not hunt (under 8 characters, or a word); a
-    hit that is one of them exactly goes to the second list with its token (_put_server_tokens puts the token at the
-    place of the hit)."""
-    spans: list = []
-    for value, ref in resolved or []:
-        if not ref.startswith("⟦sref:"):
-            continue
-        for form in _resolved_forms(value):
-            at = text.find(form)
-            while at >= 0:
-                spans.append((at, at + len(form)))
-                at = text.find(form, at + 1)
-    tokens = dict(short)
-    # inside a longer server value first: a short one taken there cut the longer one, and its rest went out in clear
-    # (Codex review, round 4)
-    outside = [m for m in matches if not any(a <= m.start and m.end <= b for a, b in spans)]
-    # a short one that touches a longer one is no short one: it grows with the longer one below (round 6)
-    taken = [(m, tokens[m.value]) for m in outside if m.value in tokens
-             and not any(a < m.end and m.start < b for a, b in spans)]
-    rest: list = []
-    for m in sorted((m for m in outside if not any(m is x for x, _ in taken)), key=lambda x: x.start):
-        # a hit that reaches into a server value takes the whole value with it: else it cut the value, and the exact
-        # redaction found the rest no more (Codex review, round 5)
-        a, b = m.start, m.end
-        grown = True
-        while grown:
-            cover = [(x, y) for x, y in spans if x < b and a < y and (x < a or b < y)]
-            grown = bool(cover)
-            a, b = min([a] + [x for x, _ in cover]), max([b] + [y for _, y in cover])
-        if rest and a < rest[-1].end:
-            last = rest.pop()
-            a, b = min(a, last.start), max(b, last.end)
-            m = last
-        rest.append(m if (a, b) == (m.start, m.end) else dataclasses.replace(m, value=text[a:b], start=a, end=b))
-    return rest, taken
-
-
-def _put_server_tokens(text: str, matches: list, taken: list) -> tuple[str, list, list]:
-    """The hits of `taken` replaced by their server tokens at the place the hit stands, and the other hits moved to
-    their place in the new text. A taken hit that overlaps another hit becomes one hit with it: it is replaced, only
-    not with the server's token."""
-    def meets(m, others) -> bool:
-        return any(o is not m and o.start < m.end and m.start < o.end for o in others)
-    every = list(matches) + [m for m, _ in taken]
-    kept = sorted(((m, ref) for m, ref in taken if not meets(m, every)), key=lambda p: p[0].start)
-    rest: list = []
-    for m in sorted(list(matches) + [m for m, _ in taken if meets(m, every)], key=lambda x: x.start):
-        if rest and m.start < rest[-1].end:
-            last = rest.pop()
-            a, b = last.start, max(last.end, m.end)
-            m = dataclasses.replace(last, value=text[a:b], start=a, end=b)
-        rest.append(m)
-    out, at, shift = [], 0, []
-    for m, ref in kept:
-        out += [text[at:m.start], ref]
-        shift.append((m.end, len(ref) - (m.end - m.start)))
-        at = m.end
-    out.append(text[at:])
-    moved = [dataclasses.replace(o, start=o.start + d, end=o.end + d)
-             for o in rest for d in [sum(x for e, x in shift if e <= o.start)]]
-    return "".join(out), moved, [m.value for m, _ in kept]
 
 
 def _inserted_values(text: str, vault: Vault, prompt: bool = False) -> list[tuple[str, str]]:
@@ -255,150 +254,24 @@ def _resolved_forms(value: str) -> list[str]:
 
 
 def known_value_spans(text: str, vault: Vault, resolved: list[tuple[str, str]] | None = None) -> list:
-    """(start, end) of each place where _exact_redact would put a placeholder: the forms of the values this session
+    """(start, end) of each place where redaction.redact would put a placeholder: the forms of the values this session
     resolved, and the live stored values found by fingerprint. Nothing is changed or admitted. The remote detector
     (maisecrets/remote_layer.py) sends these places as filler: a password stored with `put` has no shape, and the
     rules alone would let a name service read it (codex review of the remote detector)."""
-    needles: set = set()
-    spans: list = []
-    for value, _ref in resolved or []:
-        forms = _resolved_forms(value)
-        if value and len(value) < 4:
-            pattern = re.compile(r"(?<![^\W_])" + re.escape(value) + r"(?![^\W_])")
-            spans += [m.span() for m in pattern.finditer(text)]
-        needles.update(f for f in forms if f)
-    live = vault.live_fingerprints()
-    folds = vault.live_folds() if live else {}
-    if live:
-        tokens = list(_TOKEN_SPLIT_RE.split(text))
-        for line in text.splitlines():
-            line = line.strip()
-            tokens.append(line)
-            for sep in ("=", ":"):
-                if sep in line:
-                    tokens.append(line.split(sep, 1)[1].strip())
-        seen: set = set()
-        for token in tokens:
-            if len(token) < _EXACT_MIN_LEN:
-                continue
-            for cand in _candidates(token):
-                if len(cand) < _EXACT_MIN_LEN or cand in seen:
-                    continue
-                seen.add(cand)
-                if live.get(vault.fingerprint(cand)) is not None or (
-                        folds and " " in cand and folds.get(vault.fold_fingerprint(cand)) is not None):
-                    needles.add(cand if cand in text else _raw_form(token, cand))
-    for needle in needles:
-        at = text.find(needle)
-        while at >= 0:
-            spans.append((at, at + len(needle)))
-            at = text.find(needle, at + 1)
-    return spans
+    from . import redaction    # the places redaction.redact finds, by the same search (codex review of #265)
+    return [(p.start, p.end) for p in redaction.places(text, vault, resolved)]
 
 
 def _exact_redact(text: str, vault: Vault, session: str | None, hit: dict, entries: list,
                   resolved: list[tuple[str, str]] | None = None, values: list[str] | None = None,
                   prompt: bool = False) -> str:
-    """Values without a known shape (a password stored with `put`, a value from a prior
-    prompt) come back from a command in plaintext unless they are matched exactly. The
-    match is by keyed fingerprint of each token, so no value is read from the store; the
+    """Values without a known shape (a password stored with `put`, a value from a prior prompt) come back from a
+    command in plaintext unless they are matched exactly: the redaction of `text` with no rule hit
+    (redaction.redact). The match is by keyed fingerprint of each token, so no value is read from the store; the
     values this session itself resolved are matched as substrings in every derived form."""
-    out = text
-    # every form of every value, longest first over all values: a shorter value replaced first inside a longer one
-    # left the rest of the longer one in clear (Codex review, 2026-11-06)
-    # a value this session itself put in is no guess: it goes at any length. The 8-character floor of
-    # _derived_forms is for the encoded forms and the fingerprint search below; a 6-character password
-    # stored with `put` came back to the model in plain text (external review, 2026-09-28)
-    spans: list = []
-    # the kind and the id of a reference a gateway gave this session are never cut: a value this session resolved
-    # that a wrong mask once took from such an id broke the reference at each later read (live probe, 2026-11-22)
-    guarded = _trusted_reference_spans(out)
-    for value, ref in resolved or []:
-        for form in _resolved_forms(value):
-            at = out.find(form)
-            while at >= 0:
-                if not _overlaps(at, at + len(form), guarded):
-                    spans.append((at, at + len(form), ref, form))
-                at = out.find(form, at + 1)
-        if _a_full_name(value, ref):
-            # a name of two words or more in any case, as whole words: `joachim demo` is the stored Joachim Demo (#39)
-            for m in re.finditer(r"(?<!\w)" + re.escape(value) + r"(?!\w)", out, re.IGNORECASE):
-                if m.group(0) != value and not _overlaps(m.start(), m.end(), guarded):
-                    spans.append((m.start(), m.end(), ref, m.group(0)))
-    # all places in the text as it came, joined where they overlap: one replaced first cut a value that overlaps it,
-    # and its rest stayed in clear (Codex review, round 6). A joined place gets the references of its outer values
-    groups: list = []
-    for span in sorted(spans, key=lambda s: (s[0], -s[1])):
-        if groups and span[0] < groups[-1][1]:
-            groups[-1][1] = max(groups[-1][1], span[1])
-            groups[-1][2].append(span)
-        else:
-            groups.append([span[0], span[1], [span]])
-    for a, b, members in reversed(groups):
-        outer = [s for s in members if not any(o is not s and o[0] <= s[0] and s[1] <= o[1]
-                                               and (o[0], o[1]) != (s[0], s[1]) for o in members)]
-        # two values with the same text at one place: the first one's reference
-        first: dict = {}
-        for s in outer:
-            first.setdefault(s[:2], s[2])
-        out = out[:a] + "".join(dict.fromkeys(first.values())) + out[b:]
-        hit["n"] += 1
-        if values is not None:
-            values.extend(f for f in dict.fromkeys(s[3] for s in members) if f not in values)
-    for value, ref in resolved or []:
-        if value and len(value) < 4:
-            # under 4 characters only where no letter or digit stands next to it: a plain substring replace
-            # of `a` broke every word of the output (Codex review, 2026-09-28)
-            pattern = re.compile(r"(?<![^\W_])" + re.escape(value) + r"(?![^\W_])")   # any letter or digit
-            here = _trusted_reference_spans(out)
-            hits = [m for m in pattern.finditer(out) if not _overlaps(m.start(), m.end(), here)]
-            for m in reversed(hits):
-                out = out[:m.start()] + ref + out[m.end():]
-            n = len(hits)
-            if n:
-                hit["n"] += n
-                if values is not None and value not in values:
-                    values.append(value)
-    live = vault.live_fingerprints(prompt)   # a typed prompt does not hunt a quiet entry (Entry.quiet)
-    if not live:
-        return out
-    folds = vault.live_folds(prompt)
-    found: list[str] = []          # admitted together at the end: one index write, not one per hit
-    seen: set[str] = set()
-    tokens = list(_TOKEN_SPLIT_RE.split(out))
-    # a value with spaces or quotes survives no tokenizer; the rest of a KEY=value line does
-    for line in out.splitlines():
-        line = line.strip()
-        tokens.append(line)
-        for sep in ("=", ":"):
-            if sep in line:
-                tokens.append(line.split(sep, 1)[1].strip())
-    for token in tokens:
-        if len(token) < _EXACT_MIN_LEN:
-            continue
-        for cand in _candidates(token):
-            if len(cand) < _EXACT_MIN_LEN or cand in seen:
-                continue
-            seen.add(cand)
-            key = live.get(vault.fingerprint(cand))
-            if key is None and folds and " " in cand:
-                key = folds.get(vault.fold_fingerprint(cand))    # a stored name of two words, in another case
-            if key is None:
-                continue
-            from .vault import Entry
-            e = Entry.from_meta(vault._index["entries"][key])
-            # a URL-decoded or JSON-unescaped candidate is not in the text; its encoded form is
-            raw = cand if cand in out else _raw_form(token, cand)
-            out, n = _replace_outside_references(out, raw, e.ref)
-            if not n:
-                continue
-            found.append(key)
-            hit["n"] += n
-            entries.append(e)
-            if values is not None and raw not in values:
-                values.append(raw)
-    vault.admit_many(found, session)
-    return out
+    from . import redaction
+    return redaction.redact(text, [], vault, session, resolved, prompt=prompt, hit=hit, entries=entries,
+                            values=[] if values is None else values)[0]
 
 
 def _trusted_reference_spans(text: str) -> list:
@@ -408,29 +281,6 @@ def _trusted_reference_spans(text: str) -> list:
         return []
     from .placeholder import _rx, trusted
     return [(m.start(), m.end("id")) for m in _rx("sref").finditer(text) if trusted(m)]
-
-
-def _overlaps(start: int, end: int, spans: list) -> bool:
-    return any(start < b and a < end for a, b in spans)
-
-
-def _replace_outside_references(text: str, raw: str, ref: str) -> tuple[str, int]:
-    """text with each raw replaced by ref, except where raw touches the kind or the id of a gateway's reference: a
-    value that a rule once took from such an id (0.9.1) broke the reference again at each later read (2026-11-08)."""
-    guarded = _trusted_reference_spans(text)
-    parts, at, n = [], 0, 0
-    while True:
-        i = text.find(raw, at)
-        if i < 0:
-            break
-        if _overlaps(i, i + len(raw), guarded):
-            parts.append(text[at:i + 1])
-            at = i + 1
-            continue
-        parts.append(text[at:i] + ref)
-        at, n = i + len(raw), n + 1
-    parts.append(text[at:])
-    return "".join(parts), n
 
 
 def _raw_form(token: str, cand: str) -> str:

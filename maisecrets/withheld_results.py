@@ -152,6 +152,9 @@ def with_note(event: str, payload: dict, obj: dict) -> dict:
         return obj
     if payload.get("agent_id"):
         return obj          # a subagent's call: its answer reaches the subagent, not the model that waits
+    from .tool_withhold import definitions_only
+    if event == "post-tool" and definitions_only(payload):
+        return obj          # #255: the note would break the result; the next answer carries it
     name = "UserPromptSubmit" if event == "user-prompt" else "PostToolUse"
     hso = obj.get("hookSpecificOutput")
     if hso is not None and (not isinstance(hso, dict) or hso.get("hookEventName") != name):

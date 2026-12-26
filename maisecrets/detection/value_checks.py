@@ -6,6 +6,7 @@ object. A patch of one of these names on the core does not reach the functions o
 from __future__ import annotations
 
 import base64 as _b64
+import bisect
 import ipaddress
 import math
 import re
@@ -14,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .lazy_regex import LazyRx as _LazyRx
+from .text_index import _line_start, _newlines, _text_index
 from .wordlists import words as _words, word_tuple as _word_tuple
 
 if TYPE_CHECKING:
@@ -146,7 +148,8 @@ _LABEL_WORDS_TAIL_RE = _LazyRx(r"(\\?[\"'])?([A-Za-z_][\w.-]*)\\?[\"']?\s*(?::=|
 # is an address, Nemotron, release gate of 0.8.5), or the extension of a package file after it or after the same number
 # later on its line (`/1.3.0.0/mypkg.1.3.0.0.nupkg`, `/metadata/mypkg/1.3.0.0.json`, the GitLab NuGet API; gateway
 # field report, 2026-10-29)
-_VERSION_BEFORE_RE = _LazyRx(r"(?i)(?:\b(?:[a-z0-9]+[_-])*version(?:[_-]?[a-z0-9]+)*|(?<=[a-z0-9])(?-i:Version)\w*"
+# the part after `version` splits a run of letters one way only: `version`, 24 letters and `!` took 3.8 s (#246)
+_VERSION_BEFORE_RE = _LazyRx(r"(?i)(?:\b(?:[a-z0-9]+[_-])*version(?:[_-]?[a-z0-9])*|(?<=[a-z0-9])(?-i:Version)\w*"
                              r"|\bver|\brelease|\bbuild)[\"']?[ \t]*[:=]?[ \t]*[\"']?v?$")
 _UPDATE_WORD_RE = _LazyRx(r"(?i)\b(?:upgrade[sd]?|downgrade[sd]?|update[sd]?|bump(?:ed|s)?|install(?:ed|s)?"
                           r"|pin(?:ned|s)?)\b[^\n.;]{0,30}?\bto[ \t]+v?$")
@@ -165,15 +168,35 @@ _UA_CONTEXT_BEFORE_RE = _LazyRx(r"(?:(?i:user[-_ ]?agent)[\"']?[ \t]*[:=][ \t]*[
 
 
 def _a_version(text: str, start: int, end: int, value: str) -> bool:
-    line_start = text.rfind("\n", 0, start) + 1
-    line_end = text.find("\n", end)
-    line_end = len(text) if line_end < 0 else line_end
+    line_start = _line_start(text, start)   # the line ends of the text index: a search per number read its whole line
     window = max(line_start, start - 40)
     return bool(_PACKAGE_AFTER_RE.match(text, end) or _VERSION_BEFORE_RE.search(text, window, start)
                 or (_UA_PRODUCT_BEFORE_RE.search(text, max(line_start, start - 16), start)
                     and _UA_CONTEXT_BEFORE_RE.search(text, max(line_start, start - 400), start))
                 or _UPDATE_WORD_RE.search(text, window, start)
-                or re.search(re.escape(value) + "(?i:" + _PACKAGE_EXT + ")", text[end:line_end]))
+                or _package_after_value(text, value, end))
+
+
+def _package_after_value(text: str, value: str, end: int) -> bool:
+    """The same number right before a package extension later in its line (text[end:line end]). The extensions of
+    each line are found once per text: each number of a long line read the rest of the line again and compiled a
+    regex of its own (`1.1.1.1.1…`, quadratic, #246)."""
+    nl = _newlines(text)
+    k = bisect.bisect_left(nl, end)
+    lines = _text_index(text).setdefault("package_ext", {})
+    line = lines.get(k)
+    if line is None:
+        last = nl[k] if k < len(nl) else len(text)
+        line = lines[k] = ([m.start() for m in _PACKAGE_AFTER_RE.finditer(text, nl[k - 1] + 1 if k else 0, last)], {})
+    exts, by_size = line
+    if not exts:
+        return False
+    n = len(value)
+    tails = by_size.get(n)
+    if tails is None:   # the last extension after each run of n characters
+        tails = by_size[n] = {text[at - n:at]: at for at in exts if at >= n}
+    at = tails.get(value)
+    return at is not None and at - n >= end
 
 
 # a year and a dot right before an IPv4 shape whose parts read as month, day, hour and minute: a date and time
@@ -703,6 +726,23 @@ _TYPE_OPEN = (r"(?:typing\.)?(?:List|Dict|Optional|Union|Tuple|Set|FrozenSet|Seq
               r"Iterator|Callable|Type|Literal|Annotated|Awaitable|Generator|list|dict|tuple|set|frozenset|type)")
 _NESTED_TYPE_RE = _LazyRx(r"(?:" + _TYPE_OPEN + r"\[){2,}(?:str|int|float|bool|bytes|object|Any|None|"
                           + _TYPE_OPEN + r")")
+# the start of a composite literal of a type with two or more capitals, cut at its brace or its first field: Go
+# `TypeMeta{` and `TypeMeta{DisplayName:` after `m["API_KEY"] =` (#172, FP bank). `Hunter{` stays a value
+_COMPOSITE_LITERAL_RE = _LazyRx(r"[A-Z][a-z]*(?:[A-Z][a-z]*)+\{(?:[A-Z][A-Za-z]*:)?")
+_GO_ASSIGN_END_RE = _LazyRx(r"(?:\]|\w)[ \t]*(?::=|=)[ \t]*$")
+_GO_COMPOSITE_BODY_RE = _LazyRx(r"[A-Za-z]+\{[ \t]*(?:\}|\r?\n|[A-Z][A-Za-z]*:[ \t]*\S)")
+
+
+def go_composite_literal(text: str, start: int, value: str) -> bool:
+    """A keyword value that is a Go composite literal in code: unquoted, after `] =` or `:=`, with a field or a line
+    break after its brace and a closing brace after it (#172). A quoted `BlueRiver{` stays a value (the quote test is a
+    second net: a quoted value that ends at its brace has no field after it)."""
+    if not _COMPOSITE_LITERAL_RE.fullmatch(value) or (start and text[start - 1] in "\"'`"):
+        return False
+    line = text[text.rfind("\n", 0, start) + 1:start]
+    if not _GO_ASSIGN_END_RE.search(line) or not (line.rstrip().endswith(":=") or "]" in line):
+        return False
+    return bool(_GO_COMPOSITE_BODY_RE.match(text, start)) and "}" in text[start:start + 4000]
 _GLOB_RE = _LazyRx(r"[:/._-]\*$|^\*\.\w+$|/\*[/.]")   # token:*, *.py, logs/*.txt; a star inside a value stays
 _NUMBER_RE = _LazyRx(r"\d{1,3}(?:_\d{3})+|\d+(?:_\d+)+")
 _PRIVATE_NAME_RE = _LazyRx(r"_[A-Za-z][A-Za-z_]*")
@@ -766,7 +806,7 @@ _MARKER_RE = _LazyRx(r"\[[^\]]*\]|<[^>]*>|\{[^}]*\}")
 _LABEL_NOT_A_VALUE_RE = _LazyRx(
     r"\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?"
     r"|@[~.]?/[^\s]*|@[A-Za-z_][A-Za-z0-9_]*@"
-    r"|(?i:change[_-]?me)(?:[_-]?[A-Za-z0-9]+)*")
+    r"|(?i:change[_-]?me)(?:[_-]?[A-Za-z0-9])*")   # one way to read each character: `changeme` + 30 letters hung (#246)
 
 
 def _label_value_ok(v: str) -> bool:
@@ -834,8 +874,11 @@ _RULE_SIGNS_RE = _LazyRx(r"[/<>\u2264\u2265\[\]^$]")
 
 _DIGEST_PREFIX_RE = _LazyRx(r"(?i)(?:sha\d*|md5|blake\w*|h1)[-:]")
 # words and numbers run together: ProdDbPassword2024Rotated, Authentication123, SECRET_NAME_2024. A word has two
-# letters at least; a random key has a lone letter (a capital before a digit, a small letter between digits) in it
-_WORDS_RUN_RE = _LazyRx(r"(?:[A-Z][a-z]+|[a-z]{2,}|[A-Z]{2,}(?![a-z])|\d+|[_.-])+")
+# letters at least; a random key has a lone letter (a capital before a digit, a small letter between digits) in it.
+# Each part takes its whole run (#247): `[a-z]{2,}` beside `[A-Z][a-z]+` split 38 small letters in millions of ways
+# before a refusal (5.8 s). The capitals before a capitalised word (HTTPServer) are their own part
+_WORDS_RUN_RE = _LazyRx(r"(?:(?:[A-Z]{2,}(?=[A-Z][a-z]))?[A-Z][a-z]+(?![a-z])|[a-z]{2,}(?![a-z])|[A-Z]{2,}(?![A-Za-z])"
+                        r"|\d+(?!\d)|[_.-])+")
 
 
 def _keylike(v: str) -> bool:
@@ -1339,6 +1382,17 @@ def _config_key_value_ok(v: str) -> bool:
     if _names_itself(v) or looks_like_placeholder(v) or re.search(r"(?i)your|example|sample|changeme|dummy", v):
         return False
     return _norm_entropy(v) >= 0.8 and _wordlike(_deleet(v)) < 0.5
+
+
+def _pat_hex(v: str) -> bool:
+    """A 40-hex token after a credential name (#258) that is no fixture: not a run that steps by one value over its
+    whole length, not a short unit repeated (aaaa..., deadbeef...). A random token passes; an inner run of eight
+    ascending digits is no reason to drop it. A value of few digits is a fixture for the label checks already."""
+    h = v.lower()
+    if h.strip("0123456789abcdef"):   # not hex: no token of this rule (the rule takes [a-f0-9]{40} only)
+        return False
+    d = {(int(b, 16) - int(a, 16)) % 16 for a, b in zip(h, h[1:])}
+    return len(d) > 1 and not any(h == (h[:k] * (len(h) // k + 1))[:len(h)] for k in range(1, 9))
 
 
 def _random_hex(v: str) -> bool:

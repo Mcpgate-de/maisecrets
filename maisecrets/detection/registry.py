@@ -117,10 +117,12 @@ FILTERS = {
     "generic-api-key": ("word-path", "derived-label", "census-count"),   # token bound=1234 unbound=5 (#96)
     "url-query-secret": ("template-value",),                    # ?token={...}
     "auth-scheme": ("words-not-token",),                        # Bearer and words joined by - or _
+    "auth-scheme-any-case": ("words-not-token",),               # as auth-scheme (#243)
     "ds-basic-auth": ("user-equals-password",),
     "curl-auth-user": ("user-equals-password",),
     "aws-access-token": ("sigv4-scope",),                       # the key id of a SigV4 credential scope
     "label-cli-password": ("pg-password-switch",),              # psql --password <database>
+    "label-redis-conf-password": ("last-word",),                # a . or ; at the end is part of the value (#237)
     "url-password-no-user": ("url-password-value",),
     "hashicorp-tf-password": ("password-value", "derived-label"),               # detect-secrets' value check
     "email-percent-encoded": ("encoded-mail-context",),         # name%40host only where an address is expected
@@ -153,7 +155,8 @@ def matcher_of(rule_id: str, source: str = "") -> str:
     """How scan() runs a rule: `regex` (finditer), `lines` (the detect-secrets keyword rules, per line, a label at the
     end of a line with the next line), `windowed` (generic-api-key on a long text: windows around its keywords),
     `curl` (a curl command, split at its head), `list` (the values of a labelled list), `literal` (a password after a
-    password label, judged by detect._judge_literal), `seed` (a BIP39 seed phrase by its checksum)."""
+    password label, judged by detect._judge_literal), `seed` (a BIP39 seed phrase by its checksum), `pem` (the
+    private-key rule, pem_matches.py)."""
     if source == "terms":
         return "term"      # one index of every list (maisecrets/terms.py), not a regex per term
     if source == "imports":
@@ -164,6 +167,8 @@ def matcher_of(rule_id: str, source: str = "") -> str:
         return "list"
     if source == "literal":
         return "literal"
+    if rule_id == "private-key":
+        return "pem"       # pem_matches.py: over a next key, field by field in a record (#252)
     if rule_id == "crypto-seed-phrase":
         return "seed"
     if rule_id == "generic-api-key":

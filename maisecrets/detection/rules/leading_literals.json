@@ -86,6 +86,13 @@ false
 "ovsx",
 false
 ],
+"0544dd15259af17fa692860c": [
+"",
+false,
+[
+"password"
+]
+],
 "054af8c55078b0f4a12aca26": [
 "",
 false,
@@ -115,6 +122,14 @@ false
 "06c1b75800f1bfc49ff4cdda": [
 "EAAA",
 false
+],
+"077a3ab1d9f6b615619e0910": [
+"",
+false,
+[
+"masterauth",
+"requirepass"
+]
 ],
 "088bc6e67788ab40e32ffcf4": [
 "",
@@ -200,6 +215,10 @@ false
 "",
 false,
 []
+],
+"0e1345d7f9a4b17ff00e0cbb": [
+"svc_secret_",
+false
 ],
 "0e50f8379a952fc04070208b": [
 "nfp_",
@@ -483,6 +502,15 @@ false
 "tgp_v1_",
 false
 ],
+"24c99474676942cc9f483607": [
+"",
+false,
+[
+"codeberg",
+"forgejo",
+"gitea"
+]
+],
 "25c94707a4452f62a718095f": [
 "",
 false,
@@ -549,6 +577,13 @@ false
 "IGQVJ",
 false
 ],
+"2b5ef0ae1836d42183f2b98e": [
+"",
+false,
+[
+"access token was successfully created: "
+]
+],
 "2bf10c74840f20aa73819032": [
 "",
 false,
@@ -565,6 +600,29 @@ false
 "2d758e2059a0d36fd0a10d3b": [
 "tr_oat_",
 false
+],
+"2df9a0cc14eec11c94e23096": [
+"",
+false,
+[
+"access",
+"api key",
+"api secret",
+"api token",
+"api-key",
+"api-secret",
+"api-token",
+"api_key",
+"api_secret",
+"api_token",
+"auth",
+"bearer",
+"client",
+"ersonal",
+"rivate",
+"secret",
+"token"
+]
 ],
 "2e57a3bca5fb739b0b51cc5c": [
 "ajkey_",
@@ -603,6 +661,18 @@ false
 "327390e94b808be2d641683d": [
 "ctt_",
 false
+],
+"329caedd4db424026d43aa82": [
+"gcntfy-",
+false
+],
+"32d0d32edb6ffb7d2f76e4fd": [
+"",
+false,
+[
+"\"token_last_eight",
+"'token_last_eight"
+]
 ],
 "32d494a0ea265f50b10b35d2": [
 "",
@@ -735,10 +805,6 @@ false,
 ],
 "3c079d200b195bdd1015d3ed": [
 "tr_pat_",
-false
-],
-"3c4498d772fc08023d40b7fd": [
-"gcntfy-",
 false
 ],
 "3d9a4a8109ada61d4113433f": [
@@ -925,6 +991,10 @@ false,
 [
 "fw_"
 ]
+],
+"4c39bc789290e3348857faca": [
+"gto_",
+false
 ],
 "4c8a402576561551551b8e93": [
 "",
@@ -1237,29 +1307,6 @@ false
 "assets-production-",
 false
 ],
-"68354a412210f554c8ea1868": [
-"",
-false,
-[
-"access",
-"api key",
-"api secret",
-"api token",
-"api-key",
-"api-secret",
-"api-token",
-"api_key",
-"api_secret",
-"api_token",
-"auth",
-"bearer",
-"client",
-"ersonal",
-"rivate",
-"secret",
-"token"
-]
-],
 "691a95534c836f7e3c4be1b8": [
 "",
 false,
@@ -1569,6 +1616,10 @@ false,
 "wave_sn_AKS_",
 false
 ],
+"8a4393b0834ce76d1bd91f09": [
+"gljsrt-",
+false
+],
 "8af0990a5ec753e9efa3d639": [
 "persona_production_",
 false
@@ -1724,12 +1775,9 @@ false,
 false,
 []
 ],
-"98b21a615b9db28c0b995602": [
-"",
-false,
-[
-"password"
-]
+"991a763efa5ded0c50c44eb4": [
+"glhcat-",
+false
 ],
 "9928f91e7351cae6770aec12": [
 "tskey-",
@@ -1827,6 +1875,13 @@ false
 "a24dbb83505d39dfe2d9935b": [
 "ddo_",
 false
+],
+"a2c0662756407b87fd0f074e": [
+"",
+false,
+[
+"authorization"
+]
 ],
 "a2ceabb1c35ffe6acd2a02de": [
 "",
@@ -2885,6 +2940,10 @@ false,
 ],
 "fe0da3b5cdc31ff39086a27a": [
 "dG9rO",
+false
+],
+"fe8bcd439635378134413ee5": [
+"tuist_",
 false
 ],
 "ffaae54e9fd33cbf0fde7533": [

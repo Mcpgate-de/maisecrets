@@ -15,7 +15,7 @@ per value. A hit is a detect.Match of kind `import:<import id>:<value id>`, so i
 
 Mask only, as the terms: the store keeps `maisecrets-import:<ids>`, never the value, and the placeholder is never
 put back into a command or a file. An imported value that a rule finds, or that the store holds already, keeps
-that rule's or that entry's placeholder (detect._import_hits, hooks._longest_wins): an import only adds masking
+that rule's or that entry's placeholder (detect._import_hits, redaction._import_rest): an import only adds masking
 where nothing else masks, and never changes how another value is masked or resolved.
 
 The trust rule: the agent can only make detection stricter. An import only adds. Nothing in a line can loosen
