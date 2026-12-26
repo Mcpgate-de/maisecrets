@@ -69,12 +69,13 @@ LABEL_RULES = _registry.LABEL_PREFIXES
 KEYWORD_RULES = _registry.KEYWORD_PREFIXES
 _TEST_PATH_RE = _LazyRx(r"(?:^|[/\\])(?i:tests?|__tests__|spec|testdata|test_data|e2e)[/\\]"
                            r"|(?:^|[/\\]|[a-z])Tests?\.\w+$"
-                           r"|(?:^|[/\\])[^/\\]*[._-]e2e[._-][^/\\]*$"
                            r"|(?:^|[/\\])(?:test_[^/\\]*|[^/\\]*_test\.\w+|[^/\\]*\.(?:test|spec)\.\w+|conftest\.py)$")
+# is_test_path reads these in the file name alone: in the whole path each start read the rest of its part (#279)
+_E2E_NAME_RE = _LazyRx(r"[._-]e2e[._-]")
 # a file of real values even under tests/: an .env, a recorded HTTP cassette (review, 2026-09-29)
-_REAL_VALUE_FILE_RE = _LazyRx(r"(?i)(?:^|[/\\])(?:\.env[^/\\]*|[^/\\]*\.env(?:\.[^/\\]*)?|[^/\\]*\.har"
-                                 r"|[^/\\]*\.har\.\w+|(?:cassettes?|(?:__)?recordings?(?:__)?|recorded|tapes|vcr"
-                                 r"|__nock-fixtures__)[/\\].*)$")
+_REAL_VALUE_NAME_RE = _LazyRx(r"(?i)(?:\.env[^/\\]*|[^/\\]*\.env(?:\.[^/\\]*)?|[^/\\]*\.har|[^/\\]*\.har\.\w+)$")
+_REAL_VALUE_DIR_RE = _LazyRx(r"(?i)(?:^|[/\\])(?:cassettes?|(?:__)?recordings?(?:__)?|recorded|tapes|vcr"
+                             r"|__nock-fixtures__)[/\\]")
 _TEST_MARKER_RE = _LazyRx(
     r"(?m)^(?:(?:async[ \t]+)?def[ \t]+test_?\w*[ \t]*\(|[ \t]*class[ \t]+Tests?(?:[A-Z_(:]|$)|[ \t]*@pytest\."
     r"|[ \t]*@Test\b|[ \t]*#\[test\]"
@@ -85,7 +86,27 @@ _CLASS_LINE_RE = _LazyRx(r"(?m)^[ \t+-]*class[ \t]+\w|^@@[^\n]*\bclass[ \t]+\w")
 _TEST_CLASS_LINE_RE = _LazyRx(r"[ \t+-]*class[ \t]+Tests?(?:[A-Z_(:]|$)|@@[^\n]*\bclass[ \t]+Tests?(?:[A-Z_(:]|\b)")
 # `assert` alone is no marker: production code asserts too (review, 2026-09-29). A diff starts a new file here
 _DIFF_FILE_RE = _LazyRx(r"(?m)^(?:diff --git |\+\+\+ |--- a/)")
+# grep -n: `path:N:` for a match, `path-N-` for a context line (-A, -B, -C; #172)
 _GREP_PATH_RE = _LazyRx(r"((?:[A-Za-z]:)?[^\s:]+):\d+[:-]")
+_GREP_CONTEXT_RE = _LazyRx(r"-\d+-")
+_FILE_NAME_RE = _LazyRx(r"(?:^|[/\\])[^/\\]*[^/\\.-]\.[A-Za-z0-9]{1,8}$")
+# the end of a part that _FILE_NAME_RE takes: it reads no character before these 10 (#279)
+_FILE_END_RE = _LazyRx(r"[^/\\.-]\.[A-Za-z0-9]{1,8}$")
+
+
+def grep_context_path(line: str) -> str:
+    """The file of a grep context line (`path-N-text`): the one split at `-N-` whose part before it is a file name
+    with an extension. No split, or more than one, gives "" (`test_config-1-password=`, `a.py-2-b.py-3-`)."""
+    head = line[:len(line) - len(line.lstrip())]
+    token = line[len(head):].split(None, 1)[0] if line.strip() else ""
+    # one pass: each split reads only the 10 characters before it, not the part before it again (#279)
+    paths = []
+    for m in _GREP_CONTEXT_RE.finditer(token):
+        if _FILE_END_RE.search(token, max(0, m.start() - 10), m.start()):
+            paths.append(token[:m.start()])
+            if len(paths) > 1:
+                return ""
+    return paths[0] if paths else ""
 _TEST_LOOKBACK_LINES = 40
 # The fields of a JSON record that leaves.findings_by_leaf scans as one text, as the start of each field's line: a
 # negative context (a test marker, a company word on the line before) counts only inside the field of the hit, so the
@@ -188,6 +209,19 @@ def next_value(text: str, pos: int) -> int:
     return fields[2][i] if i < len(fields[2]) else len(text)
 
 
+def previous_value(text: str, pos: int) -> tuple:
+    """(start, end) of the string before the one that starts at `pos` in a record scan: from its start to the line
+    start of the field at `pos`; (pos, pos) when `pos` starts no string or the first one. An export whose rows stand in
+    the string before its header (#238)."""
+    fields = _FIELDS.get()
+    if fields is None or fields[0] is not text or len(fields[1]) != len(fields[2]):
+        return pos, pos
+    i = bisect.bisect_left(fields[2], pos)
+    if i < 1 or i >= len(fields[2]) or fields[2][i] != pos or fields[2][i - 1] >= fields[1][i]:
+        return pos, pos
+    return fields[2][i - 1], fields[1][i]
+
+
 @contextlib.contextmanager
 def record_fields(text: str, starts: list, values: list = ()):
     """In this block, field_start() knows the fields of `text` (the line start of each one, ascending) and
@@ -200,7 +234,13 @@ def record_fields(text: str, starts: list, values: list = ()):
 
 
 def is_test_path(path: str) -> bool:
-    return bool(path) and bool(_TEST_PATH_RE.search(path)) and not _REAL_VALUE_FILE_RE.search(path)
+    if not path:
+        return False
+    name = path[max(path.rfind("/"), path.rfind("\\")) + 1:]
+    if not (_TEST_PATH_RE.search(path) or _E2E_NAME_RE.search(name)):
+        return False
+    lf = path.rfind("\n", 0, len(path) - 1)   # a folder of real values counts with no LF after it but a last one
+    return not (_REAL_VALUE_NAME_RE.match(name) or _REAL_VALUE_DIR_RE.search(path, lf + 1))
 
 
 def in_test_code(text: str, start: int, path: str = "") -> bool:
@@ -212,6 +252,10 @@ def in_test_code(text: str, start: int, path: str = "") -> bool:
     m = _GREP_PATH_RE.match(text, line_start)
     if m and is_test_path(m.group(1)):
         return True
+    if not m:
+        ctx = grep_context_path(text[line_start:_line_end(text, start)])
+        if ctx and is_test_path(ctx):   # as a match line (KNOWN-GAPS: a tests folder above a config file)
+            return True
     nl = _newlines(text)
     i = bisect.bisect_left(nl, line_start)       # the line of the hit is line i
     begin = nl[i - _TEST_LOOKBACK_LINES - 1] + 1 if i > _TEST_LOOKBACK_LINES else 0
@@ -236,3 +280,37 @@ def in_test_code(text: str, start: int, path: str = "") -> bool:
     if c < 0 or classes[c] < begin:
         return True
     return bool(_TEST_CLASS_LINE_RE.match(text, classes[c]))
+
+
+def copy_fields(text: str, starts) -> tuple | None:
+    """The field starts and value starts of a record scan (record_fields) in the offsets of its cleaned copy,
+    or None outside a record scan: a negative context counts only inside its field in the copy too (#198 L2)."""
+    fields = _FIELDS.get()
+    if fields is None or fields[0] is not text:
+        return None
+    return ([bisect.bisect_left(starts, s) for s in fields[1]], [bisect.bisect_left(starts, s) for s in fields[2]])
+
+
+def window_fields(w: str, fields, wa: int, wb: int):
+    """The record fields of one window of the copy, for its scan; a window that starts inside a field starts it."""
+    if fields is None:
+        return contextlib.nullcontext()
+    starts, values = fields
+    inside = starts[bisect.bisect_right(starts, wa):bisect.bisect_left(starts, wb)]
+    held = values[bisect.bisect_left(values, wa):bisect.bisect_left(values, wb)]
+    return record_fields(w, [0] + [c - wa for c in inside], [c - wa for c in held])
+
+
+def copy_spans(text: str, starts) -> list | None:
+    """The fields= spans of `text` (spans_of) in the offsets of its cleaned copy, or None without any: a header that
+    starts a field in the copy starts it there too (#232)."""
+    spans = spans_of(text)
+    return [(bisect.bisect_left(starts, a), bisect.bisect_left(starts, b)) for a, b in spans] if spans else None
+
+
+def window_spans(w: str, spans, wa: int, wb: int):
+    """The fields= spans of one window of the copy, cut to the window, for its scan."""
+    if not spans:
+        return contextlib.nullcontext()
+    inside = [(max(a, wa) - wa, min(b, wb) - wa) for a, b in spans if a < wb and b > wa]
+    return field_spans(w, [sp for sp in inside if sp[0] < sp[1]]) if inside else contextlib.nullcontext()

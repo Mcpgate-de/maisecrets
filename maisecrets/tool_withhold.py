@@ -31,6 +31,22 @@ FIRST = ("[maisecrets withheld {part} from the AI: the name service did not chec
 AGAIN = "[maisecrets withheld {part}: not checked by the name service]"
 
 
+_SEARCH_KEYS = {"matches", "query", "total_deferred_tools"}   # the result of ToolSearch (harness/golden)
+
+
+def definitions_only(payload: dict) -> bool:
+    """#255: a ToolSearch result of Claude Code in its known shape: the names of the tools it loaded. The client sends
+    it to the API as tool_reference blocks, and the API refuses any other block next to them; the session stays broken.
+    Any other shape or tool goes the usual way. Codex has no ToolSearch: its answers stay as they were."""
+    from .hooks import client_of
+    if not isinstance(payload, dict) or payload.get("tool_name") != "ToolSearch" or client_of(payload) == "codex":
+        return False
+    response = payload.get("tool_response")
+    names = response.get("matches") if isinstance(response, dict) else None
+    return (isinstance(response, dict) and set(response) <= _SEARCH_KEYS and isinstance(names, list) and bool(names)
+            and all(isinstance(n, str) for n in names))
+
+
 def cut(layer, s: str, found: list) -> tuple:
     """(the checked part of `s`, its findings, the line that stands for the rest), or (s, found, "") when no rest of
     `s` is withheld. The cut moves back to a line start, else after a space (a value seldom holds one), and before any
@@ -84,8 +100,8 @@ def rest_only(payload: dict, new_response, codex: bool | None = None, held: bool
                 "reason": f"[maisecrets: the tool ran and finished; this is not an error.]\n\n{text}"}
     out = {"hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedToolOutput": new_response}}
     if held:   # the person sees it too, not only the model (Gate B of #119)
-        out["systemMessage"] = ("maisecrets withheld a text of this tool result: its compressed data could not be "
-                                "unpacked in full, so it could not be checked.")
+        out["systemMessage"] = ("maisecrets withheld a text of this tool result: it holds compressed data, and the "
+                                "masking could not unpack and check all of it.")
     return out
 
 

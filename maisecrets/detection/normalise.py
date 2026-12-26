@@ -10,7 +10,8 @@ whole run.
 
 Only the tool channel uses it (detect.scan with channel "tool"): a typed prompt keeps its decisions. Bounded: a text
 longer than MAX_TEXT is not cleaned, a run longer than MAX_RUN is not decoded (a whole file, an image), at most
-MAX_CANDIDATES runs that decode to text or gzip and MAX_DECODED bytes of them per text. In one_gzip_pool (a record scan:
+MAX_CANDIDATES runs that decode to text and MAX_DECODED bytes of them per text, and as many again for its gzip runs (a
+budget of their own, #264). In one_gzip_pool (a record scan:
 leaves.findings_by_leaf) the gzip output of all its texts shares one pool (#116). The bounds count work, not
 time: a time slice (20 ms until 0.6.24) let a busy machine skip a run, and the key it held reached the model (1 of
 503,860 fingerprint lines, under load). The work is linear in the text: under MAX_TEXT, 1 MB of runs costs about 25 ms
@@ -29,6 +30,7 @@ import html
 import re
 import zlib
 
+from .lazy_regex import LazyRx as _LazyRx
 from .text_index import field_end, field_start, in_record
 
 # entities first: `&#8203;` and `&#27;[1m` written as entities become a zero-width character and an ANSI code that the
@@ -52,6 +54,9 @@ _ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b\r\n]*(?:\x07|\x
 # marks and embeddings, word joiner and invisible operators, byte order mark. Tag characters and variation selectors
 # leave every tool result before the detector (hooks.strip_hidden)
 _INVISIBLE_RE = re.compile("[­​-‏‪-‮⁠-⁤⁦-⁩﻿]")
+# VT, FF, NEL, U+2028 and U+2029 end a line for str.splitlines and for a renderer, not for the rules: the export and
+# table readers read a copy with each as LF (core._scan_cleaned_copy, #275)
+_LINE_END_RE = re.compile("[\x0b\x0c\x85\u2028\u2029]")
 _ENTITY_RE = re.compile(r"&(?:#\d{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});")
 _FULLWIDTH_RE = re.compile("[！-～]")
 # a label in Markdown bold: **Label:** value, **Label**: value, __Label:__ value. The copy keeps the label and its colon
@@ -63,8 +68,9 @@ _EMPHASIS_RE = re.compile(r"(?<![*\w])\*\*([^\W\d_][^*\n:]{0,48}?)(?:(:)\*\*(?=[
 MIN_B64 = 24
 MIN_HEX = 32
 MAX_RUN = 16_384            # encoded characters
-MAX_DECODED = 65_536        # bytes per text, over every run and depth: the copy scan reads at most this much more
-MAX_CANDIDATES = 64         # runs per text
+MAX_DECODED = 65_536        # bytes per budget and text, over every run and depth; a text has two budgets (text, gzip),
+                            # so the copy scan reads at most 131,072 bytes more (#264)
+MAX_CANDIDATES = 64         # runs per budget and text
 MAX_TEXT = 1_000_000        # characters: a larger text is not decoded (its offset map alone would cost more)
 MAX_DEPTH = 2
 # a record scan decodes each record with its own Budget, so a gzip run in base64 expanded to MAX_DECODED in each record:
@@ -74,6 +80,10 @@ MAX_DEPTH = 2
 # JSON: 1.06), but text that compresses more than 4:1 is read only to that point. Plain base64 shares nothing
 GZIP_OWN = 4
 _POOL: contextvars.ContextVar = contextvars.ContextVar("maisecrets_gzip_pool", default=None)
+# the text that normalise() works on inside a pool (its hash): the gzip runs each text read, for its late scan (#250)
+_TEXT_KEY: contextvars.ContextVar = contextvars.ContextVar("maisecrets_gzip_text", default=None)
+# the start of a private key body (private-key-der-base64) in gzip output: the late rules' DER hint (#250)
+DER_HINT_BYTES = _LazyRx(rb"M[A-I][A-Za-z0-9+/]{58}|b3BlbnNzaC1rZXktdjE")
 PRINTABLE = 0.9
 
 # a run of the base64 alphabets (standard and URL-safe) with its padding; hex is a subset and is told apart in _bytes.
@@ -205,15 +215,25 @@ def _entity(m) -> str:
 
 class Budget:
     """What one text may still spend on decoding: candidates and decoded bytes. No clock: the copy must be the same
-    on a busy machine."""
-    __slots__ = ("candidates", "decoded")
+    on a busy machine. A gzip run that is inflated (depth > 1) spends a budget of its own, gz_candidates and
+    gz_decoded, for its bytes and its output (#264): gzip output never takes what a run of text would get, so the
+    runs of text are read as in the same text without gzip. Before, a run that gzip pushed out was a cut (#263), and
+    a run after a larger refused one or past 64 runs reached the model unread."""
+    __slots__ = ("candidates", "decoded", "gz_candidates", "gz_decoded", "gz_text", "cut_base")
 
     def __init__(self) -> None:
+        self.gz_text = False   # the text holds a gzip run, in a pool: a run of text it refuses is a cut (Gate B, #264)
+        self.cut_base = 0      # the pool's cuts when this text's decode began: a cut of an earlier text is not its own
         self.candidates = MAX_CANDIDATES
         self.decoded = MAX_DECODED
+        self.gz_candidates = MAX_CANDIDATES
+        self.gz_decoded = MAX_DECODED
 
     def spent(self) -> bool:
         return self.candidates <= 0 or self.decoded <= 0
+
+    def gz_spent(self) -> bool:
+        return self.gz_candidates <= 0 or self.gz_decoded <= 0
 
     def take(self, n_bytes: int) -> bool:
         if self.candidates <= 0 or n_bytes > self.decoded:
@@ -225,6 +245,21 @@ class Budget:
     def give_back(self, n_bytes: int) -> None:
         self.candidates += 1
         self.decoded += n_bytes
+
+    def take_gz(self, n_bytes: int) -> bool:
+        """take() for the bytes of a gzip run that is inflated: a candidate and bytes of the gzip budget."""
+        if self.gz_candidates <= 0 or n_bytes > self.gz_decoded:
+            return False
+        self.gz_candidates -= 1
+        self.gz_decoded -= n_bytes
+        return True
+
+    def take_gzip(self, n_bytes: int) -> bool:
+        """The output of an inflate: bytes of the gzip budget, no candidate (its run took one, #263)."""
+        if n_bytes > self.gz_decoded:
+            return False
+        self.gz_decoded -= n_bytes
+        return True
 
 
 def _bytes(run: str):
@@ -258,15 +293,53 @@ def _text(raw: bytes):
 def one_gzip_pool(size: int = MAX_DECODED):
     """The texts normalised inside share one pool of `size` bytes for the gzip output above GZIP_OWN per encoded
     character. Nested: the outer pool holds. pool_cuts() counts the gzip runs read only in part: an inflate a limit
-    ended or never let start, or bytes after the first member (#214)."""
+    ended or never let start, or bytes after the first member (#214). The decode stage of a text (not a record scan)
+    pushes out no run of text: gzip has a budget of its own (#264, Budget)."""
     if _POOL.get() is not None:
         yield
         return
-    token = _POOL.set([size, 0])
+    # the pool, its cuts, the output of each run, read again, the inflates (_inflate_once), per text the DER hint and
+    # the bytes of each gzip run it was given (_TEXT_KEY), per run the end of the first DER hint in its output
+    token = _POOL.set([size, 0, {}, False, {}, {}, {}])
     try:
         yield
     finally:
         _POOL.reset(token)
+
+
+@contextlib.contextmanager
+def read_again():
+    """Inside a pool: a gzip run the pool inflated gives that output again, with no inflate and no charge. The last step
+    of a record scan reads a string again (#245); a new inflate there made the pool bound of #116 hold no more."""
+    pool = _POOL.get()
+    if pool is None:
+        yield
+        return
+    held, pool[3] = pool[3], True
+    try:
+        yield
+    finally:
+        pool[3] = held
+
+
+def gzip_der_hinted(text: str) -> bool:
+    """Whether the gzip output that the first scan of this text got, inside the current pool, holds the late rules'
+    DER hint (#250): read where the decode stage inflated it, after the other stages took off a disguise. No inflate
+    here; outside a pool, or before a scan of the text: False."""
+    pool = _POOL.get()
+    seen = None if pool is None else pool[5].get(hash(text))
+    return bool(seen and seen[0])
+
+
+def _der_hint_in(raw: bytes, out: bytes, pool) -> bool:
+    """DER_HINT_BYTES in out, an output of raw (each output of one run is a prefix of the longest): each byte of a
+    run's output is searched once, as a match has a fixed length and the first match decides for each prefix."""
+    done, end = pool[6].get(raw, (0, None))
+    if end is None and len(out) > done:
+        m = DER_HINT_BYTES.search(out, max(0, done - 59))
+        done, end = len(out), (m.end() if m else None)
+        pool[6][raw] = (done, end)
+    return end is not None and end <= len(out)
 
 
 def pool_cuts() -> int:
@@ -310,30 +383,85 @@ def _inflate(raw: bytes, cap: int):
     return bytes(out), len(out), d.eof, d.eof and _member_follows(d.unused_data)
 
 
+def _inflate_once(raw: bytes, cap: int, pool):
+    """_inflate(raw, cap), from the pool's longest inflate of the same bytes whenever that output decides the answer
+    for the new cap exactly: the late rules scan a hinted string again (#250). zlib runs again after a smaller first
+    cap, and for a stream that breaks within the cap (no output to keep). The caller charges and counts it as an
+    inflate, so what is withheld and what each scan decodes stay as before; only zlib's work is not done twice."""
+    memo = None if pool is None else pool[4]
+    got = None if memo is None else memo.get(raw)
+    if got is not None:
+        out, done, more = got
+        if done and cap >= len(out):
+            return out, len(out), True, more
+        if cap <= len(out):
+            return out[:cap], cap, False, False   # zlib fills its cap when more output follows
+    res = _inflate(raw, cap)
+    if memo is not None and res[0] is not None and (raw not in memo or len(res[0]) >= len(memo[raw][0])):
+        memo[raw] = (res[0], res[2], res[3])
+    return res
+
+
 def _gunzip(raw: bytes, budget: Budget, own: int):
     if raw[:2] != b"\x1f\x8b":
         return None
     pool = _POOL.get()
-    cap = budget.decoded if pool is None else min(budget.decoded, own + pool[0])
-    if budget.candidates <= 0 or cap <= 0:
+    seen = None if pool is None else pool[5].get(_TEXT_KEY.get())
+    given = -2 if seen is None else seen[1].get(raw, -2)
+    if pool is not None and pool[3] and (given != -2 or raw in pool[2]):
+        # a prefix of an inflate is the inflate to that cap: the length this text's first scan got (#250), else the
+        # longest output (a record scan's last step, #245)
+        out = pool[2].get(raw)
+        if out is None or given == -1:
+            pool[1] += out is None   # a broken stream, as below
+            return None
+        out = out[:given] if given >= 0 else out
+        out = None if budget.gz_candidates <= 0 else out[:max(0, budget.gz_decoded)]
+        return out if out is not None and budget.take_gzip(len(out)) else None
+    cap = budget.gz_decoded if pool is None else min(budget.gz_decoded, own + pool[0])
+    if budget.gz_candidates <= 0 or cap <= 0:
         if pool is not None:
             pool[1] += 1   # a gzip run no limit lets inflate is a text read in part too (Gate B of #214)
-        return None   # no candidate left: the take after the inflate would refuse its output
-    out, n, done, more = _inflate(raw, cap)
+        return None   # no candidate left after its own: not inflated, as before take_gzip (#263)
+    out, n, done, more = _inflate_once(raw, cap, pool)
     if pool is not None:   # the work, also of a broken stream (its trailer fails after the inflate)
         pool[0] -= max(0, n - own)
         if out is not None and not done:
             pool[1] += 1   # the stream did not end: a limit ended it, or it is cut (base64 wrapped into lines, #214)
         elif out is not None and more:
             pool[1] += 1   # a further gzip member (cat a.gz b.gz) is not read: the text is read in part (#214)
-    if out is None or not budget.take(len(out)):
-        return None
+        elif out is None:
+            pool[1] += 1   # a broken stream (a bad CRC or length, a bad block): gzip -dc still prints its data (Gate B)
+        if raw not in pool[2] or len(out or b"") > len(pool[2][raw] or b""):
+            pool[2][raw] = out
+    if out is None or not budget.take_gzip(len(out)):
+        out = None
+    if pool is not None and _TEXT_KEY.get() is not None:
+        seen = pool[5].setdefault(_TEXT_KEY.get(), [False, {}])
+        seen[1][raw] = -1 if out is None else len(out)
+        if out is not None and not seen[0]:
+            seen[0] = _der_hint_in(raw, out, pool)   # on what this scan decoded, after the stages took off a disguise
     return out
+
+
+_GZIP_HINT_RE = re.compile(r"H4sI|1[fF]8[bB]")   # the start of a gzip run in base64 or hex
 
 
 def _is_gzip_run(run: str) -> bool:
     """Whether a base64 or hex run starts with the gzip magic (1f 8b): base64 `H4sI`, hex `1f8b`."""
     return run.startswith("H4sI") or run[:4].lower() == "1f8b"
+
+
+def _refused(run: str, budget: Budget, depth: int, raw=None) -> None:
+    """A run the budget of text refused, at the top of a text with a gzip run (Gate B of #264): a cut when its bytes are
+    text, as next withheld such a text. A text without gzip keeps its gap (KNOWN-GAPS). One cut is enough: after it
+    nothing is decoded for this check, so the cost stays linear."""
+    pool = _POOL.get()
+    if not budget.gz_text or depth <= 1 or pool is None or pool[3] or pool[1] > budget.cut_base:
+        return   # read again (#250): its first scan counted the cut
+    raw = _bytes(run) if raw is None else raw
+    if raw is not None and raw[:2] != b"\x1f\x8b" and _text(raw) is not None:
+        pool[1] += 1
 
 
 def _cut() -> None:
@@ -345,20 +473,29 @@ def _cut() -> None:
 
 def decode_run(run: str, depth: int = MAX_DEPTH, budget=None):
     """The text a base64 or hex run encodes, with runs inside it decoded too while depth lasts; None: no text. Inside a
-    pool, a gzip run that a bound keeps from being read in full is a cut (#214): too long, or no budget. Gzip inside a
-    decoded run stays unread and is no cut: a Helm release secret (base64 of base64 gzip) would be withheld whole
-    (Gate B round 3)."""
+    pool, a gzip run that a bound keeps from being read in full is a cut (#214): too long, or no budget. A gzip run at
+    the top (depth > 1) is inflated on the gzip budget (#264). Gzip inside a decoded run stays unread and is no cut: a
+    Helm release secret (base64 of base64 gzip) would be withheld whole (Gate B round 3); its bytes take the budget of
+    text, as ordinary bytes do."""
     budget = budget or Budget()
     if depth <= 0 or len(run) > MAX_RUN:
         if _is_gzip_run(run):
             _cut()
         return None
+    if budget.spent() and not (depth > 1 and _is_gzip_run(run)):
+        _refused(run, budget, depth)
+        return None   # the budget of text is spent: a run that may be text is not decoded (the cost stays linear)
     raw = _bytes(run)
-    if raw is None or not budget.take(len(raw)):
-        if raw is not None and raw[:2] == b"\x1f\x8b":
-            _cut()
+    if raw is None:
         return None
-    if depth > 1:
+    gzip = depth > 1 and raw[:2] == b"\x1f\x8b"
+    if not (budget.take_gz(len(raw)) if gzip else budget.take(len(raw))):
+        if raw[:2] == b"\x1f\x8b":
+            _cut()
+        else:
+            _refused(run, budget, depth, raw)
+        return None
+    if gzip:
         inner = _gunzip(raw, budget, GZIP_OWN * len(run))
         if inner is not None:
             return _text(inner)
@@ -407,14 +544,21 @@ def _stage(name: str, text: str, field_of=None):
     if name == "decode":
         if field_of is None:
             budget = Budget()
+            budget.gz_text = _POOL.get() is not None and bool(_GZIP_HINT_RE.search(text)) and any(
+                _is_gzip_run(m.group(0)) for m in RUN_RE.finditer(text))
+            budget.cut_base = pool_cuts()
             looked = [0]
 
             def one(m):
                 looked[0] = m.end()
                 return decode_run(m.group(0), MAX_DEPTH, budget) or m.group(0)
-            out = _sub(text, RUN_RE, one, budget.spent)
-            if budget.spent() and any(_is_gzip_run(m.group(0)) for m in RUN_RE.finditer(text, looked[0])):
-                _cut()                        # a gzip run after the spent budget is not read (Gate B of #214)
+            out = _sub(text, RUN_RE, one, lambda: budget.spent() and budget.gz_spent())
+            if budget.spent() and budget.gz_spent():
+                for m in RUN_RE.finditer(text, looked[0]):
+                    if _is_gzip_run(m.group(0)):
+                        _cut()                # a gzip run after the spent budgets is not read (Gate B of #214)
+                        break
+                    _refused(m.group(0), budget, MAX_DEPTH)   # and a run of text, in a text with gzip (#264)
             return out
         # a record scan: each field spends its own budget, as a scan of the field alone would (gateway review,
         # 2026-11-03: 70 hashes in one record kept a base64 secret in a later field from being decoded)
@@ -434,6 +578,39 @@ def _fields_of(text: str, starts):
     return lambda p: field_start(text, starts[min(p, len(starts) - 1)] if starts else p)
 
 
+# [text, {stages: copy}] of an entry point (reuse): its late scans read the copies of its first scan (#67). On exit the
+# holder drops both, so a context copied inside the block (copy_context) keeps no text and no copy
+_REUSE: contextvars.ContextVar = contextvars.ContextVar("maisecrets_normalise_reuse", default=None)
+_NO_DECODE = tuple(s for s in STAGES if s != "decode")
+
+
+@contextlib.contextmanager
+def reuse(text: str):
+    """In the block, normalise() of this text object gives a copy of its earlier result for the same stages, with no
+    second run: the late rules scan the text of an entry point again (late_rules.added), with every stage and without
+    decode. A run with decode also gives the run without it (its state before decode). Only a str itself, and decode
+    only outside a gzip pool: there a second decode charges the pool and counts its cuts, as before. Not inside a record
+    scan of the text (text_index.record_fields): its fields bound the decode budget and the vCard unfold. Nested: the
+    outer text holds."""
+    held = _REUSE.get()
+    if held is not None and held[0] is not None or type(text) is not str:
+        yield
+        return
+    holder = [text, {}]
+    token = _REUSE.set(holder)
+    try:
+        yield
+    finally:
+        copies, holder[0], holder[1] = holder[1], None, {}   # a run still busy in a copied context fills only `copies`
+        copies.clear()
+        _REUSE.reset(token)
+
+
+def _copy(n: Normalised) -> Normalised:
+    """A Normalised of its own: a caller may change its offset maps (test_normalise_once)."""
+    return Normalised(n.text, None if n.starts is None else list(n.starts), None if n.ends is None else list(n.ends))
+
+
 def normalise(text: str, stages=STAGES) -> Normalised:
     """The text after the named stages, in the order of STAGES, with its map back to text. A text that no stage
     changes comes back as the same object."""
@@ -442,14 +619,43 @@ def normalise(text: str, stages=STAGES) -> Normalised:
         raise ValueError(f"unknown normaliser stage {sorted(unknown)[0]!r}")
     if len(text) > MAX_TEXT:
         return Normalised(text)   # a larger text is scanned as it is: its offset map and a second scan cost too much
-    cur = text
-    starts = ends = None
-    before = None
+    memo = _REUSE.get()
+    if memo is not None and memo[0] is text and ("decode" not in stages or _POOL.get() is None) \
+            and not in_record(text):
+        key = tuple(s for s in STAGES if s in stages)
+        copies = memo[1]   # the dict of this block: after its exit the holder has a new, empty one
+        got = copies.get(key)
+        if got is not None:
+            return _copy(got)
+        done = _normalise(text, stages)
+        if memo[0] is not text:   # the block ended while this run was busy
+            return done
+        copies[key] = _copy(done)
+        if done.before_decode is not None and _NO_DECODE not in copies:
+            _src, cur, starts, ends = done.before_decode
+            copies[_NO_DECODE] = _copy(Normalised(cur, starts, ends))
+        return done
+    return _normalise(text, stages)
+
+
+def _normalise(text: str, stages) -> Normalised:
     # only while decode is the last stage: a stage after it would be missing from the state before it
     # and only for a str itself: a subclass may answer differently in a second run, which then decides
     # and only for a run with decode: the run without it (the second run of without_decode) keeps no state
     every_other = (STAGES[-1] == "decode" and "decode" in stages and type(text) is str
                    and all(s in stages for s in STAGES if s != "decode"))
+    key = _TEXT_KEY.set(hash(text)) if "decode" in stages and _POOL.get() is not None else None
+    try:
+        return _stages(text, stages, every_other)
+    finally:
+        if key is not None:
+            _TEXT_KEY.reset(key)
+
+
+def _stages(text: str, stages, every_other: bool) -> Normalised:
+    cur = text
+    starts = ends = None
+    before = None
     for name in STAGES:
         if name == "decode" and every_other:
             before = (text, cur, starts, ends)   # decode is the last stage: without_decode reads this

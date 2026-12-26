@@ -274,7 +274,7 @@ def is_weak(kind: str, value: str, tool: bool = False) -> bool:
     (OWN_NAME, any case) is weak before every other rule, whoever stored it (#53), and so is a loopback host name
     (LOOPBACK_NAMES, any case, #172). A gateway reference masked whole is
     not weak: a server can put a secret in its id. The exact replacement keeps a trusted reference whole
-    (tool_output._replace_outside_references)."""
+    (redaction._Guard)."""
     from .registry import is_label
     if value.strip().lower() == OWN_NAME:
         return True    # the plugin's own name, even a chosen one (#53)

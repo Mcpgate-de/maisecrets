@@ -34,18 +34,74 @@ _COLUMN_TYPE_RE = _LazyRx(r"(?i)[a-z]+(?: [a-z]+)?\d{0,3}(?: ?\(\d{1,5}(?:, ?\d{
 
 
 def _pair_hits(text: str) -> list:
-    """The value of each tab pair whose name is a password, a secret or a token. A value must read as a password: a
-    count, a word and the type of a column do not."""
+    """The value of each tab pair or Markdown bar pair whose name is a password, a secret or a token. A value must
+    read as a password: a count, a word and the type of a column do not."""
     from .personal import _md_column
     out = []
-    for line, at in zip(*_table_lines(text, _LINE_END_RE)) if "\t" in text else ():
+    lines, starts = _table_lines(text, _LINE_END_RE) if "\t" in text or "|" in text else ((), ())
+
+    def bar_row(k: int) -> bool:
+        return 0 <= k < len(lines) and lines[k].lstrip(" ").startswith("|")
+    for k, (line, at) in enumerate(zip(lines, starts)):
         m = _TAB_PAIR_RE.fullmatch(line) if "\t" in line else None
-        v = m[2].strip() if m else ""
+        if m is None:
+            if bar_row(k) and not bar_row(k - 1) and not bar_row(k + 1):
+                out += _bar_pair(line, at)   # a row alone: never a row of a table, with or without its header
+            continue
+        v = m[2].strip()
         if v and _secret_column(_md_column(m[1])) == "password" and _cell_ok(v, "password") \
                 and not _COLUMN_TYPE_RE.fullmatch(v) and _PAIR_SIGN_RE.search(v):
             a = at + m.start(2) + m[2].index(v)
             out.append((a, a + len(v), "secret-under-password-column", "SECRET"))
     return out
+
+
+def _bar_pair(line: str, at: int) -> list:
+    """`| Password | value |` (#239): a Markdown row of two cells, a name and its value, alone on its lines (the
+    caller sees to that: a row of a table of types or fields is no pair) and with no header. The closing bar may be
+    missing and a bar in the value escaped. Bold, italics or backticks around the name or the value are formatting
+    when they open and close it alike; a mark on one side only is part of the value, as in a tab pair. The value needs
+    what a tab pair needs, or, with no sign, lower and upper case and a digit with no run of three letters of one case
+    (Release2025, OAuth2Token)."""
+    from .personal import _md_cells, _md_column
+    cells = _md_cells(line)
+    if len(cells) != 2 or len(line) > 400:
+        return []
+    name = _unwrap(line, *cells[0])
+    if _secret_column(_md_column(line[name[0]:name[1]])) != "password":
+        return []
+    a, b = _unwrap(line, *cells[1])
+    v = line[a:b]
+    plain = v.replace("\\|", "")   # an escaped bar is part of the value: it is masked with it
+    if not 4 <= len(plain) <= 200 or not _cell_ok(plain, "password") or _COLUMN_TYPE_RE.fullmatch(plain):
+        return []
+    if not _PAIR_SIGN_RE.search(plain) and not (any(c.islower() for c in plain) and any(c.isupper() for c in plain)
+                                                 and any(c.isdigit() for c in plain)
+                                                 and not _ONE_CASE_RUN_RE.fullmatch(plain)
+                                                 and not _ALGORITHM_RE.fullmatch(plain)):
+        return []
+    return [(at + a, at + b, "secret-under-password-column", "SECRET")]
+
+
+# with no sign, a run of three letters of one case reads as a word of a name or a type (Release2025, OAuth2Token,
+# UInt8Array, Ubuntu22.04, UUIDv4): a random password of letters and digits changes case more often
+_ONE_CASE_RUN_RE = _LazyRx(r".*(?:[a-z]{3}|[A-Z]{3}).*")
+# with no sign, the name of a hash, cipher or checksum is no password (Sha256, Ed25519, Aes256, Blake2b, #277)
+_ALGORITHM_RE = _LazyRx(r"(?i)(?:sha|aes|ed|rsa|ecdsa|blake|argon|scrypt|bcrypt|md|crc|xxh)\d+(?:id|[bcdis])?\d*")
+
+
+def _unwrap(line: str, a: int, b: int) -> tuple:
+    """(start, end) of a cell's text without its spaces and without a pair of `**`, `__`, `*`, `_` or backticks that
+    opens and closes it alike."""
+    while a < b and line[a] in " \t":
+        a += 1
+    while b > a and line[b - 1] in " \t":
+        b -= 1
+    for mark in ("**", "__", "`", "*", "_"):
+        n = len(mark)
+        if b - a > 2 * n and line.startswith(mark, a) and line.endswith(mark, a, b):
+            return a + n, b - n
+    return a, b
 
 
 def _secret_column(name: str) -> str:

@@ -68,6 +68,26 @@ _SENTENCE_VALUE = (r"(?:\*\*|[\"'`\u201e\u201c\u201a\u2018\u00ab\u00bb\u300c\u30
 _MAIL_END = r"(?!(?!_|-+(?![A-Za-z0-9])|\d{4,}(?![\dA-Za-z.])|[" + _CJK + r"])[\w-])"
 
 
+# a word that names a digest as the segment right before the provider (SHA256_FORGEJO_PAT, SHA_256_FORGEJO_PAT,
+# sha224sum_FORGEJO_PAT, CHECKSUM_FORGEJO_PAT), or
+# a digest word with of between them (SHA_OF_FORGEJO_PAT, SHA256OF_FORGEJO_PAT, shaOf_FORGEJO_PAT): the name is of a
+# digest, not of a token. A short word alone may be a prefix of a company or a team (SHA_, FP_, MD5_): it masks. Only
+# after a separator; FP_GROWTH_FORGEJO_PAT names a token
+_DIGEST_WORDS = ("hash", "digest", "checksum", "fingerprint", "sha3", "md5sum") + tuple(
+    f"sha{sep}{n}{end}" for n in (1, 224, 256, 384, 512) for sep, end in (("", ""), ("", "sum"), ("_", ""), ("-", "")))
+_SHORT_DIGEST_WORDS = ("sha", "fp", "md5")
+_NOT_A_DIGEST = "".join(r"(?<!(?<![A-Za-z0-9])(?i:" + w + r")" + of + r"[_.-])"
+                        for w in _DIGEST_WORDS for of in ("", r"[_.-](?i:of)", "(?i:of)")) + "".join(
+    r"(?<!(?<![A-Za-z0-9])(?i:" + w + r")" + of + r"[_.-])" for w in _SHORT_DIGEST_WORDS
+    for of in (r"[_.-](?i:of)", "(?i:of)"))
+# a key name of a Gitea or Forgejo token (#258): the rule gitea-access-token-label, and a field of that name
+# (late_rules.last_field). Up to two words, then token, secret, access, pat or key; not a public key (public or pub
+# right before key: FORGEJO_PUBLIC_KEY, forgejoPubKey, ForgejoPublic_Key, forgejo_publicKey)
+GITEA_NAME = (r"(?<![A-Za-z0-9])(?:(?<![_.-])|" + _NOT_A_DIGEST + r")(?i:forgejo|codeberg|gitea)"
+              r"(?:[_.-][A-Za-z0-9]{1,12}|[A-Z][a-z0-9]{1,11}){0,2}"
+              r"(?:[_.-](?i:token|secret|access|pat)|Token|Secret|Access|Pat"
+              r"|(?<![_.-](?i:public))(?<![_.-](?i:pub))(?<!Public)(?<!Pub)(?:[_.-](?i:key)|Key))")
+
 OWN_RULES: list[dict] = [
     # ?token=… / &api_key=… in a URL
     {"id": "url-query-secret", "type": "SECRET", "secret_group": 2,
@@ -156,12 +176,21 @@ OWN_RULES: list[dict] = [
     {"id": "label-redis-cli-a", "type": "SECRET", "secret_group": 2, "validator": "word_value",
      "regex": r"(?<![\w-])redis-cli(?![\w-])[^\n|;&]{0,400}?[ \t]-a[ \t]+"
               r"(['\"]?)([^\s'\"<>]{1,256}?)\1(?=$|[\s;|&)\]])"},
+    # redis.conf `requirepass <value>` and `masterauth <value>` (#237): the keyword starts the line, also behind a grep
+    # prefix (file:, file:N:, N:, and the context forms with -). A file name without a line number holds . or /;
+    # a comment (#) is no prefix. The value is the whole last word, quoted with escapes or bare
+    {"id": "label-redis-conf-password", "type": "SECRET", "secret_group": 2, "validator": "redis_conf_value",
+     "regex": r"(?m)^(?:(?![#;\s])(?:(?:[^\n:/]{0,255}/){0,64}[^\s:/]{1,255}(?::[0-9]{1,7}:|-[0-9]{1,7}-)"
+              r"|(?:(?:[^\n:/]{0,255}/){1,64}[^\s:/]{1,255}|[^\s:/.]{0,255}\.[^\s:/]{1,255})[-:]|[0-9]{1,7}[-:]))?"
+              r"[ \t]*"
+              r"(?i:requirepass|masterauth)[ \t]+"
+              r"([\"']?)((?:\\\S|[^\s\"'\\]|(?!\1)[\"']){1,1024})\1[ \t]*\r?$"},
     # .netrc: `machine <host> login <user> password <value>`, on one line or on several. The host has a dot, a colon
     # or a digit (or is localhost): "on my dev machine the password changed" is prose. `default` starts an entry at a
     # line start, or anywhere before `login` (a second entry on the line, a grep prefix); "the default password
     # policy_v2" is prose (round 2 of 0.6.15)
     {"id": "label-netrc-password", "type": "SECRET", "secret_group": 1, "validator": "word_value",
-     "regex": r"(?:(?<![\w-])machine[ \t]+(?:[^\s]*[.:0-9][^\s]*|localhost)"
+     "regex": r"(?:(?<![\w-])machine[ \t]+(?:(?=[^\s]*[.:0-9])[^\s]+|localhost)"
               r"|(?<![^\n])[ \t]*default|(?<![\w-])default(?=[ \t]+login[ \t]))"
               r"(?:\s+(?:login|account|port)[ \t]+[^\s]+)*"
               r"\s+password[ \t]+([^\s]{1,256})"},
@@ -355,6 +384,18 @@ OWN_RULES: list[dict] = [
     {"id": "private-key-der-base64", "type": "SECRET", "late": True,
      "regex": r"(?:(?<![A-Za-z0-9+/=])|(?<=\\n)|(?<==))"
               r"(?:M[A-I][A-Za-z0-9+/]{58}|b3BlbnNzaC1rZXktdjE[A-Za-z0-9+/]{41})"},   # the end: der-key-end
+    # auth-scheme with the scheme word in any case (RFC 9110 11.1, #243), after an Authorization or Proxy-Authorization
+    # label only (a field of that name: late_rules.auth_field). The value, its filter and its fixture check as
+    # auth-scheme; `late`: it adds only where no hit is. A zero-width character before the scheme word does not stop
+    # it in the prompt channel, as it does not stop auth-scheme there. ASCII case only (?ai): no dotless i, no long s.
+    # After an escaped line break or tab of JSON text (a raw HTTP request in a tool result) the label counts too: an
+    # odd run of one, three or five backslashes before n, r or t (an even run is an escaped backslash)
+    {"id": "auth-scheme-any-case", "type": "SECRET", "secret_group": 1, "late": True,
+     "regex": r"(?:(?:(?<=(?<!\\)\\[nrt])|(?<=(?<!\\)\\\\\\[nrt])|(?<=(?<!\\)\\\\\\\\\\[nrt])"
+              r"|(?<![\w!#$%&*+.^|~-])(?<![\w!#$%&'*+.^|~`-]['`]))"
+              r"(?ai:(?:proxy-)?authorization)(?:\\?[\"'])?\]?[ \t]*[:=]"
+              r"[ \t\u200b-\u200d\u2060\ufeff]*(?:\\?[\"'`])?)"
+              r"(?<![\w-])(?ai:Bearer|Basic)[ \t]+([A-Za-z0-9._~+/=-]{16,})"},
     # token formats whose literal prefix is shorter than four characters, so not in rules/prefixes.txt (0.6.20). The
     # character after the prefix is checked by a lookbehind written after the prefix, so the regex still starts with
     # its literal and the engine skips a text without it. Sources: crates.io and NuGet from Nosey Parker (Apache-2.0),
@@ -384,6 +425,35 @@ OWN_RULES: list[dict] = [
     {"id": "sonarqube-analysis-token", "type": "SECRET", "context": ("sonar", "sonarqube", "sonarcloud"),
      "require_context": True,
      "regex": r"sq[ap]_(?:(?<![A-Za-z0-9_]sq[ap]_)|(?<=\\[nrt]sq[ap]_))[0-9a-f]{40}(?![A-Za-z0-9_])"},
+    # #258, Gitea and Forgejo. `late: last`: each only adds where no hit is, after the other late rules too
+    # (late_rules.last_added), so a password, a URL credential or an Authorization value around one keeps its whole
+    # span. An OAuth2 client secret: gto_ and 32 random bytes in lower-case base32 without padding
+    # (GenerateClientSecret, models/auth/oauth2.go), so the last character holds 1 bit and 4 zero bits (a or q). An
+    # access token is 40 hex digits, the shape of a git commit id, so only where the server names it: the line of
+    # `admin user generate-access-token`, and the API answer that creates a token ("sha1" right before the field
+    # "token_last_eight"; JSON or a Python print with ' quotes). The white space, also escaped inside a JSON string, is
+    # one run of disjoint alternatives
+    {"id": "gitea-oauth2-client-secret", "type": "SECRET", "late": "last",
+     "regex": r"gto_(?:(?<![A-Za-z0-9_-]gto_)|(?<=\\[nrt]gto_))[a-z2-7]{51}[aq](?![A-Za-z0-9_-])"},
+    {"id": "gitea-access-token-created", "type": "SECRET", "secret_group": 1, "late": "last",
+     "regex": r"(?:(?<![A-Za-z0-9_])|(?<=\\[nrt]))Access token was successfully created: ([0-9a-f]{40})"
+              r"(?![0-9A-Za-z_])"},
+    # a key name with forgejo, codeberg (its largest host) or gitea, up to two words, then token, secret, access, pat
+    # or key as the last word before the separator. A word ends at _ . - or at a capital (forgejoToken), never inside a
+    # word: FORGEJO_KEY, FORGEJO_PUBLIC_PAT and GITEA_PAT are names; FORGEJO_MONKEY, FORGEJO_COMPAT,
+    # FORGEJO_ACCESSIBILITY_SHA and forgejo-pat-rev (a commit id) are not, nor a public key or a digest name
+    # (FORGEJO_PUBLIC_KEY, SHA256_OF_FORGEJO_PAT, see GITEA_NAME). Quotes, escaped quotes and white space
+    # (also escaped by 1 or 3 backslashes: JSON in JSON in JSON; a level more has 7, not read) around the separator are
+    # one run of disjoint alternatives. Gitea writes the token in lower case
+    {"id": "gitea-access-token-label", "type": "SECRET", "secret_group": 1, "late": "last", "validator": "pat_hex",
+     "regex": GITEA_NAME + r"(?:\\{0,5}[\"'`]|[ \t\r\n]|\\{1,5}[nrt]){0,6}(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)"
+              r"(?:\\{0,5}[\"'`]|[ \t\r\n=]|\\{1,5}[nrt]){0,12}([a-f0-9]{40})"
+              r"(?:\\{0,5}['\"`]|[\s;&]|\\{1,5}[nrt]|$|(?<!['\"`])[.,:!?)](?=\s|$)(?!\s*['\"`]))"},
+    {"id": "gitea-access-token-api", "type": "SECRET", "secret_group": 1, "late": "last",
+     "regex": r"[\"']sha1\\{0,5}[\"'](?:[ \t\r\n]|\\{1,5}[nrt])*:(?:[ \t\r\n]|\\{1,5}[nrt])*"
+              r"\\{0,5}[\"']([0-9a-f]{40})\\{0,5}[\"']"
+              r"(?=(?:[ \t\r\n]|\\{1,5}[nrt])*,(?:[ \t\r\n]|\\{1,5}[nrt])*\\{0,5}[\"']token_last_eight\\{0,5}[\"']"
+              r"(?:[ \t\r\n]|\\{1,5}[nrt])*:)"},
 ]
 
 
@@ -455,6 +525,6 @@ FALLBACK_RULES: list[dict] = [
     {"id": "label-prose-key", "type": "SECRET", "secret_group": 1, "validator": "prose_key_value",
      "regex": r"(?i)(?<![\w-])(?:api[ _-](?:key|token|secret)|access[ _-]?(?:token|key)|auth(?:entication)?[ _-]?"
               r"(?:token|key)|bearer[ _-]?token|secret[ _-]?key|client[ _-]?secret|(?:personal[ _-]?access|private)"
-              r"[ _-]?token|token)s?(?:[ \t]+(?:is|was))?[ \t]*[:,(]?[ \t]+[`\"'„“]?"
+              r"[ _-]?token|token)s?(?:[ \t]+(?:is|was))?(?:[ \t]*[:,(])?[ \t]+[`\"'„“]?"
               r"([A-Za-z0-9_+/=.-]{15,511}[A-Za-z0-9_+/=])[`\"'“”]?(?=[.,;:!?)]?(?:\s|$))"},
 ]

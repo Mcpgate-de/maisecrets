@@ -268,9 +268,23 @@ INLINE_LINE_BYTES = 1 << 20     # a longer line is left to the watcher: decoding
 
 def _scrub_transcript(path: str, values: list[str], refs: list[str]) -> bool:
     """Whether a pass masked anything (_scrub_pass). It runs inside a hook, whose watchdog blocks the prompt after
-    7 s: on a long session it stops after INLINE_SECONDS, and the watcher every caller starts reads the whole file."""
+    7 s: on a long session it stops after INLINE_SECONDS, and the watcher every caller starts reads the whole file.
+    In a hook it never runs past the watchdog: detection and the name service ran before it (#189). When this
+    process started the file's watcher (_HANDED), it also leaves STORE_MARGIN for the hook's answer: a cooperative
+    margin, checked between steps and lines, that the watcher makes up for. When the watcher did not start, the
+    pass keeps its whole time up to the watchdog: never no inline pass and no watcher."""
     import time
-    return bool(_scrub_pass(path, values, refs, until=time.monotonic() + INLINE_SECONDS))
+    from .vault import STORE_MARGIN, hook_window
+    until = time.monotonic() + INLINE_SECONDS
+    window = hook_window()
+    if window is not None:
+        until = min(until, window[0] + window[1] - (STORE_MARGIN if path in _HANDED else 0.0))
+    return bool(_scrub_pass(path, values, refs, until=until))
+
+
+def _spent(until: float | None) -> bool:
+    import time
+    return until is not None and time.monotonic() >= until
 
 
 def _scrub_pass(path: str, values: list[str], refs: list[str], tail_waits: bool = True,
@@ -286,6 +300,8 @@ def _scrub_pass(path: str, values: list[str], refs: list[str], tail_waits: bool 
     named it. The file is read one whole line at a time, so a long session is scrubbed too
     (a 50 MB cap skipped it silently before). Only the content of a record is masked, never
     its structure (json_lines.content_spans, #187)."""
+    if _spent(until):
+        return 0            # the hook's time is up before the first step: the watcher reads the file (#189)
     try:
         if not path or not os.path.exists(path):
             _debug(f"scrub: skipped, path={'missing' if not path else 'absent'}")
@@ -293,6 +309,8 @@ def _scrub_pass(path: str, values: list[str], refs: list[str], tail_waits: bool 
         forms = _scrub_forms(values)
         digits = sorted({v.encode() for v in values if v and v.isdigit() and len(v) >= 6}, key=len, reverse=True)
         if not forms and not digits:
+            return 0
+        if _spent(until):
             return 0
         # binary on Windows: text mode turns \r\n into \n on read, and the in-place write lands at the wrong
         # offset (the GitHub Windows runner, 2026-09-28: the scrubbed records were no longer valid JSON)
@@ -310,6 +328,8 @@ def _scrub_pass(path: str, values: list[str], refs: list[str], tail_waits: bool 
                 if path in _HANDED or not _lock_by(fd, until):
                     _debug("scrub: the transcript is busy, the watcher scrubs it")
                     return 0
+            if _spent(until):
+                return 0    # the wait for the lock used the time
             size = os.fstat(fd).st_size if upto is None else min(upto, os.fstat(fd).st_size)
             # one whole line at a time, and only in the content of a record: a key, an id, a role or a tool name
             # keeps its bytes (#187: a stored `Read` made the tool `****` in the request the client built again)

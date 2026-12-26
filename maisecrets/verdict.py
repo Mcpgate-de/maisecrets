@@ -120,7 +120,7 @@ def hit_sentences(text: str, m, entry, spans) -> tuple:
 
 
 def stored_sentences(entry) -> tuple:
-    """(long, short) of a value the store already held (the exact match of hooks._exact_redact)."""
+    """(long, short) of a value the store already held (the exact match of redaction.places)."""
     return (f"This value is already stored as {entry.ref}. maisecrets masks it wherever it appears exactly.",
             f"already stored as {entry.ref}, masked wherever it appears exactly")
 

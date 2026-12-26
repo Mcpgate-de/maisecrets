@@ -1238,6 +1238,44 @@ def _kv_record_hits(text: str) -> list:
 
 # JSON inside a JSON string and a Python dict repr: the JSON reader on a copy of the same length
 _JSON_STRING_RE = _lazy(r'"((?:[^"\\\n]|\\.){8,200000})"')
+_JSON_CONTENT_RE = _lazy(r'(?:[^"\\\n]|\\.)*')
+_QUOTE_RE = _lazy('"')
+_JSON_ESCAPE_RE = _lazy(r'\\.')
+
+
+def _json_strings(text: str):
+    """The matches of _JSON_STRING_RE, each part of the text read once. Each quote is a start, also an escaped one, and
+    a start inside a string ends where that string ends, with fewer parts: `\\":\\"` many times with no plain quote
+    read the rest of the text from each quote (quadratic, #246)."""
+    pos = 0
+    while True:
+        q = _QUOTE_RE.search(text, pos)
+        if q is None:
+            return
+        s = q.start()
+        e = _JSON_CONTENT_RE.match(text, s + 1).end()
+        m = None
+        if e < len(text) and text[e] == '"':
+            m = _JSON_STRING_RE.match(text, s)
+            if m is None and e - s - 1 > 200000:   # more than 200,000 parts: the first escaped quote with few enough
+                fit = _first_quote_that_fits(text, s + 1, e)
+                m = None if fit < 0 else _JSON_STRING_RE.match(text, fit)
+        if m is not None:
+            yield m
+            pos = m.end()
+        else:   # each later start before e fails too
+            pos = e
+
+
+def _first_quote_that_fits(text: str, start: int, end: int) -> int:
+    """The first escaped quote in text[start:end] (one string) with at most 200,000 parts after it, or -1. A part is
+    one character or a backslash and the character after it."""
+    escapes = [m.start() for m in _JSON_ESCAPE_RE.finditer(text, start, end)]
+    parts = end - start - len(escapes)
+    for k, b in enumerate(escapes):
+        if text[b + 1] == '"' and parts - (b + 2 - start - k - 1) <= 200000:
+            return b + 1
+    return -1
 
 
 def _quoted_json_hits(text: str) -> list:
@@ -1247,7 +1285,7 @@ def _quoted_json_hits(text: str) -> list:
     if '\\":' in text:
         # each string that holds JSON, alone: the text around it blanked, its escaped quotes plain
         inner = [" "] * len(text)
-        for m in _JSON_STRING_RE.finditer(text):
+        for m in _json_strings(text):
             if '\\":' in m.group(1):
                 inner[m.start(1):m.end(1)] = m.group(1).replace('\\"', ' "')
         out += _json_record_hits("".join(inner))
@@ -2862,15 +2900,14 @@ def _hits(text: str, channel: str, regions: tuple, company: list | None = None) 
                 out.append((s, e, kind, typ))
     if _deadline.passed():
         return out
-    if "secret-under-password-column" in want and (
-            "\t" in text or ("|" in text and ("\n" in text or "\r" in text))):
+    if "secret-under-password-column" in want and ("\t" in text or "|" in text):   # a bar pair alone too (#239)
         from .secret_table import secret_table_hits
         from .text_index import spans_of
         out += secret_table_hits(text)
         have = {h[:2] for h in out}
         for a, b in spans_of(text):        # each fields= span alone, as a scan of its string (#208)
             seg = text[a:b]
-            if "\n" in seg and ("|" in seg or "\t" in seg):
+            if "|" in seg or "\t" in seg:     # a table (CR alone too: old Mac tools), or a bar pair alone (#239)
                 for s, e, kind, typ in secret_table_hits(seg):
                     if (s + a, e + a) not in have:
                         have.add((s + a, e + a))

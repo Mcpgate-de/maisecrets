@@ -7,6 +7,11 @@ import bisect
 from .lazy_regex import LazyRx as _LazyRx
 from .wordlists import words as _words
 
+# SQL around a two-column header in the read with odd line ends as LF only: `SELECT` on the line before it and a clause
+# word with a space after it on the line after it (#275)
+_SQL_BEFORE_RE = _LazyRx(r"(?i)\bselect[ \t]*\n\Z")
+_SQL_AFTER_RE = _LazyRx(r"(?i)[ \t]*(?:from|where|into|join)[ \t]+\w")
+
 # a header names what its cells hold by its words (camelCase, _ - . and spaces split them): the last word, or the
 # last two together. A flag (is_secret, has_password) holds no value; `token` alone is often an NLP column
 _HEADER_WORD_RE = _LazyRx(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
@@ -98,7 +103,7 @@ _URL_CELL_RE = _LazyRx(r"(?i)[a-z][a-z0-9+.-]{1,20}://\S+")
 _DATE_OR_VERSION_RE = _LazyRx(r"v?\d{1,4}(?:[-./]\d{1,4}){1,3}")
 
 
-def export_hits(text: str, low: str, path: str, extra: list) -> list:
+def export_hits(text: str, low: str, path: str, extra: list, sql: bool = False) -> list:
     """The values in the password, TOTP and secret columns of a password export: a table whose header row names a
     secret column and an entry column (url, username, name, title, ...), or a secret column alone when the file name
     is an export's (passwords.csv, bitwarden_export.csv, ...). No rule finds a bare password in a cell: an export read
@@ -112,7 +117,7 @@ def export_hits(text: str, low: str, path: str, extra: list) -> list:
     out = []
     pos = 0
     n = len(text)
-    from .text_index import at_field_end, line_starts_inside, next_value, table_end
+    from .text_index import at_field_end, line_starts_inside, next_value, previous_value, table_end
     from .personal import _password_cell
     rows = Rows(text)
     inside = line_starts_inside(text)   # a field that starts inside a line starts a line too (#208)
@@ -141,6 +146,9 @@ def export_hits(text: str, low: str, path: str, extra: list) -> list:
                     # a test table are no header
                 if len(cells) == 2 and not by_name and not all(_NAME_RE.fullmatch(text[a:b]) for a, b in cells):
                     continue   # two columns: names without a space (user_name,password), never `user, password`
+                if sql and len(cells) == 2 and not by_name and _SQL_BEFORE_RE.search(text, max(0, pos - 16), pos) \
+                        and _SQL_AFTER_RE.match(text, nxt):
+                    continue   # `SELECT username,password FROM users,accounts` over lines: a projection (#275)
                 kinds = [_export_column(text[a:b]) for a, b in cells]
                 if "SECRET" in kinds and ("ID" in kinds or by_name) and (best is None or len(cells) > len(best[1])):
                     best = (delim, cells, kinds, nxt, indent)
@@ -159,6 +167,28 @@ def export_hits(text: str, low: str, path: str, extra: list) -> list:
         resume = -1
         table = rows.table(cells, secret_cols, delim, text[line_at:line_at + indented])
         text_mode = text.startswith("\r\n", pos) and text.startswith("\r\r\n", pos - 1)
+
+        def secrets_of(row: list, dest: list) -> None:
+            """The values of the secret cells of `row` into `dest`."""
+            for i in secret_cols:
+                if i < len(row):
+                    a, b = row[i]
+                    while a < b and text[a] in " \t":
+                        a += 1
+                    while b > a and text[b - 1] in " \t":
+                        b -= 1
+                    if b <= a or _not_a_cell_value(text[a:b]) or (weak and _WHITESPACE_RE.search(text, a, b)):
+                        continue   # a two-column table is a weaker sign: a cell with a space there is prose
+                    if indented and not _password_cell(text[a:b]):
+                        continue   # so is a table behind spaces: it can be code
+                    for pa, pb in _outside_placeholders(text, a, b):
+                        dest.append(Match(EXPORT_RULE, "SECRET", text[pa:pb], pa, pb))
+
+        # a header that starts its string may have its rows in the string before (#238): only rows there, each of the
+        # header's width and one that shows a password; they only add findings
+        before_at, before_end = previous_value(text, line_at)
+        for row in table.rows_before(before_at, before_end, text_mode):
+            secrets_of(row, extra)
         if text_mode:       # the header's line ends in CR CR LF: its rows do too
             resume, pos = pos, pos + 2
         elif indented:      # a table behind spaces can be code or a quote: its rows only add, and a header of its own
@@ -184,19 +214,7 @@ def export_hits(text: str, low: str, path: str, extra: list) -> list:
             table.add(row)
             if resume >= 0:
                 rows.spend(nxt - pos)
-            for i in secret_cols:
-                if i < len(row):
-                    a, b = row[i]
-                    while a < b and text[a] in " \t":
-                        a += 1
-                    while b > a and text[b - 1] in " \t":
-                        b -= 1
-                    if b <= a or _not_a_cell_value(text[a:b]) or (weak and _WHITESPACE_RE.search(text, a, b)):
-                        continue   # a two-column table is a weaker sign: a cell with a space there is prose
-                    if indented and not _password_cell(text[a:b]):
-                        continue   # so is a table behind spaces: it can be code
-                    for pa, pb in _outside_placeholders(text, a, b):
-                        (out if resume < 0 else extra).append(Match(EXPORT_RULE, "SECRET", text[pa:pb], pa, pb))
+            secrets_of(row, out if resume < 0 else extra)
             pos = nxt
         pos = pos if resume < 0 else resume
     return out
@@ -241,6 +259,7 @@ class Table:
     def __init__(self, rows: Rows, header: list, secrets: list, delim: str, indent: str = "") -> None:
         text = rows.text
         self.rows, self.text, self.secrets, self.delim = rows, text, secrets, delim
+        self.secret_set = frozenset(secrets)
         self.width = len(header)
         self.urls = {i for i, (a, b) in enumerate(header) if _URL_COLUMN_RE.fullmatch(text[a:b].strip())}
         self.free: set = set()          # columns whose own cells are no URL, whatever the header says
@@ -293,9 +312,38 @@ class Table:
             pos = nxt
         return False
 
+    def rows_before(self, at: int, end: int, text_mode: bool) -> list:
+        """The rows of this table in text[at:end], the string before the header's (#238), or [] unless that string
+        holds rows only: each of the header's width, no header of its own, and one of them shows the table (_shows,
+        with no row of the header's own yet: a URL or a value of three kinds). Each string is read so once at most, by
+        the header that starts the next one; the rows share the budget of the rows past a field. When the budget is
+        spent before the string's end, nothing is read: a part of the rows would read as all of them."""
+        rows, pos, shown = [], at, False
+        while pos < end:
+            if self.text[pos] in "\r\n":
+                return rows if shown and not self.text[pos:end].strip() else []
+            row, nxt = _csv_cells(self.text, self.row_start(pos), self.delim, text_mode)
+            self.rows.spend(nxt - pos)
+            if self.rows.left < 0 or len(row) != self.width or row[-1][1] > end or self._a_header(row):
+                return []   # past the budget, no row of this table, or a header of an export of its own
+            shown = shown or self._shows(row)
+            rows.append(row)
+            pos = nxt
+        return rows if shown else []
+
+    def _a_header(self, row: list) -> bool:
+        """Whether the row is the header of an export, whatever its secret column: each cell a column name, one of
+        them a password's, a secret's or a token's."""
+        from .core import _HEADER_CELL_RE
+        from .personal import _md_column
+        from .secret_table import _secret_column
+        cells = [self.text[a:b].strip() for a, b in row]
+        return all(_HEADER_CELL_RE.fullmatch(c) for c in cells) and any(
+            _export_column(c) == "SECRET" or _secret_column(_md_column(c)) == "password" for c in cells)
+
     def _own_header(self, row: list) -> bool:
         cells = [self.text[a:b].strip() for a, b in row]
-        return any(i not in self.secrets and _export_column(c) == "SECRET" for i, c in enumerate(cells)) \
+        return any(i not in self.secret_set and _export_column(c) == "SECRET" for i, c in enumerate(cells)) \
             and not any(three_kinds(cells[i]) for i in self.secrets)     # a title can be `password` too
 
     def _shows(self, row: list) -> bool:
@@ -354,3 +402,63 @@ def add_rows(text: str, extra: list, found: list) -> None:
         a, b = min([m.start] + [f.start for f in over]), max([m.end] + [f.end for f in over])
         found[lo:hi] = [replace(m, value=text[a:b], start=a, end=b)]
         starts[lo:hi] = [a]
+
+
+
+def span_export_hits(text: str, extra: list, sql: bool = False):
+    """The export hits of each fields= span of `text` (text_index.spans_of) read alone, in the offsets of `text`; the
+    rows that only add findings go to `extra`. A field is no file: no path, as _fields.added. Of spans with one start
+    only the longest is read: it holds every row of the shorter ones. All reads together take at most what the rows of
+    a table past its field may take (Budget): identical or nested spans cost no more than the text."""
+    from dataclasses import replace
+    from .text_index import spans_of
+    longest: dict = {}
+    for a, b in spans_of(text):
+        longest[a] = max(b, longest.get(a, b))
+    budget = Budget(text)
+    for a, b in sorted(longest.items()):
+        if budget.left < b - a:
+            break
+        budget.spend(b - a)
+        seg = text[a:b]
+        more: list = []
+        yield from (replace(m, start=m.start + a, end=m.end + a) for m in export_hits(seg, seg.lower(), "", more, sql))
+        extra += [replace(m, start=m.start + a, end=m.end + a) for m in more]
+
+
+def copy_export_hits(c: str, enabled, path: str, fields, spans, sql: bool = False) -> list:
+    """The export hits of a cleaned copy `c` (core._scan_cleaned_copy), read whole and not only around changed lines: a
+    header in colour or in entities; a header that starts a field there starts a line (#210). The rows that only add
+    come last."""
+    from .core import EXPORT_KEY, EXPORT_RULE, _lower
+    from .text_index import field_spans, window_fields
+    if not (enabled is None or EXPORT_RULE in enabled or EXPORT_KEY in enabled):
+        return []
+    extra: list = []
+    with window_fields(c, fields, 0, len(c)):
+        hits = export_hits(c, _lower(c), path, extra, sql)
+    if spans:   # each fields= span of the copy alone, as in the raw scan: a header only the copy shows (#210)
+        with field_spans(c, spans):
+            hits += list(span_export_hits(c, extra, sql))
+    return hits + extra
+
+
+# the table readers of a copy with odd line ends as LF (#275)
+_LINED_RULES = ("secret-under-password-column", "md-table-personal-column", "csv-personal-column")
+# an odd line end, with a line end directly before or after it: one line end, not a blank line (`\x0c\n`, `\n\u2028`)
+_LINED_RE = _LazyRx("\r?\n[\x0b\x0c\x85\u2028\u2029]|[\x0b\x0c\x85\u2028\u2029]\r?\n|[\x0b\x0c\x85\u2028\u2029]")
+
+
+def lined_table_hits(c: str, enabled, channel: str, path: str, fields, spans) -> list:
+    """VT, FF, NEL, U+2028 and U+2029 end a line for a renderer, not for the rules: the export and the table readers
+    alone, and no other rule, read the whole copy `c` with each as LF, so a table with such line ends is read whole.
+    The copy has the length of `c`; its hits only add (#275)."""
+    from .core import _scan
+    from .text_index import window_fields, window_spans
+    lc = _LINED_RE.sub(lambda m: "\r" * (len(m.group()) - 1) + "\n", c)   # the same length: CRLF for a pair
+    want = [k for k in _LINED_RULES if enabled is None or k in enabled or "personal:" + k in enabled]
+    hits = copy_export_hits(lc, enabled, path, fields, spans, sql=True)
+    if want:
+        with window_fields(lc, fields, 0, len(lc)), window_spans(lc, spans, 0, len(lc)):
+            hits += _scan(lc, set(want), _copy=True, channel=channel, path=path)
+    return hits

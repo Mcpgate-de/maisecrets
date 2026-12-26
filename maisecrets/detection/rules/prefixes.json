@@ -609,7 +609,7 @@
  },
  {
   "id": "canadian-digital-service-gc-notify-api-key",
-  "regex": "gcntfy\\-(?:(?<![A-Za-z0-9_-]gcntfy\\-)|(?<=\\\\[nrt]gcntfy\\-))[a-z0-9_]+\\-[0-9a-f]{8}\\-[0-9a-f]{4}\\-[0-9a-f]{4}\\-[0-9a-f]{4}\\-[0-9a-f]{12}\\-[0-9a-f]{8}\\-[0-9a-f]{4}\\-[0-9a-f]{4}\\-[0-9a-f]{4}\\-[0-9a-f]{12}(?![A-Za-z0-9_-])"
+  "regex": "gcntfy\\-(?:(?<![A-Za-z0-9_-]gcntfy\\-)|(?<=\\\\[nrt]gcntfy\\-))(?:[^\\W_A-Z]|[_-]){1,765}\\-[0-9a-f]{8}\\-[0-9a-f]{4}\\-[0-9a-f]{4}\\-[0-9a-f]{4}\\-[0-9a-f]{12}\\-[0-9a-f]{8}\\-[0-9a-f]{4}\\-[0-9a-f]{4}\\-[0-9a-f]{4}\\-[0-9a-f]{12}(?![A-Za-z0-9_-])"
  },
  {
   "id": "cashfree-secret-key-production",
@@ -1574,5 +1574,21 @@
  {
   "id": "unkey-api-key",
   "regex": "unkey_(?:(?<![A-Za-z0-9_-]unkey_)|(?<=\\\\[nrt]unkey_))[1-9A-HJ-NP-Za-km-z]{8}unkeyv1[1-9A-HJ-NP-Za-km-z]{42}(?![A-Za-z0-9_-])"
+ },
+ {
+  "id": "gitlab-health-check-access-token",
+  "regex": "glhcat-(?:(?<![A-Za-z0-9_-]glhcat-)|(?<=\\\\[nrt]glhcat-)|(?<=[A-Za-z0-9]-glhcat-))[0-9A-Za-z_-]{23,300}\\.[0-9a-z]{2}\\.[0-9a-z]{2}[0-9a-z]{7}(?![A-Za-z0-9_-])"
+ },
+ {
+  "id": "gitlab-job-scoped-runner-token",
+  "regex": "gljsrt-(?:(?<![A-Za-z0-9_-]gljsrt-)|(?<=\\\\[nrt]gljsrt-)|(?<=[A-Za-z0-9]-gljsrt-))eyJ[0-9A-Za-z_-]{17,77}\\.eyJ[0-9A-Za-z_-]{37,8100}\\.[0-9A-Za-z_-]{43}(?![A-Za-z0-9_-])"
+ },
+ {
+  "id": "tuist-api-token",
+  "regex": "tuist_(?:(?<![A-Za-z0-9_-]tuist_)|(?<=\\\\[nrt]tuist_))[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}_[A-Za-z0-9+/]{26}[AEIMQUYcgkosw048]=(?![A-Za-z0-9_-])"
+ },
+ {
+  "id": "mcpgate-service-account-secret",
+  "regex": "svc_secret_(?:(?<![A-Za-z0-9_-]svc_secret_)|(?<=\\\\[nrt]svc_secret_)|(?<=(?<![A-Za-z0-9_-])-svc_secret_)|(?<=\\\\[nrt]-svc_secret_))(?=[a-z_-]{0,42}[A-Z0-9])[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048](?![A-Za-z0-9_])"
  }
 ]
