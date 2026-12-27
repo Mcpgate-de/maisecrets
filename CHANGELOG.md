@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## [0.9.68] - 2026-12-27
+
+### Fixes
+
+- a value after Token or OAuth, and the response of a Digest header, is masked after an Authorization label (75f1ccd)
+- an auth scheme word before a reference that the gateway rewrote is no name (c6b0e06)
+- the AI learns the ssh form that runs without a question (8d4c87e)
+
 ## [0.9.67] - 2026-12-26
 
 - `Detector.findings_with` now adds its key parts (the DER key body of #236, and the Authorization value of #243)
