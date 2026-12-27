@@ -242,6 +242,22 @@ class TokenInsideAPasswordTests(unittest.TestCase):
                 with self.subTest(layout=layout, path=path):
                     self.assertEqual(masked(m for leaf, m in got if leaf.path == path), set(range(len(value))))
 
+    def test_a_wider_value_spreads_to_a_string_with_the_same_path(self):
+        # #290: the keys 1 and "1" (True and "true", None and "null") give one path; the spread knew a string by its
+        # path, searched the password twice and skipped the note: abc. and !x9 stayed in clear there
+        value = f"abc.{runner_token()}!x9"
+        pw, note = "password=" + value, "note " + value + " end"
+        whole = set(range(5, 5 + len(value)))
+        det = detect.Detector()
+        for a, b in ((1, "1"), ("1", 1), (True, "true"), ("true", True), (None, "null"), ("null", None), ("x", "y")):
+            for first in ("pw", "note"):
+                obj = {a: pw, b: note} if first == "pw" else {a: note, b: pw}
+                for layout in ("lines", "json"):
+                    got = leaves.findings_by_leaf(det, obj, "tool", layout=layout)
+                    with self.subTest(keys=(a, b), first=first, layout=layout):
+                        self.assertEqual(masked(m for leaf, m in got if leaf is not None and leaf.value == note),
+                                         whole)
+
     def test_a_string_gets_no_part_outside_the_wider_hit_that_holds_the_token(self):
         # a value with two tokens: only the rest of the one inside `token=` is added, nothing of the label before
         tok = runner_token()
