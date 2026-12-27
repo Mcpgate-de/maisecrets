@@ -1,0 +1,11 @@
+# c21-a-zsh-function-table-asks: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-a-zsh-function-table-asks"
+control = "C21"
+serves = ["M3.4"]
+statement = "With ssh_consent on, an ssh word in a line that writes a zsh function or alias table asks (unknown): functions[ls]='…', functions+=( ls '…' ), a nested subscript, ${functions[ls]::=…}, typeset, set -A or read -A with the table name, for functions, aliases, galiases, saliases and the dis_ forms (#287). The rule is conservative: it does not prove that zsh runs the value on that line."
+runner = ["tests/test_ssh_hidden_word.py::ZshTableTests::test_a_function_or_alias_from_a_zsh_table_asks"]
+
+[proof]
+file = "maisecrets/ssh_line.py"
+find = "    if re.search(_TABLES, command):"
+replace = "    if False and re.search(_TABLES, command):"
