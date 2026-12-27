@@ -1,0 +1,11 @@
+# c21-a-launcher-option-cluster-or-env-split-program-asks: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-a-launcher-option-cluster-or-env-split-program-asks"
+control = "C21"
+serves = ["M3.4"]
+statement = "With ssh_consent on, a launcher's options are also read as getopt reads them, from the words the parser stripped: in sudo -iu root \"$C\" and doas -nu root \"$C\" the cluster takes root as its value, so the variable program asks (unknown); env -S \"$C …\", env -S\"$C …\" and --split-string= start the first word of their value, which asks when it is built at run time (#288). The walk of #286 stays, so this only adds questions."
+runner = ["tests/test_ssh_script_and_launcher_forms.py::LauncherFormTests::test_a_launcher_option_cluster_or_env_split_before_a_variable_program_asks"]
+
+[proof]
+file = "maisecrets/ssh_line.py"
+find = "    more = [_launched_at(words, k, plain, walks, True, splits) for k in starts + [first] if k >= 0]"
+replace = "    more = []"
