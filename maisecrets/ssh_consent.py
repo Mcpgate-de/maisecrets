@@ -2043,9 +2043,12 @@ def _quiet_continuation(command: str, segs: list[dict], k: int, data_only) -> bo
     return True
 
 
-def _dynamic_word(command: str, sg: dict) -> bool:
-    """The part's command word is built at run time: $x, ${…}, $_, `…`, $(…) (the parser's command word)."""
-    return sg.get("cmd", "").lstrip('"').startswith(("$", "`"))
+def _dynamic_word(command: str, sg: dict, ctxs: "list[str] | None" = None) -> bool:
+    """The part's command word is built at run time: $x, ${…}, $_, `…`, $(…) (the parser's command word). With ctxs
+    also a program the parser word does not show (#286, ssh_line._hidden_program)."""
+    if sg.get("cmd", "").lstrip('"').startswith(("$", "`")):
+        return True
+    return ctxs is not None and _hidden_program(command, sg, ctxs)
 
 
 # #141: `for s in bash zsh; do $s FILE; done` builds its command word from a list of literal words (field ask of
@@ -2190,6 +2193,10 @@ def _moved(name: str) -> Callable:
 
 
 _data_mention = _moved("_data_mention")
+_hidden_program = _moved("_hidden_program")
+_runs_text_parts = _moved("_runs_text_parts")
+_written_word = _moved("_written_word")
+_zsh_table = _moved("_zsh_table")
 _expand_targets = _moved("_expand_targets")
 _in_substitution = _moved("_in_substitution")
 _inert_text = _moved("_inert_text")
@@ -2287,8 +2294,8 @@ def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match",
     later = segs[k + 1:] if seg else segs
     # 2. another part runs text: a command word built at run time, $_, fc, eval (also in a function the line calls).
     # The line names the word, and no parser can tell which text that part runs (S=ssh; $S, x=$(echo …); $x, … ; $_)
-    for sg in segs:
-        if sg is seg or not (_dynamic_word(command, sg) or _base(sg.get("cmd", "")) in {"eval", "fc"}):
+    for sg, runs in zip(segs, _runs_text_parts(command, segs, ctxs)):
+        if sg is seg or not runs:
             continue
         looped = _loop_word(command, sg, parse) if _dynamic_word(command, sg) else None
         if looped is None:
@@ -2296,10 +2303,15 @@ def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match",
         if looped:
             return _Why(f"'{raw}' in a line whose loop runs a command word ({looped})")
         # #141: every word of the loop put in, the line starts nothing
+    if _zsh_table(command, ctxs, segs):
+        return _Why(f"'{raw}' in a line that defines a zsh function or alias through its table")     # #287
     if not seg:
         return _Why(f"'{raw}' where this hook cannot read the call")
-    if _dynamic_word(command, seg):
+    if _dynamic_word(command, seg, ctxs):            # each part is read once (ssh_line._part_info)
         return _Why(f"'{raw}' in a command word built at run time")
+    first = _written_word(command, seg, ctxs, 0) if words else ""
+    if words and first != words[0] and _base(first) == word:
+        return _Why(f"'{raw}' started as a program this hook cannot read")     # "ssh", \ssh beside "$(…)" (#286)
     if seg.get("env_split"):
         return _Why(f"'{raw}' in the command env -S builds")             # env -S 'ssh host' (codex, round 8)
     if cmd in _SHELLS | _RUN_TEXT | {"at", "batch", "xargs", "parallel"} and "<<<" in command[seg["start"]:pos]:
@@ -2811,7 +2823,7 @@ def _set_names(cmd: str, words: list[str]) -> list[str]:
 def _part_change(command: str, sg: dict, ctxs: list[str], judge: "Callable[[str], bool] | None" = None) -> str:
     """Why the part sg can change a later ssh call: a variable it sets, an alias, a hash, a sourced file."""
     cmd = sg.get("cmd", "").lower()
-    if _dynamic_word(command, sg):
+    if _dynamic_word(command, sg, ctxs):
         return "a command word built at run time in the same command"
     risky, after_op = "", False
     for tok in _SHELL_WORD.findall(command[sg["start"]:sg["end"]]):

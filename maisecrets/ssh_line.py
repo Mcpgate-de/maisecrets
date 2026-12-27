@@ -2,7 +2,8 @@
 
 Part C reads a sourced file of plain settings; part D finds text that its program keeps as data and the
 closed list of parts that may stand beside such a route; the joined pass classifies the text with each
-backslash-newline removed. ssh_consent calls these through thin wrappers, so its import of this module
+backslash-newline removed. The last part (#286, #287) finds a program that the parser does not show as its
+command word and a zsh function table. ssh_consent calls these through thin wrappers, so its import of this module
 stays late."""
 from __future__ import annotations
 
@@ -19,11 +20,13 @@ from .ssh_consent import (  # noqa: F401
     _HEAD_ASSIGN,
     _RANK,
     _RUN_TEXT,
+    _SETS_NAMES,
     _SHELLS,
     _TEXT_SAFE_CMDS,
     _TOKEN_RE,
     _base,
     _classify,
+    _dequote,
     _dynamic_word,
     _hooks,
     _plain,
@@ -569,3 +572,194 @@ def _joined(command: str) -> str:
     (`bash -c '…'`, `eval`, a heredoc into sh, a file it runs). A conservative pass: it also joins in single quotes
     and in comments, where bash does not. An even total number of consecutive backslashes keeps the newline."""
     return _CONTINUED.sub(lambda m: m.group(1), command) if "\\\n" in command else command
+
+
+# #286: a program word the parser does not show as its command word: "$C" beside a quoted "$(…)" (the parser keeps
+# its masked words when the real words do not split, so the word reads "QQQ), and the program of xargs, parallel,
+# find -exec and of a launcher there (env, sudo, timeout …). Each part is read once; every ssh word of a line asks
+# again about every part, so the answers stay per part (Gate A and B round 2: a rescan per word was cubic).
+# A launcher: its options with a value, its words before the program
+_WRAP = {"env": ({"-u", "--unset", "-C", "--chdir", "-S", "--split-string", "-P"}, 0),
+         "genv": ({"-u", "--unset", "-C", "--chdir", "-S", "--split-string", "-P"}, 0),
+         "sudo": ({"-u", "-g", "-h", "-p", "-C", "-U", "-T", "-r", "-t", "-D", "--user", "--group", "--host"}, 0),
+         "doas": ({"-u", "-C"}, 0), "timeout": ({"-s", "--signal", "-k", "--kill-after"}, 1),
+         "gtimeout": ({"-s", "--signal", "-k", "--kill-after"}, 1), "nice": ({"-n", "--adjustment"}, 0),
+         "ionice": ({"-c", "-n", "-p", "--class", "--classdata"}, 0), "stdbuf": ({"-i", "-o", "-e"}, 0),
+         "exec": ({"-a"}, 0), "time": ({"-f", "-o", "--format", "--output"}, 0), "caffeinate": ({"-t", "-w"}, 0),
+         "command": (set(), 0), "builtin": (set(), 0), "nohup": (set(), 0), "chronic": (set(), 0),
+         "setsid": (set(), 0), "chrt": (set(), 1), "taskset": (set(), 1), "flock": ({"-w", "-E", "--timeout"}, 1),
+         "watch": ({"-n", "--interval", "-d"}, 0), "unbuffer": (set(), 0)}
+_XARGS_VALUED = {"-I", "-n", "-L", "-P", "-d", "-E", "-s", "-a", "-j", "-S", "-R", "--delimiter", "--max-args",
+                 "--max-lines", "--max-procs", "--arg-file", "--eof", "--max-chars", "--process-slot-var", "--jobs",
+                 "--sshlogin", "--joblog", "--results", "--colsep", "--timeout", "--delay", "--tagstring", "--halt",
+                 "--env", "--workdir", "--wd", "--basefile", "--bf", "--return", "--transferfile", "--tf",
+                 "--sshloginfile", "--slf", "--memfree", "--load", "--nice", "--retries", "-N"}
+_FIND_RUNS = {"-exec", "-execdir", "-ok", "-okdir"}
+_BODY = ("hd", "hdq", "hdx")            # the parser's contexts of a heredoc body
+_PART_SEEN: dict = {}                   # id of a part: (part, ctxs, command, [spans, hidden program or None])
+
+
+def _part_info(command: str, sg: dict, ctxs: list[str]) -> list:
+    got = _PART_SEEN.get(id(sg))
+    if got and got[0] is sg and got[1] is ctxs and got[2] is command:
+        return got[3]
+    info = [_word_spans(command, sg, ctxs), None]
+    if len(_PART_SEEN) > 128:
+        _PART_SEEN.clear()
+    _PART_SEEN[id(sg)] = (sg, ctxs, command, info)
+    return info
+
+
+def _word_spans(command: str, sg: dict, ctxs: list[str]) -> "list[tuple[int, int] | None]":
+    """Where each of the parser's words of the part stands in the text: the masked tokens when the parser kept them
+    (split also at a quoted newline, as the masked text keeps it), else the tokens whose quotes removed give the
+    word; None for each word when neither fits (a joined line: the joined pass reads it, _with_joined)."""
+    words = sg.get("words") or []
+    a, b = sg["start"], sg["end"]
+    for nl in (True, False):
+        toks, start = [], None
+        for i in range(a, b):
+            ch = command[i]
+            if ch.isspace() and (ctxs[i] == "" or nl and ch == "\n"):
+                if start is not None:
+                    toks.append((start, i))
+                    start = None
+            elif start is None:
+                start = i
+        if start is not None:
+            toks.append((start, b))
+        off = len(toks) - len(words)
+        if off < 0:
+            continue
+        toks = toks[off:]
+        if nl and all("".join(c if ctxs[j] == "" else "Q" for j, c in enumerate(command[s:e], s)) == w
+                      for (s, e), w in zip(toks, words)):
+            return toks
+        if not nl and all(_dequote(command[s:e]) == _dequote(w) for (s, e), w in zip(toks, words)):
+            return toks
+    return [None] * len(words)
+
+
+def _expands_at(command: str, ctxs: list[str], s: int) -> bool:
+    """The word at s, read on past a $(…) whose parenthesis ended the part (at most 512 characters): its program name,
+    after the last / outside $(…), double quotes skipped, starts with $ or a backtick. So "$C" and "$(which x)" do;
+    "$(pwd)/x.sh", "$HOME/bin/tool" and '$tool' do not."""
+    depth, ticks, last, i, end = 0, False, s - 1, s, min(len(command), s + 512)
+    while i < end:
+        ch, cx = command[i], ctxs[i]
+        if cx == "" and not ticks and not depth and (ch.isspace() or ch in ";&|<>)"):
+            break
+        if cx in ("", "dq"):
+            if ch == "`" and command[i - 1:i] != "\\":
+                ticks = not ticks
+            elif ch == "(" and (depth or command[i - 1:i] == "$"):
+                depth += 1
+            elif ch == ")" and depth:
+                depth -= 1
+        if ch == "/" and not depth and not ticks:
+            last = i
+        i += 1
+    k = last + 1
+    while k < i and command[k] == '"':
+        k += 1
+    return k < i and command[k] in "$`"
+
+
+def _launched_at(words: list[str], k: int, plain: Callable, memo: dict) -> int:
+    """The program after the launchers that start at k: env -u X sudo -u u timeout 5 "$C" gives the index of "$C".
+    memo keeps the answer per launcher of the part: walks from each -exec overlap (env -u takes the next -exec as its
+    value), and each launcher is walked once (Codex, final gate B1: quadratic)."""
+    path = []
+    while True:                                # each launcher moves k on by one word at least
+        if k in memo or not 0 <= k < len(words) or _base(plain(k)) not in _WRAP:
+            end = memo.get(k, k)
+            for p in path:
+                memo[p] = end
+            return end
+        path.append(k)
+        name = _base(plain(k))
+        valued, before = _WRAP[name]
+        k += 1
+        while k < len(words):
+            w = plain(k)
+            if w == "--":
+                k += 1
+                break
+            if w.startswith("-") and len(w) > 1:
+                k += 2 if w in valued else 1
+            elif name in ("env", "genv", "sudo", "doas") and re.match(r"[A-Za-z_]\w*=", w):
+                k += 1
+            else:
+                break
+        k += before
+
+
+def _hidden_program(command: str, sg: dict, ctxs: list[str]) -> bool:
+    """The part starts a program built at run time that its parser command word does not show (#286)."""
+    info = _part_info(command, sg, ctxs)
+    if info[1] is not None:
+        return info[1]
+    words, spans = sg.get("words") or [], info[0]
+    if spans and spans[0] and ctxs[spans[0][0]] in _BODY:
+        info[1] = False                       # heredoc text: the rules of heredocs read it
+        return False
+
+    def plain(j: int) -> str:                 # a masked word as written, its quotes removed
+        return _dequote(command[spans[j][0]:spans[j][1]]) if "Q" in words[j] and spans[j] else words[j]
+
+    memo: dict = {}
+    at = [_launched_at(words, 0, plain, memo)] if words else []
+    name = _base(plain(0)) if words else ""
+    if name in ("xargs", "parallel"):
+        k = 1
+        while k < len(words) and (plain(k).startswith("-") or plain(k).isdigit() or plain(k) in ("{}", ":::")):
+            k += 2 if plain(k) in _XARGS_VALUED else 1
+        at.append(_launched_at(words, k, plain, memo))
+    if words and (name == "find" or plain(0).startswith("-")):      # the parser starts a new part after \;
+        at += [_launched_at(words, j + 1, plain, memo) for j in range(len(words) - 1) if plain(j) in _FIND_RUNS]
+    info[1] = any(_expands_at(command, ctxs, spans[j][0]) if spans[j] else
+                  words[j].lstrip('"').startswith(("$", "`")) for j in at if 0 <= j < len(words))
+    return info[1]
+
+
+def _written_word(command: str, sg: dict, ctxs: list[str], k: int) -> str:
+    """The parser's word k of the part as written, its quotes removed: \\ssh and "ssh" read ssh."""
+    span = _part_info(command, sg, ctxs)[0][k]
+    return _dequote(command[span[0]:span[1]]) if span else (sg.get("words") or [""])[k]
+
+
+_RUNS_TEXT_LAST: dict = {}       # "last": (segs, ctxs, command, answer)
+
+
+def _runs_text_parts(command: str, segs: list[dict], ctxs: list[str]) -> "tuple[bool, ...]":
+    """For each part: its command word is built at run time (_dynamic_word with ctxs), or it is eval or fc."""
+    last = _RUNS_TEXT_LAST.get("last")
+    if last and last[0] is segs and last[1] is ctxs and last[2] is command:
+        return last[3]
+    out = tuple(_dynamic_word(command, sg, ctxs) or _base(sg.get("cmd", "")) in {"eval", "fc"} for sg in segs)
+    _RUNS_TEXT_LAST["last"] = (segs, ctxs, command, out)
+    return out
+
+
+# #287: zsh defines a function or an alias through these tables: functions[ls]='…', functions+=( ls '…' ),
+# ${functions[ls]::=…}, functions[${a[1]}]=…, read in the plain text (a quoted name is text); and a table name as an
+# argument of a builtin that sets names (typeset -g "functions[ls]=…", set -A functions …, read -A functions)
+_TABLES = r"(?:dis_)?(?:functions|aliases|galiases|saliases)"
+_ZSH_TABLE = re.compile(r"(?:^|[\s;&|(){}])" + _TABLES + r"(?:\[(?:[^\[\]\n]|\[[^\[\]\n]*\])*\])?(?:\+|::?)?=")
+_TABLE_WORD = re.compile(_TABLES + r"(?:\[.*\])?(?:\+?=.*)?", re.S)
+_ZSH_LAST: dict = {}             # "last": (ctxs, command, answer)
+
+
+def _zsh_table(command: str, ctxs: list[str], segs: list[dict]) -> bool:
+    last = _ZSH_LAST.get("last")
+    if last and last[0] is ctxs and last[1] is command:
+        return last[2]
+    hit = False
+    if re.search(_TABLES, command):
+        hit = bool(_ZSH_TABLE.search(command) and _ZSH_TABLE.search(
+            "".join(ch if cx == "" else " " for ch, cx in zip(command, ctxs)))) or any(
+            _base(sg.get("cmd", "")) in _SETS_NAMES | {"set"} and any(
+                _TABLE_WORD.fullmatch(_written_word(command, sg, ctxs, k))
+                for k in range(1, len(sg.get("words") or []))) for sg in segs)
+    _ZSH_LAST["last"] = (ctxs, command, hit)
+    return hit

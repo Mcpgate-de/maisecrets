@@ -245,6 +245,17 @@ a to-do.
   or a Wi-Fi key that stands without a label (the step of #240 reads fields of an API answer, not a tool result). `git log` over `ssh -t` starts the host's pager, which waits until the call
   times out, and with `log.showSignature` in the host's git configuration it starts gpg. A question before
   such a read gave no protection of the output either: the person approves the command, not what it prints.
+- **With ssh consent on, some programs built at run time are not read (#286, #287).** The check reads the ssh starts
+  that the command line shows to an agent that does not try to hide them (C21). It asks when a line that names ssh
+  also runs a program built at run time: `$C`, `"$C"` or `\ssh` beside a quoted `"$(…)"`, the program of `xargs`,
+  `parallel` or `find -exec`, and that program behind a launcher it knows (`env`, `sudo`, `nohup`, `timeout N`,
+  `setsid`, `flock`, `watch`, `chrt`, `taskset` and others). A path whose last part is a fixed name
+  (`"$(pwd)/x.sh"`) is not such a program. It also asks when the line writes a zsh function or alias table
+  (`functions[ls]='…'`, `functions+=( … )`, a nested subscript, `typeset`, `set -A` or `read -A` with the table
+  name, for `aliases`, `galiases`, `saliases` and the `dis_` forms too); this rule is conservative and also asks
+  where zsh does not run the value on that line. It does not read a launcher it does not know (`busybox "$C"`), a
+  program that a nested shell gets as an argument (`sh -c '"$0" …' "$C"`), or a program name that the line builds
+  with no ssh word in it (`$'\x73sh'`, `printf`): such a line can run an ssh write without a question.
 - **The status knows the mod only from its rows in `hooks.log`.** The mod
   writes one at the session start, for each prompt it checks, and once per new
   session id one second after its first prompt (after `/clear` or a resume).
