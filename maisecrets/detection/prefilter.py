@@ -20,6 +20,7 @@ from . import registry as _registry
 
 MIN = 3
 NONE = ("", False)
+LITERAL_MATCHERS = ("", "regex", "digest")   # the matchers whose every hit holds the literals of the regex
 
 
 def any_keyword(keywords: tuple, low: str, known: dict) -> bool:
@@ -62,9 +63,10 @@ def _known() -> dict:
 def leading_literal(regex, matcher: str, keywords: tuple, source: str) -> tuple:
     """(literal, ignore_case) that every match of the regex starts with, or NONE: the leading literal characters of
     the pattern, at least MIN. NONE for a rule with keywords (they gate it already), a rule of your own, a rule that
-    does not run as one regex, and a pattern the parser cannot read (never a lost hit)."""
+    does not run as one regex, and a pattern the parser cannot read (never a lost hit). The Digest matcher reads a
+    list whose response its regex names, so the literals of the regex hold for it too."""
     pattern = getattr(regex, "pattern", None)
-    if keywords or source == "user" or matcher not in ("", "regex") or not isinstance(pattern, str):
+    if keywords or source == "user" or matcher not in LITERAL_MATCHERS or not isinstance(pattern, str):
         return NONE
     hit = _known().get(literal_key(pattern, regex.flags))
     if isinstance(hit, list) and len(hit) in (2, 3) and isinstance(hit[0], str):
@@ -220,7 +222,7 @@ def required_literals(rule, source: str) -> tuple:
     one regex and has no other gate (a keyword, a leading literal or a context word that it needs)."""
     regex, pattern = rule.regex, getattr(rule.regex, "pattern", None)
     gated = rule.keywords or rule.prefix[0] or (rule.context and (rule.require_context or rule.score < 0.5))
-    if gated or source == "user" or rule.matcher not in ("", "regex") or not isinstance(pattern, str):
+    if gated or source == "user" or rule.matcher not in LITERAL_MATCHERS or not isinstance(pattern, str):
         return ()
     hit = _known().get(literal_key(pattern, regex.flags))
     if isinstance(hit, list) and len(hit) == 3 and isinstance(hit[2], list):
