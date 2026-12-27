@@ -2,7 +2,7 @@
 belief = "c1-a-field-start-is-a-line-start-for-every-anchored-rule"
 control = "C1"
 serves = ["M1.3"]
-statement = "In a record scan (findings_by_leaf, layout lines) and in findings() with fields= (a span with or without a label), a string or a span that stands behind its label and holds a line break is read once more alone, after a line break and before what follows it in the text, as the gateway's second scan reads it: by every rule that anchors at a line start (^ in multi-line mode or a lookbehind on a line break, a rule of the caller's own too), the label and literal rules, the key/value and bank-block readers and the Markdown key/value rows. A Redis AUTH line, Strapi's APP_KEYS, a Kubernetes env entry, a Markdown key/value row, a key/value block with a person key and the name above a bank block are found there as after their label on a line of their own. The scan of before runs first and stays whole; a hit of the string alone is added only where it overlaps no finding, it reads nothing of another field, a new value spreads to the other strings of the record, a string of one line keeps its reading, a span apart from others is always read, a detector that wraps one reads with its own rules, the deadline stops the step with ScanIncomplete, and a rule that its time budget took out is not read again (#245)."
+statement = "In a record scan (findings_by_leaf, layout lines) and in findings() with fields= (a span with or without a label), a string or a span that stands behind its label and holds a line break is read once more alone, after a line break and before what follows it in the text, as the gateway's second scan reads it: by every rule that anchors at a line start (^ in multi-line mode or a lookbehind on a line break, a rule of the caller's own too), the label and literal rules, the key/value and bank-block readers and the Markdown key/value rows. A Redis AUTH line, Strapi's APP_KEYS, a Kubernetes env entry, a Markdown key/value row, a key/value block with a person key and the name above a bank block are found there as after their label on a line of their own. The scan of before runs first and stays whole; a hit of the string alone is added only where it overlaps no finding (or, since #284, replaces findings it holds whole: c1-a-longer-hit-at-a-field-start-takes-the-union-of-the-findings-it-holds), it reads nothing of another field, a new value spreads to the other strings of the record, a string of one line keeps its reading, a span apart from others is always read, a detector that wraps one reads with its own rules, the deadline stops the step with ScanIncomplete, and a rule that its time budget took out is not read again (#245)."
 kind = "invariant"
 runner = ["tests/test_field_start_is_a_line_start.py::GatewayShapes::test_a_record_scan_finds_each_shape_at_a_field_start_as_the_second_scan_does",
           "tests/test_field_start_is_a_line_start.py::GzipPool::test_records_with_a_different_gzip_run_each_inflate_each_run_once_from_one_pool",
@@ -135,8 +135,8 @@ replace = '''            part, tail = text[a:b], text[b:b + 2]'''
 [[proof]]
 path = "a record string is read before a line break"
 file = "maisecrets/detection/field_lines.py"
-find = '''_on(leaf.value, on), channel, kwargs.get("path", ""), "\n")'''
-replace = '''_on(leaf.value, on), channel, kwargs.get("path", ""), "")'''
+find = '''                got = _alone(v, _on(v, on), channel, p, "\n")'''
+replace = '''                got = _alone(v, _on(v, on), channel, p, "")'''
 
 [[proof]]
 path = "the string alone is read after a line break"
@@ -159,7 +159,7 @@ replace = '''    return added(text, kept, [sp[:2] for sp in spans], channel, pat
 [[proof]]
 path = "a record scan reads its strings"
 file = "maisecrets/detection/leaves.py"
-find = '''            new = run(record_added, found, every, lab, channel, kwargs)
+find = '''            new = run(record_added, found, every, lab, channel, kwargs, later)
 '''
 replace = '''            new = []
 '''
@@ -203,8 +203,8 @@ replace = '''            if True:'''
 [[proof]]
 path = "a test marker before a span makes a fixture"
 file = "maisecrets/detection/field_lines.py"
-find = '''        if not core.is_fixture(m, text, path) and taken.take(m.start, m.end):'''
-replace = '''        if taken.take(m.start, m.end):'''
+find = '''            if core.is_fixture(m, text, path):'''
+replace = '''            if False:'''
 
 [[proof]]
 path = "findings_with takes the step"
@@ -288,8 +288,8 @@ replace = '''    if True:'''
 [[proof]]
 path = "the fixtures are checked after every read"
 file = "maisecrets/detection/field_lines.py"
-find = '''            todo.append((a, seen[part, tail]))'''
-replace = '''            out += _kept(text, path, taken, [(a, seen[part, tail])])'''
+find = '''            todo.append((a, got, extra, part, ("", tail) if tail else ("",)))'''
+replace = '''            out += _kept(text, path, taken, [(a, got, extra, part, ("", tail) if tail else ("",))], items)'''
 
 [[proof]]
 path = "a cut of findings_with keeps the key parts"
