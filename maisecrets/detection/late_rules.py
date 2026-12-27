@@ -47,19 +47,28 @@ _HEX40_RE = _LazyRx(r"[0-9a-f]{40}")
 _GITEA_NAME_RE = _LazyRx(GITEA_NAME + r"\Z")
 # an escaped line break or tab of JSON text: an odd run of 1, 3 or 5 backslashes before n, r or t (as the rule)
 _AUTH_ESC = r"(?<=(?<!\\)\\[nrt])|(?<=(?<!\\)\\\\\\[nrt])|(?<=(?<!\\)\\\\\\\\\\[nrt])"
-_AUTH_HINT_RE = _LazyRx(r"(?:(?<![A-Za-z0-9_])|" + _AUTH_ESC + r")(?ai:authorization)(?![A-Za-z0-9_])")
-_SCHEME_RE = _LazyRx(r"(?ai:bearer|basic)")   # ASCII case only, as the rule
+_AUTH_HINT_RE = _LazyRx(r"(?:(?<![A-Za-z0-9_])|(?<=(?ai:http_))|(?<=(?ai:proxy_))|" + _AUTH_ESC
+                        + r")(?ai:authorization)(?![A-Za-z0-9_])")   # HTTP_ and PROXY_ too, as the label (#282)
+_SCHEME_RE = _LazyRx(r"(?ai:bearer|basic|token|oauth|digest)")   # ASCII case only, as the rule
 # a scheme word anywhere in the value of an Authorization field, as auth-scheme reads the exact word anywhere: the
 # matches of auth-scheme's own regex in ASCII case, found as finditer finds them (a scheme word inside a match is not
 # read again, `basic /bearer <value>` fails at basic and matches at bearer); each, with the run up to the next white
-# space after it (_FIELD_TAIL_RE, the context the filters read), is scanned after _AUTH_LABEL
+# space after it (_FIELD_TAIL_RE, the context the filters read), is scanned after _AUTH_LABEL. Token and OAuth (#282)
+# are found apart, so a match of them never hides a Bearer match inside it (`OAuth x/bearer <value>`). A Digest list
+# is read at the start of the field only
 _FIELD_SCHEME_RE = _LazyRx(r"(?<![\w-])(?ai:bearer|basic)[ \t]+[A-Za-z0-9._~+/=-]{16,}")
+_FIELD_TOKEN_RE = _LazyRx(r"(?<![\w-])(?ai:token|oauth)[ \t]+(?:[A-Za-z0-9._~+/=-]|\\{1,3}/){16,}")
 _FIELD_TAIL_RE = _LazyRx(r"\S*")
 _DISGUISE_RE = _LazyRx(r"[^\x00-\x7f]|[&\x1b]")   # a character that normalise.py can take out or change
 AUTH_ID = "auth-scheme-any-case"
+DIGEST_ID = "auth-scheme-digest-response"   # the response of a Digest list after the label (#282): scanned as AUTH_ID
+AUTH_IDS = frozenset((AUTH_ID, DIGEST_ID))
 _MIN_REST = 16   # the minimum length of the value of auth-scheme and auth-scheme-any-case
-# the names of an Authorization field, compared in ASCII case and whole (aUtHoRiZaTiOn, not -authorization)
-_AUTH_NAMES = frozenset(("authorization", "proxy-authorization", "proxy_authorization", "proxyauthorization"))
+_ESCAPED_SLASH_RE = _LazyRx(r"\\{1,3}/")   # a rest from a JSON-escaped slash on continues the value before it
+# the names of an Authorization field, compared in ASCII case and whole (aUtHoRiZaTiOn, not -authorization); the
+# CGI and Django names with HTTP_ too (#282)
+_AUTH_NAMES = frozenset(("authorization", "proxy-authorization", "proxy_authorization", "proxyauthorization",
+                         "http_authorization", "http_proxy_authorization"))
 
 
 # the label that a field named Authorization or Proxy-Authorization puts before its value for the late scan (#243):
@@ -81,6 +90,21 @@ def switched_off(rule_id: str, ids: frozenset) -> bool:
 def listed(rule_id: str, ids: frozenset) -> str:
     """The id on the allow list that switches the rule off: auth-scheme for auth-scheme-any-case."""
     return rule_id if rule_id in ids or rule_id.split("#", 1)[0] in ids else SWITCHED_WITH[rule_id]
+
+
+def overlapping(rx, text: str):
+    """The matches of auth-scheme-any-case, each tried from its own label: the next search starts one character after
+    the start of a match, not at its end. After Bearer and Basic the value class of next takes `/Authorization` of a
+    next header (`<value>/Authorization: bearer <value>`); the match at that label still comes (#282). Its value starts
+    after the end of the match before, so no hit overlaps another. Each search reads a match again at most once."""
+    rx = rx._for(text) if hasattr(rx, "_for") else rx
+    pos = 0
+    while True:
+        m = rx.search(text, pos)
+        if m is None:
+            return
+        yield m
+        pos = m.start() + 1
 
 
 def auth_field(path) -> bool:
@@ -225,15 +249,17 @@ def _scheme_parts(text: str, a: int, b: int, channel: str = "prompt") -> list:
     at white space in the copy (`&#32;` is a blank there). A part overlaps the next one of its list at most by the run
     after its match: no quadratic step. The whole field is scanned too: a scheme word with
     a disguise in it is read there, at its start."""
-    parts = [(m.start(), _FIELD_TAIL_RE.match(text, m.end(), b).end()) for m in _FIELD_SCHEME_RE.finditer(text, a, b)]
+    parts = sorted((m.start(), _FIELD_TAIL_RE.match(text, m.end(), b).end())
+                   for rx in (_FIELD_SCHEME_RE, _FIELD_TOKEN_RE) for m in rx.finditer(text, a, b))
     if channel == "tool" and _DISGUISE_RE.search(text, a, b):
         field = text[a:b]
         n = _plain(field)
         if n is not None and n.text is not field:
             copy = []
-            for m in _FIELD_SCHEME_RE.finditer(n.text):
+            for m in (m for rx in (_FIELD_SCHEME_RE, _FIELD_TOKEN_RE) for m in rx.finditer(n.text)):
                 x, y = n.span(m.start(), _FIELD_TAIL_RE.match(n.text, m.end()).end())   # its run ends in the copy
                 copy.append((a + x, a + y))
+            copy.sort()
             merged: list = []
             for p in heapq.merge(parts, copy):   # both in order: one pass; one part for each start, the longer run
                 if merged and merged[-1][0] == p[0]:
@@ -352,15 +378,15 @@ def added(text: str, hits: list, enabled, rule_list, channel: str, path: str, au
     from . import pem_matches as _pem
     if rule_list is not None:
         late_rules = [r for r in rule_list if r.id in LATE_IDS]
-        other = [r for r in late_rules if r.id != AUTH_ID and r.id not in LAST_IDS]
-        mine = [r for r in late_rules if r.id == AUTH_ID]
+        other = [r for r in late_rules if r.id not in AUTH_IDS and r.id not in LAST_IDS]
+        mine = [r for r in late_rules if r.id in AUTH_IDS]
         keys = [r for r in rule_list if r.id == PEM_ID]
         lasts = [r for r in late_rules if r.id in LAST_IDS]
         other_on = mine_on = keys_on = last_on = None
     else:
         on = {r.id for r in core.rules() if r.id in LATE_IDS | {PEM_ID} and (enabled is None or r.id in enabled
                                                                              or r.key in enabled)}
-        other_on, mine_on, keys_on = on - {AUTH_ID, PEM_ID} - LAST_IDS, on & {AUTH_ID}, on & {PEM_ID}
+        other_on, mine_on, keys_on = on - AUTH_IDS - {PEM_ID} - LAST_IDS, on & AUTH_IDS, on & {PEM_ID}
         last_on = on & LAST_IDS
         other = mine = keys = lasts = None
 
@@ -401,9 +427,10 @@ def added(text: str, hits: list, enabled, rule_list, channel: str, path: str, au
         LATE_PASS.reset(token)
     new = [core.Match(m.kind, m.type, text[a:b], a, b) for m, a, b in pieces(text, hits, firsts)]
     # where a shape rule or the DER rule took a part of the value first (as on next), the rest is a hit only with the
-    # rule's own minimum length: a full stop or `v1.` beside a token is no value to store
+    # rule's own minimum length: a full stop or `v1.` beside a token is no value to store. A rest from a JSON-escaped
+    # slash on is the tail of the value that auth-scheme ended at the backslash (#282)
     new += [core.Match(m.kind, m.type, text[a:b], a, b) for m, a, b in pieces(text, list(hits) + new, _outer(found))
-            if b - a >= _MIN_REST]
+            if b - a >= _MIN_REST or _ESCAPED_SLASH_RE.match(text, a)]
     new += last_added(text, list(hits) + new, late)
     # the parts of a private key that the regex of next misses (a key after a key cut short): only where no hit is,
     # so each hit keeps its span and every character next masks stays masked (#252)
@@ -478,7 +505,7 @@ def last(text: str, hits: list, parts: list) -> list:
     of auth-scheme-any-case that the name service cut needs the rule's minimum length, as in added()."""
     from . import core
     new = [core.Match(m.kind, m.type, text[a:b], a, b) for m, a, b in pieces(text, hits, parts)
-           if m.kind != AUTH_ID or b - a >= _MIN_REST] if parts else []
+           if m.kind != AUTH_ID or b - a >= _MIN_REST or _ESCAPED_SLASH_RE.match(text, a)] if parts else []
     keys = [m for m in parts if m.kind == PEM_ID]   # a key part keeps its edges, as in added()
     if keys:
         new = [m for m in new if m.kind != PEM_ID]
