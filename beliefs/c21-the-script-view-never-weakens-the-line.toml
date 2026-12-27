@@ -1,0 +1,11 @@
+# c21-the-script-view-never-weakens-the-line: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-the-script-view-never-weakens-the-line"
+control = "C21"
+serves = ["M3.4"]
+statement = "With ssh_consent on, the verdict of a line is the stricter of two views: the line as the parser cuts it, and the line in which a sh -c code word keeps its line breaks (#288). No line gets weaker than the first view: a variable program on a later script line (bash -c 'f=$1⏎\"$f\" h rm x' x ssh) or bash -euo pipefail -c with the program as an argument still asks. unknown ranks above write, because a host approval covers write and never unknown, so `ssh web9 rm x⏎sh -c 'cd /srv⏎ssh web8 rm y'` asks (unknown) and an approval of web9 does not run the write to web8."
+runner = ["tests/test_ssh_script_and_launcher_forms.py::ScriptOverLinesTests::test_the_script_view_never_weakens_the_line_as_read_before"]
+
+[proof]
+file = "maisecrets/ssh_consent.py"
+find = "    if _RANK[second.kind] > _RANK[verdict.kind]:"
+replace = "    if True:"

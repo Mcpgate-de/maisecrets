@@ -665,10 +665,21 @@ def _expands_at(command: str, ctxs: list[str], s: int) -> bool:
     return k < i and command[k] in "$`"
 
 
-def _launched_at(words: list[str], k: int, plain: Callable, memo: dict) -> int:
+def _cluster(w: str, valued: set) -> "tuple[str, bool]":
+    """An option word as getopt reads it: the option that takes a value (or the word), and whether the value is glued
+    on. -iu takes the next word for -u; -uroot holds it (#288)."""
+    if w.startswith("--"):
+        return w.split("=", 1)[0], "=" in w
+    at = next((i for i in range(1, len(w)) if "-" + w[i] in valued), 0)
+    return ("-" + w[at], at + 1 < len(w)) if at else (w, False)
+
+
+def _launched_at(words: list[str], k: int, plain: Callable, memo: dict, getopt: bool = False,
+                 splits: "set | None" = None) -> int:
     """The program after the launchers that start at k: env -u X sudo -u u timeout 5 "$C" gives the index of "$C".
     memo keeps the answer per launcher of the part: walks from each -exec overlap (env -u takes the next -exec as its
-    value), and each launcher is walked once (Codex, final gate B1: quadratic)."""
+    value), and each launcher is walked once (Codex, final gate B1: quadratic). getopt (#288): an option cluster takes a
+    value as getopt reads it (sudo -iu root), and env -S gives the word that holds its command line."""
     path = []
     while True:                                # each launcher moves k on by one word at least
         if k in memo or not 0 <= k < len(words) or _base(plain(k)) not in _WRAP:
@@ -685,7 +696,15 @@ def _launched_at(words: list[str], k: int, plain: Callable, memo: dict) -> int:
             if w == "--":
                 k += 1
                 break
-            if w.startswith("-") and len(w) > 1:
+            if w.startswith("-") and len(w) > 1 and getopt:
+                opt, glued = _cluster(w, valued)
+                if name in ("env", "genv") and opt in ("-S", "--split-string"):
+                    k += 0 if glued else 1
+                    if splits is not None:
+                        splits.add(k)         # the word that holds the command line of env -S
+                    break
+                k += 2 if opt in valued and not glued else 1
+            elif w.startswith("-") and len(w) > 1:
                 k += 2 if w in valued else 1
             elif name in ("env", "genv", "sudo", "doas") and re.match(r"[A-Za-z_]\w*=", w):
                 k += 1
@@ -703,23 +722,62 @@ def _hidden_program(command: str, sg: dict, ctxs: list[str]) -> bool:
     if spans and spans[0] and ctxs[spans[0][0]] in _BODY:
         info[1] = False                       # heredoc text: the rules of heredocs read it
         return False
+    # #288: the words before the parser's command word (wrappers it stripped, all of an env -S part), as written
+    pre = _plain_tokens(command, ctxs, sg["start"], spans[0][0] if spans and spans[0] else sg["end"]) \
+        if not words or spans[0] else []
+    spans = pre + spans
+    words = [_dequote(command[a:b]) for a, b in pre] + words
 
     def plain(j: int) -> str:                 # a masked word as written, its quotes removed
         return _dequote(command[spans[j][0]:spans[j][1]]) if "Q" in words[j] and spans[j] else words[j]
 
-    memo: dict = {}
-    at = [_launched_at(words, 0, plain, memo)] if words else []
-    name = _base(plain(0)) if words else ""
+    n = len(pre)
+    starts = [n] if len(words) > n else []
+    name = _base(plain(n)) if len(words) > n else ""
     if name in ("xargs", "parallel"):
-        k = 1
+        k = n + 1
         while k < len(words) and (plain(k).startswith("-") or plain(k).isdigit() or plain(k) in ("{}", ":::")):
             k += 2 if plain(k) in _XARGS_VALUED else 1
-        at.append(_launched_at(words, k, plain, memo))
-    if words and (name == "find" or plain(0).startswith("-")):      # the parser starts a new part after \;
-        at += [_launched_at(words, j + 1, plain, memo) for j in range(len(words) - 1) if plain(j) in _FIND_RUNS]
-    info[1] = any(_expands_at(command, ctxs, spans[j][0]) if spans[j] else
-                  words[j].lstrip('"').startswith(("$", "`")) for j in at if 0 <= j < len(words))
+        starts.append(k)
+    if len(words) > n and (name == "find" or plain(n).startswith("-")):      # the parser starts a new part after \;
+        starts += [j + 1 for j in range(n, len(words) - 1) if plain(j) in _FIND_RUNS]
+    memo: dict = {}
+    at = [_launched_at(words, k, plain, memo) for k in starts]
+    first = next((j for j in range(n) if _base(words[j]) in _WRAP), -1)
+    walks: dict = {}                          # #288: each launcher read with option clusters and env -S
+    splits: set = set()
+    more = [_launched_at(words, k, plain, walks, True, splits) for k in starts + [first] if k >= 0]
+
+    def expands(j: int, glue: bool) -> bool:
+        if not spans[j]:
+            return words[j].lstrip('"').startswith(("$", "`"))
+        return _expands_at(command, ctxs, spans[j][0] + (_split_glue(command, spans[j]) if glue else 0))
+
+    info[1] = any(expands(j, False) for j in at if 0 <= j < len(words)) or any(
+        expands(j, j in splits) for j in more if 0 <= j < len(words))
     return info[1]
+
+
+_GLUED_SPLIT = re.compile(r"""["']?(?:-[A-Za-z]*S|--split-string=)""")
+
+
+def _split_glue(command: str, span: "tuple[int, int]") -> int:
+    """Where the command line of env -S"$C x" starts in its word (0 for any other word)."""
+    m = _GLUED_SPLIT.match(command, span[0], span[1])
+    return m.end() - span[0] if m and m.end() < span[1] else 0
+
+
+def _plain_tokens(command: str, ctxs: list[str], a: int, b: int) -> "list[tuple[int, int]]":
+    """The words of command[a:b], cut at whitespace outside quotes."""
+    out, start = [], None
+    for i in range(a, b):
+        if command[i].isspace() and ctxs[i] == "":
+            if start is not None:
+                out.append((start, i))
+            start = None
+        elif start is None:
+            start = i
+    return out + [(start, b)] if start is not None else out
 
 
 def _written_word(command: str, sg: dict, ctxs: list[str], k: int) -> str:
