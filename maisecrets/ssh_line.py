@@ -3,12 +3,13 @@
 Part C reads a sourced file of plain settings; part D finds text that its program keeps as data and the
 closed list of parts that may stand beside such a route; the joined pass classifies the text with each
 backslash-newline removed. The last part (#286, #287) finds a program that the parser does not show as its
-command word and a zsh function table. ssh_consent calls these through thin wrappers, so its import of this module
-stays late."""
+command word and a zsh function table. _why_not_read names why a remote command is not a read. ssh_consent calls
+these through thin wrappers, so its import of this module stays late."""
 from __future__ import annotations
 
 import os
 import re
+import shlex
 import stat
 from typing import Callable
 
@@ -16,22 +17,42 @@ from .ssh_consent import (  # noqa: F401
     Call,
     Parser,
     Verdict,
+    _AWK_WORD,
     _GH_RUNS,
+    _HARMLESS_REDIRECT,
     _HEAD_ASSIGN,
+    _LINE_JOINED,
     _RANK,
+    _READ_WORDS,
     _RUN_TEXT,
+    _SENSITIVE,
     _SETS_NAMES,
     _SHELLS,
+    _SLEEP_MAX,
     _TEXT_SAFE_CMDS,
     _TOKEN_RE,
+    _awk_fields,
+    _bare_dollar,
     _base,
+    _cd_dirs,
     _classify,
     _dequote,
     _dynamic_word,
+    _glob_ok,
+    _globs_marked,
+    _has_glob,
     _hooks,
+    _marks,
+    _part_text,
     _plain,
     _plain_env_file,
+    _quoted_newlines_kept,
+    _read_only,
     _runs_its_input,
+    _su_code,
+    _subst_placed,
+    _substituted,
+    _words_read,
     _work_dir,
     _writes_of,
 )
@@ -577,6 +598,46 @@ def _joined(command: str) -> str:
     return _CONTINUED.sub(lambda m: m.group(1), command) if "\\\n" in command else command
 
 
+def _runs_args(code: str) -> bool:
+    """The code of bash -c runs its arguments: "$@", or $1 as a command word (bash -c 'exec "$1"' _ ssh …). The text
+    has one blank per run of blanks first: from each line break of a long run the search scanned the rest (#297)."""
+    flat = re.sub(r"\s+", lambda m: "\n" if "\n" in m.group() else " ", code)
+    return bool(re.search(r"\$\{?[@*]", flat) or _RUNS_ARG.search(flat))
+
+
+_RUNS_ARG = re.compile(r"(?:^|[;&|(\n]|\b(?:exec|then|do|else|time|nohup|sudo|env|command))\s*\"?\$\{?[0-9]")
+
+
+def _deny_lines(text: str) -> str | None:
+    """_deny_hit for the airbag _deep (#289 round 4): the patterns of _DENY_NEEDS run on parts of the text that are
+    linear in total. On the joined line, a long line of mkfs words and a device after a `;` took 20 ms at 8 KB: each
+    word scanned the rest of its command. The dd pattern itself still scans its line from each dd word (#292)."""
+    from .ssh_consent import _DENY, _DENY_NEEDS
+    for name, rx in _DENY:
+        need = _DENY_NEEDS.get(name)
+        if need is None and rx.search(text) or need and any(map(rx.search, _deny_parts(text, need))):
+            return name
+    return None
+
+
+def _deny_parts(text: str, need: str):
+    """The texts where a pattern of _DENY_NEEDS can match. Its match has no ; | & and a line break only after its
+    command word: so each line up to its last `need` (7 characters more keep the look-ahead of dd), and the last
+    word of a line with the next line. Each word then finds its device or stops at the end of its line."""
+    keep = len(need) + 7
+    for part in re.split(r"[;|&]", text) if need in text else ():
+        lines = part.split("\n")
+        for i, line in enumerate(lines):
+            if (cut := line.rfind(need)) >= 0:
+                yield line[:cut + keep]
+            if i + 1 < len(lines) and (cut := lines[i + 1].rfind(need)) >= 0:
+                word = _LAST_WORD.search(line)
+                yield line[word.start() if word else 0:] + "\n" + lines[i + 1][:cut + keep]
+
+
+_LAST_WORD = re.compile(r"[\s(`=][^\s(`=]*$")
+
+
 # #286: a program word the parser does not show as its command word: "$C" beside a quoted "$(…)" (the parser keeps
 # its masked words when the real words do not split, so the word reads "QQQ), and the program of xargs, parallel,
 # find -exec and of a launcher there (env, sudo, timeout …). Each part is read once; every ssh word of a line asks
@@ -824,6 +885,102 @@ def _zsh_table(command: str, ctxs: list[str], segs: list[dict]) -> bool:
                 for k in range(1, len(sg.get("words") or []))) for sg in segs)
     _ZSH_LAST["last"] = (ctxs, command, hit)
     return hit
+
+
+_PLAIN_WORD = re.compile(r"[A-Za-z0-9._-]{1,32}")
+
+
+def _why_not_read(remote: str, parse: Parser, tty: bool = False, local_dollar: bool = False,
+                  root: bool = False, depth: int = 0) -> str:
+    """The first reason _read_only gives no: for the person who approves, so the question names what to look at. The
+    same checks in the same order; a command word that is no plain name is not shown."""
+    if _AWK_WORD in remote:
+        return f"the word {_AWK_WORD} (the hook's own stand-in for awk print)"
+    if "\r" in remote:
+        return "a carriage return (a CRLF line end; the remote shell keeps it in the word)"
+    if _LINE_JOINED.search(remote):
+        return "a backslash at the end of a line (the remote shell joins the two lines into one command)"
+    substituted, why = _substituted(remote, parse, tty, local_dollar, root, depth)
+    if substituted is None:
+        return why
+    remote = _awk_fields(_HARMLESS_REDIRECT.sub("", substituted), parse, local_dollar)
+    segs, ctxs = _quoted_newlines_kept(parse, calls_only=False)(remote)
+    unquoted = _marks(remote, segs, ctxs)
+    if "$" in unquoted or "`" in remote or _bare_dollar(remote, ctxs):
+        return "it uses $ or a backtick (a variable, or a command inside it)"
+    if "<<" in unquoted:
+        return "a heredoc or here-string (<<) in the remote command"
+    marks = [c for c in "><()&[]{}~" if c in unquoted]
+    if marks:
+        return f"{' '.join(marks)} outside quotes (a redirect, a subshell, a pattern or a home path)"
+    remote = _globs_marked(remote, unquoted)
+    texts = [_part_text(remote, sg, ctxs) for sg in segs]
+    if None in texts:
+        return "a comment that does not follow a blank or holds a mark (csh and bash may read it in different ways)"
+    try:
+        words_of = [shlex.split(t or "") for t in texts]
+    except ValueError:
+        return "its quotes cannot be read"
+    if not any(words_of):
+        return "it has no command the hook can read"
+    for sg, text, words, cwd in zip(segs, texts, words_of, _cd_dirs(remote, segs, words_of)):
+        if not words:
+            continue
+        if not _subst_placed(words):
+            return ("it uses $ or a backtick outside the arguments of echo (the output of a substitution would be a "
+                    "command, a path or an option)")
+        if any(_has_glob(w) for w in words) and (root or words[0] in ("sudo", "su", "doas")
+                                                 or not all(_glob_ok(w) for w in words if _has_glob(w))):
+            return ("* or ? outside quotes as root, or in another form than *.log, *.gz, *.log.gz at the end of a "
+                    "literal absolute path or STEM* below /var/log, or where it can reach a sensitive name")
+        code = None if root else _su_code(words, tty)
+        if code is not None and "\\" in (text or ""):
+            return "a backslash in the call of su -c"
+        if code is None and any("\n" in w for w in words):
+            return "a newline inside a quoted word (a csh or tcsh login shell runs the next line as a command)"
+        if code is not None:
+            if not _read_only(code, parse, False, local_dollar, root=True):
+                return "in the code of su -c: " + _why_not_read(code, parse, False, local_dollar, root=True)
+            continue
+        plain_sudo = words[:1] == ["sudo"] and words[1:2] != ["-n"]
+        if plain_sudo and tty and _words_read(words, bool(sg.get("piped"))):
+            # only when the terminal is the one reason: a write or a sensitive path names its own (Gate B)
+            return "sudo over ssh -t or -tt (with a terminal it can wait for a password until the call times out)"
+        cmd = words[2] if words[:2] == ["sudo", "-n"] and len(words) > 2 else \
+            words[1] if plain_sudo and len(words) > 1 else (words[0] if words else "")
+        name = "awk" if cmd == _AWK_WORD else cmd if _PLAIN_WORD.fullmatch(cmd) else "a command"
+        if cmd == "sudo" or cmd.startswith("-"):
+            return "sudo with an option other than -n, or sudo twice"
+        if _words_read(words, bool(sg.get("piped")), root=root, tty=tty, cwd=cwd):
+            continue                         # #231: also a program with only its version option, off _READ_WORDS
+        if not words or cmd not in _READ_WORDS:
+            return name
+        sensitive = next((w for w in words[1:] if w.startswith("/") and _SENSITIVE.search(w)), None)
+        if cmd in ("awk", "gawk", "mawk", "sqlite3") and sensitive:
+            return f"{name} of a sensitive path ({sensitive})"         # #231: the path, not the program, asks
+        return _MODE_WHY.get("awk" if cmd in ("gawk", "mawk") else cmd, f"{name} with this option or path")
+    return "the read list does not cover it"
+
+
+# #141: the reason of a new read form that is not a read, named by its cause
+_MODE_WHY = {"date": "date with an option or operand outside the display forms (one can set the clock or read a file)",
+             "sleep": f"sleep longer than {_SLEEP_MAX} s or not one number",
+             "true": "true with an operand or an option", "which": "which with an option, a path or no name",
+             "command": "command without -v NAME (it runs the program)",
+             "test": "test with more than one file test, or a path that is not literal or is sensitive",
+             "dmesg": "dmesg with an operand, or an option that clears, sets the console, follows or reads a file, or "
+                      "-H without -P",
+             "printf": "printf with an option or a conversion other than %s (a number is evaluated, -v sets a name)",
+             ":": ": with an operand (the shell expands it)",
+             "set": "set with another option or an operand (fish lists or erases variables with it)",
+             "[": "[ with more than one file test, a path that is not literal or is sensitive, or ] not last",
+             "last": "last with -f, another option, or an operand that is no name",
+             # #231
+             "awk": "awk with an option other than -F, or a program that reads another file or the environment, "
+                    "runs a command, or holds |, >>, or > in a statement with print or printf or next to a regex",
+             "sqlite3": "sqlite3 with an option other than -readonly, without a read-only open or one SQL text, or "
+                        "with a statement other than SELECT, a comment, or a function or table outside the plain "
+                        "scalar and aggregate functions"}
 
 
 _OPEN_QUOTE = {q: re.compile(q + r"((?:[^" + q + r"\\]|\\.)*)") for q in "\"'"}
