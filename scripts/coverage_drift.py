@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """The weekly drift of the catalog coverage: catalog rules that are new since docs/coverage-rules.txt.
 
-    python3 scripts/coverage_drift.py CATALOGS [--fetch] [--out FILE]
+    python3 scripts/coverage_drift.py CATALOGS [--fetch] [--out FILE] [--queue FILE]
 
 --fetch clones or updates each catalog of CATALOGS (shallow, the newest commit; kingfisher at its last commit with
-own rules, as it now imports betterleaks and Veles). The script measures this checkout on them
+own rules, as it now imports betterleaks and Veles); a 429, a 5xx or a broken connection is tried again
+(scripts/_fetch_retry.py). The script measures this checkout on them
 (scripts/measure_catalog_coverage.py) and compares rule by rule with docs/coverage-rules.txt, the per-rule result of
 the last release:
 
@@ -15,17 +16,25 @@ the last release:
 - a catalog clone that gives 0 rules (its layout changed) is named with its commit: exit 1. The other catalogs
   are still measured and written to --out.
 
+--queue FILE writes the gaps, the candidates and the catalogs not read as JSON for the weekly issue
+(scripts/format_queue_issue.py, #307), and a gap then exits 0: the issue is the notice, a red job on every Monday was
+not. A catalog not read, a fetch that fails after its retries or a measurement that fails still exits non-zero.
+
 Rule ids and counts only, never an example.
 """
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+import _fetch_retry  # noqa: E402
+
 RULES = ROOT / "docs" / "coverage-rules.txt"
 UNREAD = 3   # measure_catalog_coverage.py: a catalog clone gave 0 rules, the rest is written
 CATALOGS = {
@@ -45,7 +54,8 @@ def fetch(root: Path) -> None:
         if not (d / ".git").is_dir():
             subprocess.run(["git", "init", "-q", str(d)], check=True)
             subprocess.run(["git", "-C", str(d), "remote", "add", "origin", url], check=True)
-        subprocess.run(["git", "-C", str(d), "fetch", "-q", "--depth", "1", "origin", pin or "HEAD"], check=True)
+        _fetch_retry.git(["git", "-C", str(d), "fetch", "-q", "--depth", "1", "origin", pin or "HEAD"],
+                         f"fetch {name}")
         subprocess.run(["git", "-C", str(d), "checkout", "-q", "--detach", "FETCH_HEAD"], check=True)
 
 
@@ -75,6 +85,7 @@ def main(argv: list) -> int:
     ap.add_argument("catalogs", type=Path)
     ap.add_argument("--fetch", action="store_true")
     ap.add_argument("--out", type=Path, default=Path("coverage-drift.json"))
+    ap.add_argument("--queue", type=Path, help="write the gaps and candidates for the weekly issue; a gap then exits 0")
     a = ap.parse_args(argv)
     if a.fetch:
         fetch(a.catalogs)
@@ -91,9 +102,16 @@ def main(argv: list) -> int:
         print(f"GAP        {c}\t{r}")
     for c, r in candidates:
         print(f"CANDIDATE  {c}\t{r}")
-    for c, commit in data.get("unread", {}).items():
+    unread = data.get("unread", {})
+    for c, commit in unread.items():
         print(f"UNREAD     {c}\t0 rules read at {commit[:12]}; its layout changed")
-    return 1 if gaps or data.get("unread") else 0
+    if a.queue:
+        a.queue.write_text(json.dumps({"job_url": os.environ.get("CI_JOB_URL", ""),
+                                       "gaps": [list(g) for g in gaps], "candidates": [list(c) for c in candidates],
+                                       "unread": {c: commit[:12] for c, commit in unread.items()}}, indent=1),
+                           encoding="utf-8")
+        print(f"{len(gaps)} gaps and {len(candidates)} candidates handed over to the weekly issue")
+    return 1 if (gaps and not a.queue) or unread else 0
 
 
 if __name__ == "__main__":

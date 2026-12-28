@@ -162,7 +162,7 @@ and OpenAI plugin directories.
   processes run blocks of it in turns, and the median ratio of the pairs may be at most 1.1
   (`scripts/time_detector.py --prompt-pair`, about 9 s a round). With `--keep` the gate writes the coverage of the release to `docs/coverage.json` and
   `docs/coverage-rules.txt`. On Mondays the scheduled job `coverage_drift` measures `main` on the newest catalogs and
-  turns red on a new catalog rule that maisecrets misses even after a label (docs/DETECTION-COVERAGE.md).
+  hands a new catalog rule that maisecrets misses even after a label to the weekly issue (docs/DETECTION-COVERAGE.md).
 - **New token formats are watched daily.** Renovate keeps the vendored rule sets current; the scheduled job
   `format_watch` (`scripts/sort_format_watch.py`, #161) compares the public format lists with
   `docs/format-watch.txt`, probes each new or changed entry, and sorts it. `format_watch_publish` opens one merge
@@ -172,7 +172,14 @@ and OpenAI plugin directories.
   vendored set, and 97 prefixed formats of the other catalogs were found only after a label (2026-10-22).
   On Mondays the scheduled job `format_intake` (`scripts/format_intake.py`) adds the changed entries (by rule
   fingerprint, `docs/format-watch-fp.txt`), the open "Token format:" reports and the posts about token formats in
-  `docs/format-feeds.txt` to one queue, its artifact `format-intake/`, and turns red on an item.
+  `docs/format-feeds.txt` to one queue, its artifact `format-intake/`. The job `format_queue_publish`
+  (`scripts/format_queue_issue.py`, #307) files that queue and the gaps, candidates and drafts of `coverage_drift` as
+  one issue per ISO week ("Format intake: week 2026-W53"; an existing one gets the new description). Why: the two jobs
+  were red on every Monday with an item, and nobody opened the artifact. They are red now only when they fail
+  themselves (a source or catalog not read, a crash), and the publisher only on its own failure. Every upstream fetch
+  of these jobs and of `format_watch` tries again after an HTTP 429, a 5xx or a broken connection
+  (`scripts/_fetch_retry.py`: 3 tries, Retry-After honoured, at most 120 s of waits); a write to GitLab only after a
+  429, as the server may have made the issue.
 - **The extended baseline adds the newer sets.** `scripts/extended_baseline.py CANDIDATE OUT --v3 GATE_OUT` takes the
   gate's V3 results and adds, each in a section of its own: the other scanners of V3 (a stored result of 2026-10-21 is
   reused only when its cases, scoring, configuration and scanner version are unchanged, else the scanner runs again),
