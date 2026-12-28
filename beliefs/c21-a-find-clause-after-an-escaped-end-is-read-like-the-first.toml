@@ -1,0 +1,14 @@
+# c21-a-find-clause-after-an-escaped-end-is-read-like-the-first: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-a-find-clause-after-an-escaped-end-is-read-like-the-first"
+control = "C21"
+serves = ["M3.4"]
+statement = "With ssh_consent on, the parser of classify reads an escaped ; & | ( ) < > as a character of a word, as bash does, so a find clause after \\; (also behind a find word such as -name y, -o or -prune -o) and a nested shell before \\; (sh -c '…' \\;) are read and ask (unknown), or deny where a deny pattern applies. A line with such an escape is also read with the parts of next, and the stricter view counts, so no verdict gets weaker (#299)."
+runner = [
+  "tests/test_ssh_find_exec_clauses.py::FindLaterClauseTests::test_a_later_clause_after_a_find_word_asks",
+  "tests/test_ssh_find_exec_clauses.py::EscapedOperatorTests::test_a_nested_shell_before_an_escaped_operator_asks",
+]
+
+[proof]
+file = "maisecrets/shell_commands.py"
+find = '''    return _segments(text, ctxs, literal_escapes=True), ctxs'''
+replace = '''    return _segments(text, ctxs), ctxs'''

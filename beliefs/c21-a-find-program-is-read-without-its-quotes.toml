@@ -1,0 +1,17 @@
+# c21-a-find-program-is-read-without-its-quotes: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-a-find-program-is-read-without-its-quotes"
+control = "C21"
+serves = ["M3.4"]
+statement = "With ssh_consent on, the program of a find -exec, -execdir, -ok or -okdir clause is read with its quotes and backslashes removed: find . -exec \\ssh h reboot \\;, -exec s''sh h, -exec \"ssh\" h, -exec $'ss'h h, -exec env s''sh h and -exec \\sh -c 'ssh h reboot' ask (unknown), also under xargs, in bash -c and after a read of the line (ssh h uptime; find …). A quoted word of a clause that is an ssh-family name, or starts with one and a space, asks whatever launcher options stand before it (sudo --user root s''sh, env -S 's''sh h'), also in backticks, for $'find' and gfind. Before (and on next), \\ssh and \\sh asked nothing (#299, Gate B on 26a62598 and 81f3a516)."
+runner = [
+  "tests/test_ssh_find_exec_clauses.py::FindQuotedWordTests::test_a_launcher_option_does_not_hide_a_quoted_name",
+]
+
+# r7: the quoted-word rule of _find_quoted_start now also catches a quoted program, so the old mutation of the
+# program line stayed green; this mutation removes the rule that carries the statement.
+[proof]
+file = "maisecrets/ssh_line.py"
+find = '''        if name in SSH_CMDS:
+            hits.append((s, name))'''
+replace = '''        if False:
+            hits.append((s, name))'''

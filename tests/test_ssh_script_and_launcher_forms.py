@@ -157,7 +157,7 @@ class ScriptOverLinesTests(unittest.TestCase):
         command = "bash -c 'echo ok\nfish " + "-C x " * 1600 + "-c ssh'"
         self.assertLess(len(command), 8192)
         self.assertEqual(kind(command), "unknown")
-        self.assertEqual(ssh_consent._shell_code(["fish", "-C", "a", "-C", "b", "-c", "c"], "fish"), "a\nb\nc")
+        self.assertEqual(ssh_consent._shell_code(["fish", "-C", "a", "-C", "b", "-c", "c"], "fish"), ["a\nb\nc"])
 
 
 class LauncherFormTests(unittest.TestCase):

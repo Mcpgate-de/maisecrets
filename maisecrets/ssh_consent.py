@@ -403,6 +403,7 @@ def _shlex_reads(text: str) -> bool:
 
 
 _SHELL_VIEW = False          # #288: classify reads the code word of sh -c over its line breaks (the second view)
+_VIEW = ["new"]              # #299: "legacy" while _read reads a text with the parts of next, as next reads it
 _CODE_WORDS = 64             # at most this many option words between a shell and its code word
 
 
@@ -438,7 +439,7 @@ def _code_word_at(text: str, ctxs: list[str], segs: list[dict], q: int, seen: di
     words = plain.split()
     at = max((k for k, w in enumerate(words) if _base(w).lstrip("=") in _SHELLS), default=-1)
     seen["last"] = (start, at >= 0 and len(words) - at <= _CODE_WORDS + 1 and
-                    _shell_code(words[at:] + ["\x00"], _base(words[at])) == "\x00")
+                    "\x00" in _shell_code(words[at:] + ["\x00"], _base(words[at])))
     return seen["last"][1]
 
 
@@ -1598,81 +1599,6 @@ _URI_RE = re.compile(r"^(?:scp|sftp|rsync|ssh)://(?:([^@/:]+)@)?([^@/:]+)(?::(\d
 _SPEC_RE = re.compile(r"^(?:([^@/:]+)@)?([A-Za-z0-9][A-Za-z0-9._-]*):{1,2}(?!//)")
 
 
-def _copy_call(cmd: str, words: list[str]) -> "tuple[list[str], str]":
-    """The host keys ([user@]host[:port]) of an scp/sftp/rsync/sshfs/ssh-copy-id call, or a reason it cannot be
-    read. A URI host and a colon host are parsed apart, so scp://web1/ and scp://db1/ never share a key."""
-    opt: dict = {}
-    targets: list[str] = []
-    i = 1
-    while i < len(words):
-        w = words[i]
-        if w.startswith("--"):
-            if cmd == "rsync" and w.startswith("--port"):
-                if w.startswith("--port="):
-                    opt.setdefault("ports", []).append(w.split("=", 1)[1])
-                elif i + 1 < len(words):
-                    opt.setdefault("ports", []).append(words[i + 1])
-                    i += 1
-            i += 1
-            continue
-        if w.startswith("-") and w != "-":
-            flags = w[1:]
-            for k, f in enumerate(flags):
-                if f in _COPY_RETARGET.get(cmd, set()):
-                    return [], f"the option -{f} sends the connection elsewhere or runs a program"
-                if f in _COPY_ARG.get(cmd, set()):
-                    val = flags[k + 1:] or (words[i + 1] if i + 1 < len(words) else "")
-                    if f == "o":
-                        for item in (val.split(",") if cmd == "sshfs" else [val]):
-                            if cmd == "sshfs" and _SSHFS_PROGRAM.match(item.strip()):
-                                return [], "an sshfs option runs another ssh program"
-                            if cmd == "sshfs" and "=" not in item and " " not in item.strip():
-                                continue     # an sshfs flag such as reconnect
-                            why = _o_option(item, opt)
-                            if why:
-                                return [], why
-                    if f == _COPY_PORT.get(cmd):
-                        opt.setdefault("ports", []).append(val)
-                    i += 1 if flags[k + 1:] else 2
-                    break
-            else:
-                i += 1
-            continue
-        targets.append(w)
-        i += 1
-    if opt.get("fwd"):
-        return [], f"the option {opt['fwd']} forwards or sends the environment"
-    hosts = []
-    for w in targets:
-        if "[" in w and "]:" in w:
-            return [], "a bracketed (IPv6) host this hook does not read"
-        users, ports = list(opt.get("users", [])), list(opt.get("ports", []))
-        m = _URI_RE.match(w)
-        daemon = bool(m and w.startswith("rsync://")) or (cmd == "rsync" and bool(_DAEMON_RE.match(w)))
-        if cmd == "rsync" and not daemon:
-            ports = []                       # --port is the daemon's; host:path goes over ssh, port 22 (Gate B)
-        if m:
-            users.append(m.group(1) or "")
-            ports.append(m.group(3) or "")
-            host = m.group(2)
-        elif cmd in ("sftp", "ssh-copy-id") and w is targets[-1] and not _SPEC_RE.match(w) and "/" not in w:
-            u, _, host = w.rpartition("@")
-            users.append(u)
-        else:
-            m = _SPEC_RE.match(w)
-            if not m:
-                continue                     # a local path
-            users.append(m.group(1) or "")
-            host = m.group(2)
-        (user, two_users), (port, two_ports) = _one(users), _one(ports)
-        if two_users or two_ports:
-            return [], "two users or two ports for one connection"
-        if not _HOST_RE.match(host) or (user and not _USER_RE.match(user)) or (port and not str(port).isdigit()):
-            return [], "a host or user built at run time or with odd characters"
-        hosts.append(f"{user + '@' if user else ''}{host}{':' + port if port else ''}")
-    return hosts, ""
-
-
 # The mention rule (#15): an ssh-family word asks only where the shell starts it as a program. C21 reads the command
 # line the agent sends, not what a program in it does: python, node, a script or make that starts ssh is outside it,
 # and so is a word built at run time ("s" "sh"). An unknown program that gets the word as an argument of its own is
@@ -1686,7 +1612,7 @@ _CONFIG_WORD_RE = re.compile(r"GIT_SSH|sshCommand|RSYNC_RSH|DOCKER_HOST", re.I)
 # assignment, docker -H or a context of its own is another word of the command and is read on its own. A variable after
 # the scheme names a path or a port, never a scheme; anything else (ssh://, a variable as the value) still asks
 _LOCAL_DOCKER_HOST = re.compile(r"=[\"']?(?:unix|npipe|tcp)://", re.I)
-_SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "fish", "ash", "mksh"}
+_SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "ksh93", "fish", "ash", "mksh", "yash", "posh", "csh", "tcsh"}
 # a program that starts the program named in its arguments (sudo and doas the parser strips itself)
 _LAUNCHERS = {"env", "xargs", "timeout", "nohup", "exec", "nice", "ionice", "chrt", "setsid", "stdbuf", "command",
               "builtin", "time", "watch", "caffeinate", "flock", "sshpass", "script", "tmux", "screen", "parallel",
@@ -1800,34 +1726,6 @@ def _git_runs(words: list[str]) -> bool:
         or sub == "config" and any(w.startswith("!") or _GIT_PROGRAM_KEY.match(w) for w in rest)
 
 
-def _shell_code(words: list[str], shell: str = "") -> str:
-    """The code of `sh -c CODE`, `bash -lc -- CODE`, `fish -C CODE`, `--command=CODE`: the first word after the
-    options, when one of them runs code (fish's -C and --init-command; codex, review round 3 of #15)."""
-    k, has_c, parts, code = 1, False, [], ""
-    code_short = "cC" if shell == "fish" else "c"
-    while k < len(words) and words[k].startswith(("-", "+")) and len(words[k]) > 1:
-        w = words[k]
-        if w.startswith(("--command=", "--init-command=")):
-            code = w.split("=", 1)[1]
-            break
-        if w in ("--command", "--init-command") and k + 1 < len(words):
-            code = words[k + 1]
-            break
-        if shell == "fish" and w in ("-C", "-c") and k + 1 < len(words):
-            parts.append(words[k + 1])       # fish -C 'set …' -c 'ssh …' runs both; read in a loop (#288)
-            k, has_c = k + 2, False
-            continue
-        if not w.startswith("--") and any(ch in w[1:] for ch in code_short):
-            has_c = True
-        k += 2 if w in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file") or _SHELL_VIEW and re.match(
-            r"[-+]\w*[oO]$", w) else 1           # -euo pipefail, in the second view only (#288)
-    else:
-        code = words[k] if has_c and k < len(words) else ""
-    for part in reversed(parts):
-        code = part + ("\n" + code if code else "")
-    return code
-
-
 def _runs_its_input(sg: dict) -> bool:
     """A part that runs the text piped into it: a shell, source or eval; xargs whose program is a shell or a launcher;
     parallel with no program of its own (it runs each line). Not `xargs -0 echo`."""
@@ -1871,20 +1769,17 @@ def _launched(words: list[str], word: str) -> str:
     return ""
 
 
-def _find_runs(text: str, word: str, parse: Parser) -> bool:
-    """A find -exec clause starts the word: its program is the word, or a shell or launcher whose clause starts it.
-    The clause is read from the text: the parser's words mask a quoted string (find . -exec sh -c '…' _ {} \\;)."""
-    for m in re.finditer(r"(?:^|\s)-(?:exec|execdir|ok|okdir)\s+", text):
-        end = re.search(r"\s(?:\\;|';'|\";\"|;|\+)(?=\s|$)", text[m.end():])
-        clause = text[m.end():m.end() + end.start()] if end else text[m.end():]
-        clause = clause.rstrip().rstrip("\\").rstrip()     # the parser ends the part before ;, after its \\
-        first = clause.split(None, 1)[0] if clause.split() else ""
-        program = _base(first.strip("'\""))
-        if program == word:
-            return True
-        if program in _SHELLS | _LAUNCHERS | {"eval"} and word in clause and classify(clause, parse).kind != "none":
-            return True
-    return False
+def _find_runs(command: str, seg: dict, ctxs: list[str], word: str, parse: Parser) -> bool:
+    a, b = seg["start"], seg["end"]
+    key = ("find", command, a, b, word, _SHELL_VIEW, _VIEW[0], id(getattr(parse, "raw", parse)), _DEPTH[0])
+    if key not in _NESTED:                       # once per part, word, view and depth
+        _NESTED[key] = _find_clauses(command[a:b], ctxs[a:b], word, parse)
+    return _NESTED[key]
+
+
+_FIND_WORK = [0]                                 # the characters the find walk read, for the test of #299
+_FIND_LAUNCHERS = _LAUNCHERS | {"busybox", "toybox"}     # busybox find, busybox xargs find (#299)
+_FIND_NAMES = {"find", "gfind"}
 
 
 def _write_runs(command: str, ctxs: list[str], segs: list[dict], writers: "list[dict] | int", after: int,
@@ -2057,7 +1952,14 @@ def _container_program_at(words: list[str]) -> int | None:
 def _quiet_continuation(command: str, segs: list[dict], k: int, data_only) -> bool:
     """The part k only continues the arguments of a text command that shows them: echo $(date) ssh. Not when the outer
     command is find, git or a container client (find $(pwd) -exec ssh …), nor when the line pipes or writes the
-    text on (echo $(true) ssh web1 | sh; Opus, review round 4)."""
+    text on (echo $(true) ssh web1 | sh; Opus, review round 4). Once per part, not once per word in it (r6)."""
+    key = ("quiet", command, k, len(segs), _VIEW[0], _SHELL_VIEW, data_only.__code__)     # each test of data
+    if key not in _NESTED:
+        _NESTED[key] = _quiet_part(command, segs, k, data_only)
+    return _NESTED[key]
+
+
+def _quiet_part(command: str, segs: list[dict], k: int, data_only) -> bool:
     outer = _continues_args(command, segs, k)
     if outer is None or _base(outer.get("cmd", "")) not in _TEXT_SAFE_CMDS or not data_only(outer):
         return False
@@ -2240,7 +2142,17 @@ _inert_text = _moved("_inert_text")
 _read_env_file = _moved("_read_env_file")
 _source_note = _moved("_source_note")
 _with_joined = _moved("_with_joined")
+_top_words = _moved("_top_words")
+_find_clauses = _moved("_find_clauses")
+_find_quoted_start = _moved("_find_quoted_start")
 _why_not_read = _moved("_why_not_read")
+_copy_call = _moved("_copy_call")
+_bare = _moved("_bare")
+_find_codes = _moved("_find_codes")
+_shell_code = _moved("_shell_code")             # one reader of the options of a shell (r9)
+_shell_read = _moved("_shell_read")
+_deny_text = _moved("_deny_text")
+_find_clause_code = _moved("_find_clause_code")
 _quoted_strings = _moved("_quoted_strings")
 _writes_of = _moved("_writes_of")
 _write_facts = _moved("_write_facts")
@@ -2309,7 +2221,10 @@ def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match",
             _Why(f"'{raw}' in a comment whose end this hook cannot be sure of", "none")
     # 1. a command substitution starts it, also in double quotes, in zsh's ${(e)…} and in a -v array subscript
     before = re.sub(r"[\s\"']", "", command[max(0, pos - 16):pos])
-    if "${(e)" not in command:
+    zsh_e = _NESTED.get(("zsh-e", command))
+    if zsh_e is None:                        # once per text, not a scan of the text per word (codex r7)
+        zsh_e = _NESTED[("zsh-e", command)] = "${(e)" in command
+    if not zsh_e:
         before = re.sub(r"\\[`$]", "", before)        # "use \`ssh\` config": an escaped backtick is text
     before = before.replace("\\", "")
     if word in _PROGRAM_WORDS and before.endswith(("$(", "`")) and (ctx != "sq" or _evaluated(command, seg)):
@@ -2381,7 +2296,8 @@ def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match",
         r"(?:^|\s)-[sStn]\s+['\"]?$", command[seg["start"]:pos])))   # this word names the session, not another one
     if cmd in _LAUNCHERS and not searched and not session_name:
         return _Why(f"'{raw}' started by {cmd}")
-    if cmd == "find" and _find_runs(command[seg["start"]:seg["end"]], word, parse):
+    if (cmd == "find" or _VIEW[0] == "new" and cmd in _FIND_LAUNCHERS and "find" in map(_base, words[1:])) \
+            and _find_runs(command, seg, ctxs, word, parse):       # xargs -I{} find {} -exec … (Opus, #299)
         return _Why(f"'{raw}' started by find")     # not find . -exec grep ssh {} + (codex, round 9)
     program = _container_program(words) if cmd in _CONTAINER_EXEC else None
     if program == "":
@@ -2405,12 +2321,15 @@ def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match",
         # AppleScript or JXA hands shell code on; every string of the script can be that code (set c to "ssh …")
         return _Why(f"'{raw}' in the shell code of an AppleScript", "none")
     if cmd in _SHELLS | {"eval"}:
-        code, runs_args = _part_code(command, ctxs, segs, seg, cmd)
-        if code and raw in code and classify(code, parse).kind != "none":
+        codes, runs_args, sure = _part_code(command, ctxs, segs, seg, cmd)     # each reading on its own
+        if not sure:                                                       # yash -T x -c (r10)
+            return _Why(f"'{raw}' in a {cmd} command whose code this hook cannot read")
+        if any(raw in c and classify(c, parse).kind != "none" for c in codes):
             return _Why(f"'{raw}' in the code of a nested shell")
-        if code and cmd != "eval" and raw not in code and not runs_args:
+        code = any(raw in c for c in codes) or not codes
+        if not code and cmd != "eval" and not runs_args:
             return ""                        # bash -c 'printf %s "$1"' _ ssh: $1 is printed (codex, round 4)
-        if code and cmd != "eval" and raw not in code:
+        if not code and cmd != "eval":
             return _Why(f"'{raw}' in the arguments a nested shell runs")   # bash -c 'exec "$@"' _ ssh … (Opus, round 5)
     elif cmd not in _DATA_CMDS | _LOOKS_UP | _INTERPRETERS:
         # quoted code that another program runs: sg docker -c '…', nix-shell --run "…", op run -- '…'. A word with no
@@ -2975,21 +2894,25 @@ def classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | N
     of its path in one call (Gate A round 4, M2)."""
     global _ENV_CACHE, _CWD, _SHELL_VIEW
     if _ENV_CACHE is not None:                   # a loop of the same command classifies its parts with the same cache
-        key = (command, _SHELL_VIEW, id(quiet_path), id(getattr(parse, "raw", parse)))
+        # the depth is in the key: deeper, a text may reach the nesting limit (Codex on d5863fc2)
+        key = (command, _SHELL_VIEW, id(quiet_path), id(_root(parse)), _DEPTH[0])   # the verdict of both views
         if key not in _NESTED:                   # #288: a nested script is read once per call, not once per mention
             if _DEPTH[0] >= _NEST_MAX:           # eval eval … ssh: one level per eval (RecursionError before)
-                return _deep()
+                return _deep(command)
+            _DEPTH[2] += len(command)            # the nested text of one call: twice its line (codex r9)
+            if _DEPTH[2] > _DEPTH[3]:
+                return _deep(command)
             _DEPTH[0] += 1
             try:
-                _NESTED[key] = _with_joined(command, parse, quiet_path)
+                _NESTED[key] = _read(command, parse, quiet_path)
             finally:
                 _DEPTH[0] -= 1
         v = _NESTED[key]
         return Verdict(v.kind, [dataclasses.replace(c) for c in v.calls], v.why)
-    _ENV_CACHE, _CWD, _DEPTH[0] = {}, cwd, 0
+    _ENV_CACHE, _CWD, _DEPTH[:] = {}, cwd, [0, 0, 0, _NEST_BYTES * len(command) + MAX_READ // 2]
     try:
         try:
-            verdict = _with_joined(command, parse, quiet_path)
+            verdict = _read(command, parse, quiet_path)
         except RecursionError:                   # fail closed (#289): asks, not the hook's internal error
             return _deep(command)
         if "\n" not in command or len(command) > MAX_READ:
@@ -2998,10 +2921,10 @@ def classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | N
         # the reading of the line as before never gets weaker
         _SHELL_VIEW, _SHELL_SPOTS[0] = True, 0
         try:
-            _quoted_newlines_kept(parse, calls_only=True)(command)
+            _quoted_newlines_kept(parse, calls_only=True)(command)      # each view with its own parser (_read)
             if not _SHELL_SPOTS[0]:
                 return verdict
-            second = _with_joined(command, parse, quiet_path)
+            second = _read(command, parse, quiet_path)
         except RecursionError:                   # fail closed
             second = _deep(command)
         return _stricter(verdict, second)
@@ -3015,12 +2938,65 @@ def classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | N
 def _deep(command: str = "") -> Verdict:
     """unknown for a text too deep to read; a deny pattern anywhere in the line, or in the line with each
     backslash-newline removed (_with_joined reads it), still denies (the airbag)."""
-    from .ssh_line import _deny_lines, _joined
+    from .ssh_line import _deny_lines, _joined, _unquote
     hit = next(filter(None, (_deny_lines(t.replace('"', "").replace("'", "").replace("\\", ""))
-                             for t in dict.fromkeys((command, _joined(command))))), None)
+                             for t in dict.fromkeys((command, _joined(command), _unquote(command))))), None)
     if hit:
         return Verdict("deny", [Call("ssh", "", "deny", f"the command matches {hit}")], f"the command matches {hit}")
     return Verdict("unknown", [Call("ssh", "", "unknown", _DEEP_WHY, "form")], _DEEP_WHY)
+
+
+_ESCAPED_OP = re.compile(r"\\[;&|()<>]")
+_SPLIT_BUDGET = 4 * MAX_READ                     # the text that the second view of #299 reads in one classify() call
+
+
+def _read(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | None") -> Verdict:
+    """Each text, nested or not, comes here (#299). The view with the parts of next always runs in full, as next reads
+    the text. The new view (\\; as a word character, a find that a launcher starts, the ends of a find clause as whole
+    words) runs after it only where it can make the verdict stricter, within a budget of text per classify() call;
+    past the budget it asks. The stricter verdict counts, so a deny of the first view always stays."""
+    root = _root(parse)
+    split = getattr(root, "split", None)
+    if split is None:
+        return _with_joined(command, parse, quiet_path)       # another parser: one view, the new one
+    old = _VIEW[0]
+    try:
+        _VIEW[0] = "legacy"
+        verdict = _with_joined(command, split, quiet_path)
+        if verdict.kind == "deny" or verdict.kind == "unknown" and not _deny_text(command, [None]) or \
+                len(command) > MAX_READ or not _new_view_reads(command, root):
+            return verdict                   # after an unknown the new view runs only to find a deny (codex r9)
+        _DEPTH[1] += len(command)
+        if _DEPTH[1] > _SPLIT_BUDGET:            # each admitted text holds a family word (_new_view_reads)
+            why = "a line whose new view holds more text than this hook reads"     # the budget of the new view
+            return _stricter(verdict, Verdict("unknown", [Call("ssh", "", "unknown", why, "length")], why))
+        _VIEW[0] = "new"
+        return _stricter(verdict, _with_joined(command, root, quiet_path))
+    finally:
+        _VIEW[0] = old
+
+
+def _root(parse: Parser) -> Parser:
+    """The parser of this module that reads \\; as a word character (its split view gives the parts of next)."""
+    raw = getattr(parse, "raw", parse)
+    return getattr(raw, "same_as", raw)
+
+
+def _new_view_reads(command: str, root: Parser) -> bool:
+    """The new view can differ from the view of next only for an escaped operator outside quotes or a find, and only
+    where an ssh-family word shows, with its quotes removed (s''sh)."""
+    if not _TOKEN_RE.search(command) and not _TOKEN_RE.search(_bare(command)) and not re.search(r"\$'[^']*\\",
+                                                                                                    command):
+        return False
+    if _FIND_WORD.search(command):
+        return True
+    if not _ESCAPED_OP.search(command):
+        return False
+    ctxs = root.contexts(command)                # in quotes both parsers mask it: the same parts
+    return any(ctxs[m.start(1)] == "" for m in re.finditer(r"(?<!\\)(?:\\\\)*\\([;&|()<>])", command))
+
+
+_FIND_WORD = re.compile(r"f[\\'\"]*i[\\'\"]*n[\\'\"]*d")
 
 
 def _stricter(verdict: Verdict, second: Verdict) -> Verdict:
@@ -3038,8 +3014,9 @@ def _stricter(verdict: Verdict, second: Verdict) -> Verdict:
 _NESTED: dict = {}                               # the verdict of a nested text, for one classify() call
 _WALKS: dict = {}                                # the walks of _continues_args per parts list, for one classify() call
 _SHELL_SPOTS = [0]                               # the line breaks the second view keeps that the first does not
-_DEPTH = [0]                                     # the nested classify() calls open now
+_DEPTH = [0, 0, 0, MAX_READ]                     # nesting now; the text of #299 reads; nested text, its budget
 _NEST_MAX = 32
+_NEST_BYTES = 2                                  # nested text per byte of a line, and 4 KB, then it asks (r9)
 _DEEP_WHY = f"a command nested more than {_NEST_MAX} levels deep, or too deep to read"
 
 
@@ -3048,14 +3025,17 @@ def _classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | 
     if len(command) <= MAX_READ and _TOKEN_RE.search(command):
         unrolled = _fixed_host_loop(command, parse)
         if unrolled is not None:
-            loop_calls = [c for text in unrolled for c in classify(text, parse).calls]
+            if _DEPTH[0] == 0:                   # the line's own loop: its passes are held to MAX_READ (#298)
+                _DEPTH[3] += sum(map(len, unrolled))
+            loop_calls =[c for text in unrolled for c in classify(text, parse).calls]
             if not loop_calls:
                 return Verdict("none")
             worst = max(loop_calls, key=lambda c: _RANK[c.kind])
             return Verdict(worst.kind, loop_calls, worst.why)
     if len(command) > MAX_READ:
         low = command.lower()
-        if _TOKEN_RE.search(command) or ".ss" in low:
+        if _TOKEN_RE.search(command) or ".ss" in low or _TOKEN_RE.search(_bare(command)) or re.search(
+                r"\$'[^']*\\", command):     # s''sh and $'\x73sh' fail closed too (codex r7)
             return Verdict("unknown", [Call("ssh", "", "unknown", f"a command over {MAX_READ} characters that names "
                                                                "ssh; maisecrets does not read it", "length")],
                            f"a command over {MAX_READ} characters that names ssh")
@@ -3282,6 +3262,35 @@ def _classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | 
             calls.append(Call(m.group(0), "", "unknown", why + _source_note(segs),
                               getattr(why, "cat", "") if m.group(0).lower() in _FORM_WORDS else "transport"))
             break
+    asks = any(_RANK[c.kind] >= _RANK["unknown"] for c in calls)
+    for sg in segs:                          # find . -exec s''sh h: no ssh word shows; also after a read of its own
+        words = sg.get("words") or []
+        cmd = _base(_bare(sg.get("cmd", ""))).lstrip("$")             # $'find', gfind (r7)
+        if cmd in _FIND_NAMES or _VIEW[0] == "new" and cmd in _FIND_LAUNCHERS and any(
+                _base(_bare(w)) in _FIND_NAMES for w in words[1:]):
+            name = "" if asks else _find_quoted_start(command, sg, ctxs)
+            if name:
+                calls.append(Call(name, "", "unknown", f"'{name}' started by find, its name in quotes", "form"))
+                asks = True
+            v = _find_clause_code(command, sg, ctxs, parse, asks)   # sh -c 'true; s''sh h' (r8)
+            if v and v.kind == "deny":       # a deny in the code stays (r9)
+                calls += [c for c in v.calls if c.kind == "deny"][:1] or [Call("ssh", "", "deny", v.why)]
+                break
+            if v:
+                calls.append(Call("ssh", "", "unknown", "an ssh-family start in code that find runs", "form"))
+                asks = True
+    if not any(c.kind == "deny" for c in calls):
+        for code in _find_codes(command, segs, ctxs):
+            if asks and not _deny_text(code, [None]):
+                continue                     # after an unknown, only a code that shows a deny is read (codex r10)
+            v = classify(code, parse)
+            if v.kind == "deny":
+                calls += [c for c in v.calls if c.kind == "deny"][:1] or [Call("ssh", "", "deny", v.why)]
+                break
+            if _RANK[v.kind] >= _RANK["unknown"] and not asks:
+                calls.append(Call("ssh", "", "unknown", "an ssh-family start by a find in code that the line runs",
+                                  "form"))
+                asks = True
     if not calls:
         for sg in segs:                      # fish -C'ssh …': the code is glued to the option (codex, round 7)
             words = sg.get("words") or []
