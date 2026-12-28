@@ -233,7 +233,7 @@ def _keep(cache: dict, key, value, limit: int) -> None:
 
 def _forget() -> None:
     """Empty the caches of this module: classify() calls it when the top-level call returns."""
-    for cache in (_LINE_SEEN, _CMD_SEEN, _WRITES_SEEN, _PART_SEEN, _RUNS_TEXT_LAST, _ZSH_LAST):
+    for cache in (_LINE_SEEN, _CMD_SEEN, _WRITES_SEEN, _PART_SEEN, _RUNS_TEXT_LAST, _ZSH_LAST, _OSA_PASS):
         cache.clear()
 
 
@@ -517,36 +517,54 @@ _NS_TASK = re.compile(r"NSTask|launchedTaskWith|NSWorkspace|launchApplication")
 _DO_SCRIPT = re.compile(r"(?i)\bdo\s+(?:shell\s+)?script\b|doShellScript")
 
 
+# #305: the index of an osascript part lives for the classify() pass, outside the 64 tables, so the nested lines that
+# its strings classify cannot drop it between two mentions. _forget() empties it.
+_OSA_PASS: dict = {}             # (id of a part, id of the parser): (part, parser, index)
+
+
+def _applescript_index(seg: dict) -> list:
+    """The words that start a program through Objective-C, the strings of a script that runs shell code (joined by NUL,
+    with the string of each offset), the kind of each string and the answer of each spelling: once per part."""
+    words = seg.get("words") or []
+    codes = [(c[0] or c[1]).replace('\\"', '"') for w in words[1:] for c in _quoted_strings(w)] \
+        if any(_DO_SCRIPT.search(w) for w in words) else []
+    owner, starts = [k for k, c in enumerate(codes) for _ in range(len(c) + 1)], [0]
+    for c in codes:
+        starts.append(starts[-1] + len(c) + 1)
+    return [[w for w in words[1:] if _NS_TASK.search(w)], codes, "\0".join(codes), owner, starts, [None] * len(codes),
+            {}]
+
+
+def _applescript_read(index: list, raw: str, parse: Parser) -> str:
+    """The answer for the spelling raw: one pass over the part, from string to string that holds raw."""
+    from .ssh_consent import classify
+    objc, codes, joined, owner, starts, kinds, _ = index
+    named = re.compile(r"[\"'](?:[\w./-]*/)?" + re.escape(raw) + r"[\"']")
+    if any(named.search(w) for w in objc):
+        return "objc"
+    at = joined.find(raw)
+    while at >= 0:                           # raw holds no NUL, so it ends in the string where it starts
+        k = owner[at]
+        if kinds[k] is None:
+            kinds[k] = classify(codes[k], parse).kind
+        if kinds[k] != "none":
+            return "code"
+        at = joined.find(raw, starts[k + 1])
+    return ""
+
+
 def _applescript_hit(command: str, ctxs: list[str], segs: list[dict], seg: dict, raw: str, parse: Parser) -> str:
     """For the word raw in an osascript part: "objc" when a word that starts a program through Objective-C names it in
     quotes, "code" when a string of a script that runs shell code holds it and asks on its own, else "". The words and
-    strings of the part once per line, each spelling of the word once per part: each mention read every string of the
+    strings of the part once per pass, each spelling of the word once per part: each mention read every string of the
     part again (#303: 1.1 s at 8 KB)."""
-    from .ssh_consent import classify
-    t = _tables(command, ctxs, segs, parse)
-    words = seg.get("words") or []
-    part = t.get(("osascript", id(seg)))
-    if part is None:
-        codes = [(c[0] or c[1]).replace('\\"', '"') for w in words[1:] for c in _quoted_strings(w)] \
-            if any(_DO_SCRIPT.search(w) for w in words) else []
-        starts = [0]
-        for c in codes:
-            starts.append(starts[-1] + len(c) + 1)
-        part = t["osascript", id(seg)] = ([w for w in words[1:] if _NS_TASK.search(w)], codes, "\0".join(codes),
-                                          starts, [None] * len(codes), {})
-    objc, codes, joined, starts, kinds, seen = part
+    key = (id(seg), id(parse))
+    got = _OSA_PASS.get(key)
+    if got is None or got[0] is not seg or got[1] is not parse:
+        got = _OSA_PASS[key] = (seg, parse, _applescript_index(seg))
+    seen = got[2][6]
     if raw not in seen:
-        named = re.compile(r"[\"'](?:[\w./-]*/)?" + re.escape(raw) + r"[\"']")
-        seen[raw] = "objc" if any(named.search(w) for w in objc) else ""
-        at = joined.find(raw) if codes and not seen[raw] else -1
-        while at >= 0:                       # the strings that hold raw, in their order (raw holds no NUL)
-            k = bisect.bisect_right(starts, at) - 1
-            if kinds[k] is None:
-                kinds[k] = classify(codes[k], parse).kind
-            if kinds[k] != "none":
-                seen[raw] = "code"
-                break
-            at = joined.find(raw, starts[k + 1])
+        seen[raw] = _applescript_read(got[2], raw, parse)
     return seen[raw]
 
 
