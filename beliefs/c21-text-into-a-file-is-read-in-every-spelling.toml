@@ -23,7 +23,5 @@ replace = '''    if False:
 [[proof]]
 path = "a request body takes a setting"
 file = "maisecrets/ssh_line.py"
-find = '''    if _inert().critical_text(value):
-        return False'''
-replace = '''    if False:
-        return False'''
+find = '''            r"[$'\"\\]", value)) or _inert().critical_text(value)'''
+replace = '''            r"[$'\"\\]", value)) or False'''

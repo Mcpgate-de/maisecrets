@@ -1,0 +1,13 @@
+# c21-the-view-of-next-runs-in-full-and-the-new-view-only-where-it-can-ask-more: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-the-view-of-next-runs-in-full-and-the-new-view-only-where-it-can-ask-more"
+control = "C21"
+serves = ["M3.4"]
+statement = "With ssh_consent on, each text is read in full with the parts of next first, as next reads it. The new view (\\; as a word character, a find that a launcher starts, the ends of a find clause as whole words) runs after it only for an escaped operator outside quotes or a find, and only when the first verdict is below unknown, or is unknown in a line that holds a deny pattern (r9: there only a deny can make it stricter); it has a budget of text per classify() call, and a spent budget asks (unknown). A deny of the first view always stays (#299, Gate B on 26a62598: the new view had run after next asked, 266 ms against 19 ms at 8 KB)."
+runner = [
+  "tests/test_ssh_find_exec_clauses.py::EscapedOperatorTests::test_the_new_view_runs_only_where_it_can_ask_more",
+]
+
+[proof]
+file = "maisecrets/ssh_consent.py"
+find = '''        if verdict.kind == "deny" or verdict.kind == "unknown" and not _deny_text(command, [None]) or \'''
+replace = '''        if verdict.kind == "deny" or \'''

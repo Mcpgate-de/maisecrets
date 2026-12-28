@@ -1,0 +1,13 @@
+# c21-a-find-line-with-many-exec-clauses-reads-in-linear-time: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-a-find-line-with-many-exec-clauses-reads-in-linear-time"
+control = "C21"
+serves = ["M3.4"]
+statement = "With ssh_consent on, a find line with many -exec, -execdir, -ok and -okdir clauses grows linearly up to 8 KB in the measured shapes: clauses with no end overlap, the clause spans that one walk of a find part reads are charged, and when they pass 4 times the part, the line asks (unknown). Before, a find line of 8,119 characters with 900 clauses took 4.9 s of CPU, and the client lets a command pass when the hook takes over 10 s (#295). Since #299 r9, classify() also holds its nested text to twice the line, so the time of these lines stays linear without the charge; the charge holds the walk of a find part to 4 times the part, and the walk count shows it."
+runner = ["tests/test_ssh_find_exec_clauses.py::FindWalkWorkTests::test_the_find_walk_reads_each_character_a_bounded_number_of_times"]
+
+[proof]
+file = "maisecrets/ssh_line.py"
+find = '''            if budget < 0:
+                return True'''
+replace = '''            if False:
+                return True'''
