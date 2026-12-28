@@ -70,9 +70,13 @@ itself: each rule can raise false positives.
 The weekly job `format_intake` (`scripts/format_intake.py`, Mondays) puts every signal into one queue, the artifact
 `format-intake/queue.md` and `queue.jsonl`: new and changed entries of the watched lists, the open "Token format:"
 reports that the answer of `ms:(…)` links (loop 4), and the posts of the last 14 days about token formats in the
-provider changelogs of `docs/format-feeds.txt`. An item turns the job red. Its first run over 60 days found
-Cloudflare's scannable Access service token secrets (2026-08-26). A person or an agent works the queue: research,
-then the drafts below.
+provider changelogs of `docs/format-feeds.txt`. Its first run over 60 days found Cloudflare's scannable Access
+service token secrets (2026-08-26). The job `format_queue_publish` (`scripts/format_queue_issue.py`, #307) files the
+queue, with the gaps, candidates and drafts of `coverage_drift`, as one issue per ISO week, "Format intake: week
+2026-W53": the gaps first, then the candidates, then the intake items. Until #307 an item turned the job red, every
+Monday, and the queue stayed in the artifact. A person or an agent works the issue: research, then the drafts below.
+The drafts stay in the issue and go into no merge request by themselves: a draft line needs its class template in
+`tests/test_catalog_prefixes.py`, a check against the ids in `prefixes.txt`, the FP bank, CredData and the gate.
 
 Agents read, per provider that GitHub secret scanning names (and per new provider of loop 2), the provider's
 documentation, changelog or source for its token formats, and write one line per format with its source:

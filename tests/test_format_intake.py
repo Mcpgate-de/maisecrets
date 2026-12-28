@@ -82,6 +82,22 @@ class FormatIntakeTests(unittest.TestCase):
                     mock.patch.object(fi, "_get", side_effect=OSError("offline")), redirect_stdout(io.StringIO()):
                 self.assertEqual(fi.main(["--out", str(out)]), 0)
 
+    def test_a_queue_handed_over_to_the_weekly_issue_exits_0_and_a_failed_run_stays_red(self):
+        item = {"kind": "feed", "source": "acme", "item": "New API key format", "url": "", "date": "2026-12-21"}
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            with mock.patch.object(fi, "watch_items", return_value=[item]), \
+                    mock.patch.object(fi, "_get", side_effect=OSError("offline")), redirect_stdout(io.StringIO()), \
+                    mock.patch.dict(fi.os.environ, {"CI_JOB_URL": "https://gitlab.example.com/g/p/-/jobs/5"}):
+                self.assertEqual(fi.main(["--out", str(out), "--hand-over"]), 0)
+            source = json.loads((out / "source.json").read_text())
+            self.assertEqual(source["job_url"], "https://gitlab.example.com/g/p/-/jobs/5")
+            self.assertTrue(source["unread"], "the sources not read go to the weekly issue too")
+            with mock.patch.object(fi, "watch_items", side_effect=SystemExit("gitleaks: the source gave no entry")), \
+                    redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as cm:
+                fi.main(["--out", str(out), "--hand-over"])
+            self.assertNotIn(cm.exception.code, (0, None), "the format lists not read: the job itself failed")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2,7 +2,7 @@
 """The weekly intake of token formats: every signal that a format is new or changed, in one queue
 (docs/DETECTION-COVERAGE.md, loop 3).
 
-    python3 scripts/format_intake.py [--out DIR] [--days N]
+    python3 scripts/format_intake.py [--out DIR] [--days N] [--hand-over]
 
 It collects, without a value:
 
@@ -13,8 +13,11 @@ It collects, without a value:
 - feed: the posts of the last N days (default 14) in the provider changelogs of docs/format-feeds.txt whose title or
   summary names a token, key or secret format.
 
-It writes DIR/queue.jsonl (one item per line: kind, source, item, url, date) and DIR/queue.md for a person or an
-agent, and exits 1 when the queue holds an item, so the scheduled job turns red as the notice. Nothing is added to
+It writes DIR/queue.jsonl (one item per line: kind, source, item, url, date), DIR/queue.md for a person or an
+agent and DIR/source.json (the job's URL and the sources not read), and exits 1 when the queue holds an item. With
+--hand-over (the scheduled job) it exits 0 then: scripts/format_queue_issue.py files the queue as the issue of the
+week (#307), and a red job on every Monday with an item was a notice nobody acted on. A failure of the run itself (the
+format lists cannot be read after their retries, a crash) still exits non-zero. Nothing is added to
 the rules by itself: whoever works the queue researches each item (bench/formats/research-<date>.jsonl), drafts rules
 with scripts/draft_researched_rules.py, and runs the FP bank, the catalog coverage and the release gate. A watch item
 stays in the queue until `scripts/watch_formats.py update` takes it into the snapshot; a report until its issue is
@@ -26,6 +29,7 @@ import argparse
 import datetime
 import email.utils
 import json
+import os
 import re
 import sys
 import xml.etree.ElementTree as ET
@@ -137,6 +141,8 @@ def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", type=Path, default=Path("format-intake"))
     ap.add_argument("--days", type=int, default=14)
+    ap.add_argument("--hand-over", action="store_true", help="the queue goes to the weekly issue that "
+                    "scripts/format_queue_issue.py files from DIR: an item no longer turns the run red")
     a = ap.parse_args(argv)
     items, problems = watch_items(), []
     try:
@@ -155,7 +161,13 @@ def main(argv: list[str]) -> int:
     report = markdown(items) + ("\n## Sources not read\n\n" + "\n".join(f"- {p}" for p in problems) + "\n"
                                 if problems else "")
     (a.out / "queue.md").write_text(report, encoding="utf-8")
+    # for the weekly issue (scripts/format_queue_issue.py): where the artifact is, and the sources not read
+    (a.out / "source.json").write_text(json.dumps({"job_url": os.environ.get("CI_JOB_URL", ""),
+                                                   "unread": problems}), encoding="utf-8")
     print(report)
+    if items and a.hand_over:
+        print(f"{len(items)} items handed over to the weekly issue")
+        return 0
     return 1 if items else 0
 
 
