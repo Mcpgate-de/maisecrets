@@ -79,13 +79,22 @@ _USER_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 # destructive remote commands, refused even with consent; each spelled loosely on purpose
 # a command word (at the start, after a separator or a wrapper), never part of a file name or an option value
 _CMD_POS = r"(?:^|[\s;|&(`=])"
+
+
+def _deny_word(word: str, rest: str) -> "re.Pattern[str]":
+    """#292: the search of _CMD_POS + word + \\s + rest in linear time. It reads from the first word of each simple
+    command only, since a later word's rest is a part of the first one's, and from a word before a line break."""
+    at = r"(?:^|(?<=[\s;|&(`=]))" + word
+    return re.compile(r"(?:^|(?<=[\n;|&]))(?:(?!" + at + r"\s)[^\n;|&])*" + at + r"\s" + rest + "|" + at + r"\n" + rest)
+
+
 _DENY = [
     # the command word, then a device anywhere in the same simple command (options may take arguments: -t ext4)
-    ("mkfs", re.compile(_CMD_POS + r"mkfs(?:\.\w+)?\s[^\n;|&]*?/dev/")),
-    ("wipefs", re.compile(_CMD_POS + r"wipefs\s[^\n;|&]*?/dev/")),
+    ("mkfs", _deny_word(r"mkfs(?:\.\w+)?", r"[^\n;|&]*?/dev/")),
+    ("wipefs", _deny_word("wipefs", r"[^\n;|&]*?/dev/")),
     # /dev/null and the like are no device: `dd if=/dev/vda of=/dev/null` is a read benchmark (corpus, 2026-10-07)
-    ("dd to a device", re.compile(_CMD_POS + r"dd\s[^\n;|&]*\bof=/dev/(?!(?:null|zero|stdout|stderr)\b)")),
-    ("rm -rf /", re.compile(_CMD_POS + r"rm\s+(?:-{1,2}[\w-]+\s+)*(?:/|/\*|--no-preserve-root)(?:\s|$|;)")),
+    ("dd to a device", _deny_word("dd", r"[^\n;|&]*\bof=/dev/(?!(?:null|zero|stdout|stderr)\b)")),
+    ("rm -rf /", re.compile(_CMD_POS + r"rm\s+(?:-[\w-]+\s+)*(?:/|/\*|--no-preserve-root)(?:\s|$|;)")),
     ("a fork bomb", re.compile(r":\s*\(\s*\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:")),
 ]
 
@@ -777,7 +786,7 @@ def _args_ok(cmd: str, args: list[str], opts: set[str], mode: str, cwd: "str | N
     if mode == "filetest":                   # one operator and one literal path
         return len(args) == 2 and args[0] in _FILE_TESTS and _path_ok(_at(args[1], cwd))
     if mode == "seconds":
-        m = re.fullmatch(r"([0-9]*\.?[0-9]+)([sm]?)", args[0]) if len(args) == 1 else None
+        m = re.fullmatch(r"([0-9]*\.[0-9]+|[0-9]+)([sm]?)", args[0]) if len(args) == 1 else None    # #292
         return bool(m) and float(m.group(1)) * (60 if m.group(2) == "m" else 1) <= _SLEEP_MAX
     rest: list[str] = []
     for a in args:
@@ -1376,7 +1385,7 @@ def _sql_select_only(sql: str) -> bool:
     if not statements or not all(re.match(r"(?i)(?:select|with)\b", st) for st in statements):
         return False
     return all(name.lower() in _SQLITE_FUNCTIONS | _SQLITE_PAREN_WORDS
-               for name in re.findall(r"([A-Za-z_]\w*)\s*\(", text))
+               for name in re.findall(r"(?<!\w)(?:(?![A-Za-z_])\w)*([A-Za-z_]\w*)\s*\(", text))    # #292: once a word
 
 
 def _sqlite_ok(args: list[str], root: bool = False, cwd: "str | None" = None) -> bool:
@@ -1819,7 +1828,7 @@ _ONE_ASSIGN = re.compile(r"([A-Za-z_]\w*)=(\"[^\"]*\"|'[^']*'|[^\s;&|)]*)")
 # maisecrets. A program, a library, a shell's startup file or an option set (PATH, PAGER, LD_PRELOAD, BASH_ENV,
 # NODE_OPTIONS, PYTHONSTARTUP …) and any name not here keep the ask
 _DATA_VARS = {"PYTHONPATH", "PYTHONHASHSEED", "LC_ALL", "LANG", "TZ", "NO_COLOR", "MAISECRETS_HOME"}
-_PLAIN_PATH = re.compile(r"[A-Za-z0-9._/:@+,=-]*/[A-Za-z0-9._/:@+,=-]*")
+_PLAIN_PATH = re.compile(r"[A-Za-z0-9._:@+,=-]*/[A-Za-z0-9._/:@+,=-]*")     # #292: at the first /
 
 
 def _data_path(command: str, head: "re.Match", pos: int, cmd: str) -> bool:
@@ -2141,7 +2150,7 @@ def _sed_prints(args: list[str]) -> bool:
     return bool(scripts) and all(_SED_PRINT.fullmatch(s) for s in scripts)
 
 
-_LOOP_HEAD = re.compile(r"(?:^|[;&|\n(){]|\b(?:do|then|else))\s*for[ \t]+([A-Za-z_]\w*)[ \t]+in"
+_LOOP_HEAD = re.compile(r"(?:^|[;&|(){]|\n(?![^\S\n]*\n)|\b(?:do|then|else))\s*for[ \t]+([A-Za-z_]\w*)[ \t]+in"
                         r"((?:[ \t]+[A-Za-z0-9][A-Za-z0-9._+-]*){1,8})[ \t]*[;\n]\s*do(?=\s)")
 
 
@@ -2255,6 +2264,7 @@ _inert_text = _moved("_inert_text")
 _read_env_file = _moved("_read_env_file")
 _source_note = _moved("_source_note")
 _with_joined = _moved("_with_joined")
+_quoted_strings = _moved("_quoted_strings")
 
 
 def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match", parse: Parser, fed: bool,
@@ -2418,7 +2428,7 @@ def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match",
     if cmd == "osascript" and any(re.search(r"(?i)\bdo\s+(?:shell\s+)?script\b|doShellScript", w) for w in words):
         # AppleScript or JXA hands shell code on; every string of the script can be that code (set c to "ssh …")
         for w in words[1:]:
-            for code in re.findall(r'"((?:[^"\\]|\\.)*)"|\'((?:[^\'\\]|\\.)*)\'', w):
+            for code in _quoted_strings(w):
                 code = (code[0] or code[1]).replace('\\"', '"')
                 if raw in code and classify(code, parse).kind != "none":
                     return _Why(f"'{raw}' in the shell code of an AppleScript", "none")
@@ -2427,7 +2437,7 @@ def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match",
         if code and raw in code and classify(code, parse).kind != "none":
             return _Why(f"'{raw}' in the code of a nested shell")
         runs_args = re.search(r"\$\{?[@*]", code) or re.search(
-            r"(?:^|[;&|(\n]|\b(?:exec|then|do|else|time|nohup|sudo|env|command))\s*\"?\$\{?[0-9]", code)
+            r"(?:^|[;&|(]|\n(?![^\S\n]*\n)|\b(?:exec|then|do|else|time|nohup|sudo|env|command))\s*\"?\$\{?[0-9]", code)
         if code and cmd != "eval" and raw not in code and not runs_args:
             return ""                        # bash -c 'printf %s "$1"' _ ssh: $1 is printed (codex, round 4)
         if code and cmd != "eval" and raw not in code:
@@ -2508,7 +2518,7 @@ def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match",
 
 # #126: `for h in web1 web2; do … ssh … $h …; done`, the whole command, each word a host name as written
 _LOOP_RE = re.compile(r"\A\s*for[ \t]+([A-Za-z_]\w{0,31})[ \t]+in((?:[ \t]+[A-Za-z0-9][A-Za-z0-9._-]*){1,32})[ \t]*"
-                      r"[;\n]\s*do(?=\s)(.*)[;\n]\s*done\s*\Z", re.S)
+                      r"[;\n]\s*do(?=\s)(.*)[;\n][^\S\n]*done\s*\Z", re.S)      # #292: [^\S\n], linear
 # the loop variable: plain names only. A special name gives another value back (bash: RANDOM, LINENO, SECONDS;
 # zsh: path ties PATH; Gate A of #126)
 _LOOP_VARS = {"h", "host", "hn", "srv", "server", "node", "target", "machine", "box", "m", "s", "i", "ip", "vm", "x"}
@@ -2590,7 +2600,7 @@ _REACHES_SSH = re.compile(r"^(?:PATH|FPATH|CDPATH|MANPATH|path|fpath|cdpath|manp
                           r"SUDO_ASKPASS)$")
 # an expansion or arithmetic that sets a variable: ${PATH:=/x}, ${PATH=/x}, ((PATH=1)), $((PATH=1)), exec {PATH}>
 # (Gate A); read where the local shell expands it, not in single quotes (Gate B)
-_EXPANSION_SET = re.compile(r"\$\{(\w+):?[=]|\(\([^)]*?\b([A-Za-z_]\w*)\s*[-+*/%]?=(?!=)|\{(\w+)\}[<>]")
+_EXPANSION_SET = re.compile(r"\$\{(\w+):?[=]|\(\((?:(?!\(\()[^)])*?\b([A-Za-z_]\w*)\s*[-+*/%]?=(?!=)|\{(\w+)\}[<>]")
 # a launcher option whose value is the next word: env -u ssh, exec -a ssh, timeout -s ssh (Gates A and B)
 _LAUNCHER_VALUED = {"env": {"-u", "--unset", "-C", "--chdir"}, "exec": {"-a"},
                     "sudo": {"-u", "-g", "-C", "-h", "-p", "-r", "-t", "-T", "-D", "-R", "-U"},
@@ -2694,12 +2704,14 @@ _PATH_PROGRAMS = {"ssh", "scp", "sftp", "rsync", "git", "mosh", "mosh-client", "
                   "ssh-keygen", "ssh-add", "sh", "bash", "zsh", "sed", "mktemp", "cat", "grep", "env", "timeout",
                   "nice", "sudo", "doas", "nohup", "setsid", "stdbuf", "xargs"}
 # a command that puts programs into a directory on its own (pip into a venv's bin): with one, a new entry asks
-_INSTALLS = re.compile(r"(?:^|[\s;&|(])(?:\S*/)?(?:pip[0-9.]*|pipx|uv|npm|pnpm|yarn|cargo|brew|virtualenv|gem|"
+# (#292: in linear time. A word after a `/` or at a word start; `apt … install` from the first such word only)
+_INSTALL_WORD = r"(?:^|(?<=[\s;&|(/]))(?:bun|deno|cabal|stack|apt-get|apt|dnf|yum|zypper|port|make)\s"
+_INSTALLS = re.compile(r"(?:^|(?<=[\s;&|(/]))(?:pip[0-9.]*|pipx|uv|npm|pnpm|yarn|cargo|brew|virtualenv|gem|"
                        r"conda|mamba|micromamba|pixi|poetry|pdm|hatch|rye|pipenv|nix|nix-env|asdf|mise|"
-                       r"(?:bun|deno|cabal|stack|apt-get|apt|dnf|yum|zypper|port)\s+(?:\S+\s+)*install|"
                        r"pacman\s+-S\w*|cpanm|cpan|dotnet\s+tool\s+install|"
-                       r"make\s+(?:\S+\s+)*install|"
-                       r"python[0-9.]*\s+-m\s+(?:pip|venv|virtualenv|ensurepip)|go\s+(?:install|get))(?=[\s;&|)]|\Z)")
+                       r"python[0-9.]*\s+-m\s+(?:pip|venv|virtualenv|ensurepip)|go\s+(?:install|get))(?=[\s;&|)]|\Z)"
+                       r"|\A(?:(?!" + _INSTALL_WORD + r")[\s\S])*" + _INSTALL_WORD
+                       + r"(?:[\s\S]*\s)?install(?=[\s;&|)]|\Z)")
 
 
 def _path_dirs(tok: str) -> "list[str] | None":
@@ -2907,7 +2919,7 @@ def _part_change(command: str, sg: dict, ctxs: list[str], judge: "Callable[[str]
         return f"{cmd} in the same command, which can change the program ssh is"
     trap_args = words[2:] if words[1:2] == ["--"] else words[1:]       # trap -- 'code' DEBUG (Gate A)
     # the line can send a signal itself (kill -INT $$), then only EXIT is late (Gate B); trap "" PIPE runs nothing
-    sends = cmd == "trap" and re.search(r"(?:^|[\s;&|(])(?:\S*/)?(?:kill|pkill|killall)\s",
+    sends = cmd == "trap" and re.search(r"(?:^|(?<=[\s;&|(/]))(?:kill|pkill|killall)\s",
                                         _dequote(command))     # \kill, /bin/kill; read for a trap only (#288)
     late = {"EXIT", "0"} if sends else _LATE_SIGNALS
     if cmd == "trap" and len(trap_args) > 1 and trap_args[0] not in ("", "-") and not trap_args[0].startswith("-") \
@@ -3117,13 +3129,14 @@ def _classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | 
                          zip(text, ctxs[sg["start"]:sg["end"]]))
         fed = bool(sg.get("piped") or sg.get("heredoc")
                    or re.search(r"(?<![<>&\d])<(?!\(|\s*/dev/null\b)", masked))
-        if re.match(r"\s*(?:\S+=\S*\s+)*(?:sudo|doas)\b[^;|&]*\s-(?:u|-user|i|s|-login|-shell)\b", masked):
+        # #292: \S[^\s=]*= reads a word at its first = only (\S+= read A==b two ways each, 2^n)
+        if re.match(r"\s*(?:\S[^\s=]*=\S*\s+)*(?:sudo|doas)\b[^;|&]*\s-(?:u|-user|i|s|-login|-shell)\b", masked):
             # another user's ssh config and keys: its aliases are not this user's (Gate B of #8)
             calls.append(Call(cmd, "", "unknown", "ssh as another local user, with that user's ssh config", "none"))
             spans.append((sg["start"], sg["end"]))
             continue
         if cmd == "ssh" and not fed and _prints_only(words, masked) \
-                and not re.match(r"\s*(?:\S+=\S*\s+)*(?:sudo|doas)\b", masked):     # root's config (Gate B)
+                and not re.match(r"\s*(?:\S[^\s=]*=\S*\s+)*(?:sudo|doas)\b", masked):     # root's config (Gate B)
             spans.append((sg["start"], sg["end"]))
             quiet.append((sg["start"], sg["end"]))
             continue                         # ssh -G HOST, ssh -V: no connection (#141); after the other-user rule

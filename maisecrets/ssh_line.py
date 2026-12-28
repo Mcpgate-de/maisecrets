@@ -118,7 +118,7 @@ _ENV_WHY = {-1: "its path is no literal absolute or ~ path", -2: "this hook cann
 # with no $, backtick, backslash or ", or bare with no blank, quote, $, backtick, backslash, ; & | < > ( ). A blank and
 # a # after the value start a comment (as in bash). A bare carriage return asks: bash keeps it in the value
 _ENV_LINE = re.compile(r"[ \t]*(?:export[ \t]+)?([A-Za-z_]\w*)=('[^']*'|\"[^\"$`\\]*\"|"
-                       r"[^\s'\"$`\\;&|<>()]*)(?:[ \t]+#[^\r]*)?[ \t]*")
+                       r"[^\s'\"$`\\;&|<>()]*)(?:[ \t]+#[^\r]*|[ \t]*)")     # #292: one way to read the blanks
 
 
 def _read_env_file(word: str) -> int:
@@ -189,7 +189,7 @@ def _line_vars(command: str, before: int, ctxs: "list[str] | None" = None) -> di
     if ctxs is not None:
         command = "".join(c if cx == "" else " " for c, cx in zip(command, ctxs))
     out = {}
-    for m in re.finditer(r"(?:^|[;&|\n]\s*)([A-Za-z_]\w*)=([^\s;&|$`'\"()<>\\]+)(?=\s*(?:[;&|\n]|$))",
+    for m in re.finditer(r"(?:^|[;&|\n](?![^\S\n]*\n)\s*)([A-Za-z_]\w*)=([^\s;&|$`'\"()<>\\]+)(?=\s*(?:[;&|\n]|$))",
                          command[:before]):
         name = m.group(1)
         if len(re.findall(r"(?<![\w$])" + name + r"=", command)) == 1 and not re.search(
@@ -216,7 +216,10 @@ def _closed_substitutions_only(command: str, ctxs: list[str], pos: int) -> bool:
     depth = 0
     for i, c in enumerate(plain):
         if c == "(":
-            if plain[i - 1:i] != "$" and not re.search(r"(?:^|[;&|(\n])[ \t]*\Z", plain[:i]):
+            j = i                            # #292: back over the blanks, not a search of plain[:i] per (
+            while j and plain[j - 1] in " \t":
+                j -= 1
+            if plain[i - 1:i] != "$" and plain[j - 1:j] not in ("", ";", "&", "|", "(", "\n"):
                 return False
             depth += 1
         elif c == ")":
@@ -316,7 +319,7 @@ def _inert_text(command: str, segs: list[dict], ctxs: list[str], pos: int) -> bo
             return not (k + 1 < len(segs) and segs[k + 1].get("piped")) and all(
                 _inert().text_file(w, text, base) for w in wrote) and base is not None
         return _sent_on(segs, k)
-    before = re.search(r"(\S+)\s+$", command[seg["start"]:t])
+    before = re.search(r"(?<!\S)(\S+)\s+$", command[seg["start"]:t])     # #292: from a word start only
     opt = prefix[:-1] if prefix.endswith("=") and prefix.startswith("-") else before.group(1) if before else ""
     data = value if not prefix or prefix.startswith("-") else prefix + value
     if opt == "-k" and (_python(cmd) and re.search(r"\s-m\s+(?:unittest|pytest)\b", command[seg["start"]:t])
@@ -821,3 +824,24 @@ def _zsh_table(command: str, ctxs: list[str], segs: list[dict]) -> bool:
                 for k in range(1, len(sg.get("words") or []))) for sg in segs)
     _ZSH_LAST["last"] = (ctxs, command, hit)
     return hit
+
+
+_OPEN_QUOTE = {q: re.compile(q + r"((?:[^" + q + r"\\]|\\.)*)") for q in "\"'"}
+
+
+def _quoted_strings(text: str) -> "list[tuple[str, str]]":
+    """re.findall(r'"((?:[^"\\]|\\.)*)"|\'((?:[^\'\\]|\\.)*)\'', text) in linear time (#292: the search scanned the
+    rest again from each quote that has no end, 0.6 s at 8 KB). Each later quote of its kind before the point where
+    that scan stopped is escaped in it, so it fails the same way, and the search skips it."""
+    out, k, ends = [], 0, {'"': 0, "'": 0}
+    while k < len(text):
+        q = text[k]
+        if q in ends and k >= ends[q]:
+            m = _OPEN_QUOTE[q].match(text, k)
+            if text[m.end():m.end() + 1] == q:
+                out.append((m.group(1), "") if q == '"' else ("", m.group(1)))
+                k = m.end() + 1
+                continue
+            ends[q] = m.end()
+        k += 1
+    return out
