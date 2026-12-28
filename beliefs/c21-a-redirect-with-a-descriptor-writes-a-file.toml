@@ -8,12 +8,12 @@ runner = ["tests/test_ssh_templates.py::WriteRedirectTests::test_a_file_written_
 
 [[proof]]
 path = "the descriptor forms"
-file = "maisecrets/ssh_consent.py"
+file = "maisecrets/ssh_line.py"
 find = '''_WRITE_REDIRECT = re.compile(r"(?<![<>\d&])(?:\d+|&)?(?:<>|>>?\|?)")'''
 replace = '''_WRITE_REDIRECT = re.compile(r"(?<![<\d&])>>?\|?")'''
 
 [[proof]]
 path = ">&FILE"
-file = "maisecrets/ssh_consent.py"
+file = "maisecrets/ssh_line.py"
 find = '''            rest = rest[1:].lstrip()                 # >&FILE, >& FILE write FILE; >&2 and >&- copy or close'''
 replace = '''            continue'''
