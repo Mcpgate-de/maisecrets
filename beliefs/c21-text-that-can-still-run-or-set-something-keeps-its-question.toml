@@ -9,9 +9,9 @@ runner = ["tests/test_ssh_data_text.py::FieldCaseTests::test_each_form_that_can_
 [[proof]]
 path = "a line that runs text releases its data"
 file = "maisecrets/ssh_line.py"
-find = '''                                           or _runs_its_input(sg)) and _sourced(sg) != 0 for sg in segs):
+find = '''    if t["inert_off"]:
         return False'''
-replace = '''                                           or _runs_its_input(sg)) and _sourced(sg) != 0 for sg in segs):
+replace = '''    if t["inert_off"]:
         pass'''
 
 [[proof]]

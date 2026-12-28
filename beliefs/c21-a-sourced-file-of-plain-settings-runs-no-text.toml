@@ -9,8 +9,8 @@ runner = ["tests/test_ssh_round2.py::SourcedSettingsTests::test_a_file_of_plain_
 [[proof]]
 path = "a sourced file always runs text"
 file = "maisecrets/ssh_line.py"
-find = '''                                           or _runs_its_input(sg)) and _sourced(sg) != 0 for sg in segs):'''
-replace = '''                                           or _runs_its_input(sg)) for sg in segs):'''
+find = '''                                           or _runs_its_input(sg)) and _sourced(sg) != 0 for sg in segs))'''
+replace = '''                                           or _runs_its_input(sg)) for sg in segs))'''
 
 [[proof]]
 path = "a critical name is a plain setting"

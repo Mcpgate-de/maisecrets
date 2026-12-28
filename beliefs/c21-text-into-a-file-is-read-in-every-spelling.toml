@@ -15,10 +15,10 @@ replace = '''    return sets_critical(text)'''
 [[proof]]
 path = "a commit body takes a setting"
 file = "maisecrets/ssh_line.py"
-find = '''        if not _python(cmd) and _inert().critical_text(body):
-            return False'''
-replace = '''        if False:
-            return False'''
+find = '''    if not _python(cmd) and _inert().critical_text(body):
+        return False'''
+replace = '''    if False:
+        return False'''
 
 [[proof]]
 path = "a request body takes a setting"

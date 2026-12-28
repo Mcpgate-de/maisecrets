@@ -9,10 +9,10 @@ runner = ["tests/test_ssh_templates.py::LineTests::test_a_line_with_a_part_off_t
 [[proof]]
 path = "a heredoc route beside any part"
 file = "maisecrets/ssh_line.py"
-find = '''        if not _line_holds(command, segs, ctxs, k):
-            return False
-        piped = k + 1 < len(segs)'''
-replace = '''        piped = k + 1 < len(segs)'''
+find = '''    if not _line_holds(command, segs, ctxs, k):
+        return False
+    piped = k + 1 < len(segs)'''
+replace = '''    piped = k + 1 < len(segs)'''
 
 [[proof]]
 path = "an argument route beside any part"
@@ -25,7 +25,7 @@ replace = '''    if cmd in ("echo", "printf", "jq"):'''
 [[proof]]
 path = "a wrapper word is no part"
 file = "maisecrets/ssh_line.py"
-find = '''    return bool(words) and not command[segs[k]["start"]:].lstrip().startswith(words[0])'''
+find = '''    return bool(words) and not command.startswith(words[0], p)'''
 replace = '''    return False'''
 
 [[proof]]
@@ -107,7 +107,7 @@ replace = '''    sg = segs[j]
 [[proof]]
 path = "a folder name used in another part"
 file = "maisecrets/ssh_line.py"
-find = '''            and len(re.findall(word, command)) == 1 + used)'''
+find = '''            and t["names"][name] == 1 + used)'''
 replace = '''            )'''
 
 [[proof]]
@@ -125,7 +125,7 @@ replace = '''_FOLDER_NAME = re.compile(r"\w+")'''
 [[proof]]
 path = "an assignment under set -a"
 file = "maisecrets/ssh_line.py"
-find = ''' or any(_base(x.get("cmd", "")) == "set" for x in segs):'''
+find = ''' or t["set_part"]:'''
 replace = ''':'''
 
 [[proof]]

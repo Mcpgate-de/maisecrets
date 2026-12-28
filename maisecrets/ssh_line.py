@@ -7,16 +7,19 @@ command word and a zsh function table. _why_not_read names why a remote command 
 these through thin wrappers, so its import of this module stays late."""
 from __future__ import annotations
 
+import bisect
 import os
 import re
 import shlex
 import stat
+from collections import Counter
 from typing import Callable
 
 from .ssh_consent import (  # noqa: F401
     Call,
     Parser,
     Verdict,
+    _ALIAS_RE,
     _AWK_WORD,
     _GH_RUNS,
     _HARMLESS_REDIRECT,
@@ -29,6 +32,7 @@ from .ssh_consent import (  # noqa: F401
     _SETS_NAMES,
     _SHELLS,
     _SLEEP_MAX,
+    _STARTUP_FILE,
     _TEXT_SAFE_CMDS,
     _TOKEN_RE,
     _awk_fields,
@@ -38,6 +42,8 @@ from .ssh_consent import (  # noqa: F401
     _classify,
     _dequote,
     _dynamic_word,
+    _first_word,
+    _free,
     _glob_ok,
     _globs_marked,
     _has_glob,
@@ -54,7 +60,6 @@ from .ssh_consent import (  # noqa: F401
     _substituted,
     _words_read,
     _work_dir,
-    _writes_of,
 )
 
 
@@ -63,19 +68,9 @@ def _in_substitution(command: str, ctxs: list[str], pos: int) -> bool:
     that holds it: bash runs a substitution when it reads the body (Gate A round 10, H2: `cat <<EOF⏎$(ssh web9 ls)⏎EOF`
     was none on origin/next too). A conservative rule: the rest of the body counts as inside, since quotes, comments
     and `case x in x)` hide a `)` from a count (Gate B round 11, R11-1); so
-    `$(printf '(') ssh` asks too (codex round 11, M1, not taken)."""
-    a = pos
-    while a > 0 and ctxs[a - 1] == "hdx":     # the parser marks such a body hdx (it holds `$(` or a backtick)
-        a -= 1
-    i = a
-    while i < pos:
-        if command[i] == "\\":
-            i += 2
-            continue
-        if command[i] == "`" or command.startswith("$(", i):
-            return True
-        i += 1
-    return False
+    `$(printf '(') ssh` asks too (codex round 11, M1, not taken). The parser marks such a body hdx (it holds `$(` or a
+    backtick); the scan from its start is read once per body (#298), so pos only compares with its first opener."""
+    return _first_opener(command, ctxs, pos) < pos
 
 
 def _data_mention(command: str, ctxs: list[str], pos: int, data_part: bool) -> bool:
@@ -86,8 +81,7 @@ def _data_mention(command: str, ctxs: list[str], pos: int, data_part: bool) -> b
     if cx in ("sq", "dq"):
         return data_part
     if cx in ("hd", "hdq"):
-        from .shell_commands import heredoc_is_sure
-        return heredoc_is_sure(command, ctxs, pos)
+        return _is_sure(command, ctxs, pos, "hd")
     return False
 
 
@@ -116,14 +110,24 @@ def _sends_stdin(sg: dict) -> bool:
     return False
 
 
-def _sent_on(segs: list[dict], k: int) -> bool:
-    """The part k pipes its text through text filters into curl or gh, which send it as a request body."""
-    chain, j = [], k
-    while j + 1 < len(segs) and segs[j + 1].get("piped"):
-        j += 1
-        chain.append(segs[j])
-    return bool(chain) and _sends_stdin(chain[-1]) and all(
-        _base(x.get("cmd", "")) in _TEXT_SAFE_CMDS | {"jq"} and not x.get("heredoc") for x in chain[:-1])
+def _sent_on(command: str, ctxs: list[str], segs: list[dict], k: int) -> bool:
+    """The part k pipes its text through text filters into curl or gh, which send it as a request body. From the
+    pipe ends and the first part from each offset on that is no filter, once per line (round 2 of #298)."""
+    end = _pipe_end(command, ctxs, segs, k)
+    t = _tables(command, ctxs, segs)
+    if "no_filter" not in t:
+        nxt = [len(segs)] * (len(segs) + 1)
+        for i in range(len(segs) - 1, -1, -1):
+            x = segs[i]
+            nxt[i] = nxt[i + 1] if _base(x.get("cmd", "")) in _TEXT_SAFE_CMDS | {"jq"} and not x.get("heredoc") else i
+        t["no_filter"] = nxt
+    return end > k and _sends_stdin(segs[end]) and t["no_filter"][k + 1] >= end
+
+
+def _pipe_end(command: str, ctxs: list[str], segs: list[dict], k: int) -> int:
+    """The last part of the pipe chain from part k: k, then each next part that is piped."""
+    _pipe_facts(command, ctxs, segs, k)
+    return _tables(command, ctxs, segs)["pipes"][1][k]
 
 
 _ENV_LIMIT = 256 * 1024                      # a sourced file larger than this asks (part C)
@@ -204,17 +208,609 @@ def _source_note(segs: list[dict]) -> str:
     return ""
 
 
+# #298: each ssh-family word of a line read the line again (its write targets, its parts, its quoted run), so a line of
+# 2000 mentions took 6.5 s and the 7 s watchdog came near. The tables below are built once per line and looked up per
+# word; each holds its line, its contexts and its parts, so an id is never reused while its entry lives.
+# A table that holds a nested verdict also holds its parser: the second view of classify() reads with another one.
+# The caches drop the entry used least recently, so the nested lines of a call do not drop the table of the line
+# itself (round 2: 0.96 s at 8 KB), and classify() empties them when it returns (_forget).
+_LINE_SEEN: dict = {}            # (ids of command, ctxs, parts, parser): (command, ctxs, parts, parser, tables)
+
+
+def _seen(cache: dict, key):
+    """The entry of key, now the one used last; None for none."""
+    got = cache.pop(key, None)
+    if got is not None:
+        cache[key] = got
+    return got
+
+
+def _keep(cache: dict, key, value, limit: int) -> None:
+    cache[key] = value
+    if len(cache) > limit:
+        del cache[next(iter(cache))]
+
+
+def _forget() -> None:
+    """Empty the caches of this module: classify() calls it when the top-level call returns."""
+    for cache in (_LINE_SEEN, _CMD_SEEN, _WRITES_SEEN, _PART_SEEN, _RUNS_TEXT_LAST, _ZSH_LAST):
+        cache.clear()
+
+
+def _tables(command: str, ctxs, segs=None, parse=None) -> dict:
+    key = (id(command), id(ctxs), id(segs), id(parse))
+    got = _seen(_LINE_SEEN, key)
+    if got and got[0] is command and got[1] is ctxs and got[2] is segs and got[3] is parse:
+        return got[4]
+    out: dict = {}
+    _keep(_LINE_SEEN, key, (command, ctxs, segs, parse, out), 64)
+    return out
+
+
+def _runs_of(command: str, ctxs: list[str], key: str, same: Callable) -> "tuple[list[int], list[int]]":
+    """For each offset i, where the run of offsets that `same(j, i)` joins starts (left) and ends (right): the walks of
+    _inert_text and _starts_here, once per line (#298)."""
+    t = _tables(command, ctxs)
+    if key not in t:
+        n = min(len(command), len(ctxs))
+        left, right = list(range(n + 1)), list(range(1, n + 2))
+        for i in range(1, n):
+            if same(i - 1, i):
+                left[i] = left[i - 1]
+        for i in range(n - 1, -1, -1):
+            right[i] = right[i + 1] if i + 1 < n and same(i + 1, i) else i + 1
+        t[key] = (left, right)
+    return t[key]
+
+
+def _quote_run(command: str, ctxs: list[str], pos: int) -> "tuple[int, int]":
+    """The run of offsets around pos in the context of pos, cut at a blank outside quotes (_inert_text's walk)."""
+    left, right = _runs_of(command, ctxs, "quote", lambda j, i: ctxs[j] == ctxs[i] and not (
+        ctxs[i] == "" and command[j].isspace()))
+    return left[pos], (pos if ctxs[pos] == "" and command[pos].isspace() else right[pos])
+
+
+def _body_runs(command: str, ctxs: list[str], kinds: tuple) -> "tuple[list[int], list[int]]":
+    """The runs of offsets whose contexts are all in `kinds` (a heredoc body, a comment)."""
+    return _runs_of(command, ctxs, "body" + "".join(kinds), lambda j, i: ctxs[j] in kinds and ctxs[i] in kinds)
+
+
+def _body_start(command: str, ctxs: list[str], pos: int, kinds: tuple) -> int:
+    """The first offset of the run of `kinds` contexts that ends at pos: the walk back of heredoc_is_sure."""
+    if pos <= 0 or pos > min(len(ctxs), len(command)) or ctxs[pos - 1] not in kinds:
+        return pos
+    return _body_runs(command, ctxs, kinds)[0][pos - 1]
+
+
+def _is_sure(command: str, ctxs: list[str], pos: int, kind: str) -> bool:
+    """heredoc_is_sure or comment_is_sure, once per body: both read only the text before the body (#298). Each asks
+    for a character of a class before the body; the first such offset is found once per line (round 2: a search from
+    the start per body)."""
+    from .shell_commands import _UNSURE_BEFORE_COMMENT, _UNSURE_BEFORE_HEREDOC
+    k = _body_start(command, ctxs, pos, ("comment",) if kind == "comment" else _BODY)
+    t = _tables(command, ctxs)
+    if ("unsure", kind) not in t:
+        if kind == "comment":
+            m = _UNSURE_BEFORE_COMMENT.search(command)
+            first = m.start() if m else len(command)
+        else:                                # heredoc_is_sure reads only the plain text before the body
+            first = next((m.start() for m in _UNSURE_BEFORE_HEREDOC.finditer(command)
+                          if m.start() < len(ctxs) and ctxs[m.start()] == ""), len(command))
+        t["unsure", kind] = "\r" not in command, first
+    plain, first = t["unsure", kind]
+    return plain and first >= k
+
+
+_CMD_SEEN: dict = {}             # id of a part: (part, its command name)
+
+
+def _cmd_name(sg: dict) -> str:
+    """The base name of the part's command word before a < or > (bash<<<'…'), once per part: the masked word of a
+    heredoc body is as long as the body (#298)."""
+    got = _seen(_CMD_SEEN, id(sg))
+    if got and got[0] is sg:
+        return got[1]
+    name = _base(re.split(r"[<>]", sg.get("cmd", ""), maxsplit=1)[0])
+    _keep(_CMD_SEEN, id(sg), (sg, name), 256)
+    return name
+
+
+def _owner(command: str, ctxs: list[str], segs: list[dict], pos: int) -> "dict | None":
+    """The first part in the list that holds pos, from a table of the offsets (#298: a scan of the parts per word)."""
+    t = _tables(command, ctxs, segs)
+    own = t.get("own")
+    if own is None:
+        n = len(command)
+        own, free = [None] * (n + 1), list(range(n + 3))
+        for sg in segs:
+            p, hi = max(sg["start"], 0), min(sg["end"], n + 1)
+            while p < hi:
+                if free[p] != p:
+                    p = _free(free, p)
+                    continue
+                own[p], free[p] = sg, p + 1
+                p += 1
+        t["own"] = own
+    return own[pos] if 0 <= pos < len(own) else next((sg for sg in segs if sg["start"] <= pos < sg["end"]), None)
+
+
+def _index(command: str, ctxs: list[str], segs: list[dict], sg: dict) -> int:
+    """segs.index(sg) from a table; two parts with the same offsets compare as the list does."""
+    t = _tables(command, ctxs, segs)
+    if "index" not in t:
+        spans = {(x["start"], x["end"]) for x in segs}
+        t["index"] = {id(x): j for j, x in reversed(list(enumerate(segs)))} if len(spans) == len(segs) else None
+    return segs.index(sg) if t["index"] is None or id(sg) not in t["index"] else t["index"][id(sg)]
+
+
+# a redirect that opens a file for writing, with or without a descriptor number: >, >>, >|, 1>, 2>>, 3>, &>, &>>, <>
+# (Gate B round 7, R7-1: `(?<![<\d&])>` skipped 1>, 2>, 3> and &>, also on origin/next)
+_WRITE_REDIRECT = re.compile(r"(?<![<>\d&])(?:\d+|&)?(?:<>|>>?\|?)")
+_WRITES_SEEN: dict = {}          # id of a part: (part, ctxs, command, its write targets)
+
+
+def _writes_of(command: str, ctxs: list[str], sg: dict) -> list[str]:
+    """The files the part writes, with the quotes taken off: a redirect target, tee's arguments, -o FILE. Once per part
+    (#298: once per ssh-family word of the part before)."""
+    got = _seen(_WRITES_SEEN, id(sg))
+    if got and got[0] is sg and got[1] is ctxs and got[2] is command:
+        return list(got[3])
+    text = command[sg["start"]:sg["end"]]
+    plain = _HARMLESS_REDIRECT.sub(lambda h: " " * len(h.group(0)), _plain(command, ctxs, sg))
+    out = []
+    for r in list(re.finditer(_WRITE_REDIRECT, plain)) + list(re.finditer(r"(?:^|\s)-o(?=\s)", plain)):
+        rest = text[r.end():].lstrip()
+        if not rest and r.group(0).endswith(">") and command[sg["start"] + r.end():].startswith("|"):
+            rest = command[sg["start"] + r.end() + 1:].lstrip()   # >|FILE: the parser ends the part at the |
+        if rest[:1] == "&" and r.group(0).endswith(">"):
+            rest = rest[1:].lstrip()                 # >&FILE, >& FILE write FILE; >&2 and >&- copy or close
+            if re.match(r"(?:\d+|-)(?:[\s;&|)]|\Z)", rest):
+                continue
+        if rest[:1] in ("'", '"'):
+            end = rest.find(rest[0], 1)
+            out.append(rest[1:end] if end > 0 else rest[1:])
+        elif rest:
+            out.append(re.split(r"[\s;&|)]", rest, 1)[0])
+    if _base(sg.get("cmd", "")) == "tee":
+        out += [w for w in (sg.get("words") or [])[1:] if not w.startswith("-")]
+    out = [w for w in out if w]
+    _keep(_WRITES_SEEN, id(sg), (sg, ctxs, command, tuple(out)), 128)
+    return list(out)
+
+
+def _write_facts(command: str, ctxs: list[str], segs: list[dict], writers: list[dict]) -> "tuple[int, bool]":
+    """For _write_runs: the last start of a part that runs a file the writers write (-1 for none), and whether they
+    write a startup file. Once per writers (#298); a word then compares the start with its own place."""
+    t = _tables(command, ctxs, segs)
+    if "ran" not in t:
+        ran: dict = {}                   # the base name of a file a part runs: the last start of such a part
+        for sg in segs:
+            if sg.get("cmd", "").startswith("QQQ"):
+                continue
+            words = sg.get("words") or []
+            runs_args = _base(sg.get("cmd", "")) in _SHELLS or _base(sg.get("cmd", "")) in _RUN_TEXT
+            for w in words if runs_args else words[:1]:
+                ran[_base(w)] = max(ran.get(_base(w), -1), sg["start"])
+        t["ran"] = ran
+    def facts(parts: list[dict]) -> "tuple[int, bool]":
+        wrote = [w for sg in parts for w in _writes_of(command, ctxs, sg)]
+        return (max((t["ran"].get(_base(w), -1) for w in wrote), default=-1),
+                any(_STARTUP_FILE.search(w) for w in wrote))
+
+    if isinstance(writers, int):             # part k and its pipe chain: each part once, joined from the end
+        _pipe_facts(command, ctxs, segs, writers)
+        end = t["pipes"][1]
+        todo, j = [], writers
+        while ("chain", j) not in t:          # forward to the first part already read, or the end of the chain
+            todo.append(j)
+            if j >= end[j]:
+                break
+            j += 1
+        for j in reversed(todo):
+            own = facts([segs[j]])
+            after = t.get(("chain", j + 1)) if j < end[j] else None
+            t["chain", j] = (max(own[0], after[0]), own[1] or after[1]) if after else own
+        return t["chain", writers]
+    key = ("wrote",) + tuple(id(sg) for sg in writers)
+    if key not in t:
+        t[key] = facts(writers)
+    return t[key]
+
+
+def _pipe_facts(command: str, ctxs: list[str], segs: list[dict], k: int) -> "tuple[dict | None, dict | None]":
+    """For the part k: the first part of its pipe chain that runs the text it gets, and the first piped part after it
+    that does. From two tables of the line, once per part (#298)."""
+    t = _tables(command, ctxs, segs)
+    if "pipes" not in t:
+        n = len(segs)
+        runner, end = [None] * (n + 1), list(range(n))
+        for i in range(n - 1, -1, -1):
+            runner[i] = i if segs[i].get("piped") and _runs_its_input(segs[i]) else runner[i + 1]
+            end[i] = end[i + 1] if i + 1 < n and segs[i + 1].get("piped") else i
+        t["pipes"] = (runner, end, {})
+    runner, end, memo = t["pipes"]
+    if k not in memo:
+        r = runner[k + 1]
+        memo[k] = (segs[r] if r is not None and r <= end[k] else None, segs[r] if r is not None else None)
+    return memo[k]
+
+
+def _process_subst(command: str, ctxs: list[str], segs: list[dict], pos: int) -> bool:
+    """The word stands in a <(…) that is open at pos, after a part that is a shell (bash <(echo 'ssh …'))."""
+    t = _tables(command, ctxs, segs)
+    if "procsub" not in t:
+        t["procsub"] = ([m.start() for m in re.finditer(r"<\(", command)],
+                        [i for i, c in enumerate(command) if c == ")"],
+                        min((sg["start"] for sg in segs if _base(sg.get("cmd", "")) in _SHELLS | _RUN_TEXT),
+                            default=len(command) + 1))
+    openers, closes, shell = t["procsub"]
+    j = bisect.bisect_right(openers, pos - 2) - 1           # command.rfind("<(", 0, pos)
+    if j < 0:
+        return False
+    c = bisect.bisect_left(closes, openers[j])              # command.find(")", opener)
+    return c < len(closes) and closes[c] > pos and shell < openers[j]
+
+
+def _part_code(command: str, ctxs: list[str], segs: list[dict], seg: dict, cmd: str) -> "tuple[str, bool]":
+    """The code of a nested shell or eval in the part and whether it runs its arguments, once per part (#298)."""
+    from .ssh_consent import _shell_code
+    t = _tables(command, ctxs, segs)
+    key = ("code", id(seg))
+    if key not in t:
+        words = seg.get("words") or []
+        code = " ".join(words[1:]) if cmd == "eval" else _shell_code(words, cmd)
+        t[key] = (code, _runs_args(code))
+    return t[key]
+
+
+def _code_args(command: str, ctxs: list[str], segs: list[dict], seg: dict) -> list[str]:
+    """The words after a code option (-c, --run, --) that hold a blank, in order, once per part (#298)."""
+    from .ssh_consent import _CODE_OPTIONS
+    t = _tables(command, ctxs, segs)
+    key = ("code_args", id(seg))
+    if key not in t:
+        words = seg.get("words") or []
+        t[key] = [words[j + 1] for j, w in enumerate(words[1:-1], 1)
+                  if w in _CODE_OPTIONS and " " in words[j + 1] and words[j + 1] != command]
+    return t[key]
+
+
+def _writes_out(command: str, sg: dict) -> bool:
+    """A > in the part outside the harmless redirects (2>&1, >/dev/null), once per part (round 2 of #298)."""
+    t = _tables(command, None)
+    got = t.get(("writes_out", id(sg)))
+    if got is None or got[0] is not sg:
+        got = t["writes_out", id(sg)] = (sg, ">" in _HARMLESS_REDIRECT.sub(" ", command[sg["start"]:sg["end"]]))
+    return got[1]
+
+
+def _heredoc_owner(command: str, ctxs: list[str], segs: list[dict], pos: int) -> "tuple[dict | None, int]":
+    """The last part in the list with a heredoc that starts before pos, and the last start of a part that is a shell
+    (-1 for none). From tables of the line (round 2 of #298: a scan of the parts per word of a heredoc body)."""
+    t = _tables(command, ctxs, segs)
+    if "hd_owner" not in t:
+        found = sorted((sg["start"], j) for j, sg in enumerate(segs) if sg.get("heredoc"))
+        best, most = [], -1                  # the largest list index among the first i+1 starts
+        for _, j in found:
+            most = max(most, j)
+            best.append(most)
+        t["hd_owner"] = ([s for s, _ in found], best, max(
+            (sg["start"] for sg in segs if _base(sg.get("cmd", "")) in _SHELLS), default=-1))
+    starts, best, shell_at = t["hd_owner"]
+    i = bisect.bisect_left(starts, pos)
+    return (segs[best[i - 1]] if i else None), shell_at
+
+
+def _code_hit(command: str, ctxs: list[str], segs: list[dict], seg: dict, raw: str, parse: Parser) -> bool:
+    """A code argument of the part holds raw and asks on its own. Once per part and word: a search of each code per
+    mention was quadratic (round 2 of #298)."""
+    from .ssh_consent import classify
+    t = _tables(command, ctxs, segs, parse)
+    key = ("code_hit", id(seg), raw)
+    if key not in t:
+        t[key] = any(raw in code and classify(code, parse).kind != "none"
+                     for code in _code_args(command, ctxs, segs, seg))
+    return t[key]
+
+
+def _back_runs(command: str, rx: str) -> list[int]:
+    """For each offset i, where the run of `rx` characters that ends at i starts (i for none), once per line."""
+    t = _tables(command, None)
+    if ("back", rx) not in t:
+        arr = list(range(len(command) + 1))
+        for m in re.finditer(rx, command):
+            arr[m.start() + 1:m.end() + 1] = [m.start()] * (m.end() - m.start())
+        t["back", rx] = arr
+    return t["back", rx]
+
+
+def _url_word(command: str, pos: int) -> bool:
+    """`"://" in re.split(r"[\\s'\\"]", command[:pos])[-1]` from tables (#298: a split of the line per word)."""
+    t = _tables(command, None)
+    if "urls" not in t:
+        t["urls"] = [m.start() for m in re.finditer("://", command)]
+    j = bisect.bisect_right(t["urls"], pos - 3) - 1
+    return j >= 0 and t["urls"][j] >= _back_runs(command, r"[^\s'\"]+")[pos]
+
+
+def _option_value(command: str, pos: int) -> bool:
+    """`re.search(r"(?:^|\\s)-{1,2}[\\w-]+=['\\"]?$", command[:pos])` read back from pos (#298)."""
+    for e in (pos, pos - 1) if pos and command[pos - 1] == "\n" else (pos,):
+        q = e - 1 if e and command[e - 1] in "'\"" else e
+        if q < 1 or command[q - 1] != "=":
+            continue
+        r = _back_runs(command, r"[\w-]+")[q - 1]
+        if q - 1 - r >= 2 and command[r] == "-" and (r == 0 or command[r - 1].isspace()):
+            return True
+    return False
+
+
+def _in_message(command: str, s: int, pos: int) -> bool:
+    """`re.search(r"(?:^|\\s)(?:-m|--message)[=\\s]*['\\"][^'\\"]*$", command[s:pos])` read back from pos (#298): the
+    last quote before pos, the blanks and = before it, then the option as a word of its own."""
+    t = _tables(command, None)
+    if "quotes" not in t:
+        last, out = -1, []
+        for i, c in enumerate(command):
+            out.append(last)
+            if c in "'\"":
+                last = i
+        out.append(last)
+        t["quotes"] = out
+    qi = t["quotes"][pos] if pos <= len(command) else -1
+    if qi < s:
+        return False
+    r = max(s, _back_runs(command, r"[=\s]+")[qi])
+    return any(r - len(o) >= s and command.startswith(o, r - len(o)) and (
+        r - len(o) == s or command[r - len(o) - 1].isspace()) for o in ("-m", "--message"))
+
+
+def _open_at(command: str, ctxs: list[str], pos: int) -> bool:
+    """pos stands inside $( ), <( ), >( ) or backticks: the output goes to the command around it. The state of the
+    scan at each offset is a table of the line (#298: the scan from the start ran once per piped part)."""
+    t = _tables(command, ctxs)
+    if "open_at" not in t:
+        out: list = []
+        if len(ctxs) >= len(command):
+            stack, ticks, opened = [], 0, 0      # opened: the count of $( <( >( on the stack
+            for i, ch in enumerate(command):
+                out.append(ticks % 2 == 1 or opened > 0)
+                if ctxs[i] not in ("", "dq"):
+                    continue
+                if ch == "`" and (i == 0 or command[i - 1] != "\\"):
+                    ticks += 1
+                elif ch == "(":
+                    stack.append(i > 0 and command[i - 1] in "$<>")
+                    opened += stack[-1]
+                elif ch == ")" and stack:
+                    opened -= stack.pop()
+            out.append(ticks % 2 == 1 or opened > 0)
+        t["open_at"] = out
+    if pos < len(t["open_at"]):
+        return t["open_at"][pos]
+    stack, ticks = [], 0                         # the scan before #298, for contexts shorter than the text
+    for i in range(pos):
+        if ctxs[i] not in ("", "dq"):
+            continue
+        ch = command[i]
+        if ch == "`" and (i == 0 or command[i - 1] != "\\"):
+            ticks += 1
+        elif ch == "(":
+            stack.append(i > 0 and command[i - 1] in "$<>")
+        elif ch == ")" and stack:
+            stack.pop()
+    return ticks % 2 == 1 or any(stack)
+
+
+def _first_opener(command: str, ctxs: list[str], pos: int) -> int:
+    """_in_substitution's scan from the start of the hdx body: the first `$(` or backtick, once per body. The scan
+    ends with the body (round 3: with only escaped openers, each body read the rest of the line); an opener after it
+    is after pos too."""
+    a = _body_start(command, ctxs, pos, ("hdx",))
+    t = _tables(command, ctxs)
+    if ("opener", a) not in t:
+        inside = a < min(len(command), len(ctxs)) and ctxs[a] == "hdx"
+        i, n, hit = a, (_body_runs(command, ctxs, ("hdx",))[1][a] if inside else a), len(command) + 1
+        while i < n:                          # the scan of _in_substitution before #298, up to its first opener
+            if command[i] == "\\":
+                i += 2
+                continue
+            if command[i] == "`" or command.startswith("$(", i):
+                hit = i
+                break
+            i += 1
+        t["opener", a] = hit
+    return t["opener", a]
+
+
+def _program_option(command: str, s: int, pos: int) -> bool:
+    """_PROGRAM_OPTION.search(command[s:pos]) read back from pos (#298: the search read the part up to each word):
+    an option of the list as a whole word, then = or blanks, a quote, a path that ends in / or none."""
+    return _option_ends(command, s, pos) or pos - 1 >= s and command[pos - 1] == "\n" and _option_ends(
+        command, s, pos - 1)                 # `$` also matches before a last line break
+
+
+# an option whose value is a program the command starts (rg --pre, sort --compress-program, git difftool --extcmd);
+# _PROGRAM_OPTION is the rule as one pattern (moved from ssh_consent), _program_option reads it back from the word
+_OPTIONS = (r"--(?:pre|hostname-bin|compress-prog\w*|use-compress-program|pager|extcmd|\w+-filter|exec|rsh|command|"
+            r"editor|program|ssh)|-[xI]")
+_OPTION_NAME = re.compile(_OPTIONS)
+_PROGRAM_OPTION = re.compile(r"(?:^|\s)(?:" + _OPTIONS + r")(?:=|\s+)[\"']?(?:[\w.~-]*/)*$")
+
+
+def _option_ends(command: str, s: int, end: int) -> bool:
+    t = _tables(command, None)
+    if "back" not in t:
+        n = len(command)
+        back = {}
+        for name, rx in (("path", r"[\w.~/-]+"), ("blank", r"\s+"), ("word", r"\S+")):
+            arr = list(range(n + 1))
+            for m in re.finditer(rx, command):
+                arr[m.start() + 1:m.end() + 1] = [m.start()] * (m.end() - m.start())
+            back[name] = arr
+        t["back"] = back
+    back = t["back"]
+    p = max(s, back["path"][end])
+    if p < end and command[end - 1] != "/":
+        return False
+    q = p - 1 if p > s and command[p - 1] in "\"'" else p
+    if q <= s:
+        return False
+    o = q - 1 if command[q - 1] == "=" else max(s, back["blank"][q]) if command[q - 1].isspace() else -1
+    return o > s and bool(_OPTION_NAME.fullmatch(command, max(s, back["word"][o]), o))
+
+
+def _evaluated(command: str, seg: "dict | None") -> bool:
+    """The part evaluates a subscript, also in single quotes: zsh's ${(e)…}, printf -v or test -v with an array
+    subscript, let 'a[$(…)]', declare -i 'n=a[$(…)]' (#16). Read only for a word after `$(` or a backtick (#298)."""
+    own_part = command[seg["start"]:seg["end"]] if seg else command
+    return bool("${(e)" in command or re.search(r"(?:^|[\s;&|(])(?:printf|test|\[\[?)\s+(?:-\w+\s+)*-v\b",
+                                                re.sub(r"['\"]", "", own_part))
+                or re.match(r"\s*(?:let|(?:declare|typeset|local|readonly)\s+(?:-\w+\s+)*-\w*i\w*)\b", own_part))
+
+
+def _open_substitution(command: str, ctxs: list[str], pos: int, raw: str, parse: Parser) -> bool:
+    """The word stands in a `$(…)` or backtick substitution that is open at pos and not in single quotes, and that
+    substitution starts an ssh-family call or sets the word in an assignment before its command: "$(sh -c 'ssh …')",
+    `TZ=… grep … environ` lb1 (Gate B round 11). An escaped \\$( or \\` in double quotes is text:
+    "x=\\$(ssh web1 uptime)" runs nothing (field report, #16). #298: the openers, closers and backticks of the line are
+    tables, and each substitution is read once per word form."""
+    from .ssh_consent import classify
+    t = _tables(command, None, None, parse)
+    if "subst" not in t:
+        t["subst"] = ([m.start() for m in re.finditer(r"\$\(", command)],
+                      [i for i, c in enumerate(command) if c == "`"],
+                      [i for i, c in enumerate(command) if c == ")"], {})
+    dollars, ticks, closes, real = t["subst"]
+
+    def rfind(x: int) -> int:               # max(command.rfind("$(", 0, x), command.rfind("`", 0, x))
+        d, b = bisect.bisect_right(dollars, x - 2) - 1, bisect.bisect_right(ticks, x - 1) - 1
+        return max(dollars[d] if d >= 0 else -1, ticks[b] if b >= 0 else -1)
+
+    def unescaped(o: int) -> int:           # back over each opener after an odd run of backslashes
+        path = []
+        while o > 0 and o not in real:
+            j = o
+            while j and command[j - 1] == "\\":
+                j -= 1
+            if (o - j) % 2 == 0:
+                real[o] = o
+                break
+            path.append(o)
+            o = rfind(o)
+        end = real.get(o, o)
+        for p in path:
+            real[p] = end
+        return end
+
+    opener = unescaped(rfind(pos))
+    if opener < 0:
+        return False
+    if command[opener] == "$":
+        c = bisect.bisect_left(closes, opener)
+        if c < len(closes) and closes[c] < pos:
+            return False                     # a ) between the opener and the word closes it
+        c = bisect.bisect_left(closes, pos)
+        close = closes[c] if c < len(closes) else -1
+    else:
+        if (bisect.bisect_left(ticks, pos) - bisect.bisect_right(ticks, opener)) % 2:
+            return False                     # an odd count of backticks between them: closed
+        c = bisect.bisect_left(ticks, pos)
+        close = ticks[c] if c < len(ticks) else -1
+    if ctxs[opener] == "sq":
+        return False
+    key = ("subst", opener, close, raw)
+    if key not in t:
+        inner = command[opener + (2 if command[opener] == "$" else 1):close if close > 0 else len(command)]
+        inner_head = _HEAD_ASSIGN.match(inner)
+        t[key] = bool(raw in inner and inner != command and (classify(inner, parse).kind != "none" or inner_head and raw
+                                                             in inner[:inner_head.end()]))
+    return t[key]
+
+
+def _alias_starts(command: str, ctxs: list[str], segs: list[dict], pos: int, parse: Parser) -> bool:
+    """An alias of the word that the same line starts (alias go=ssh; go host). The first word reads every alias in
+    order, as each word did before #298; a later word looks up the one alias around it."""
+    from .ssh_consent import _PROGRAM_WORDS, classify
+    t = _tables(command, ctxs, segs, parse)
+    if "alias" not in t:
+        t["alias"] = [[a, None] for a in _ALIAS_RE.finditer(command)]
+        t["alias_at"] = [a.start(2) for a, _ in t["alias"]]
+
+    def hit(entry: list) -> bool:
+        a = entry[0]
+        if entry[1] is None:
+            value = a.group(2).strip("\"'")
+            entry[1] = (_first_word(value) in _PROGRAM_WORDS or classify(value, parse).kind != "none",)
+        return a.start(2) <= pos < a.end(2) and entry[1][0] and any(
+            _base(sg.get("cmd", "")) == a.group(1).lower() for sg in segs if sg["start"] >= a.end(2))
+
+    if not t.get("alias_read"):
+        for entry in t["alias"]:
+            if hit(entry):
+                return True
+        t["alias_read"] = True
+        return False
+    j = bisect.bisect_right(t["alias_at"], pos) - 1
+    return j >= 0 and hit(t["alias"][j])
+
+
+def _runs_text_looped(command: str, segs: list[dict], ctxs: list[str], seg: dict, parse: Parser):
+    """The first other part that runs text: None when its command word is built at run time, the loop words when a
+    loop runs it, False for none. Each part is read once, in order (#298)."""
+    from .ssh_consent import _loop_word
+    t = _tables(command, ctxs, segs, parse)
+    if "runs" not in t:
+        # the first two parts whose answer is None or loop words: a word skips its own part, so one of them answers
+        found = []
+        for sg, runs in zip(segs, _runs_text_parts(command, segs, ctxs)):
+            if runs:
+                got = _loop_word(command, sg, parse) if _dynamic_word(command, sg) else None
+                if got is None or got:
+                    found.append((sg, got))
+                    if len(found) == 2:
+                        break
+        t["runs"] = found
+    return next((got for sg, got in t["runs"] if sg is not seg), False)
+
+
+_VAR_SET = re.compile(r"(?:^|[;&|\n](?![^\S\n]*\n)\s*)([A-Za-z_]\w*)=([^\s;&|$`'\"()<>\\]+)(?=\s*(?:[;&|\n]|$))")
+_DECLARES = re.compile(r"\b(?:read|for|declare|typeset|local|export|unset)\b")
+
+
 def _line_vars(command: str, before: int, ctxs: "list[str] | None" = None) -> dict[str, str]:
     """The names a part of the line before `before` sets once to a literal (D=/tmp/x), for a write target $D/x.md.
-    Only the plain shell text counts: a heredoc body or a quoted word that holds `for … D` is text (round 3 replay)."""
-    if ctxs is not None:
-        command = "".join(c if cx == "" else " " for c, cx in zip(command, ctxs))
+    Only the plain shell text counts: a heredoc body or a quoted word that holds `for … D` is text (round 3 replay).
+    #296: one index of the line, not two scans of it per name. The settings in the text up to `before` are the ones in
+    the whole text that end there, and at most one more at its end (a value or blanks that reach `before`)."""
+    t = _tables(command, ctxs)
+    if "vars" not in t:
+        text = "".join(c if cx == "" else " " for c, cx in zip(command, ctxs)) if ctxs is not None else command
+        sets = list(_VAR_SET.finditer(text))
+        declared: set = set()
+        for part in re.split(r"[;&|\n]", text):
+            kw = _DECLARES.search(part)
+            if kw:
+                declared.update(re.findall(r"\w+", part[kw.end():]))
+        t["vars"] = (text, sets, [m.end() for m in sets], Counter(re.findall(r"(?<![\w$])([A-Za-z_]\w*)=", text)),
+                     declared, [m.start() for m in re.finditer(r"[;&|\n]", text)])
+    text, sets, ends, count, declared, seps = t["vars"]
+    k = bisect.bisect_right(ends, before)
+    found = sets[:k]
+    done = ends[k - 1] if k else 0
+    tail = max(0, min(before, len(text)))
+    while tail and text[tail - 1].isspace():
+        tail -= 1                            # text[:before].rstrip(), back from `before`
+    j = bisect.bisect_left(seps, tail)
+    sep = seps[j - 1] if j else -1           # the last ; & | or line break before it
+    last = _VAR_SET.match(text, sep, before) if sep >= done and sep >= 0 else None if sep >= 0 or done else \
+        _VAR_SET.match(text, 0, before)
+    if last:
+        found.append(last)
     out = {}
-    for m in re.finditer(r"(?:^|[;&|\n](?![^\S\n]*\n)\s*)([A-Za-z_]\w*)=([^\s;&|$`'\"()<>\\]+)(?=\s*(?:[;&|\n]|$))",
-                         command[:before]):
+    for m in found:
         name = m.group(1)
-        if len(re.findall(r"(?<![\w$])" + name + r"=", command)) == 1 and not re.search(
-                r"\b(?:read|for|declare|typeset|local|export|unset)\b[^;&|\n]*\b" + name + r"\b", command):
+        if count[name] == 1 and name not in declared:
             out[name] = m.group(2)
     return out
 
@@ -256,65 +852,77 @@ def _inert_text(command: str, segs: list[dict], ctxs: list[str], pos: int) -> bo
     """#231 D (field data: 13 of 25 ssh questions in one day): the text at pos is data that its program never runs: the
     body of git commit -F -, text into a text file (cat, tee, echo, printf), a request body of curl or gh, a -k test
     filter, or a Python program on stdin that only edits files. A write target is never data. Not in a line that runs
-    text it gets (gh issue view 1 | sh, $_, eval, a function or alias it defines): the text can come back as code."""
-    if "$_" in command or re.search(r"\w\s*\(\s*\)\s*\{|(?:^|[\s;&|(])(?:function|alias)\s", command) or any(
+    text it gets (gh issue view 1 | sh, $_, eval, a function or alias it defines): the text can come back as code.
+    #298: the answer depends on the run of text around pos, not on pos, so each run is read once per line."""
+    t = _tables(command, ctxs, segs)
+    if "inert_off" not in t:
+        t["inert_off"] = bool("$_" in command or re.search(r"\w\s*\(\s*\)\s*\{|(?:^|[\s;&|(])(?:function|alias)\s",
+                                                           command) or any(
             _dynamic_word(command, sg) or (_base(sg.get("cmd", "")) in _SHELLS | _RUN_TEXT | {"xargs", "parallel"}
-                                           or _runs_its_input(sg)) and _sourced(sg) != 0 for sg in segs):
+                                           or _runs_its_input(sg)) and _sourced(sg) != 0 for sg in segs))
+    if t["inert_off"]:
         return False
     ctx = ctxs[pos] if pos < len(ctxs) else ""
     if ctx in ("hd", "hdq"):
-        if not _hooks().heredoc_is_sure(command, ctxs, pos) and not _closed_substitutions_only(command, ctxs, pos):
-            return False
-        a, b = pos, pos
-        while a > 0 and ctxs[a - 1] in ("hd", "hdq"):
-            a -= 1
-        while b < len(ctxs) and ctxs[b] in ("hd", "hdq"):
-            b += 1
-        body = command[a:b]
-        owner = None
-        for sg in segs:
-            if sg.get("heredoc") and sg["start"] < a:
-                owner = sg
-        words = (owner.get("words") or []) if owner else []
-        if owner is None or sum(w.startswith("<<") for w in words) != 1 or any("<<<" in w for w in words) \
-                or owner.get("env_split") or _HEAD_ASSIGN.match(command, owner["start"]):
-            return False
-        if ctx == "hd" and re.search(r"[`\\]|\$\(", body):
-            return False
-        k, cmd = segs.index(owner), _base(owner.get("cmd", ""))
-        if not _line_holds(command, segs, ctxs, k):
-            return False
-        piped = k + 1 < len(segs) and bool(segs[k + 1].get("piped"))
-        wrote = _expand_targets(command, owner["start"], [w for w in _writes_of(command, ctxs, owner)
-                                                          if not w.startswith("<<")], ctxs)     # tee FILE <<'EOF'
-        base = _work_dir(command, segs, ctxs, owner["start"])
-        if base is None and (wrote or _python(cmd)):           # a later part that runs a file is off the line list
-            return False
-        if not _python(cmd) and _inert().critical_text(body):
-            return False                         # a setting in any spelling, also as a JSON key (Gate B round 5)
-        if cmd == "git":
-            return not piped and not wrote and _git_sub(words) == "commit" and bool(re.search(
-                r"(?:^|\s)(?:-F\s*-|--file[=\s]-)(?:\s|$)", " ".join(words[1:])))
-        if cmd in ("cat", "tee"):
-            if piped:
-                return cmd == "cat" and not wrote and _sent_on(segs, k)
-            return bool(wrote) and all(_inert().text_file(w, body, base) for w in wrote)
-        if _python(cmd):
-            if piped or ctx == "hd" and "$" in body or not all(
-                    w in _PY_STDIN_OPTS for w in words[1:] if not w.startswith("<<") and w not in wrote
-                    and not re.fullmatch(r"\d?>>?|&>>?", w)) or not all(_inert().text_file(w, "", base) for w in wrote):
-                return False
-            ok, files = _inert().python_only_edits(body, base)
-            return ok
+        left, right = _body_runs(command, ctxs, ("hd", "hdq"))
+        key = ("inert_hd", left[pos], right[pos], ctx)
+        if key not in t:
+            t[key] = _inert_body(command, segs, ctxs, ctx, left[pos], right[pos])
+        return t[key]
+    seg = _owner(command, ctxs, segs, pos)
+    if seg is None or ctx not in ("sq", "dq", ""):
         return False
-    seg = next((sg for sg in segs if sg["start"] <= pos < sg["end"]), None)
-    if seg is None or ctx not in ("sq", "dq", "") or seg.get("env_split") or _HEAD_ASSIGN.match(command, seg["start"]):
+    a, b = _quote_run(command, ctxs, pos)
+    key = ("inert", id(seg), max(a, seg["start"]), min(b, seg["end"]), ctx)
+    if key not in t:
+        t[key] = _inert_word(command, segs, ctxs, seg, ctx, key[2], key[3])
+    return t[key]
+
+
+def _inert_body(command: str, segs: list[dict], ctxs: list[str], ctx: str, a: int, b: int) -> bool:
+    """_inert_text for the heredoc body command[a:b]."""
+    if not _is_sure(command, ctxs, a, "hd") and not _closed_substitutions_only(command, ctxs, a):
         return False
-    a, b = pos, pos
-    while a > seg["start"] and ctxs[a - 1] == ctx and not (ctx == "" and command[a - 1].isspace()):
-        a -= 1
-    while b < seg["end"] and ctxs[b] == ctx and not (ctx == "" and command[b].isspace()):
-        b += 1
+    body = command[a:b]
+    owner = _heredoc_owner(command, ctxs, segs, a)[0]
+    words = (owner.get("words") or []) if owner else []
+    if owner is None or sum(w.startswith("<<") for w in words) != 1 or any("<<<" in w for w in words) \
+            or owner.get("env_split") or _HEAD_ASSIGN.match(command, owner["start"]):
+        return False
+    if ctx == "hd" and re.search(r"[`\\]|\$\(", body):
+        return False
+    k, cmd = _index(command, ctxs, segs, owner), _base(owner.get("cmd", ""))
+    if not _line_holds(command, segs, ctxs, k):
+        return False
+    piped = k + 1 < len(segs) and bool(segs[k + 1].get("piped"))
+    wrote = _expand_targets(command, owner["start"], [w for w in _writes_of(command, ctxs, owner)
+                                                      if not w.startswith("<<")], ctxs)     # tee FILE <<'EOF'
+    base = _work_dir(command, segs, ctxs, owner["start"])
+    if base is None and (wrote or _python(cmd)):           # a later part that runs a file is off the line list
+        return False
+    if not _python(cmd) and _inert().critical_text(body):
+        return False                         # a setting in any spelling, also as a JSON key (Gate B round 5)
+    if cmd == "git":
+        return not piped and not wrote and _git_sub(words) == "commit" and bool(re.search(
+            r"(?:^|\s)(?:-F\s*-|--file[=\s]-)(?:\s|$)", " ".join(words[1:])))
+    if cmd in ("cat", "tee"):
+        if piped:
+            return cmd == "cat" and not wrote and _sent_on(command, ctxs, segs, k)
+        return bool(wrote) and all(_inert().text_file(w, body, base) for w in wrote)
+    if _python(cmd):
+        if piped or ctx == "hd" and "$" in body or not all(
+                w in _PY_STDIN_OPTS for w in words[1:] if not w.startswith("<<") and w not in wrote
+                and not re.fullmatch(r"\d?>>?|&>>?", w)) or not all(_inert().text_file(w, "", base) for w in wrote):
+            return False
+        ok, files = _inert().python_only_edits(body, base)
+        return ok
+    return False
+
+
+def _inert_word(command: str, segs: list[dict], ctxs: list[str], seg: dict, ctx: str, a: int, b: int) -> bool:
+    """_inert_text for the word or quoted run command[a:b] of the part seg."""
+    if seg.get("env_split") or _HEAD_ASSIGN.match(command, seg["start"]):
+        return False
     if ctx and b > a and command[b - 1] == command[a - 1]:
         b -= 1                               # the closing quote carries the context of the quoted text
     value = command[a:b]
@@ -326,22 +934,16 @@ def _inert_text(command: str, segs: list[dict], ctxs: list[str], pos: int) -> bo
         return False
     if _inert().critical_text(value):
         return False                             # a commit message, a request body: a setting in any spelling asks
-    words, cmd, k = seg.get("words") or [], _base(seg.get("cmd", "")), segs.index(seg)
+    words, cmd, k = seg.get("words") or [], _base(seg.get("cmd", "")), _index(command, ctxs, segs, seg)
     if not _line_holds(command, segs, ctxs, k):
         return False
     if cmd in ("echo", "printf", "jq"):
-        if cmd == "printf" and any(w.startswith("-v") for w in words[1:]):
-            return False
-        wrote = _expand_targets(command, seg["start"], _writes_of(command, ctxs, seg), ctxs)
-        # each argument as a line of the file, \n as printf and echo -e write it: the check of a critical setting
-        text = "\n".join(words[1:]).replace("\\n", "\n")
-        if wrote:
-            base = _work_dir(command, segs, ctxs, seg["start"])
-            return not (k + 1 < len(segs) and segs[k + 1].get("piped")) and all(
-                _inert().text_file(w, text, base) for w in wrote) and base is not None
-        return _sent_on(segs, k)
-    before = re.search(r"(?<!\S)(\S+)\s+$", command[seg["start"]:t])     # #292: from a word start only
-    opt = prefix[:-1] if prefix.endswith("=") and prefix.startswith("-") else before.group(1) if before else ""
+        tables = _tables(command, ctxs, segs)
+        if ("echo", k) not in tables:            # #298: the same for each word of the part
+            tables["echo", k] = _echo_inert(command, segs, ctxs, seg, cmd, k)
+        return tables["echo", k]
+    before = _last_word(command, seg["start"], t)     # #292: from a word start only
+    opt = prefix[:-1] if prefix.endswith("=") and prefix.startswith("-") else before
     data = value if not prefix or prefix.startswith("-") else prefix + value
     if opt == "-k" and (_python(cmd) and re.search(r"\s-m\s+(?:unittest|pytest)\b", command[seg["start"]:t])
                         or cmd in ("pytest", "py.test")):
@@ -354,6 +956,33 @@ def _inert_text(command: str, segs: list[dict], ctxs: list[str], pos: int) -> bo
     if re.match(r"[\w.-]*=?@", data):
         return False                                     # curl -d @file, gh -F body=@file: a file, not this text
     return cmd == "curl" or len(words) > 1 and words[1] not in _GH_RUNS
+
+
+def _echo_inert(command: str, segs: list[dict], ctxs: list[str], seg: dict, cmd: str, k: int) -> bool:
+    """_inert_word for an argument of echo, printf or jq: the text of all arguments into the files the part writes."""
+    words = seg.get("words") or []
+    if cmd == "printf" and any(w.startswith("-v") for w in words[1:]):
+        return False
+    wrote = _expand_targets(command, seg["start"], _writes_of(command, ctxs, seg), ctxs)
+    # each argument as a line of the file, \n as printf and echo -e write it: the check of a critical setting
+    text = "\n".join(words[1:]).replace("\\n", "\n")
+    if wrote:
+        base = _work_dir(command, segs, ctxs, seg["start"])
+        return not (k + 1 < len(segs) and segs[k + 1].get("piped")) and all(
+            _inert().text_file(w, text, base) for w in wrote) and base is not None
+    return _sent_on(command, ctxs, segs, k)
+
+
+def _last_word(command: str, s: int, t: int) -> str:
+    """`re.search(r"(?<!\\S)(\\S+)\\s+$", command[s:t])` read back from t (#298: the search read the part up to each
+    word): the last word of the text, when blanks end it."""
+    j = t
+    while j > s and command[j - 1].isspace():
+        j -= 1
+    i = j
+    while i > s and not command[i - 1].isspace():
+        i -= 1
+    return command[i:j] if s <= i < j < t else ""
 
 
 def _git_sub_at(words: list[str]) -> int:
@@ -441,8 +1070,10 @@ _LINE_REDIRECT_OK = re.compile(r"(?:(?:[12&]?>\s*/dev/null|2>&1)(?=[\s<>]|&>|$)|
 def _wrapped(command: str, segs: list[dict], k: int) -> bool:
     """Words before the command of part k that the parser keeps out of it: env -C DIR, nohup, exec, sudo, time …
     (Gate B round 6, R6-2). The text of the part must start with its first word."""
-    words = segs[k].get("words") or []
-    return bool(words) and not command[segs[k]["start"]:].lstrip().startswith(words[0])
+    words, p = segs[k].get("words") or [], segs[k]["start"]
+    while p < len(command) and command[p].isspace():
+        p += 1                               # #298: past the blanks, not a copy of the rest of the line per part
+    return bool(words) and not command.startswith(words[0], p)
 
 
 def _options_ok(words: list[str], allowed: str, leading_only: bool = False, takes_value: str = "") -> bool:
@@ -524,40 +1155,66 @@ def _target_assignment(command: str, segs: list[dict], ctxs: list[str], j: int, 
     is lower case or one upper-case letter (_FOLDER_NAME; Gate A round 12, M1); the line sets it once, in a part of its
     own that runs before the route and after no && or ||; the value has no substitution, quote, glob or `$`; no `set`
     part is on the line (set -a exports); and NAME occurs only as $NAME or ${NAME} in the write targets of the route."""
+    t = _tables(command, ctxs, segs)
+    if "set_part" not in t:                  # #296: the tables of the line once, not a scan of it per part
+        t["set_part"] = any(_base(x.get("cmd", "")) == "set" for x in segs)
+        t["closers"] = [i for i, (c, cx) in enumerate(zip(command, ctxs)) if cx == "" and c in ")}"]
+        t["names"] = Counter(re.findall(r"\w+", command))
     sg = segs[j]
     if sg.get("words") or sg.get("piped") or j + 1 < len(segs) and segs[j + 1].get("piped") or sg["start"] >= segs[k][
-            "start"] or any(_base(x.get("cmd", "")) == "set" for x in segs):
+            "start"] or t["set_part"]:
         return False
     m = _TARGET_ASSIGN.match(command, sg["start"])
-    if not m or command[:sg["start"]].rstrip(" \t")[-1:] not in ("", ";", "\n"):
+    p = sg["start"]
+    while p and command[p - 1] in " \t":
+        p -= 1
+    if not m or command[p - 1:p] not in ("", ";", "\n"):
         return False
     name = m.group(1)
     if _inert().sets_critical(f"{name}={m.group(2)}") or not _FOLDER_NAME.fullmatch(name):
         return False                             # TMPDIR, SHLVL, DIR …: the shell or a tool may read them
-    between = "".join(c if cx == "" else " " for c, cx in zip(command[m.end():segs[k]["start"]],
-                                                              ctxs[m.end():segs[k]["start"]]))
-    if re.search(r"[)}]", between):
+    c = bisect.bisect_left(t["closers"], m.end())
+    if c < len(t["closers"]) and t["closers"][c] < segs[k]["start"]:
         return False                             # (D=x); route: the subshell ends and D is gone
-    word = r"(?<!\w)" + name + r"(?!\w)"
-    targets = _writes_of(command, ctxs, segs[k])
-    used = sum(len(re.findall(r"\$" + name + r"(?!\w)|\$\{" + name + r"\}", w)) for w in targets)
+    if ("targets", k) not in t:
+        # per name in the write targets of the route: $NAME and ${NAME}, and NAME as a whole word (re.findall of
+        # (?<!\w)NAME(?!\w) per name before #296); bad: a name that a target holds as a word more often than as $NAME
+        refs: Counter = Counter()
+        bad = set()
+        for w in _writes_of(command, ctxs, segs[k]):
+            r = Counter(x or y for x, y in re.findall(r"\$(\w+)|\$\{(\w+)\}", w))
+            n = Counter(re.findall(r"\w+", w))
+            refs.update(r)
+            bad.update(x for x in set(r) | set(n) if r[x] != n[x])
+        t["targets", k] = (refs, bad)
+    refs, bad = t["targets", k]
+    used = refs[name]
     return (used > 0                             # a second NAME=, NAME+= or export NAME is a use outside the targets
-            and all(len(re.findall(word, w)) == len(re.findall(r"\$" + name + r"(?!\w)|\$\{" + name + r"\}", w))
-                    for w in targets)
-            and len(re.findall(word, command)) == 1 + used)
+            and name not in bad
+            and t["names"][name] == 1 + used)
 
 
 def _line_holds(command: str, segs: list[dict], ctxs: list[str], k: int) -> bool:
     """Every part of the line other than the route at part k (and the parts it pipes into, which the route checks)
-    is on the list of `_line_part_ok` (Gate B round 6, R6-1)."""
-    own = {k}
-    while max(own) + 1 < len(segs) and segs[max(own) + 1].get("piped"):
-        own.add(max(own) + 1)
+    is on the list of `_line_part_ok` (Gate B round 6, R6-1). Once per route and line (#298)."""
+    t = _tables(command, ctxs, segs)
+    if ("holds", k) in t:
+        return t["holds", k]
+
+    def part_ok(j: int, before: bool) -> bool:   # _line_part_ok reads the route only as `start < route`
+        if ("part_ok", j, before) not in t:
+            t["part_ok", j, before] = _line_part_ok(command, segs, ctxs, j, segs[j]["start"] + (1 if before else 0))
+        return t["part_ok", j, before]
+
+    if "part_rest" not in t:                     # the parts that some route may not stand beside: read per route
+        t["part_rest"] = [j for j, sg in enumerate(segs) if not (_in_heredoc(command, ctxs, sg) or part_ok(
+            j, True) and part_ok(j, False))]
+    last = _pipe_end(command, ctxs, segs, k)     # the route and the parts it pipes into: k to last
     route = segs[k]["start"]
-    return not _wrapped(command, segs, k) and all(j in own or _in_heredoc(command, ctxs, sg)
-                                                  or _line_part_ok(command, segs, ctxs, j, route)
-                                                  or _target_assignment(command, segs, ctxs, j, k)
-                                                  for j, sg in enumerate(segs))
+    t["holds", k] = not _wrapped(command, segs, k) and all(k <= j <= last or part_ok(j, segs[j]["start"] < route)
+                                                           or _target_assignment(command, segs, ctxs, j, k)
+                                                           for j in t["part_rest"])
+    return t["holds", k]
 
 
 def _with_joined(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | None") -> Verdict:
