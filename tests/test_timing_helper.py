@@ -2,6 +2,10 @@
 that is fast only on the same text object a second time (a cache by identity, as the text index of the scan) is
 measured as a first call, at both sizes.
 
+The tests with a scripted clock pin the numbers of the policy: the factor 16, the slack, the least of the small
+batches and of the two large calls, the untimed calls, the batch size, and the hang and wall limits with their
+bounds. They replace the clock of tests/_timing.py, so no machine time decides them (#293).
+
 Run: python3 -m unittest tests.test_timing_helper -v
 """
 from __future__ import annotations
@@ -9,9 +13,187 @@ from __future__ import annotations
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _timing import assert_linear  # noqa: E402
+import _timing  # noqa: E402
+from _timing import assert_linear, cpu_best, cpu_per_call  # noqa: E402
+
+WARM, SMALL, BIG = 64, 1000, 8000   # the sizes assert_linear makes for n = BIG
+ORDER = [WARM, BIG, SMALL, BIG, SMALL, BIG, SMALL]
+
+
+class _Clock:
+    """Stands in for the module `time` of tests/_timing.py. Only the scripted calls move it."""
+
+    def __init__(self):
+        self.cpu = self.wall = 0.0
+
+    def process_time(self) -> float:
+        return self.cpu
+
+    def perf_counter(self) -> float:
+        return self.wall
+
+
+class _Script:
+    """A call that takes scripted time. `costs` maps a size to a list of costs, one for each call in turn, or to one
+    cost for every call. A cost is CPU seconds, or (CPU seconds, wall seconds). A call past the end of a list raises."""
+
+    def __init__(self, clock: _Clock, costs: dict):
+        self.clock, self.costs, self.calls = clock, costs, []
+
+    def __call__(self, size) -> None:
+        self.calls.append(size)
+        cost = self.costs[size]
+        if isinstance(cost, list):
+            cost = cost[self.calls.count(size) - 1]
+        cpu, wall = cost if isinstance(cost, tuple) else (cost, 0.0)
+        self.clock.cpu += cpu
+        self.clock.wall += wall
+
+
+def scripted(small, big, *, warm=0.0, big_first=0.0, **limits):
+    """assert_linear on a scripted call: `small` are the costs of the three small batches (each over the batch time,
+    so one call each), `big` the costs of the two timed large calls. Returns (result, the sizes in call order)."""
+    clock = _Clock()
+    script = _Script(clock, {WARM: [warm], SMALL: list(small), BIG: [big_first, *big]})
+    case = unittest.TestCase()
+    with mock.patch.object(_timing, "time", clock):
+        try:
+            result = assert_linear(case, script, lambda k: k, BIG, **limits)
+        except AssertionError:
+            return None, script.calls
+    return result, script.calls
+
+
+def direct(fn, costs, **kw):
+    """fn(script) on a scripted call of size 1. Returns (result, number of calls)."""
+    clock = _Clock()
+    script = _Script(clock, {1: costs})
+    with mock.patch.object(_timing, "time", clock):
+        result = fn(script, 1, **kw)
+    return result, len(script.calls)
+
+
+class ScriptedAssertLinearTests(unittest.TestCase):
+    S = 0.0625   # 16 times S is 1.0
+
+    def passes(self, small, big, **kw):
+        result, calls = scripted(small, big, **kw)
+        self.assertEqual(calls, ORDER)
+        self.assertIsNotNone(result, f"small {small}, big {big}, {kw}: failed")
+        return result
+
+    def fails(self, small, big, **kw):
+        result, _calls = scripted(small, big, **kw)
+        self.assertIsNone(result, f"small {small}, big {big}, {kw}: passed")
+
+    def test_the_calls_come_in_turns_after_one_warm_up_and_one_untimed_large_call(self):
+        self.assertEqual(self.passes([0.25, 0.0625, 0.125], [0.75, 0.5]), (0.0625, 0.5))
+
+    def test_the_factor_is_16(self):
+        s = [self.S] * 3
+        self.passes(s, [15.9 * self.S] * 2, slack=0)
+        self.fails(s, [16.1 * self.S] * 2, slack=0)
+        self.fails(s, [16 * self.S] * 2, slack=0)   # the bound itself fails: big < 16 * small + slack
+
+    def test_the_slack_is_0_05_by_default_and_the_argument_replaces_it(self):
+        s = [self.S] * 3
+        self.assertEqual(_timing.SLACK, 0.05)
+        self.passes(s, [1 + 1 / 32] * 2)
+        self.passes(s, [1 + 1 / 32] * 2, slack=0.05)
+        self.fails(s, [1 + 1 / 16] * 2)
+        self.fails(s, [1 + 1 / 16] * 2, slack=0.05)
+        self.passes(s, [1.125] * 2, slack=0.25)
+        self.fails(s, [1 + 1 / 32] * 2, slack=0)
+
+    def test_small_is_the_least_of_its_three_batches(self):
+        for small in ([0.0625, 0.25, 0.25], [0.25, 0.0625, 0.25], [0.25, 0.25, 0.0625]):
+            with self.subTest(small=small):
+                self.fails(small, [2.0, 2.0])
+                self.assertEqual(self.passes(small, [1.0, 1.0])[0], 0.0625)
+
+    def test_big_is_the_least_of_its_two_timed_calls(self):
+        for big in ([2.0, 0.5], [0.5, 2.0]):
+            with self.subTest(big=big):
+                self.assertEqual(self.passes([self.S] * 3, big), (self.S, 0.5))
+        self.fails([self.S] * 3, [2.0, 2.0])
+
+    def test_the_warm_up_and_the_first_large_call_are_not_counted(self):
+        self.passes([self.S] * 3, [0.5, 0.5], warm=100.0)
+        self.passes([self.S] * 3, [0.5, 0.5], big_first=100.0)
+
+    def test_the_hang_limit_is_3_s_and_the_bound_fails(self):
+        small = [0.25] * 3   # 16 times is 4 s: the growth passes
+        self.passes(small, [2.9375] * 2)
+        self.fails(small, [3.0] * 2)
+        self.passes(small, [2.0625] * 2, hang=2.125)
+        self.fails(small, [2.0] * 2, hang=2.0)
+
+    def test_the_wall_limit_is_7_s_for_each_call_and_the_bound_fails(self):
+        s = [self.S] * 3
+        # every call waits 6.9375 s: the slowest call counts, not the sum
+        self.passes([(self.S, 6.9375)] * 3, [(0.5, 6.9375)] * 2, warm=(0.0, 6.9375), big_first=(0.0, 6.9375))
+        self.fails(s, [0.5, 0.5], warm=(0.0, 7.0))
+        self.fails(s, [0.5, 0.5], big_first=(0.0, 7.0))
+        for i in range(3):
+            with self.subTest(small_call=i):
+                waits = list(s)
+                waits[i] = (self.S, 7.0)
+                self.fails(waits, [0.5, 0.5])
+        for i in range(2):
+            with self.subTest(big_call=i):
+                waits = [0.5, 0.5]
+                waits[i] = (0.5, 7.0)
+                self.fails(s, waits)
+        self.passes(s, [0.5, 0.5], warm=(0.0, 19.9375), wall=20.0)
+        self.fails(s, [0.5, 0.5], warm=(0.0, 20.0), wall=20.0)
+
+    def test_a_text_is_copied_before_each_call(self):
+        clock, made, seen = _Clock(), {}, []
+
+        def make(k):
+            made[k] = "ab" * k
+            return made[k]
+
+        def run(text):
+            seen.append(text is made[len(text) // 2])
+            clock.cpu += self.S if len(text) // 2 == SMALL else 0.5
+
+        with mock.patch.object(_timing, "time", clock):
+            assert_linear(self, run, make, BIG)
+        self.assertEqual(seen, [False] * len(ORDER))
+
+
+class ScriptedPartsTests(unittest.TestCase):
+    def test_cpu_best_takes_the_least_of_its_runs(self):
+        self.assertEqual(direct(cpu_best, [0.5, 0.25, 0.75]), (0.25, 3))
+        self.assertEqual(direct(cpu_best, [0.25, 0.75, 0.5], runs=3), (0.25, 3))
+        self.assertEqual(direct(cpu_best, [0.75, 0.5], runs=2), (0.5, 2))
+
+    def test_cpu_per_call_takes_the_least_of_its_batches_per_call(self):
+        self.assertEqual(direct(cpu_per_call, [0.5, 0.25, 0.75]), (0.25, 3))
+        self.assertEqual(direct(cpu_per_call, [0.25, 0.75, 0.5]), (0.25, 3))
+        self.assertEqual(direct(cpu_per_call, [0.75, 0.5, 0.25]), (0.25, 3))
+        self.assertEqual(direct(cpu_per_call, [0.75, 0.5], runs=2), (0.5, 2))
+
+    def test_cpu_per_call_grows_the_batch_four_times_until_it_takes_the_batch_time(self):
+        # 1 call (0.0625 s), 4 calls (0.25 s), 16 calls (1.0 s): the time of one call, from the batch of 16
+        self.assertEqual(direct(cpu_per_call, 0.0625, runs=1, batch=0.5), (0.0625, 21))
+        self.assertEqual(direct(cpu_per_call, 0.0625, runs=2, batch=0.5), (0.0625, 37))
+        # the second batch of 16 calls is faster: its time per call counts, not its sum
+        self.assertEqual(direct(cpu_per_call, [0.0625] * 21 + [0.03125] * 16, runs=2, batch=0.5), (0.03125, 37))
+        # a batch of exactly the batch time ends the growth
+        self.assertEqual(direct(cpu_per_call, 0.125, runs=1, batch=0.5), (0.125, 5))
+
+    def test_cpu_per_call_takes_0_05_s_as_the_batch_time_by_default(self):
+        self.assertEqual(direct(cpu_per_call, 0.013, runs=1)[1], 5)    # 4 calls take 0.052 s
+        self.assertEqual(direct(cpu_per_call, 0.012, runs=1)[1], 21)   # 4 calls take 0.048 s
+
+    def test_cpu_per_call_stops_at_256_calls_by_default(self):
+        self.assertEqual(direct(cpu_per_call, 0.0, runs=1), (0.0, 1 + 4 + 16 + 64 + 256))
+        self.assertEqual(direct(cpu_per_call, 0.0, runs=1, most=16), (0.0, 1 + 4 + 16))
 
 
 def linear(text: str) -> int:
