@@ -2257,6 +2257,7 @@ _pipe_facts = _moved("_pipe_facts")
 _process_subst = _moved("_process_subst")
 _part_code = _moved("_part_code")
 _code_hit = _moved("_code_hit")
+_applescript_hit = _moved("_applescript_hit")
 _url_word = _moved("_url_word")
 _option_value = _moved("_option_value")
 _in_message = _moved("_in_message")
@@ -2397,17 +2398,12 @@ def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match",
     if cmd in ("gh", "glab") and len(words) > 1 and words[1] in _GH_RUNS:
         # 6. gh codespace ssh, gh alias set x '!…'
         return _Why(f"'{raw}' in a {cmd} command that runs a program", "none")
-    if cmd == "osascript" and any(re.search(r"NSTask|launchedTaskWith|NSWorkspace|launchApplication", w)
-                                  and re.search(r"[\"'](?:[\w./-]*/)?" + re.escape(raw) + r"[\"']", w)
-                                  for w in words[1:]):
+    osa = _applescript_hit(command, ctxs, segs, seg, raw, parse) if cmd == "osascript" else ""
+    if osa == "objc":
         return _Why(f"'{raw}' in a program that an AppleScript starts through Objective-C", "none")   # $.NSTask (#16)
-    if cmd == "osascript" and any(re.search(r"(?i)\bdo\s+(?:shell\s+)?script\b|doShellScript", w) for w in words):
+    if osa:
         # AppleScript or JXA hands shell code on; every string of the script can be that code (set c to "ssh …")
-        for w in words[1:]:
-            for code in _quoted_strings(w):
-                code = (code[0] or code[1]).replace('\\"', '"')
-                if raw in code and classify(code, parse).kind != "none":
-                    return _Why(f"'{raw}' in the shell code of an AppleScript", "none")
+        return _Why(f"'{raw}' in the shell code of an AppleScript", "none")
     if cmd in _SHELLS | {"eval"}:
         code, runs_args = _part_code(command, ctxs, segs, seg, cmd)
         if code and raw in code and classify(code, parse).kind != "none":
