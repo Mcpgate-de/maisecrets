@@ -513,6 +513,43 @@ def _code_hit(command: str, ctxs: list[str], segs: list[dict], seg: dict, raw: s
     return t[key]
 
 
+_NS_TASK = re.compile(r"NSTask|launchedTaskWith|NSWorkspace|launchApplication")
+_DO_SCRIPT = re.compile(r"(?i)\bdo\s+(?:shell\s+)?script\b|doShellScript")
+
+
+def _applescript_hit(command: str, ctxs: list[str], segs: list[dict], seg: dict, raw: str, parse: Parser) -> str:
+    """For the word raw in an osascript part: "objc" when a word that starts a program through Objective-C names it in
+    quotes, "code" when a string of a script that runs shell code holds it and asks on its own, else "". The words and
+    strings of the part once per line, each spelling of the word once per part: each mention read every string of the
+    part again (#303: 1.1 s at 8 KB)."""
+    from .ssh_consent import classify
+    t = _tables(command, ctxs, segs, parse)
+    words = seg.get("words") or []
+    part = t.get(("osascript", id(seg)))
+    if part is None:
+        codes = [(c[0] or c[1]).replace('\\"', '"') for w in words[1:] for c in _quoted_strings(w)] \
+            if any(_DO_SCRIPT.search(w) for w in words) else []
+        starts = [0]
+        for c in codes:
+            starts.append(starts[-1] + len(c) + 1)
+        part = t["osascript", id(seg)] = ([w for w in words[1:] if _NS_TASK.search(w)], codes, "\0".join(codes),
+                                          starts, [None] * len(codes), {})
+    objc, codes, joined, starts, kinds, seen = part
+    if raw not in seen:
+        named = re.compile(r"[\"'](?:[\w./-]*/)?" + re.escape(raw) + r"[\"']")
+        seen[raw] = "objc" if any(named.search(w) for w in objc) else ""
+        at = joined.find(raw) if codes and not seen[raw] else -1
+        while at >= 0:                       # the strings that hold raw, in their order (raw holds no NUL)
+            k = bisect.bisect_right(starts, at) - 1
+            if kinds[k] is None:
+                kinds[k] = classify(codes[k], parse).kind
+            if kinds[k] != "none":
+                seen[raw] = "code"
+                break
+            at = joined.find(raw, starts[k + 1])
+    return seen[raw]
+
+
 def _back_runs(command: str, rx: str) -> list[int]:
     """For each offset i, where the run of `rx` characters that ends at i starts (i for none), once per line."""
     t = _tables(command, None)
