@@ -106,7 +106,7 @@ class SourcedRound4Tests(_Home):
                 self.assertEqual(read.call_count, 1)
                 ssh_consent.classify(command, parse, quiet_path=ssh_files.quiet_path)
                 self.assertEqual(read.call_count, 2)        # the next call reads the file again
-        self.assertIsNone(ssh_consent._ENV_CACHE)
+        self.assertIsNone(ssh_consent._PASS.env)
 
     def test_a_fifo_is_no_regular_file_and_the_check_does_not_wait(self):
         fifo = Path(self.home, "fifo.env")

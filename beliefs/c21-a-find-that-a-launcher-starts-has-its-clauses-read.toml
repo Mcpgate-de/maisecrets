@@ -1,0 +1,13 @@
+# c21-a-find-that-a-launcher-starts-has-its-clauses-read: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-a-find-that-a-launcher-starts-has-its-clauses-read"
+control = "C21"
+serves = ["M3.4"]
+statement = "With ssh_consent on, a find that xargs, parallel, nice, timeout, nohup, env, sudo, command, exec, busybox or another launcher starts has its -exec, -execdir, -ok and -okdir clauses read as for find itself (in the new view): xargs -I{} find {} -exec ssh h reboot \\; and xargs find . -exec bash -lc 'ssh h …' \\; ask (unknown). xargs find . -exec grep ssh {} + asks nothing (#299, Gate B on d5863fc2)."
+runner = [
+  "tests/test_ssh_find_exec_clauses.py::FindUnderALauncherTests::test_a_clause_of_a_launched_find_asks",
+]
+
+[proof]
+file = "maisecrets/ssh_consent.py"
+find = '''    if (cmd == "find" or _VIEW[0] == "new" and cmd in _FIND_LAUNCHERS and "find" in map(_base, words[1:])) \'''
+replace = '''    if (cmd == "find") \'''

@@ -15,21 +15,13 @@ replace = '''        if False:'''
 [[proof]]
 path = "the whole body counts"
 file = "maisecrets/ssh_line.py"
-find = '''        if command[i] == "`" or command.startswith("$(", i):
-            return True'''
-replace = '''        if command[i] == "`" or command.startswith("$(", i):
-            return False'''
+find = '''            if command[i] == "`" or command.startswith("$(", i):
+                hit = i'''
+replace = '''            if False:
+                hit = i'''
 
 [[proof]]
 path = "the whole body counts"
 file = "maisecrets/ssh_line.py"
-find = '''        i += 1
-    return False
-
-
-def _data_mention('''
-replace = '''        i += 1
-    return True
-
-
-def _data_mention('''
+find = '''    return _first_opener(command, ctxs, pos) < pos'''
+replace = '''    return _first_opener(command, ctxs, pos) <= len(command)'''

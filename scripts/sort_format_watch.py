@@ -40,6 +40,7 @@ import argparse
 import base64
 import datetime
 import hashlib
+import http.client
 import json
 import os
 import random
@@ -55,6 +56,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
+import _fetch_retry  # noqa: E402
 import watch_formats as wf  # noqa: E402
 
 VENDORED = ROOT / "maisecrets" / "detection" / "rules" / "betterleaks.toml"
@@ -187,7 +189,8 @@ def fetch(root: Path, names: set) -> None:
         d = root / name
         subprocess.run(["git", "init", "-q", str(d)], check=True)
         subprocess.run(["git", "-C", str(d), "remote", "add", "origin", url], check=True)
-        subprocess.run(["git", "-C", str(d), "fetch", "-q", "--depth", "1", "origin", pin or "HEAD"], check=True)
+        _fetch_retry.git(["git", "-C", str(d), "fetch", "-q", "--depth", "1", "origin", pin or "HEAD"],
+                         f"fetch {name}")
         subprocess.run(["git", "-C", str(d), "checkout", "-q", "--detach", "FETCH_HEAD"], check=True)
 
 
@@ -399,29 +402,31 @@ def report(rows: list) -> str:
 
 # ------------------------------------------------------------------ GitLab
 LABEL = "format-watch"   # the label of each issue the watch opens; the issues are found by title, not by it (#280)
-RETRY = (429, 502, 503)   # a rate limit or a busy server: wait and ask again (#280)
+RETRY = (429, 500, 502, 503, 504)   # a rate limit or a busy server: wait and ask again (#280, #307)
 TRIES = 4
-WAIT_CAP = 60   # seconds of one wait
 WAIT_TOTAL = 120   # seconds of all waits of one request
 PAGES = 100   # pages of 100 issues: past them the list is no list (a server that repeats a page)
 MERGE_WINDOW = 180   # seconds to set the merge request to merge when its pipeline is green
-NOT_READY = (405, 422, 502, 503)   # no pipeline yet, or a busy server: the PUT is the same each time, so ask again
+NOT_READY = (405, 422, 500, 502, 503, 504)   # no pipeline yet, or a busy server: the PUT is the same each time
 PUBLISH_WINDOW = 900   # seconds from the start of publish() after which no request waits to try again; a request
 # itself still takes up to its 60 s timeout
 _deadline: float | None = None   # time.monotonic() at which publish() stops waiting; None outside it
 
 
-def _wait(e: urllib.error.HTTPError, attempt: int) -> int:
-    """The seconds before the next try: Retry-After as whole seconds, else 5, 10, 20 s (also for a date or a value
-    that is no number); at most WAIT_CAP."""
-    given = ((e.headers or {}).get("Retry-After") or "").strip()
-    seconds = int(given) if re.fullmatch(r"[0-9]{1,9}", given) else 5 * 2 ** attempt
-    return min(seconds, WAIT_CAP)
+def _wait(e: Exception, attempt: int) -> float:
+    """The seconds before the next try: what Retry-After asks for (whole seconds or an HTTP date,
+    _fetch_retry.retry_after), else 5, 10, 20 s (also for a value that is no number, and after a broken connection).
+    A wait past WAIT_TOTAL or a deadline is not shortened: _request fails then."""
+    asked = _fetch_retry.retry_after(e)
+    return asked if asked is not None else 5 * 2 ** attempt
 
 
-def _request(method: str, path: str, data: dict | None = None, deadline: float | None = None) -> tuple:
-    """(the JSON answer, the response headers). After a 429, and after a 502 or 503 for a read, it waits and asks
-    again: at most TRIES times, WAIT_TOTAL s of waits, and never past `deadline` or the deadline of publish()."""
+def _request(method: str, path: str, data: dict | None = None, deadline: float | None = None,
+             once: bool = False) -> tuple:
+    """(the JSON answer, the response headers). After a 429, and after a 5xx of RETRY or a broken connection for a
+    read, it waits and asks again: at most TRIES times, WAIT_TOTAL s of waits, and never past `deadline` or the
+    deadline of publish(). With `once` it sends the request one time only: a server can make an issue and still
+    answer 429 (#308)."""
     base = os.environ.get("CI_API_V4_URL", "https://gitlab.com/api/v4")
     project = urllib.parse.quote(os.environ.get("CI_PROJECT_PATH", "Sprinterli/maisecrets"), safe="")
     ends = [d for d in (deadline, _deadline) if d is not None]
@@ -434,9 +439,12 @@ def _request(method: str, path: str, data: dict | None = None, deadline: float |
         try:
             with urllib.request.urlopen(req, timeout=60) as r:
                 return json.loads(r.read() or b"null"), r.headers
-        except urllib.error.HTTPError as e:
-            # a write is tried again only after a 429: after a 502 or 503 the server may have made the issue
-            again = e.code == 429 or (e.code in RETRY and method == "GET")
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
+            # a write is tried again only after a 429: after a 5xx or a broken connection the server may have made
+            # the issue
+            code = getattr(e, "code", None) if isinstance(e, urllib.error.HTTPError) else None
+            busy = code in RETRY if code is not None else _fetch_retry.transient(e)
+            again = not once and (code == 429 or (busy and method == "GET"))
             wait = _wait(e, attempt) if again and attempt + 1 < TRIES else None
             if wait is None or waited + wait > WAIT_TOTAL or any(time.monotonic() + wait > d for d in ends):
                 raise

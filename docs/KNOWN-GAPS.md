@@ -97,6 +97,20 @@ a to-do.
   such a finding at the `\r`: a cut cannot tell a new field from a continuation of the value (`SSN=078-05\r  -1120`),
   a shorter value no longer spreads to its copies in other fields, and with nested field spans a later hit could take
   the place of a longer one.
+- **A password that holds a card number, an IBAN or a phone number, where no line start is read (#284).** At a field
+  start with a line break in the field, `requirepass <IBAN>-extra-testpass9` is masked whole since #284. Three forms
+  still mask only the card, IBAN or phone part, and the rest of the value stays in clear. (1) A field of one line
+  (`description: requirepass <IBAN>-extra-testpass9`): #245 reads only a field with a line break as a line start, as
+  the gateway's own second scan did; a field of one line has the form of an id or a title. (2) A Redis `AUTH` line
+  with CRLF line ends, and any such line with a lone CR in a text with no field: the rule finds the value only in the
+  LF form of #253, which adds a hit only where each hit it overlaps has its type. (3) A copy of the value in another
+  field of the record: a value spreads only into free characters. A phone number with spaces (`+49 30 …`) in such a
+  value is no Redis value at all (the rule takes one word). `AUTH my-test-token-…` stays text by design: the value
+  names itself as a test value, at any line start. Two more forms keep a part in clear: a password that holds `</`
+  (the union ends before it, as a closing tag after the value in HTML is markup), and, with `fields=`, a password
+  with a separator after the card or IBAN part where a declared field starts inside the Redis value (the union ends
+  at that separator). In findings_with the union is not taken when the name service timed out or the deadline passed
+  before its last step; the findings of before stay.
 - **A value from a server that holds half a surrogate pair withholds the result (#268).** The encoded forms of a value
   a server gave the session (base64, hex, URL) need its UTF-8 bytes, and half a pair has none. In a PostToolUse
   result that holds such a value, the hook fails closed and withholds the whole result. Nothing leaks. In the
@@ -245,6 +259,27 @@ a to-do.
   or a Wi-Fi key that stands without a label (the step of #240 reads fields of an API answer, not a tool result). `git log` over `ssh -t` starts the host's pager, which waits until the call
   times out, and with `log.showSignature` in the host's git configuration it starts gpg. A question before
   such a read gave no protection of the output either: the person approves the command, not what it prints.
+- **With ssh consent on, some programs built at run time are not read (#286, #287).** The check reads the ssh starts
+  that the command line shows to an agent that does not try to hide them (C21). It asks when a line that names ssh
+  also runs a program built at run time: `$C`, `"$C"` or `\ssh` beside a quoted `"$(…)"`, the program of `xargs`,
+  `parallel` or `find -exec`, and that program behind a launcher it knows (`env`, `sudo`, `nohup`, `timeout N`,
+  `setsid`, `flock`, `watch`, `chrt`, `taskset` and others). A path whose last part is a fixed name
+  (`"$(pwd)/x.sh"`) is not such a program. It also asks when the line writes a zsh function or alias table
+  (`functions[ls]='…'`, `functions+=( … )`, a nested subscript, `typeset`, `set -A` or `read -A` with the table
+  name, for `aliases`, `galiases`, `saliases` and the `dis_` forms too); this rule is conservative and also asks
+  where zsh does not run the value on that line. Since #288 it also reads a `sh -c` script over several lines (in
+  a second view of the line; the stricter verdict of both views counts) and an option cluster or `env -S` before a
+  variable program (`sudo -iu root "$C"`, `env -S"$C …"`). It does not read as a script: a code word after more
+  than 64 option words, a code word that an option cluster takes as its value (`bash -oc pipefail 'cd /srv⏎ssh …'`;
+  bash reads `pipefail` as the value of `-o` and the next word as the code), a `$'…\n…'` line break, and the
+  script of `su -c`, `script -qc`, `flock -c` and `watch` over several lines. It does not read a launcher it does not know (`busybox "$C"`), a
+  program that a nested shell gets as an argument (`sh -c '"$0" …' "$C"`), or a program name that the line builds
+  with no ssh word in it (`$'\x73sh'`, `printf`): such a line can run an ssh write without a question. Review probes
+  of #286 found three more forms; C21 is frozen for forms with no field example, so they stay open (#288): a
+  backslash before the program of `find -exec` (`find . -exec \ssh web9.example rm x \;` gives no question), an
+  arithmetic shift that the parser reads as a heredoc, so it does not read the next line (`((x=1<<EOF))` and then
+  `"$C" web9.example "$(echo rm x)"` on the next line), and a `/` inside a parameter expansion, which it reads as a
+  path separator (`C=ssh; xargs "${C/xyz/abc}" web9.example 'rm x'`).
 - **The status knows the mod only from its rows in `hooks.log`.** The mod
   writes one at the session start, for each prompt it checks, and once per new
   session id one second after its first prompt (after `/clear` or a resume).

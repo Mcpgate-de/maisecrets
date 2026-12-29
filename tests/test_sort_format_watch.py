@@ -642,13 +642,20 @@ class IssueReadTests(unittest.TestCase):
         self.assertEqual((got, len(self.sent)), ([{"iid": 1}], 2), "a write that the limit refused is sent again")
 
     def test_a_retry_after_that_is_no_number_of_seconds_falls_back(self):
-        for given, wait in (("NaN", 5), ("-3", 5), ("soon", 5), ("1e3", 5), ("Wed, 21 Oct 2026 07:28:00 GMT", 5),
-                            ("0", 0), ("7", 7), (" 9 ", 9), ("99999999", sfw.WAIT_CAP), ("inf", 5)):
+        # a date in the past asks for no wait; a date with no zone (-0000) is no date to wait for
+        for given, wait in (("NaN", 5), ("-3", 5), ("soon", 5), ("1e3", 5), ("Wed, 21 Oct 2026 07:28:00 GMT", 0),
+                            ("Wed, 21 Oct 2026 07:28:00 -0000", 5), ("0", 0), ("7", 7), (" 9 ", 9), ("inf", 5)):
             with self.subTest(given=given):
                 self.assertEqual(self.call("GET", [429], retry_after=given)[1], [wait])
 
+    def test_a_retry_after_past_the_waits_left_fails_at_once(self):
+        for given in ("121", "99999999"):
+            with self.subTest(given=given), self.assertRaises(urllib.error.HTTPError):
+                self.call("GET", [429], retry_after=given)
+            self.assertEqual(len(self.sent), 1, "no early try: it would meet the same limit")
+
     def test_a_lasting_rate_limit_fails_within_its_bound(self):
-        for retry_after, tries in (("2", sfw.TRIES), ("1000", 3)):
+        for retry_after, tries in (("2", sfw.TRIES), ("60", 3)):
             with self.subTest(retry_after=retry_after), self.assertRaises(urllib.error.HTTPError) as cm:
                 self.call("GET", [429] * 10, retry_after=retry_after)
             self.assertEqual(cm.exception.code, 429)
@@ -703,6 +710,8 @@ class IssueReadTests(unittest.TestCase):
         self.assertLessEqual(puts, sfw.TRIES)
         result, clock, puts = self.merge(502, 503)
         self.assertEqual((result, clock.sleeps, puts), (True, [10, 10], 3), "the same PUT again after a busy server")
+        result, clock, puts = self.merge(500, 504)
+        self.assertEqual((result, clock.sleeps, puts), (True, [10, 10], 3), "a 500 and a 504 are a busy server too")
         for code in (401, 403, 404, 406, 409):
             with self.subTest(code=code):
                 result, clock, puts = self.merge(code)

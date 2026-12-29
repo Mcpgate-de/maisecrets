@@ -1,0 +1,11 @@
+# c21-a-sh-c-script-over-several-lines-asks: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-a-sh-c-script-over-several-lines-asks"
+control = "C21"
+serves = ["M3.4"]
+statement = "With ssh_consent on, classify reads a line a second time in which the code word of sh -c, bash -lc, bash -euo pipefail -c (also behind sudo, timeout, xargs or find -exec) keeps its line breaks in each of its quoted pieces, so it reads the whole script as a nested shell, and an ssh line after a heredoc or a first line asks (unknown) (#288). Before, the parser cut the word at its first line break and the later lines named no program."
+runner = ["tests/test_ssh_script_and_launcher_forms.py::ScriptOverLinesTests::test_an_ssh_line_in_a_sh_c_script_asks"]
+
+[proof]
+file = "maisecrets/ssh_consent.py"
+find = "        p.shell_view, _SHELL_SPOTS[0] = True, 0"
+replace = "        p.shell_view, _SHELL_SPOTS[0] = False, 0"

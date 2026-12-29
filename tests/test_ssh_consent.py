@@ -1819,7 +1819,7 @@ class VisibleIntentTests(unittest.TestCase):
         # text piped on; a container's program past its options, compose and global options; AppleScript in any
         # spelling and JXA; fish with -C and -c; nix develop -c
         ("find $(pwd) -exec ssh web1 touch x \\;", "can start it"),
-        ("echo $(true) ssh web1 touch x | sh", "not on the read list"),
+        ("echo $(true) ssh web1 touch x | sh", "in the code of a nested shell"),     # #301 round 5: asks
         ("echo $(date)\nssh web1 reboot", "not on the read list"),
         ("docker exec -u root c1 ssh web1 touch x", "in a container"),
         ("docker compose exec app ssh web1 touch x", "in a container"),

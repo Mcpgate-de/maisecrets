@@ -1,0 +1,11 @@
+# c21-a-hidden-variable-command-word-asks: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-a-hidden-variable-command-word-asks"
+control = "C21"
+serves = ["M3.4"]
+statement = "With ssh_consent on, a program built at run time asks (unknown) also where the parser does not show it as its command word: a word masked beside a quoted $(…) (\"$C\" web9 \"$(…)\", \\ssh … \"$(…)\"), the program of xargs, parallel or find -exec, and that program behind a launcher there (env, sudo, nohup, timeout N) (#286). A program path whose last part is a fixed name (\"$(pwd)/x.sh\") keeps its verdict."
+runner = ["tests/test_ssh_hidden_word.py::HiddenCommandWordTests::test_a_variable_command_word_beside_a_quoted_substitution_asks", "tests/test_ssh_hidden_word.py::HiddenCommandWordTests::test_a_variable_program_of_xargs_parallel_or_find_asks"]
+
+[proof]
+file = "maisecrets/ssh_consent.py"
+find = "    return ctxs is not None and _hidden_program(command, sg, ctxs)"
+replace = "    return False and ctxs is not None and _hidden_program(command, sg, ctxs)"

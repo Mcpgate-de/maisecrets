@@ -31,7 +31,7 @@ DETECTOR = ("maisecrets/__init__.py", "maisecrets/detection/__init__.py", "maise
             "maisecrets/detection/term_claims.py", "maisecrets/detection/rule_of_your_own.py",
             "maisecrets/detection/late_rules.py", "maisecrets/detection/enclosing.py",
             "maisecrets/detection/pem_matches.py",
-            "maisecrets/detection/line_ends.py",
+            "maisecrets/detection/line_ends.py", "maisecrets/detection/aside.py",
             "maisecrets/detection/company_numbers.py",
             "maisecrets/detection/presidio_regex.py",
             "maisecrets/detection/card_shape.py", "maisecrets/detection/label_number.py",

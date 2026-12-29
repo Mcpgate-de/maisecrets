@@ -67,6 +67,7 @@ from . import registry as _registry
 from . import fields as _fields
 from . import late_rules as _late
 from . import enclosing as _enclosing
+from . import aside as _aside
 from . import line_ends as _crlf
 from .late_rules import LATE_IDS as _LATE_IDS, LATE_PASS as _LATE_PASS, IN_SCAN as _IN_SCAN
 from . import regions as _regions
@@ -1750,6 +1751,9 @@ class Detector(_LabelNumbers):
         time.monotonic() value that ends the rules (ScanIncomplete, as findings()) and the request earlier than its
         own timeout (one budget for several texts); for a long text the one end of all its pieces, each of which waits
         at most the detector's timeout."""
+        if (res := _aside.findings_with_side(self, text, fields, lambda: self.findings_with(  # #284, last
+                text, channel, path, fields=fields, remote=remote, deadline=deadline), channel, path, deadline)):
+            return res
         if (lf := _crlf.read_lf_with(text, fields, lambda t, f: self.findings_with(
                 t, channel, path, fields=f, remote=remote, deadline=deadline), lambda t, f: self.findings_with(
                 t, channel, path, fields=f, deadline=deadline), deadline)) is not None:
@@ -1784,6 +1788,7 @@ class Detector(_LabelNumbers):
             if fields:
                 found = self._run(lone_after, text, found, fields, channel, keys, deadline, path, status, wide)
             done(n)   # after the last step: a cut in it reports no full count
+        _aside.keep_firm(text, keys + wide, status, deadline)
         return Result(_enclosing.merge(text, _late.last(text, found, keys), wide), status)
 
     def rules(self) -> list[Rule]:
@@ -3197,6 +3202,7 @@ LazyRegex = _Lazy           # a compiled rule pattern with a time budget (the ru
 re2_to_python = _re2_to_python   # a pattern in RE2 syntax, as Python's re reads it
 
 
+@_aside.for_findings   # after every step: the hits of #284
 @_enclosing.for_findings
 def findings(text: str, channel: str = "prompt", path: str = "", *, fields=None, deadline=None) -> list[Match]:
     """The hits of scan() without the fixtures of a pasted test (is_fixture). The scan runs in the channel of the

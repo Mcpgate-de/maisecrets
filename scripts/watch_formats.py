@@ -40,19 +40,26 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SNAPSHOT = ROOT / "docs" / "format-watch.txt"
+sys.path.insert(0, str(ROOT / "scripts"))
+import _fetch_retry  # noqa: E402
+
+SNAPSHOT =ROOT / "docs" / "format-watch.txt"
 FINGERPRINTS = ROOT / "docs" / "format-watch-fp.txt"
 API = "https://api.github.com/repos/"
 RAW = "https://raw.githubusercontent.com/"
 
 
 def _get(url: str) -> bytes:
+    """The body of one upstream URL; a 429, a 5xx or a broken connection is tried again (scripts/_fetch_retry.py)."""
     req = urllib.request.Request(url, headers={"User-Agent": "maisecrets-format-watch"})
     token = os.environ.get("GITHUB_TOKEN")
     if token and url.startswith(API):
         req.add_header("Authorization", f"Bearer {token}")
-    with urllib.request.urlopen(req, timeout=60) as r:
-        return r.read()
+
+    def once() -> bytes:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return r.read()
+    return _fetch_retry.call(once, url)
 
 
 def fp(text: str) -> str:
