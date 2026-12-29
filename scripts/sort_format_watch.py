@@ -421,10 +421,12 @@ def _wait(e: Exception, attempt: int) -> float:
     return asked if asked is not None else 5 * 2 ** attempt
 
 
-def _request(method: str, path: str, data: dict | None = None, deadline: float | None = None) -> tuple:
+def _request(method: str, path: str, data: dict | None = None, deadline: float | None = None,
+             once: bool = False) -> tuple:
     """(the JSON answer, the response headers). After a 429, and after a 5xx of RETRY or a broken connection for a
     read, it waits and asks again: at most TRIES times, WAIT_TOTAL s of waits, and never past `deadline` or the
-    deadline of publish()."""
+    deadline of publish(). With `once` it sends the request one time only: a server can make an issue and still
+    answer 429 (#308)."""
     base = os.environ.get("CI_API_V4_URL", "https://gitlab.com/api/v4")
     project = urllib.parse.quote(os.environ.get("CI_PROJECT_PATH", "Sprinterli/maisecrets"), safe="")
     ends = [d for d in (deadline, _deadline) if d is not None]
@@ -442,7 +444,7 @@ def _request(method: str, path: str, data: dict | None = None, deadline: float |
             # the issue
             code = getattr(e, "code", None) if isinstance(e, urllib.error.HTTPError) else None
             busy = code in RETRY if code is not None else _fetch_retry.transient(e)
-            again = code == 429 or (busy and method == "GET")
+            again = not once and (code == 429 or (busy and method == "GET"))
             wait = _wait(e, attempt) if again and attempt + 1 < TRIES else None
             if wait is None or waited + wait > WAIT_TOTAL or any(time.monotonic() + wait > d for d in ends):
                 raise

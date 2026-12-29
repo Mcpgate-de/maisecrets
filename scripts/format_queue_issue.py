@@ -16,9 +16,9 @@ artifacts and opens or updates ONE issue for the ISO week of the pipeline (CI_PI
 
 An issue opens only for a gap, a candidate, an intake item or a source not read; the drafts alone open none (they
 are drafted for every rule found only after a label, also the ones decided long ago). No duplicate: the issue of the
-week is found by its title among all issues, open or closed, and its description is replaced. A POST that ends in a
-5xx or a broken connection is never sent again: the server may have made the issue. The script reads the issue list
-a few times; when the issue shows, it is updated, else the run is red and the next run updates the issue it finds.
+week is found by its title among all issues, open or closed, and its description is replaced. The POST is sent once
+(#308): after a 429, a 5xx or a broken connection the server may have made the issue. The script reads the issue list
+a few times; when the issue shows, it is updated, else the run is red and names the retry of the job that repairs it.
 
 The drafts do not go into a merge request: a line of prefixes-draft.txt is the long form of
 maisecrets/detection/rules/prefixes.txt and is not committable as it is. Each needs its class template in
@@ -29,8 +29,9 @@ The token is FORMAT_WATCH_TOKEN, as in scripts/sort_format_watch.py --publish, w
 after a 429, a 5xx or a broken read) this script uses. It exits 0 when the issue is filed or nothing is to file, and 1
 on its own failure: an artifact that is no queue as the jobs write it, or a request that fails. Every upstream text
 goes into the issue as inline code, so it cannot mention a person, reference an issue, start a quick action or link
-anywhere; a URL is a link only on the host of its own source (GitHub for a report, the feed's host for a post). The
-description is built from whole rows within its budget, so a cut never splits a code span or a fence.
+anywhere; a URL is a link only on the host of its own source (GitHub for a report, the feed's host for a post), and
+loses its userinfo, query and fragment. The description is built from whole rows within its budget, so a cut never
+splits a code span or a fence.
 """
 from __future__ import annotations
 
@@ -80,15 +81,13 @@ def week_title(day: datetime.date) -> str:
 
 def pipeline_day(created: str | None) -> datetime.date:
     """The UTC day the pipeline was created (CI_PIPELINE_CREATED_AT), so a publisher that runs late files the
-    queue under the week the producers ran in; now when the value is absent or no ISO time."""
+    queue under the week the producers ran in; now when the value is absent, no ISO time or no UTC day."""
     try:
         when = datetime.datetime.fromisoformat((created or "").strip().replace("Z", "+00:00"))
-    except ValueError:
-        when = None
-    if when is None:
+        if when.tzinfo is not None:
+            when = when.astimezone(datetime.timezone.utc)
+    except (ValueError, OverflowError):   # OverflowError: a time zone moves it past year 1 or 9999 (#308)
         return datetime.datetime.now(datetime.timezone.utc).date()
-    if when.tzinfo is not None:
-        when = when.astimezone(datetime.timezone.utc)
     return when.date()
 
 
@@ -135,6 +134,7 @@ def load_intake(d: Path) -> dict | None:
         items.append(item)
     meta = json.loads(read(d / "source.json") or "{}")
     if not isinstance(meta, dict) or not isinstance(meta.get("job_url", ""), str) \
+            or not isinstance(meta.get("unread", []), list) \
             or not all(isinstance(p, str) for p in meta.get("unread", [])):
         raise Unreadable("source.json: no job URL and list of sources")
     return {"items": items, "job_url": meta.get("job_url", ""), "unread": list(meta.get("unread", []))}
@@ -185,8 +185,15 @@ def _feed_hosts() -> tuple:
     return tuple((name, _host(url)) for name, url in fi.load_feeds(fi.FEEDS.read_text(encoding="utf-8")))
 
 
+def bare(url: str) -> str:
+    """The URL without its userinfo, query and fragment: they can hold a credential or a tracking id (#308)."""
+    # urlsplit deletes tab, CR and LF anywhere and C0 controls and spaces at the ends before it reads the authority
+    url = re.split(r"[?#]", re.sub(r"[\t\r\n]", "", url).strip("".join(map(chr, range(33)))).strip(), maxsplit=1)[0]
+    return re.sub(r"^((?:[A-Za-z][A-Za-z0-9+.-]*:)?//)[^/]*@", r"\1", url)
+
+
 def url_text(item: dict) -> str:
-    url = item.get("url", "")
+    url = bare(item.get("url", ""))
     if not url:
         return ""
     if ITEM_URL.fullmatch(url) and _host(url) in trusted_hosts(item):
@@ -250,7 +257,7 @@ def description(intake: dict | None, drift: dict | None, drafts: list, pipeline_
           "candidate, then the intake (docs/DETECTION-COVERAGE.md, loops 2 and 3). Close the issue when the week's "
           "queue is worked; the next Monday opens the next week's issue.", "")
     if pipeline_url and ITEM_URL.fullmatch(pipeline_url):
-        t.add(f"Pipeline: {pipeline_url}", "")
+        t.block([f"Pipeline: {pipeline_url}", ""], 0)
     t.add(f"## Gaps: new catalog rules that maisecrets misses even after a label ({len(gaps)})", "")
     t.rows([f"- {code(c)} {code(r)}" for c, r in gaps] or ["- none"], "coverage_drift")
     t.add("", f"## Candidates: new catalog rules found only after a label ({len(candidates)})", "")
@@ -261,11 +268,15 @@ def description(intake: dict | None, drift: dict | None, drafts: list, pipeline_
     for kind, head in INTAKE_KINDS + tuple((k, k) for k in sorted({i.get("kind", "") for i in items}
                                                                        - {k for k, _ in INTAKE_KINDS})):
         rows = [i for i in items if i.get("kind", "") == kind]
-        if rows:
-            t.add(f"### {head if kind in dict(INTAKE_KINDS) else code(kind)} ({len(rows)})", "")
-            t.rows([f"- {code(i.get('source', ''))}: {code(i.get('item', ''))}" + url_text(i)
-                    + (f", {code(i['date'])}" if i.get("date") else "") for i in rows], "format_intake")
-            t.add("")
+        if not rows:
+            continue
+        if kind in dict(INTAKE_KINDS):
+            t.add(f"### {head} ({len(rows)})", "")
+        elif not t.block([f"### {code(kind)} ({len(rows)})", ""], len(rows)):   # upstream text: within the budget
+            continue
+        t.rows([f"- {code(i.get('source', ''))}: {code(i.get('item', ''))}" + url_text(i)
+                + (f", {code(i['date'])}" if i.get("date") else "") for i in rows], "format_intake")
+        t.add("")
     if unread:
         t.add(f"## Not read ({len(unread)})", "")
         t.rows(unread, "the jobs")
@@ -277,8 +288,9 @@ def description(intake: dict | None, drift: dict | None, drafts: list, pipeline_
               "not. A draft is not committable as it is: it needs its class template in "
               "tests/test_catalog_prefixes.py (templates-draft.txt holds it), a check against the ids already in "
               "prefixes.txt, the FP bank, CredData and the gate. No job opens a merge request for them.", "")
-        if t.block(sfw.fenced("\n".join(shown)), len(shown)):
+        if t.block(sfw.fenced("\n".join(shown)), len(drafts)):
             if len(drafts) > len(shown):
+                t.cut += len(drafts) - len(shown)
                 t.add(f"- and {len(drafts) - len(shown)} more in format-drafts/prefixes-draft.txt")
         else:
             t.add("- the drafts do not fit here: see format-drafts/prefixes-draft.txt")
@@ -287,7 +299,7 @@ def description(intake: dict | None, drift: dict | None, drafts: list, pipeline_
                                                                           ("coverage_drift", drift or {}))]
     links = [(n, u) for n, u in links if u]
     if links:
-        t.add("## Artifacts", "", *[f"- {n}: {u}" for n, u in links], "")
+        t.block(["## Artifacts", "", *[f"- {n}: {u}" for n, u in links], ""], 0)
     if t.cut:
         t.add(f"… {t.cut} more items cut: the rest is in the artifacts", "")
     t.add("Written by scripts/format_queue_issue.py; it never holds an example value.")
@@ -295,9 +307,9 @@ def description(intake: dict | None, drift: dict | None, drafts: list, pipeline_
 
 
 def _ambiguous(e: BaseException) -> bool:
-    """A POST failure after which the issue may exist: a 5xx or a broken connection (a 429 is refused, and waited out
-    by _request already; a 4xx is refused)."""
-    return getattr(e, "code", None) != 429 and _fetch_retry.transient(e)
+    """A POST failure after which the issue may exist: a 429, a 5xx or a broken connection (GitLab can make the issue
+    and still answer 429, #308; another 4xx is refused)."""
+    return _fetch_retry.transient(e)
 
 
 def file_issue(title: str, text: str) -> str:
@@ -315,19 +327,28 @@ def file_issue(title: str, text: str) -> str:
     if mine:
         return update(mine, "updated")
     try:
-        made = sfw._api("POST", "/issues", {"title": title, "description": text, "labels": sfw.LABEL})
+        made = sfw._request("POST", "/issues", {"title": title, "description": text, "labels": sfw.LABEL},
+                            once=True)[0]
         return f"issue opened: #{made['iid']} {title}"
     except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
         if not _ambiguous(e):
             raise
         print(f"opening the issue got no answer ({_fetch_retry.describe(e)}): reading the issue list again")
-    for wait in SHOW_WAITS:
-        time.sleep(wait)
-        mine = find()
-        if mine:
-            return update(mine, "opened (its POST got no answer) and updated")
-    raise Unknown(f"the POST of {title!r} got no answer and the issue did not show: outcome unknown; the next run "
-                  "updates the issue if it exists")
+    why, mine = "the issue did not show", []
+    try:
+        for wait in SHOW_WAITS:
+            time.sleep(wait)
+            mine = find()
+            if mine:
+                return update(mine, "opened (its POST got no answer) and updated")
+    except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError, RuntimeError) as e:
+        # ValueError: an answer that is no JSON; RuntimeError: a list that pages without end
+        what = f"issue #{mine[0]['iid']} shows, but updating its text" if mine else "reading the list again"
+        why = f"{what} failed ({_fetch_retry.describe(e)})"
+    # a later pipeline has no queue of this week; a retry of this job reads the same artifacts and week (#308)
+    raise Unknown(f"the POST of {title!r} got no answer and {why}: outcome unknown. Retry this job "
+                  f"({os.environ.get('CI_JOB_URL') or 'format_queue_publish of this pipeline'}) before its "
+                  "artifacts expire: it replaces the text of the issue if the POST made it, else opens it")
 
 
 def main(argv: list) -> int:

@@ -748,7 +748,11 @@ format_queue_publish:
     - if: $CI_PIPELINE_SOURCE == "schedule"
       when: always
   script:
-    # the two jobs write a queue on Mondays only; on another day there is nothing to file
+    # the jobs write a queue and drafts on Mondays only; without any the script files nothing, so it does not start
+    # (#308); any of the three present, also as a link, goes to the script, which checks it
+    - if ! { [ -e format-intake/queue.jsonl ] || [ -L format-intake/queue.jsonl ] || [ -e coverage-drift-queue.json ]
+      || [ -L coverage-drift-queue.json ] || [ -e format-drafts/prefixes-draft.txt ]
+      || [ -L format-drafts/prefixes-draft.txt ]; }; then echo "no format queue in this pipeline"; exit 0; fi
     - FORMAT_WATCH_TOKEN="$RENOVATE_TOKEN" python3 scripts/format_queue_issue.py --intake format-intake
       --drift coverage-drift-queue.json --drafts format-drafts
 
