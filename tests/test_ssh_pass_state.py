@@ -24,9 +24,9 @@ def state() -> dict:
     """The pass state as the calling thread sees it."""
     p = ssh_consent._PASS
     tables = {n: len(getattr(m, n)) for m, names in (
-        (ssh_consent, ("_NESTED", "_WALKS")),
+        (ssh_consent, ("_NESTED", "_WALKS", "_BUILT")),
         (ssh_line, ("_LINE_SEEN", "_CMD_SEEN", "_WRITES_SEEN", "_OSA_PASS", "_PART_SEEN", "_RUNS_TEXT_LAST",
-                    "_ZSH_LAST"))) for n in names}
+                    "_ZSH_LAST", "_SHELL_SEEN", "_WORDS_SEEN"))) for n in names}
     return {"env": p.env, "cwd": p.cwd, "shell_view": p.shell_view, "depth": ssh_consent._DEPTH[0],
             "walk": ssh_line._WALK[0], "tables": {n: k for n, k in tables.items() if k}}
 
@@ -119,12 +119,15 @@ class PassPerThread(unittest.TestCase):
             ssh_line._WALK[:] = [["w"], 7, {}]
             ssh_line._LINE_SEEN["k"] = 1
             ssh_consent._DEPTH[0] = 5
+            for table in (ssh_consent._BUILT, ssh_line._SHELL_SEEN, ssh_line._WORDS_SEEN):   # #301's tables
+                table["k"] = 1
 
         t = threading.Thread(target=other, daemon=True)
         t.start()
         t.join(WAIT)
         self.assertEqual((ssh_consent._VIEW[0], ssh_line._WALK[0], ssh_consent._DEPTH[0]), ("new", None, 0))
-        self.assertNotIn("k", ssh_line._LINE_SEEN)
+        for table in (ssh_line._LINE_SEEN, ssh_consent._BUILT, ssh_line._SHELL_SEEN, ssh_line._WORDS_SEEN):
+            self.assertNotIn("k", table)
 
     def test_the_shell_view_of_ssh_line_is_the_view_of_the_pass(self):
         self.assertIs(ssh_line._sh_view(), False)
