@@ -789,15 +789,15 @@ class ReaderR10Tests(unittest.TestCase):
                 self.assertEqual(kind(line), "deny")
 
     def test_a_deny_at_the_nesting_limit_stays_a_deny(self):
-        saved = (ssh_consent._ENV_CACHE, list(ssh_consent._DEPTH))
-        ssh_consent._ENV_CACHE = {}
+        saved = (ssh_consent._PASS.env, list(ssh_consent._DEPTH))
+        ssh_consent._PASS.env = {}
         try:
             deep = []
             for text in ("ssh h 'rm -rf /'", "ssh h $'\\x72m -rf /'"):
                 ssh_consent._DEPTH[:] = [ssh_consent._NEST_MAX, 0, 0, 10 ** 6]
                 deep.append(ssh_consent.classify(text, parse).kind)
         finally:
-            ssh_consent._ENV_CACHE, ssh_consent._DEPTH[:] = saved
+            ssh_consent._PASS.env, ssh_consent._DEPTH[:] = saved
             ssh_consent._NESTED.clear()
         self.assertEqual(deep, ["deny", "deny"])
 
@@ -805,8 +805,8 @@ class ReaderR10Tests(unittest.TestCase):
         # codex r10: the reader's work on a part counts, not only the texts it hands to classify()
         line = "find . -exec sh -c 'echo x' \\; -exec bash -c 'echo y' \\;"
         segs, ctxs = parse(line)
-        saved = (ssh_consent._ENV_CACHE, list(ssh_consent._DEPTH))
-        ssh_consent._ENV_CACHE = {}
+        saved = (ssh_consent._PASS.env, list(ssh_consent._DEPTH))
+        ssh_consent._PASS.env = {}
         try:
             spent = []
             for read in (lambda: ssh_line._find_clause_code(line, segs[0], ctxs, parse, True),
@@ -816,7 +816,7 @@ class ReaderR10Tests(unittest.TestCase):
                 read()
                 spent.append(ssh_consent._DEPTH[2])
         finally:
-            ssh_consent._ENV_CACHE, ssh_consent._DEPTH[:] = saved
+            ssh_consent._PASS.env, ssh_consent._DEPTH[:] = saved
             ssh_consent._NESTED.clear()
         self.assertEqual(spent, [len(line), len(line)])
 
@@ -925,15 +925,15 @@ class NestedCacheDepthTests(unittest.TestCase):
         command = "echo $(echo ssh)"
         segs, ctxs = parse(command)
         pos = command.rindex("ssh")
-        saved = (ssh_consent._ENV_CACHE, list(ssh_consent._DEPTH))
-        ssh_consent._ENV_CACHE = {}
+        saved = (ssh_consent._PASS.env, list(ssh_consent._DEPTH))
+        ssh_consent._PASS.env = {}
         try:
             ssh_consent._DEPTH[:] = [0, 0, 0, 10 ** 6]     # a nested text budget that is not spent
             low = ssh_line._open_substitution(command, ctxs, pos, "ssh", parse)
             ssh_consent._DEPTH[0] = ssh_consent._NEST_MAX
             deep = ssh_line._open_substitution(command, ctxs, pos, "ssh", parse)
         finally:
-            ssh_consent._ENV_CACHE, ssh_consent._DEPTH[:] = saved
+            ssh_consent._PASS.env, ssh_consent._DEPTH[:] = saved
             ssh_consent._NESTED.clear()
         self.assertFalse(low)
         self.assertTrue(deep)
@@ -1002,8 +1002,8 @@ class CarriedCertaintyTests(unittest.TestCase):
         def counted(text, cx):
             read[0] += len(text)
             return real(text, cx)
-        saved = (ssh_consent._ENV_CACHE, list(ssh_consent._DEPTH))
-        ssh_consent._ENV_CACHE, ssh_line._top_words = {}, counted
+        saved = (ssh_consent._PASS.env, list(ssh_consent._DEPTH))
+        ssh_consent._PASS.env, ssh_line._top_words = {}, counted
         try:
             ssh_consent._NESTED.clear()
             ssh_consent._DEPTH[:] = [0, 0, 100, 100]
@@ -1012,7 +1012,7 @@ class CarriedCertaintyTests(unittest.TestCase):
             spent = ssh_consent._DEPTH[2]
         finally:
             ssh_line._top_words = real
-            ssh_consent._ENV_CACHE, ssh_consent._DEPTH[:] = saved
+            ssh_consent._PASS.env, ssh_consent._DEPTH[:] = saved
             ssh_consent._NESTED.clear()
         self.assertEqual(read[0], 0)
         self.assertEqual(spent, 100)

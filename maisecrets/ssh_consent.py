@@ -29,6 +29,7 @@ import functools
 import os
 import re
 import shlex
+import threading
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -402,8 +403,73 @@ def _shlex_reads(text: str) -> bool:
     return True
 
 
-_SHELL_VIEW = False          # #288: classify reads the code word of sh -c over its line breaks (the second view)
-_VIEW = ["new"]              # #299: "legacy" while _read reads a text with the parts of next, as next reads it
+class _PassState(threading.local):
+    """#306: the state of one classify() pass, one per thread: a classification in another thread has its own, and
+    the nested calls of a pass (in its thread) share it."""
+    def __init__(self) -> None:
+        self.env: "dict[str, int] | None" = None   # the verdict per sourced file; None outside a pass
+        self.cwd: "str | None" = None               # the folder the command starts in
+        self.shell_view = False                     # #288: the code word of sh -c read over its line breaks
+        self.tables = _Tables()
+
+
+class _Tables(dict):
+    def __missing__(self, name: str):
+        got = self[name] = _TABLE_KINDS[name]()
+        return got
+
+
+_TABLE_KINDS: "dict[str, Callable]" = {}
+_PASS = _PassState()
+
+
+class _PerPass:
+    """A table of the pass by its name: each thread reads its own (#306)."""
+    __slots__ = ("name",)
+    __hash__ = None  # type: ignore[assignment]
+
+    def __init__(self, name: str, make: Callable = dict) -> None:
+        self.name = name
+        _TABLE_KINDS[name] = make
+
+    def __getitem__(self, k):
+        return _PASS.tables[self.name][k]
+
+    def __setitem__(self, k, v):
+        _PASS.tables[self.name][k] = v
+
+    def __delitem__(self, k):
+        del _PASS.tables[self.name][k]
+
+    def __contains__(self, k):
+        return k in _PASS.tables[self.name]
+
+    def __iter__(self):
+        return iter(_PASS.tables[self.name])
+
+    def __len__(self):
+        return len(_PASS.tables[self.name])
+
+    def __eq__(self, other):
+        return _PASS.tables[self.name] == other
+
+    def __repr__(self):
+        return repr(_PASS.tables[self.name])
+
+    def get(self, k, d=None):
+        return _PASS.tables[self.name].get(k, d)
+
+    def pop(self, k, *d):
+        return _PASS.tables[self.name].pop(k, *d)
+
+    def clear(self):
+        _PASS.tables[self.name].clear()
+
+    def values(self):
+        return _PASS.tables[self.name].values()
+
+
+_VIEW = _PerPass("view", lambda: ["new"])   # #299: "legacy" while _read reads a text with the parts of next
 _CODE_WORDS = 64             # at most this many option words between a shell and its code word
 
 
@@ -439,7 +505,8 @@ def _code_word_at(text: str, ctxs: list[str], segs: list[dict], q: int, seen: di
     words = plain.split()
     at = max((k for k, w in enumerate(words) if _base(w).lstrip("=") in _SHELLS), default=-1)
     seen["last"] = (start, at >= 0 and len(words) - at <= _CODE_WORDS + 1 and
-                    "\x00" in _shell_code(words[at:] + ["\x00"], _base(words[at])))
+                    "\x00" in _shell_code(words[at:] + ["\x00"], _base(words[at]))
+                    or "osascript" in map(_base, words[-_CODE_WORDS - 1:]))     # each word of a script (#304)
     return seen["last"][1]
 
 
@@ -481,7 +548,7 @@ def _quoted_newlines_kept(parse: Parser, calls_only: bool) -> Parser:
             q = i if ctxs[i] == "ansi" else i - 1    # the opening quote: `$'` is ansi, `'` and `"` are plain
             if lines and (not calls_only or _opens_in_a_call(text, ctxs, _seg_at(segs, q, seen, "quote"), q)):
                 spots += lines
-            elif lines and _SHELL_VIEW and _code_word_at(text, ctxs, segs, q, seen):
+            elif lines and _PASS.shell_view and _code_word_at(text, ctxs, segs, q, seen):
                 spots += lines
                 _SHELL_SPOTS[0] += 1
             i = j
@@ -491,9 +558,12 @@ def _quoted_newlines_kept(parse: Parser, calls_only: bool) -> Parser:
         for i in spots:
             chars[i] = _KEEP_NL
         segs = parse("".join(chars))[0]          # same length: the offsets hold for the text with its newlines
+        k = 0                                    # parts and spots both in order: one walk (Gate A of #304)
         for sg in segs:
             sg["words"] = [w.replace(_KEEP_NL, "\n") for w in sg.get("words") or []]
-            sg["joined"] = any(sg["start"] <= k < sg["end"] for k in spots)
+            while k < len(spots) and spots[k] < sg["start"]:
+                k += 1
+            sg["joined"] = k < len(spots) and spots[k] < sg["end"]
         return segs, ctxs                        # "text" masks it to Q; a "cmd" with it names no program either
 
     kept.raw = parse                             # type: ignore[attr-defined]
@@ -1771,7 +1841,7 @@ def _launched(words: list[str], word: str) -> str:
 
 def _find_runs(command: str, seg: dict, ctxs: list[str], word: str, parse: Parser) -> bool:
     a, b = seg["start"], seg["end"]
-    key = ("find", command, a, b, word, _SHELL_VIEW, _VIEW[0], id(getattr(parse, "raw", parse)), _DEPTH[0])
+    key = ("find", command, a, b, word, _PASS.shell_view, _VIEW[0], id(getattr(parse, "raw", parse)), _DEPTH[0])
     if key not in _NESTED:                       # once per part, word, view and depth
         _NESTED[key] = _find_clauses(command[a:b], ctxs[a:b], word, parse)
     return _NESTED[key]
@@ -1818,7 +1888,7 @@ def _continues_args(command: str, segs: list[dict], k: int) -> dict | None:
                 first[p], free[p] = i, p + 1
                 p += 1
         hit = (segs, command, first, {})
-        if _ENV_CACHE is not None:           # kept only inside classify(), which clears it
+        if _PASS.env is not None:            # kept only inside classify(), which clears it
             _WALKS[id(segs)] = hit
     first, memo, path, k0 = hit[2], hit[3], [], k
     while k not in memo:
@@ -1953,7 +2023,7 @@ def _quiet_continuation(command: str, segs: list[dict], k: int, data_only) -> bo
     """The part k only continues the arguments of a text command that shows them: echo $(date) ssh. Not when the outer
     command is find, git or a container client (find $(pwd) -exec ssh …), nor when the line pipes or writes the
     text on (echo $(true) ssh web1 | sh; Opus, review round 4). Once per part, not once per word in it (r6)."""
-    key = ("quiet", command, k, len(segs), _VIEW[0], _SHELL_VIEW, data_only.__code__)     # each test of data
+    key = ("quiet", command, k, len(segs), _VIEW[0], _PASS.shell_view, data_only.__code__)     # each test of data
     if key not in _NESTED:
         _NESTED[key] = _quiet_part(command, segs, k, data_only)
     return _NESTED[key]
@@ -2170,6 +2240,7 @@ _process_subst = _moved("_process_subst")
 _part_code = _moved("_part_code")
 _code_hit = _moved("_code_hit")
 _applescript_hit = _moved("_applescript_hit")
+_applescript_runs = _moved("_applescript_runs")
 _url_word = _moved("_url_word")
 _option_value = _moved("_option_value")
 _in_message = _moved("_in_message")
@@ -2213,6 +2284,8 @@ def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match",
         if name in _SHELLS | _RUN_TEXT | {"xargs", "parallel", "at", "batch"} or owner and piped_on(owner) and \
                 shell_at > owner["start"]:
             return _Why(f"'{raw}' in the heredoc of a shell")
+        if name == "osascript" and _applescript_hit(command, ctxs, segs, owner, raw, parse):
+            return _Why(f"'{raw}' in the shell code of an AppleScript", "none")     # osascript <<'EOF' (#304)
         if owner:                            # cat > run.sh <<'EOF' … EOF; bash run.sh (Opus, review of #15)
             return _write_runs(command, ctxs, segs, [owner], pos, raw)
         return ""                            # the text of another program: python, cat, git commit -F -
@@ -2851,14 +2924,12 @@ def _may_start_ssh(segs: list[dict]) -> bool:
     return False
 
 
-_ENV_CACHE: "dict[str, int] | None" = None   # the verdict per sourced file, for one classify() call
-
-
 def _plain_env_file(word: str) -> int:
-    if _ENV_CACHE is not None:
-        if word not in _ENV_CACHE:
-            _ENV_CACHE[word] = _read_env_file(word)
-        return _ENV_CACHE[word]
+    env = _PASS.env                          # the verdict per sourced file, for one classify() call
+    if env is not None:
+        if word not in env:
+            env[word] = _read_env_file(word)
+        return env[word]
     return _read_env_file(word)
 
 
@@ -2866,7 +2937,7 @@ def _work_dir(command: str, segs: list[dict], ctxs: list[str], before: int) -> "
     """The folder that a part at `before` works in: the start folder, then each cd or pushd of a literal path before it
     (a $NAME that the line sets once to a literal counts). None when a cd before it cannot be read: a variable, cd -,
     popd, or a cd inside a subshell (Gate B round 5, R5-3: a target resolves at hook time from this folder)."""
-    d = _CWD or os.getcwd()
+    d = _PASS.cwd or os.getcwd()
     for sg in segs:
         if sg["start"] >= before:
             break
@@ -2879,11 +2950,11 @@ def _work_dir(command: str, segs: list[dict], ctxs: list[str], before: int) -> "
         arg = _expand_targets(command, sg["start"], words[1:2] or ["~"], ctxs)[0]
         if not arg or arg == "-" or re.search(r"[$`*?\[{\\]", arg):
             return None
-        d = os.path.normpath(os.path.join(d, os.path.expanduser(arg)))
+        try:
+            d = os.path.normpath(os.path.join(d, os.path.expanduser(arg)))
+        except ValueError:                   # a NUL or a lone surrogate in a ~user name: the folder is unknown
+            return None
     return d
-
-
-_CWD: "str | None" = None                   # the folder the command starts in, for one classify() call
 
 
 def classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | None" = None,
@@ -2892,10 +2963,10 @@ def classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | N
     None keeps every mention of ~/.ssh a question. cwd: the folder the command starts in (the hook payload's cwd; the
     hook's own folder when None), against which a write target is resolved. A sourced file is read once per spelling
     of its path in one call (Gate A round 4, M2)."""
-    global _ENV_CACHE, _CWD, _SHELL_VIEW
-    if _ENV_CACHE is not None:                   # a loop of the same command classifies its parts with the same cache
+    p = _PASS                                    # #306: this thread's pass; another thread's call has its own
+    if p.env is not None:                        # a loop of the same command classifies its parts with the same cache
         # the depth is in the key: deeper, a text may reach the nesting limit (Codex on d5863fc2)
-        key = (command, _SHELL_VIEW, id(quiet_path), id(_root(parse)), _DEPTH[0])   # the verdict of both views
+        key = (command, p.shell_view, id(quiet_path), id(_root(parse)), _DEPTH[0])   # the verdict of both views
         if key not in _NESTED:                   # #288: a nested script is read once per call, not once per mention
             if _DEPTH[0] >= _NEST_MAX:           # eval eval … ssh: one level per eval (RecursionError before)
                 return _deep(command)
@@ -2909,7 +2980,7 @@ def classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | N
                 _DEPTH[0] -= 1
         v = _NESTED[key]
         return Verdict(v.kind, [dataclasses.replace(c) for c in v.calls], v.why)
-    _ENV_CACHE, _CWD, _DEPTH[:] = {}, cwd, [0, 0, 0, _NEST_BYTES * len(command) + MAX_READ // 2]
+    p.env, p.cwd, _DEPTH[:] = {}, cwd, [0, 0, 0, _NEST_BYTES * len(command) + MAX_READ // 2]
     try:
         try:
             verdict = _read(command, parse, quiet_path)
@@ -2919,7 +2990,7 @@ def classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | N
             return verdict                       # over MAX_READ: the length verdict of the first view stands
         # #288: the second view keeps the line breaks of a sh -c code word; the stricter of both views counts, so
         # the reading of the line as before never gets weaker
-        _SHELL_VIEW, _SHELL_SPOTS[0] = True, 0
+        p.shell_view, _SHELL_SPOTS[0] = True, 0
         try:
             _quoted_newlines_kept(parse, calls_only=True)(command)      # each view with its own parser (_read)
             if not _SHELL_SPOTS[0]:
@@ -2929,7 +3000,7 @@ def classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | N
             second = _deep(command)
         return _stricter(verdict, second)
     finally:
-        _ENV_CACHE, _CWD, _SHELL_VIEW = None, None, False
+        p.env, p.cwd, p.shell_view = None, None, False
         _NESTED.clear()
         _WALKS.clear()
         _forget()
@@ -3011,10 +3082,11 @@ def _stricter(verdict: Verdict, second: Verdict) -> Verdict:
     return verdict
 
 
-_NESTED: dict = {}                               # the verdict of a nested text, for one classify() call
-_WALKS: dict = {}                                # the walks of _continues_args per parts list, for one classify() call
-_SHELL_SPOTS = [0]                               # the line breaks the second view keeps that the first does not
-_DEPTH = [0, 0, 0, MAX_READ]                     # nesting now; the text of #299 reads; nested text, its budget
+_NESTED = _PerPass("nested")                     # the verdict of a nested text, for one classify() call
+_WALKS = _PerPass("walks")                       # the walks of _continues_args per parts list, for one classify() call
+_SHELL_SPOTS = _PerPass("spots", lambda: [0])    # the line breaks the second view keeps that the first does not
+# nesting now; the text of #299 reads; nested text, its budget
+_DEPTH = _PerPass("depth", lambda: [0, 0, 0, MAX_READ])
 _NEST_MAX = 32
 _NEST_BYTES = 2                                  # nested text per byte of a line, and 4 KB, then it asks (r9)
 _DEEP_WHY = f"a command nested more than {_NEST_MAX} levels deep, or too deep to read"
@@ -3262,6 +3334,12 @@ def _classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | 
             calls.append(Call(m.group(0), "", "unknown", why + _source_note(segs),
                               getattr(why, "cat", "") if m.group(0).lower() in _FORM_WORDS else "transport"))
             break
+    if not any(c.kind in ("unknown", "deny") for c in calls):
+        for sg in segs:                      # "ss" & "h h reboot", run script "…" (#304)
+            if _cmd_name(sg) == "osascript" and _applescript_runs(command, ctxs, segs, sg, parse):
+                calls.append(Call("ssh", "", "unknown", "an ssh-family start in the shell code of an AppleScript",
+                                  "none"))
+                break
     asks = any(_RANK[c.kind] >= _RANK["unknown"] for c in calls)
     for sg in segs:                          # find . -exec s''sh h: no ssh word shows; also after a read of its own
         words = sg.get("words") or []

@@ -32,6 +32,7 @@ from .ssh_consent import (  # noqa: F401
     _LAUNCHERS,
     _LINE_JOINED,
     _NESTED,
+    _PerPass,
     _VIEW,
     _RANK,
     _READ_WORDS,
@@ -168,12 +169,15 @@ def _read_env_file(word: str) -> int:
     path = "~/" + word[6:] if word.startswith("$HOME/") else word
     if re.search(r"[$`*?\[{\\]", path):
         return -1
-    path = os.path.expanduser(path)
+    try:
+        path = os.path.expanduser(path)
+    except ValueError:                       # a NUL or a lone surrogate in a ~user name
+        return -2
     if not os.path.isabs(path):
         return -1
     try:
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
-    except OSError:
+    except (OSError, ValueError):            # ValueError: a NUL or a lone surrogate (a decoded \x00, \ud800)
         return -2
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
@@ -223,7 +227,7 @@ def _source_note(segs: list[dict]) -> str:
 # A table that holds a nested verdict also holds its parser: the second view of classify() reads with another one.
 # The caches drop the entry used least recently, so the nested lines of a call do not drop the table of the line
 # itself (round 2: 0.96 s at 8 KB), and classify() empties them when it returns (_forget).
-_LINE_SEEN: dict = {}            # (ids of command, ctxs, parts, parser): (command, ctxs, parts, parser, tables)
+_LINE_SEEN = _PerPass("line")    # (ids of command, ctxs, parts, parser): (command, ctxs, parts, parser, tables)
 
 
 def _seen(cache: dict, key):
@@ -244,6 +248,7 @@ def _forget() -> None:
     """Empty the caches of this module: classify() calls it when the top-level call returns."""
     for cache in (_LINE_SEEN, _CMD_SEEN, _WRITES_SEEN, _PART_SEEN, _RUNS_TEXT_LAST, _ZSH_LAST, _OSA_PASS):
         cache.clear()
+    _WALK[:] = [None, 0, {}]                 # the last word list keeps no words of the pass
 
 
 def _tables(command: str, ctxs, segs=None, parse=None) -> dict:
@@ -311,7 +316,7 @@ def _is_sure(command: str, ctxs: list[str], pos: int, kind: str) -> bool:
     return plain and first >= k
 
 
-_CMD_SEEN: dict = {}             # id of a part: (part, its command name)
+_CMD_SEEN = _PerPass("cmd")      # id of a part: (part, its command name)
 
 
 def _cmd_name(sg: dict) -> str:
@@ -321,10 +326,13 @@ def _cmd_name(sg: dict) -> str:
     if got and got[0] is sg:
         return got[1]
     name = _base(re.split(r"[<>]", sg.get("cmd", ""), maxsplit=1)[0])
-    _keep(_CMD_SEEN, id(sg), (sg, name), 256)
+    _keep(_CMD_SEEN, id(sg), (sg, name), _PARTS_KEPT)
     return name
 
 
+# #304: the tables of a part hold this many parts: a line of 190 parts read each part twice once the table of 128
+# dropped them (2.4 times the time per doubling from 4 to 8 KB). The pass ends them (_forget)
+_PARTS_KEPT = 4096
 def _owner(command: str, ctxs: list[str], segs: list[dict], pos: int) -> "dict | None":
     """The first part in the list that holds pos, from a table of the offsets (#298: a scan of the parts per word)."""
     t = _tables(command, ctxs, segs)
@@ -356,7 +364,7 @@ def _index(command: str, ctxs: list[str], segs: list[dict], sg: dict) -> int:
 # a redirect that opens a file for writing, with or without a descriptor number: >, >>, >|, 1>, 2>>, 3>, &>, &>>, <>
 # (Gate B round 7, R7-1: `(?<![<\d&])>` skipped 1>, 2>, 3> and &>, also on origin/next)
 _WRITE_REDIRECT = re.compile(r"(?<![<>\d&])(?:\d+|&)?(?:<>|>>?\|?)")
-_WRITES_SEEN: dict = {}          # id of a part: (part, ctxs, command, its write targets)
+_WRITES_SEEN = _PerPass("writes")    # id of a part: (part, ctxs, command, its write targets)
 
 
 def _writes_of(command: str, ctxs: list[str], sg: dict) -> list[str]:
@@ -384,7 +392,7 @@ def _writes_of(command: str, ctxs: list[str], sg: dict) -> list[str]:
     if _base(sg.get("cmd", "")) == "tee":
         out += [w for w in (sg.get("words") or [])[1:] if not w.startswith("-")]
     out = [w for w in out if w]
-    _keep(_WRITES_SEEN, id(sg), (sg, ctxs, command, tuple(out)), 128)
+    _keep(_WRITES_SEEN, id(sg), (sg, ctxs, command, tuple(out)), _PARTS_KEPT)
     return list(out)
 
 
@@ -531,26 +539,59 @@ _DO_SCRIPT = re.compile(r"(?i)\bdo\s+(?:shell\s+)?script\b|doShellScript")
 
 # #305: the index of an osascript part lives for the classify() pass, outside the 64 tables, so the nested lines that
 # its strings classify cannot drop it between two mentions. _forget() empties it.
-_OSA_PASS: dict = {}             # (id of a part, id of the parser): (part, parser, index)
+_OSA_PASS = _PerPass("osa")      # (id of a part, id of the parser): (part, parser, index)
 
 
-def _applescript_index(seg: dict) -> list:
+_RUN_SCRIPT = re.compile(r"(?i)\b(?:do\s+(?:shell\s+)?|run\s+)script\b|doShellScript")
+_SCRIPT_ESC = re.compile(r"\\(x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|.)", re.S)
+_SCRIPT_JOIN = re.compile(r"\s*[&+]\s*")
+
+
+def _script_unescape(m: "re.Match") -> str:
+    e = m.group(1)
+    return chr(int(e[1:], 16)) if len(e) > 1 else {"t": "\t", "n": "\n", "r": "\r"}.get(e, e)
+
+
+def _script_codes(text: str, depth: int = 0) -> list:
+    """#304: the strings of a script text as the shell gets them: each as written (\\" a quote), with the escapes of
+    AppleScript and JavaScript read (\\t a tab), each run joined by & or +, each JavaScript template as written,
+    and the strings in a string that runs a script (run script "do shell script \\"…\\""), two levels deep."""
+    out, run, end = [], [], -1
+    for s, e, _, c in _quoted_spans(text):
+        u = _SCRIPT_ESC.sub(_script_unescape, c)
+        out += [c.replace('\\"', '"')] + ([u] if u != c.replace('\\"', '"') else [])
+        if run and _SCRIPT_JOIN.fullmatch(text, end, s):
+            run.append(u)
+        else:
+            out += ["".join(run)] if len(run) > 1 else []
+            run = [u]
+        end = e
+    out += ["".join(run)] if len(run) > 1 else []
+    out += text.split("`")[1::2]             # ${…} stays: the shell reads it as a value it cannot know either
+    if depth < 2:
+        out += [d for c in dict.fromkeys(out) if _RUN_SCRIPT.search(c) and re.search("[\"'`]", c)
+                for d in _script_codes(c, depth + 1)]
+    return out
+
+
+def _applescript_index(seg: dict, bodies: "list[str] | None" = None) -> list:
     """The words that start a program through Objective-C, the strings of a script that runs shell code (joined by NUL,
-    with the string of each offset), the kind of each string and the answer of each spelling: once per part."""
-    words = seg.get("words") or []
-    codes = [(c[0] or c[1]).replace('\\"', '"') for w in words[1:] for c in _quoted_strings(w)] \
+    with the string of each offset), the kind of each string, the answer of each spelling and whether a string runs an
+    ssh-family call: once per part. bodies: the heredocs the part reads its script from (#304)."""
+    words = (seg.get("words") or [""]) + (bodies or [])
+    codes = list(dict.fromkeys(c for w in words[1:] for c in _script_codes(w))) \
         if any(_DO_SCRIPT.search(w) for w in words) else []
     owner, starts = [k for k, c in enumerate(codes) for _ in range(len(c) + 1)], [0]
     for c in codes:
         starts.append(starts[-1] + len(c) + 1)
     return [[w for w in words[1:] if _NS_TASK.search(w)], codes, "\0".join(codes), owner, starts, [None] * len(codes),
-            {}]
+            {}, None]
 
 
 def _applescript_read(index: list, raw: str, parse: Parser) -> str:
     """The answer for the spelling raw: one pass over the part, from string to string that holds raw."""
     from .ssh_consent import classify
-    objc, codes, joined, owner, starts, kinds, _ = index
+    objc, codes, joined, owner, starts, kinds = index[:6]
     named = re.compile(r"[\"'](?:[\w./-]*/)?" + re.escape(raw) + r"[\"']")
     if any(named.search(w) for w in objc):
         return "objc"
@@ -570,14 +611,57 @@ def _applescript_hit(command: str, ctxs: list[str], segs: list[dict], seg: dict,
     quotes, "code" when a string of a script that runs shell code holds it and asks on its own, else "". The words and
     strings of the part once per pass, each spelling of the word once per part: each mention read every string of the
     part again (#303: 1.1 s at 8 KB)."""
+    index = _osa_index(command, ctxs, segs, seg, parse)
+    seen = index[6]
+    if raw not in seen:
+        seen[raw] = _applescript_read(index, raw, parse)
+    return seen[raw]
+
+
+def _osa_index(command: str, ctxs: list[str], segs: list[dict], seg: dict, parse: Parser) -> list:
     key = (id(seg), id(parse))
     got = _OSA_PASS.get(key)
     if got is None or got[0] is not seg or got[1] is not parse:
-        got = _OSA_PASS[key] = (seg, parse, _applescript_index(seg))
-    seen = got[2][6]
-    if raw not in seen:
-        seen[raw] = _applescript_read(got[2], raw, parse)
-    return seen[raw]
+        bodies = _osa_bodies(command, ctxs, segs).get(id(seg), []) if seg.get("heredoc") else []
+        got = _OSA_PASS[key] = (seg, parse, _applescript_index(seg, bodies))
+    return got[2]
+
+
+def _osa_bodies(command: str, ctxs: list[str], segs: list[dict]) -> dict:
+    """#304: the heredoc bodies of the line by the id of the part that owns each (_heredoc_owner), once per line."""
+    t = _tables(command, ctxs, segs)
+    if "osa_bodies" not in t:
+        got: dict = {}
+        i, n = 0, min(len(command), len(ctxs))
+        while i < n:
+            j = i
+            while j < n and ctxs[j] in _BODY:
+                j += 1
+            if j > i:
+                owner = _heredoc_owner(command, ctxs, segs, i)[0]
+                if owner is not None:
+                    got.setdefault(id(owner), []).append(command[i:j])
+            i = j + 1
+        t["osa_bodies"] = got
+    return t["osa_bodies"]
+
+
+def _applescript_runs(command: str, ctxs: list[str], segs: list[dict], seg: dict, parse: Parser) -> bool:
+    """#304: a string of the osascript part, joined, nested or escaped as AppleScript or JXA builds it, starts an
+    ssh-family call: also where no ssh word of the line shows it ("ss" & "h h reboot"). Each string once per part."""
+    from .ssh_consent import _TOKEN_RE, classify
+    index = _osa_index(command, ctxs, segs, seg, parse)
+    if index[7] is None:
+        codes, kinds = index[1], index[5]
+        index[7] = False
+        for k, code in enumerate(codes):
+            if _TOKEN_RE.search(code):
+                if kinds[k] is None:
+                    kinds[k] = classify(code, parse).kind
+                if kinds[k] != "none":
+                    index[7] = True
+                    break
+    return index[7]
 
 
 def _back_runs(command: str, rx: str) -> list[int]:
@@ -917,7 +1001,7 @@ def _closed_substitutions_only(command: str, ctxs: list[str], pos: int) -> bool:
 
 def _sh_view() -> bool:
     from . import ssh_consent
-    return ssh_consent._SHELL_VIEW
+    return ssh_consent._PASS.shell_view
 
 
 def _inert_text(command: str, segs: list[dict], ctxs: list[str], pos: int) -> bool:
@@ -1502,7 +1586,7 @@ def _shell_read(words: list[str], at: int, hi: int, shell: str = "") -> "tuple[s
     return code, end, sure, words[j] if alt and j < hi and words[j] != code else ""
 
 
-_WALK: list = [None, 0, {}]                  # the words, hi and the walk ends of the last word list (r12)
+_WALK = _PerPass("walk", lambda: [None, 0, {}])   # the words, hi and the walk ends of the last word list (r12)
 _WALK_VISITS = [0]                           # the words the walk reads: a test counts them
 
 
@@ -1868,7 +1952,7 @@ _XARGS_VALUED = {"-I", "-n", "-L", "-P", "-d", "-E", "-s", "-a", "-j", "-S", "-R
                  "--sshloginfile", "--slf", "--memfree", "--load", "--nice", "--retries", "-N"}
 _FIND_RUNS = {"-exec", "-execdir", "-ok", "-okdir"}
 _BODY = ("hd", "hdq", "hdx")            # the parser's contexts of a heredoc body
-_PART_SEEN: dict = {}                   # id of a part: (part, ctxs, command, [spans, hidden program or None])
+_PART_SEEN = _PerPass("part")           # id of a part: (part, ctxs, command, [spans, hidden program or None])
 
 
 def _part_info(command: str, sg: dict, ctxs: list[str]) -> list:
@@ -1876,7 +1960,7 @@ def _part_info(command: str, sg: dict, ctxs: list[str]) -> list:
     if got and got[0] is sg and got[1] is ctxs and got[2] is command:
         return got[3]
     info = [_word_spans(command, sg, ctxs), None]
-    if len(_PART_SEEN) > 128:
+    if len(_PART_SEEN) > _PARTS_KEPT:
         _PART_SEEN.clear()
     _PART_SEEN[id(sg)] = (sg, ctxs, command, info)
     return info
@@ -2058,7 +2142,7 @@ def _written_word(command: str, sg: dict, ctxs: list[str], k: int) -> str:
     return _dequote(command[span[0]:span[1]]) if span else (sg.get("words") or [""])[k]
 
 
-_RUNS_TEXT_LAST: dict = {}       # "last": (segs, ctxs, command, answer)
+_RUNS_TEXT_LAST = _PerPass("runs_text")    # "last": (segs, ctxs, command, answer)
 
 
 def _runs_text_parts(command: str, segs: list[dict], ctxs: list[str]) -> "tuple[bool, ...]":
@@ -2077,7 +2161,7 @@ def _runs_text_parts(command: str, segs: list[dict], ctxs: list[str]) -> "tuple[
 _TABLES = r"(?:dis_)?(?:functions|aliases|galiases|saliases)"
 _ZSH_TABLE = re.compile(r"(?:^|[\s;&|(){}])" + _TABLES + r"(?:\[(?:[^\[\]\n]|\[[^\[\]\n]*\])*\])?(?:\+|::?)?=")
 _TABLE_WORD = re.compile(_TABLES + r"(?:\[.*\])?(?:\+?=.*)?", re.S)
-_ZSH_LAST: dict = {}             # "last": (ctxs, command, answer)
+_ZSH_LAST = _PerPass("zsh")      # "last": (ctxs, command, answer)
 
 
 def _zsh_table(command: str, ctxs: list[str], segs: list[dict]) -> bool:
@@ -2198,13 +2282,18 @@ def _quoted_strings(text: str) -> "list[tuple[str, str]]":
     """re.findall(r'"((?:[^"\\]|\\.)*)"|\'((?:[^\'\\]|\\.)*)\'', text) in linear time (#292: the search scanned the
     rest again from each quote that has no end, 0.6 s at 8 KB). Each later quote of its kind before the point where
     that scan stopped is escaped in it, so it fails the same way, and the search skips it."""
+    return [(c, "") if q == '"' else ("", c) for _, _, q, c in _quoted_spans(text)]
+
+
+def _quoted_spans(text: str) -> "list[tuple[int, int, str, str]]":
+    """The strings of _quoted_strings as (start, end after the closing quote, quote, content)."""
     out, k, ends = [], 0, {'"': 0, "'": 0}
     while k < len(text):
         q = text[k]
         if q in ends and k >= ends[q]:
             m = _OPEN_QUOTE[q].match(text, k)
             if text[m.end():m.end() + 1] == q:
-                out.append((m.group(1), "") if q == '"' else ("", m.group(1)))
+                out.append((k, m.end() + 1, q, m.group(1)))
                 k = m.end() + 1
                 continue
             ends[q] = m.end()

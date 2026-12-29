@@ -121,7 +121,7 @@ class SubstitutionChainTests(unittest.TestCase):
             ssh_consent._fixed_host_loop = real_loop
 
         def second_view_raises(*args):
-            if ssh_consent._SHELL_VIEW:
+            if ssh_consent._PASS.shell_view:
                 raise RecursionError("maximum recursion depth exceeded")
             return real_joined(*args)
 
