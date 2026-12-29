@@ -419,7 +419,7 @@ _ASSIGN_RE = _LazyRx(r"^[A-Za-z_][A-Za-z_0-9]*=")
 _REDIR_RE = _LazyRx(r"^(?:\d+|&)?(?:<<<|<<-?|<>|<&|>&|>>|>\||<|>)(.*)$")
 
 
-def _segments(command: str, ctxs: list[str]) -> list[dict]:
+def _segments(command: str, ctxs: list[str], literal_escapes: bool = False) -> list[dict]:
     """The simple commands of a command line, read only in the plain context: text inside
     quotes, comments and heredoc bodies is masked to 'Q' so it never forms a command word
     (`python3 script.py`, a word in a comment and `docker run -e` were taken for a nested
@@ -431,6 +431,8 @@ def _segments(command: str, ctxs: list[str]) -> list[dict]:
     command = re.sub(r"(?<!\\)((?:\\\\)*)\\\n", lambda m: m.group(0) if ctxs[m.end() - 2] not in ("", "dq")
                      else m.group(1) + "  ", command)
     masked = "".join(ch if ctx == "" else ("\n" if ch == "\n" else "Q") for ch, ctx in zip(command, ctxs))
+    # #299: bash reads \; \& \| \( \) \< \> as a character of a word, not as an operator (find … \; -exec …)
+    lit = {m.start(1) for m in re.finditer(r"(?<!\\)(?:\\\\)*\\([;&|()<>])", command)} if literal_escapes else set()
     segs: list[dict] = []
     piped = False
     cur: list[str] = []
@@ -449,6 +451,10 @@ def _segments(command: str, ctxs: list[str]) -> list[dict]:
         ch = masked[i]
         if not cur:
             start = i
+        if i in lit:
+            cur.append(ch)
+            i += 1
+            continue
         if masked.startswith("<<", i) and not masked.startswith("<<<", i):
             heredoc = True
         if ch in ";\n()" :
@@ -461,7 +467,7 @@ def _segments(command: str, ctxs: list[str]) -> list[dict]:
             # |& pipes stderr as well: still a pipe (final review, 2026-09-28)
             i += 2 if two or masked.startswith("|&", i) else 1
             continue
-        if ch == "&" and not ((i and masked[i - 1] in "<>") or masked.startswith("&>", i)):
+        if ch == "&" and not ((i and masked[i - 1] in "<>" and i - 1 not in lit) or masked.startswith("&>", i)):
             # a redirection is no separator: 2>&1, <&3, &>file (the ask showed "2>" for 2>&1)
             flush(False)
             i += 2 if masked.startswith("&&", i) else 1
@@ -1282,7 +1288,18 @@ def only_mentions(command: str, found) -> bool:
 
 def _parse_for_consent(text: str):
     ctxs = _shell_contexts(text)
+    return _segments(text, ctxs, literal_escapes=True), ctxs
+
+
+def _parse_split_for_consent(text: str):
+    """The parts as before #299: an escaped ; & | ( ) < > ends a part. ssh_consent keeps the stricter view."""
+    ctxs = _shell_contexts(text)
     return _segments(text, ctxs), ctxs
+
+
+_parse_for_consent.split = _parse_split_for_consent
+_parse_for_consent.contexts = _shell_contexts
+_parse_split_for_consent.same_as = _parse_for_consent     # a text with no escape: the same parts
 
 
 # #98: a shell command that imports a module of maisecrets runs code that only the client and the person's commands

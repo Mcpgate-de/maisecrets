@@ -14,6 +14,8 @@ import bisect
 import contextvars
 import re
 
+from . import aside
+
 # a rule that anchors at a line start: ^ in multi-line mode, or a lookbehind that reads a line break, read from the
 # parsed pattern (\n, \x0a, [^\n], \s all count: Gate A of #245)
 try:
@@ -24,6 +26,7 @@ except ImportError:   # pragma: no cover - Python 3.9 and 3.10
 _ANCHORED: dict = {}
 _BREAK = ("\n", "\r")
 _BREAK_RE = re.compile(r"[\r\n]")
+_LONE_CR = re.compile(r"\r(?!\n)")   # a CR with no LF right after it: "\r\r\n" reads as "\n\r\n" (#284)
 _BLANK_FIRST = re.compile(r"[ \t]*[\r\n]")
 # the readers of the personal step that read a line start: key/value lines and a name above a bank block
 _PERSONAL = ("kv-personal-field", "name-after-label")
@@ -156,39 +159,56 @@ def _on(part: str, on: tuple) -> frozenset:
     return on[1] if _KEY_ON_FIRST_LINE.match(part) or _BANK_WORD.search(part) or RUN_RE.match(part) else on[0]
 
 
-def _alone(part: str, on: frozenset, channel: str, path: str, tail: str, fixtures=True) -> list:
+def _alone(part: str, on: frozenset, channel: str, path: str, tail: str, fixtures=True, lone_cr=False) -> list:
     """The hits of the string alone, read as the gateway's second scan reads it: after a line break, and before `tail`
     (what follows it: a line break in a record; for fields= nothing, then the text after the span, see added()). The
     rules `on`, then the table rows (their label scan with every rule), without the fixtures of a pasted test. A hit
-    outside the string is dropped. `fixtures=False`: the caller checks the fixtures in its own text."""
+    outside the string is dropped. `fixtures=False`: the caller checks the fixtures in its own text. `lone_cr`: the
+    read of #284, where a lone CR ends a line as an LF does (the same offsets; a CR at the end of the string is lone
+    before the line break that a record adds after it). It is a second read: the read as the text is keeps its hits,
+    as a rule of your own may take a CR inside a value (Codex Gate A of #284)."""
     from . import core
     from . import fields as _fields
     ch, w = "tool" if channel == "tool" else "prompt", "\n" + part + tail
+    lf = _LONE_CR.sub(_as_lf, "\n" + part) + _LONE_CR.sub(_as_lf, tail) if lone_cr and "\r" in w else w
     held = core._IN_SCAN.set(True)   # a scan inside a scan: no late step of its own
     try:
-        hits = core._scan(w, on, channel=ch, path=path or "")
+        hits = core._scan(lf, on, channel=ch, path=path or "")
         if ch == "tool" and "|" in part:
-            hits = _fields.md_key_value_hits(w, hits, lambda t: core.scan(t, None, ch, ""))
+            hits = _fields.md_key_value_hits(lf, hits, lambda t: core.scan(t, None, ch, ""))
     finally:
         core._IN_SCAN.reset(held)
     hits = [m for m in hits if not (fixtures and core.is_fixture(m, w, path))]
-    return [core.Match(m.kind, m.type, m.value, m.start - 1, m.end - 1, m.score, m.label)
+    return [core.Match(m.kind, m.type, _text_of(m, w, lf), m.start - 1, m.end - 1, m.score, m.label)
             for m in hits if 1 <= m.start and m.end <= len(part) + 1]
+
+
+def _text_of(m, w: str, lf: str) -> str:
+    """The value of a hit of the LF form `lf` in the string `w` (the same offsets): the slice of `w` where the value
+    is a slice of `lf` in the hit; a value of its own (decoded, joined) as it is."""
+    if lf is w:
+        return m.value
+    k = lf.find(m.value, m.start, m.end) if m.value else -1
+    return w[k:k + len(m.value)] if k >= 0 else m.value
+
+
+def _as_lf(m) -> str:
+    return "\n" * (m.end() - m.start())
 
 
 class _Taken:
     """The spans taken in a text of `size` characters: the findings of before (sorted once, with the furthest end up
     to each: one bisect) and the hits added since, as marked characters. The hits added never overlap each other, so
     each character is marked once, and a test reads only the characters of its span: linear in any order of the
-    tests (a list with an insertion per hit grew with the square of the hits)."""
+    tests (a list with an insertion per hit grew with the square of the hits). `soft`: the findings of before that a
+    longer hit may widen (#284); `spans` stay whole (the key parts of findings_with)."""
 
-    def __init__(self, spans, size: int) -> None:
-        spans = sorted(spans)
-        self.starts, self.reach, top = [x for x, _y in spans], [], -1
-        for _x, y in spans:
-            top = max(top, y)
-            self.reach.append(top)
+    def __init__(self, spans, size: int, soft=()) -> None:
+        self.firm, self.soft = sorted(spans), sorted(soft, key=lambda m: (m.start, m.end))
+        self.starts, self.reach = _reach(sorted(self.firm + [(m.start, m.end) for m in self.soft]))
         self.marked = bytearray(size)
+        self.gone: set = set()   # the id() of each finding of before that a union replaced
+        self._index = None
 
     def take(self, x: int, y: int) -> bool:
         """Whether (x, y) overlaps nothing taken; if so it is taken."""
@@ -198,31 +218,209 @@ class _Taken:
         self.marked[x:y] = b"\x01" * (y - x)
         return True
 
+    def holds(self, x: int, y: int):
+        """The findings of before that (x, y) overlaps, when it holds each of them whole, reaches past them and
+        touches no span that stays whole and no hit added (#284); else None. A hit that a finding covers in part adds
+        nothing, as before: a rule that the step does not run may take that part in the string alone too."""
+        if not self.soft or self.marked.find(1, x, y) >= 0:
+            return None
+        if self._index is None:   # only a hit that overlaps builds it: such hits are rare
+            self._index = _reach(self.firm), _reach([(o.start, o.end) for o in self.soft])
+        (fs, fr), (ss, sr) = self._index
+        j = bisect.bisect_left(fs, max(y, x + 1))
+        if j and fr[j - 1] > x:
+            return None   # a span that stays whole
+        # with the furthest end up to each start, three bisects reject a hit over a finding that starts before it or
+        # ends after it, before any finding is listed (codex round 5: one finding around many short ones was quadratic)
+        i, k = bisect.bisect_left(ss, x), bisect.bisect_left(ss, max(y, x + 1))
+        if i and sr[i - 1] > x or k == i or sr[k - 1] > y:
+            return None
+        reach = x   # the first character of the hit that no finding covers
+        for n in range(i, k):
+            if self.soft[n].start > reach:
+                break
+            reach = max(reach, self.soft[n].end)
+        return None if reach >= y else self.soft[i:k]
 
-def _add(taken: _Taken, a: int, found: list, fixture=None) -> list:
-    """The hits of `found` (of a string alone that starts at `a`) that overlap nothing taken, in the offsets of the
-    text: a hit that a finding covers in part adds nothing, since a rule that the step does not run may have taken that
-    part in the string alone too. `fixture`: a test of a hit in the offsets of the text; a fixture is not added."""
+    def widen(self, m, ok=None):
+        """A hit that take() refused and that holds() the findings it overlaps (#284): (start, end, those findings) of
+        the union, which is taken and replaces them; else None. `ok()`: whether the string alone read by the rules
+        of the hit and of those findings gives the hit too (_whole), asked last. The gateway's second scan took the
+        union of both scans: a password that holds a card number or an IBAN was masked whole there."""
+        group = self.holds(m.start, m.end)
+        if group is None or ok is not None and not ok():
+            return None
+        self.marked[m.start:m.end] = b"\x01" * (m.end - m.start)
+        self.gone.update(id(o) for o in group)
+        return m.start, m.end, group
+
+
+def _reach(spans) -> tuple:
+    """(the starts, the furthest end up to each) of sorted spans: one bisect finds every span that overlaps."""
+    starts, reach, top = [], [], -1
+    for x, y in spans:
+        top = max(top, y)
+        starts.append(x)
+        reach.append(top)
+    return starts, reach
+
+
+def _union(m, lo: int, hi: int, olds: list, text: str):
+    """The finding of a union (#284): the text from lo to hi, with the rule and type of the longest SECRET among the
+    hit and the findings it overlaps (the hit on a tie), else of the longest of them. The label rule that reads the
+    line names the whole value, and a card number or an IBAN inside a password is no value of a person: the union is
+    a SECRET and keeps the strictest handling."""
     from . import core
-    moved = [core.Match(m.kind, m.type, m.value, m.start + a, m.end + a, m.score, m.label) for m in found]
-    return [m for m in moved if not (fixture and fixture(m)) and taken.take(m.start, m.end)]
+    every = [m] + olds
+    pool = [o for o in every if o.type in core.SECRET_TYPES] or every
+    lead = max(pool, key=lambda o: o.end - o.start)   # the first of equal length: the hit
+    return core.Match(lead.kind, lead.type, text[lo:hi], lo, hi, lead.score, lead.label)
 
 
-def _kept(text: str, path: str, taken: _Taken, todo: list) -> list:
+def leaf_key(leaf) -> tuple:
+    """findings_by_leaf (#284): a string by its path and its place in the JSON text; a path alone is not one string
+    (the keys 1 and "1", True and "true", None and "null" give the same path)."""
+    return leaf.path, leaf.start
+
+
+def replaced(found: list, new: list) -> list:
+    """findings_by_leaf: `found` without the (leaf, match) that a union of record_union replaced (#284), a string known
+    by leaf_key. A new match overlaps a finding of its string only as a union, which holds each finding it replaces
+    whole. The new matches of a string never overlap each other (each is taken), so the one that starts last at or
+    before a finding is the only one that can hold it: one bisect per finding."""
+    mine: dict = {}
+    for leaf, m in new:
+        if leaf is not None:
+            mine.setdefault(leaf_key(leaf), []).append((m.start, m.end))
+    if not mine:
+        return found
+    for spans in mine.values():
+        spans.sort()
+    starts = {k: [x for x, _y in v] for k, v in mine.items()}
+
+    def held(leaf, m) -> bool:
+        spans = mine.get(leaf_key(leaf))
+        if not spans:
+            return False
+        j = bisect.bisect_right(starts[leaf_key(leaf)], m.start) - 1
+        return j >= 0 and m.end <= spans[j][1]
+    return [(leaf, m) for leaf, m in found if leaf is None or not held(leaf, m)]
+
+
+def _whole(part: str, on: frozenset, channel: str, path: str, tails, fixtures: bool, lone_cr=False) -> set:
+    """(rule, start, end) of each hit of the string alone, as the gateway's second scan reads it, in each read of
+    `tails` (#284), by the rules `on`: those of the step for the string and those of the findings of before in it. A
+    hit of the step takes a union only where this read gives it too: there the rule of a finding it holds, which may
+    rank before it (a part of the hit), did not take its place. Not every rule: that read cost a second scan of the
+    string (Gate B, 1 MB: 14 s, base 1.9 s); a rule that found nothing in the string is left out. Read only for a
+    string with a hit over findings of before."""
+    out = None
+    for tail in tails:
+        got = {(m.kind, m.start, m.end) for m in _alone(part, on, channel, path, tail, fixtures, lone_cr)}
+        out = got if out is None else out & got
+    return out or set()
+
+
+def _extra(part: str, on, channel: str, path: str, tail: str, fixtures: bool, got: list) -> list:
+    """The hits of the read of #284 where a lone CR ends a line (_alone, lone_cr) that the read as the text is (`got`)
+    does not give: candidates after every hit of that read. Read only for a string with a lone CR."""
+    if "\r" not in part or not _LONE_CR.search(part):   # as _alone reads it: the string first, then its tail
+        return []
+    have = {(m.kind, m.start, m.end) for m in got}
+    return [m for m in _alone(part, on, channel, path, tail, fixtures, True) if (m.kind, m.start, m.end) not in have]
+
+
+def _cut(m, text: str):
+    """A hit of a union up to a closing tag in it (`</code>` after a Redis value in HTML): the tag is markup, not
+    a part of the value (Codex Gate A of #284). The hit as it is when it holds none."""
+    from . import core
+    k = text.find("</", m.start, m.end)
+    return m if k < 0 else core.Match(m.kind, m.type, m.value, m.start, k, m.score, m.label)
+
+
+# where a value ends before a field that starts inside a hit: a separator, a quote or a bracket (#284)
+_BOUND = re.compile(r"[\s,;&|\"'<>(){}\[\]]")
+
+
+def _bound(m, group: list, text: str, starts: list):
+    """A hit of a union up to the field that starts inside it (`starts`: the starts of the fields= spans, sorted): at
+    the first separator after the findings it holds, else at the field's start; None when that leaves nothing past
+    them. `requirepass <IBAN>-x,next=ok` with a field `ok` gives no union over `,next=ok` (codex round 4 of #284)."""
+    from . import core
+    i = bisect.bisect_right(starts, m.start)
+    if i == len(starts) or starts[i] >= m.end:
+        return m
+    s = starts[i]
+    reach = max((o.end for o in group if o.start < s), default=m.start)
+    if reach >= s:
+        return None
+    k = _BOUND.search(text, reach, s)
+    end = k.start() if k else s
+    return core.Match(m.kind, m.type, m.value, m.start, end, m.score, m.label) if end > reach else None
+
+
+def _admit(text: str, size: int, found: list, firm, items, whole: dict, on, channel: str, path: str, starts=()):
+    """#284, on the finished result of an entry point (`found`: every step of the release before ran, the LF copy of
+    #253 and the rest of a password around a token of #262 too): the hits of `items` ((a, string, its reads, hit in the
+    offsets of `text`, lone)) that add to it. A hit of the read where a lone CR ends a line (lone) is added on free
+    characters; a hit that holds each finding it overlaps whole and reaches past them, up to a closing tag (_cut) and a
+    field that starts inside it (_bound), replaces them with their union where the string alone read by the rules of
+    the step and of the findings in the string gives it too (_whole, cached in `whole`: one read per string and its
+    findings' rules, not one per rule set of a union; Gate B round 5: 68K characters took 4.96 s, base 0.87 s). Each
+    character of `found` stays masked: a union holds it whole. `firm`: spans that stay whole (the key parts of
+    findings_with). Returns (the hits added and unions, the id() of the findings they replaced)."""
+    taken, out, sets, inside = _Taken(firm, size, found), [], {}, None
+    for a, part, tails, m, lone in items:
+        if lone and taken.take(m.start, m.end):
+            out.append(m)
+            continue
+        hit = _cut(m, text)
+        group = taken.holds(hit.start, hit.end)
+        if group and starts:
+            hit = _bound(hit, group, text, starts)
+            group = hit and taken.holds(hit.start, hit.end)
+        if not group:
+            continue
+        b = a + len(part)
+        mode = a, b, tails, lone
+        if mode not in sets:   # once per string and read: `whole` compares the string, a hit only its offsets here
+            if inside is None:   # the findings in order of their start: one bisect finds those in a string
+                inside = sorted(found, key=lambda o: (o.start, o.end))
+                firsts = [o.start for o in inside]
+            kinds = frozenset(o.kind for o in inside[bisect.bisect_left(firsts, a):bisect.bisect_left(firsts, b)]
+                              if o.end <= b)
+            key = part, tails, lone, kinds
+            if key not in whole:
+                whole[key] = _whole(part, _on(part, on) | key[3], channel, path, tails, False, lone)
+            sets[mode] = whole[key]
+        if (m.kind, m.start - a, m.end - a) in sets[mode]:
+            out.append(_union(m, *taken.widen(hit), text))
+    return out, taken.gone
+
+
+def _kept(text: str, path: str, taken: _Taken, todo: list, items=None) -> list:
     """The hits of the spans read (todo: (start, hits of the span alone)) that are no fixture and overlap nothing
     taken, in span order. The fixture check reads the whole text, as its scan does (a test marker before the span
     counts), after every read: a read alone replaces the text's index, which each check would build again. It runs to
     its end past the deadline too: a hit read and dropped there would leave a gap before a later finding (a key part),
     and its cost is one index of the text and one test per hit read. The fixture check of a hit in test code scans the
-    hit: with no deadline (as core.findings), else past it that scan raises and drops every hit (Gate B round 7)."""
+    hit: with no deadline (as core.findings), else past it that scan raises and drops every hit (Gate B round 7).
+    `items` (#284): a todo entry of five (start, hits, hits of the read where a lone CR ends a line, string, reads)
+    puts each hit that overlaps a finding, and each hit of that second read, there for _admit, which the entry point
+    runs on its finished result."""
     from . import core
     from .deadline import _DEADLINE
     out, held = [], _DEADLINE.set(None)
     try:
-        for m, a in ((m, a) for a, found in todo for m in found):
-            m = core.Match(m.kind, m.type, m.value, m.start + a, m.end + a, m.score, m.label)
-            if not core.is_fixture(m, text, path) and taken.take(m.start, m.end):
-                out.append(m)
+        for a, found, *more in todo:
+            for m, lone in [(m, False) for m in found] + [(m, True) for m in (more[0] if more else ())]:
+                m = core.Match(m.kind, m.type, m.value, m.start + a, m.end + a, m.score, m.label)
+                if core.is_fixture(m, text, path):
+                    continue
+                if not lone and taken.take(m.start, m.end):
+                    out.append(m)
+                elif items is not None and more:
+                    items.append((a, more[1], more[2], m, lone))
     finally:
         _DEADLINE.reset(held)
     return out
@@ -655,6 +853,26 @@ def _lone_merge(text: str, hits: list, also, found: list) -> list:
     return sorted(hits + new, key=lambda m: (m.start, m.end)) if new else hits
 
 
+def admitted(text: str, found: list, side, fields, channel: str, path: str, deadline, firm=()) -> list:
+    """`found`, the finished result of the entry point, with the hits of #284 of the text (_admit, `firm` stays whole).
+    Past the deadline it raises ScanIncomplete with `found`: a union holds what it replaces, so none is lost."""
+    from . import core, enclosing, timing
+    items = list(side.items.get(text, {}).values())
+    if not items:
+        return found
+    token = core._deadline.set_for(deadline)
+    try:
+        with enclosing.recorded(deadline):
+            try:
+                new, gone = _admit(text, len(text), found, [(m.start, m.end) for m in firm], items, {}, _enabled(),
+                                   channel, path, sorted({a for a, _b in _spans(text, fields)}))
+            except core.ScanIncomplete:
+                raise timing.attach(core.ScanIncomplete(list(found), "deadline")) from None
+    finally:
+        core._deadline.reset(token)
+    return _in_order(found + new, gone) if new else found
+
+
 def lone_after(text: str, found: list, fields, channel: str, keys: list, deadline, path: str = "",
                status=None, wide=()) -> list:
     """findings_with(): lone_added after the answer of the name service, with the key parts as taken. A ScanIncomplete
@@ -701,19 +919,26 @@ def record_lone(out: list, every: list, lab, channel: str, deadline=None, path: 
 
 
 def added(text: str, hits: list, fields, channel: str = "tool", path: str = "", deadline=None, also=()) -> list:
-    """The step of #245 (_lines_added), then the password alone on a field's first line (lone_added, #240)."""
-    hits = _lines_added(text, hits, fields, channel, path, deadline, also)
+    """The step of #245 (_lines_added), then the password alone on a field's first line (lone_added, #240). The hits
+    of #284 go aside (aside._Side) for the entry point, which admits them after its last step."""
+    side = aside._SIDE.get()
+    items: list | None = [] if side is not None else None
+    hits = _lines_added(text, hits, fields, channel, path, deadline, also, items)
+    if items:
+        side.put(text, items)
     return hits if _LONE_HELD.get() else lone_added(text, hits, fields, channel, also, deadline, path)
 
 
 def _lines_added(text: str, hits: list, fields, channel: str = "tool", path: str = "", deadline=None,
-                 also=()) -> list:
+                 also=(), items=None) -> list:
     """`hits` and each hit of a span of `fields` read alone that overlaps nothing taken (`hits` and `also`: the key
     parts of findings_with), for each span that holds a line break and starts inside a line. The span is read with the
     text after it (up to _TAIL characters) and with nothing after it; a hit counts only if both reads give it, so no
     match runs past the span or reads an end that the text does not have. A span apart from the ones before is always
     read; spans that nest are read up to twice the text's length and 4,096 characters more (their own characters).
-    Past the deadline it raises ScanIncomplete with the hits so far."""
+    Past the deadline it raises ScanIncomplete with the hits so far. `items` (#284): it gets each hit that overlaps a
+    finding and each hit of the read where a lone CR ends a line, for the entry point's admission (aside). Without
+    `items` it reads no lone CR, as the release before."""
     from . import core
     spans = _starts_lines(text, _spans(text, fields))
     if not spans:
@@ -737,15 +962,27 @@ def _lines_added(text: str, hits: list, fields, channel: str = "tool", path: str
                 if got and tail:   # hits are rare: the read with the text after the span runs only where one is
                     full = {(m.kind, m.start, m.end) for m in _alone(part, _on(part, on), channel, path, tail, False)}
                     got = [m for m in got if (m.kind, m.start, m.end) in full]
-                seen[part, tail] = got
-            todo.append((a, seen[part, tail]))
-        out += _kept(text, path, taken, todo)
+                # #284: a lone CR ends a line, read only for the entry point's admission
+                extra = [] if items is None else _extra(part, _on(part, on), channel, path, "", False, got)
+                if extra and tail:
+                    full = {(m.kind, m.start, m.end) for m in _alone(part, _on(part, on), channel, path, tail, False,
+                                                                     True)}
+                    extra = [m for m in extra if (m.kind, m.start, m.end) in full]
+                seen[part, tail] = got, extra
+            got, extra = seen[part, tail]
+            todo.append((a, got, extra, part, ("", tail) if tail else ("",)))
+        out += _kept(text, path, taken, todo, items)
     except core.ScanIncomplete as cut:   # the spans read before the cut keep their hits; the cut read gives none
         out += _kept(text, path, taken, todo)
         raise core.ScanIncomplete(sorted(out, key=lambda m: (m.start, m.end)), cut.reason) from None
     finally:
         core._deadline.reset(token)
     return sorted(out, key=lambda m: (m.start, m.end)) if len(out) > len(hits) else hits
+
+
+def _in_order(out: list, gone: set) -> list:
+    """`out` in the order of the text, without the findings of before that a union replaced (#284)."""
+    return sorted((m for m in out if id(m) not in gone), key=lambda m: (m.start, m.end))
 
 
 def after_keys(text: str, found: list, keys: list, fields, channel: str, path: str, deadline) -> list:
@@ -766,10 +1003,12 @@ def waits(lab):
         and not _BLANK_FIRST.match(leaf.value)
 
 
-def record_added(found: list, every: list, lab, channel: str, kwargs: dict) -> list:
+def record_added(found: list, every: list, lab, channel: str, kwargs: dict, later=None) -> list:
     """findings_by_leaf (layout lines): the new (leaf, match) of each string with a line break after its label read
     alone, where no finding of that string lies. Past the deadline it raises ScanIncomplete with `found` and the new
-    hits so far; its `read` holds the strings read to their end."""
+    hits so far; its `read` holds the strings read to their end. `later` (#284): it gets (leaf, hit, lone) for each
+    hit that overlaps a finding and each hit of the read where a lone CR ends a line, for record_union on the finished
+    result of findings_by_leaf."""
     from . import core
     mine: dict = {}
     for leaf, m in found:
@@ -788,12 +1027,54 @@ def record_added(found: list, every: list, lab, channel: str, kwargs: dict) -> l
             if core._deadline.passed():
                 raise core.ScanIncomplete([])
             if leaf.value not in seen:
-                seen[leaf.value] = _alone(leaf.value, _on(leaf.value, on), channel, kwargs.get("path", ""), "\n")
+                v, p = leaf.value, kwargs.get("path", "")
+                got = _alone(v, _on(v, on), channel, p, "\n")
+                seen[v] = got, _extra(v, _on(v, on), channel, p, "\n", True, got)   # #284: a lone CR ends a line
+            got, extra = seen[leaf.value]
             taken = _Taken([(m.start, m.end) for m in mine.get(id(leaf), [])], len(leaf.value) + 1)
-            new += [(leaf, m) for m in _add(taken, 0, seen[leaf.value])]
+            for m in got:
+                if taken.take(m.start, m.end):
+                    new.append((leaf, m))
+                elif later is not None:
+                    later.append((leaf, m, False))
+            if later is not None:
+                later += [(leaf, m, True) for m in extra]
     except core.ScanIncomplete as cut:
         left = {id(x) for x in todo[i:]}
         raise core.ScanIncomplete(found + new, cut.reason, [x for x in every if id(x) not in left]) from None
     finally:
         core._deadline.reset(token)
     return new
+
+
+def record_union(out: list, later: list, ours: dict, channel: str, kwargs: dict) -> list:
+    """findings_by_leaf (#284), on its finished result `out`: the (leaf, match) that the hits of `later` add (_admit
+    per string, a string known by leaf_key; `ours`: the leaf of `out` for each key). Past the deadline it raises
+    ScanIncomplete with the new pairs so far."""
+    from . import core
+    mine: dict = {}
+    for leaf, m in out:
+        if leaf is not None:
+            mine.setdefault(leaf_key(leaf), []).append(m)
+    by_leaf: dict = {}
+    for leaf, m, lone in later:
+        k = leaf_key(leaf)
+        by_leaf.setdefault(k, (ours.get(k, leaf), []))[1].append((m, lone))
+    token = core._deadline.set_for(kwargs.get("deadline"))
+    new, whole = [], {}
+    try:
+        on, path = _enabled(), kwargs.get("path", "")
+        for p, (leaf, hits) in by_leaf.items():
+            if core._deadline.passed():
+                raise core.ScanIncomplete([])
+            v = leaf.value
+            items = [(0, v, ("\n",), m, lone) for m, lone in hits]
+            got, _gone = _admit(v, len(v) + 1, mine.get(p, ()), (), items, whole, on, channel, path)
+            new += [(leaf, m) for m in got]
+    except core.ScanIncomplete as cut:
+        raise core.ScanIncomplete(new, cut.reason) from None
+    finally:
+        core._deadline.reset(token)
+    return new
+
+

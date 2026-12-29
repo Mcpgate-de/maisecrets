@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+## [0.9.69] - 2026-12-29
+
+### Fixes
+
+- code fed to a shell with a split or escaped ssh name, a built or glob name, sudo -s and an unread osascript ask (095ebf3)
+- a launcher or an assignment before a substitution asks, and so does a -c body the hook cannot read (821429b)
+- an osascript script that runs ssh asks also in a heredoc, a join, a template or a nested script (f5af554)
+- a find line with many -exec clauses reads in linear time, and an escaped operator or a quoted find program asks (549ca60)
+- an osascript line keeps its part index for the whole pass (98ac23f)
+- an osascript line with many ssh words no longer stalls the consent hook (a430c69)
+- long lines with many ssh words and host loops no longer stall the consent hook (66ade5c)
+- a chain of command substitutions asks instead of a recursion error (0435418)
+- long rm, dd or env-prefix lines no longer stall the consent hook (538e4fc)
+- the spread of a wider value finds a string by its place, not its path (01f81f6)
+- C21 reads a multi-line sh -c script and a joined launcher option, and keeps the stricter view (acf5d42)
+- a longer finding at a field start masks the whole password, also over an IBAN, a card or a phone (199672f)
+- a hidden variable command word or a zsh function table asks before ssh starts (8f88d8f)
+
 ## [0.9.68] - 2026-12-27
 
 ### Fixes

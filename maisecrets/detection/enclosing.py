@@ -372,10 +372,11 @@ def _leaves_step(detector, obj, channel, layout, numbers, label, kwargs, found) 
     memo: list = []
 
     def every():   # each string of obj, with the leaf objects of `found`: only for a spread or a cut
-        if not memo:
-            ours = {leaf.path: leaf for leaf, _m in found if leaf is not None}
-            memo.append([ours.get(x.path, x) for x in leaves.json_text(leaves._numbers_as_text(obj) if numbers
-                                                                       else obj)[1]])
+        if not memo:   # a string by leaf_key: two strings can share a path (#290)
+            from .field_lines import leaf_key
+            ours = {leaf_key(leaf): leaf for leaf, _m in found if leaf is not None}
+            memo.append([ours.get(leaf_key(x), x) for x in leaves.json_text(leaves._numbers_as_text(obj) if numbers
+                                                                            else obj)[1]])
         return memo[0]
     out, sources = list(found), []
 
