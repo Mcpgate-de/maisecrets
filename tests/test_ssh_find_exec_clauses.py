@@ -501,6 +501,18 @@ class FindQuotedWordTests(unittest.TestCase):
                 self.assertEqual(kind(f"ssh h uptime; find . -exec {launcher} s''sh h reboot \\;"), "unknown")
                 self.assertEqual(kind(f"find . -exec {launcher} ls \\;"), "none")
 
+    def test_the_reader_alone_asks_for_a_quoted_name(self):
+        # ssh_net (#304) also asks for these lines; without it, the find rule of the reader must still ask
+        from unittest import mock
+        from maisecrets import ssh_net
+        with mock.patch.object(ssh_net, "after", lambda command, parse, verdict, *a, **k: verdict):
+            for launcher in self.LAUNCHERS:
+                for name in ("s''sh", "s''cp"):
+                    line = f"find . -exec {launcher} {name} h reboot \\;"
+                    with self.subTest(line=line):
+                        self.assertEqual(kind(line), "unknown")
+            self.assertEqual(kind("find . -exec sudo --user root ls \\;"), "none")
+
     def test_quoted_code_in_a_clause_asks(self):
         for line in ("find . -exec env -S 's''sh h reboot' \\;", "find . -exec sh -c 's''sh h reboot' \\;",
                      "find . -exec bash -c $'\\x73sh h reboot' \\;", "bash -c 'find . -exec s''sh h reboot \\;'",
