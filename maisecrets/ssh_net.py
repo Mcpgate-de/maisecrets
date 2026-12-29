@@ -10,9 +10,16 @@ reads the code, each only finds a form:
 - a variable that holds an ssh-family program and is expanded on the line (x=ssh; find . -exec sh -c "$x h" \\;);
 - an osascript script that runs shell code where the reader of #304 does not read the script: behind a launcher or in
   quotes, from a pipe, a process substitution or a file, beside a second heredoc, over the length limit, or built with
-  a variable, ¬, concat, join, fromCharCode, an octal escape or argv.
+  a variable, ¬, concat, join, fromCharCode, an octal escape or argv;
+- a program word that can be an ssh-family name built at run time (#309): a brace expansion (s{s,}h), expansions
+  joined to each other or to letters ($x$y, s${x:-s}h, $(echo ss)h), a ${…} that changes a value (${x/X/s}), a
+  default that names the family (${y:-ssh}), an array that holds or joins to the name; also behind a launcher with
+  option values (nice -n 5 s?h), in the code of sh -c or eval, and in a `…` (a JXA template: `s${"s"}h h`);
+- text from a decoder (rev, base64 -d, tr, …) that a pipe or a process substitution gives to a shell, or a
+  substitution in the program word that runs one ($(echo hss | rev) h).
 
-A line that asks already and holds a deny pattern after its ANSI-C escapes are decoded ($'\\x72m -rf /') denies."""
+A line that asks already and holds a deny pattern after its ANSI-C escapes are decoded ($'\\x72m -rf /') denies;
+the text of a lone echo or printf is no command there."""
 from __future__ import annotations
 
 import fnmatch
@@ -60,7 +67,9 @@ _WHY = {"view": "an ssh-family word that shows only with its quotes removed or i
         "glob": "a program word whose glob can match an ssh-family program",
         "sudo": "sudo -s or -i with code that names the ssh family",
         "var": "a variable that holds an ssh-family program, expanded on the line",
-        "osa": "an AppleScript that runs shell code which this hook cannot read"}
+        "osa": "an AppleScript that runs shell code which this hook cannot read",
+        "built": "a program name built at run time that can be an ssh-family program",
+        "decoded": "decoded text that runs as a command"}
 
 
 def _view(command: str) -> "tuple[str, list[int]]":
@@ -243,12 +252,207 @@ def _osa(command: str, view: str, parse: "Parser | None") -> bool:
     return bool(osa) and bool(_UNREAD.search(command, osa[0]["start"]))
 
 
+# #309: a word, a part of a word, the names of the forms that build a program, and the launchers with their options
+# that take a value and their fixed operands (timeout 5, chrt 10)
+_BUILT_WORD = re.compile(r"(?:\$\([^()`]*\)|`[^`]*`|\$\{[^{}]*\}|[^\s;&|()<>`])+")
+_PIECE = re.compile(r"(\$\([^()`]*\)|`[^`]*`)|(\$\{[^{}]*\}|\$(?:[A-Za-z_]\w*|[0-9@*#?$!-]))"
+                    r"|\{([^{}\s]{0,64})\}|(\[[!^]?\]?[^\]]{0,32}\]|[*?])|(.)", re.S)
+_DOLLAR = re.compile(r"\$(?:\{[^{}]*\}|\([^()]*\)|[A-Za-z_]\w*|[0-9@*#?$!-])|`[^`]*`")
+_ASSIGN_WORD = re.compile(r"[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=")
+_ARRAY = re.compile(r"(?<![\w$])([A-Za-z_]\w*)=\(([^()]*)\)")
+_SUBST_OP = re.compile(r"(?:[A-Za-z_]\w*|[0-9]+|[@*])(?:\[[^\]]*\])?(:?[-=+])(.*)", re.S)
+_CHANGE_OP = re.compile(r"[A-Za-z_]\w*(?:\[[^\]]*\])?(?:/|#|%|:[^-=+?])")
+_SHELL_NAMES = frozenset(("sh", "bash", "zsh", "ksh", "ksh93", "dash", "ash", "mksh", "fish", "csh", "tcsh", "yash",
+                          "posh", "oksh", "rbash", "busybox"))
+_DECODERS = frozenset(("rev", "tr", "base64", "base32", "basenc", "xxd", "uudecode", "openssl", "gunzip", "gzip",
+                       "zcat", "bzcat", "bzip2", "xzcat", "xz", "unxz", "sed", "gsed", "awk", "gawk", "mawk", "perl",
+                       "ruby", "python", "python3", "iconv", "cut", "dd"))
+_LAUNCH = {"sudo": ("ugCDhpRrtTU", 0), "doas": ("uC", 0), "env": ("uCP", 0), "nice": ("n", 0), "ionice": ("cnp", 0),
+           "timeout": ("sk", 1), "gtimeout": ("sk", 1), "chrt": ("", 1), "taskset": ("", 1), "stdbuf": ("ioe", 0),
+           "nohup": ("", 0), "setsid": ("", 0), "exec": ("a", 0), "command": ("", 0), "builtin": ("", 0),
+           "time": ("fo", 0), "xargs": ("IinPLdEsa", 0), "busybox": ("", 0), "eval": ("", 0), "watch": ("nd", 0),
+           "caffeinate": ("tw", 0)}
+_STAY = frozenset(("if", "then", "else", "elif", "do", "while", "until", "!", "{", "coproc"))
+_FIND_RUNS = frozenset(("-exec", "-execdir", "-ok", "-okdir"))
+
+
+def _fragments(piece: "re.Match") -> "list[str]":
+    """The glob texts one part of a word can stand for: * for an expansion, each item of a brace expansion."""
+    sub, exp, brace, glob, char = piece.groups()
+    if sub or exp:
+        return ["*"]
+    if brace is not None:
+        if "," in brace:
+            return [_DOLLAR.sub("*", item).lower() for item in brace.split(",")]
+        return ["*"] if ".." in brace else ["{" + _DOLLAR.sub("*", brace).lower() + "}"]   # {a..z}: a range
+    if glob:
+        return ["*" if glob == "*" else "?"]
+    return [char.lower() if char.isalnum() or char in "-_." else "[" + char + "]"]
+
+
+def _built(word: str, arrays: dict, tainted: set, depth: int = 0) -> bool:
+    """Whether a program word, as the view writes it, can be an ssh-family name that the shell builds at run time.
+    A lone $x or $(…) keeps its verdict (the reader reads it); two expansions, or one beside letters, can build any
+    name, and a ${…} that changes a value or names a default is read for what it gives."""
+    if not any(c in word for c in "${*?[`"):
+        return False
+    pieces = list(_PIECE.finditer(word))
+    slash = max((k for k, p in enumerate(pieces) if p.group(5) == "/"), default=-1)
+    pieces = pieces[slash + 1:]              # the last part of a path names the program
+    exps = sum(1 for p in pieces if p.group(1) or p.group(2))
+    if len(pieces) == 1 and exps == 1:
+        text = pieces[0].group(0)
+        inner = text[2:-1] if text.startswith("${") else ""
+        name = re.match(r"\$\{?([A-Za-z_]\w*)", text)
+        if name and name.group(1) in tainted:
+            return True                      # x=$(echo hss | rev); $x h
+        arr = re.fullmatch(r"([A-Za-z_]\w*)\[[^\]]*\]", inner)
+        if arr:
+            items = [i.rsplit("/", 1)[-1].lower() for i in arrays.get(arr.group(1), [])]
+            return any(i in _NAMES for i in items) or any("".join(items).startswith(n) for n in _NAMES)
+        op = _SUBST_OP.fullmatch(inner)
+        if op:
+            rest = op.group(2)
+            return depth < 2 and _built(rest, arrays, tainted, depth + 1) or rest.rsplit("/", 1)[-1].lower() in _NAMES
+        return bool(_CHANGE_OP.match(inner))
+    if not exps and not any(p.group(3) is not None or p.group(4) for p in pieces):
+        return False
+    if sum(1 for p in pieces if p.group(5) or p.group(4) and p.group(4) != "*") > 11:
+        return False                         # more fixed characters than the longest name has
+    pats = [""]
+    for p in pieces:
+        frags = _fragments(p)
+        if len(pats) * len(frags) > 32:
+            frags = ["*"]
+        pats = [a if f == "*" and a.endswith("*") else a + f for a in pats for f in frags]   # ** is *: short
+    for pat in pats:
+        pat = re.sub(r"\*+", "*", pat)
+        letters = sum(c.isalnum() for c in pat)
+        if letters > 11 or not letters and exps < 2:
+            continue                         # longer than any name, or no letter of one: *, [A-Z]*
+        if any(fnmatch.fnmatchcase(n, pat) for n in _NAMES):
+            return True
+    return False
+
+
+def _scan(text: str, arrays: dict, tainted: set, depth: int = 0) -> "tuple[str, bool]":
+    """The form of #309 in the program words of text ("built", "decoded" or ""), and whether text runs a decoder.
+    One pass over the words; the code of a $(…) or `…` that holds no other one is read once more."""
+    state, valued, skip, pending, keep = "cmd", "", 0, False, False
+    decoded = piped = feeds = runs = False
+    prev, end = "", 0
+    for m in _BUILT_WORD.finditer(text):
+        gap, w, end = text[end:m.start()].strip(" \t"), m.group(0), m.end()
+        if gap:
+            if gap[-1] in "<>":
+                continue                     # a redirect target
+            piped = gap in ("|", "|&")
+            decoded = decoded and piped
+            if ")" in gap:
+                feeds = False
+            if any(c in gap for c in ";&|(\n`"):
+                feeds = feeds or gap.endswith("<(") and prev in _SHELL_NAMES | {"source", "."}
+                state, pending, skip = "cmd", False, 0
+            elif ")" in gap:
+                state = "args"
+        sub = False                          # a substitution that runs a decoder in the last part of the word
+        for p in _PIECE.finditer(w) if "$(" in w or "`" in w else ():
+            if p.group(5) == "/":
+                sub = False                  # $(python3 -c …)/bin/x: the decoder gives a folder, not the program
+            elif p.group(1) and depth < 3:
+                why, dec = _scan(p.group(1)[2:-1] if p.group(1)[0] == "$" else p.group(1)[1:-1], arrays, tainted,
+                                 depth + 1)
+                if why:
+                    return why, True
+                sub = sub or dec
+        if state == "args":
+            if w in _FIND_RUNS:
+                state = "cmd"
+            continue
+        if state == "launch":
+            if pending or w.startswith("-") and len(w) > 1:
+                pending = not pending and len(w) == 2 and w[1] in valued
+                state = "cmd" if w == "--" else state
+                continue
+            if skip or _ASSIGN_WORD.match(w):
+                skip -= skip > 0
+                continue
+        if state == "shell":
+            if w.startswith("-") and len(w) > 1:
+                state = "cmd" if w == "--command" or not w.startswith("--") and "c" in w[1:] else state
+                continue
+            if not keep:
+                state = "args"
+            continue
+        if _ASSIGN_WORD.match(w):
+            if sub:
+                tainted.add(w.split("=", 1)[0].split("[", 1)[0].rstrip("+"))
+            continue
+        name = w.lstrip("\\").rsplit("/", 1)[-1].lower()
+        if sub or _built(w, arrays, tainted):
+            return ("decoded" if sub else "built"), True
+        if name in _DECODERS:
+            runs = True
+            if feeds:
+                return "decoded", True
+            decoded = True
+        elif (piped and decoded) and name in _SHELL_NAMES | {"source", "."}:
+            return "decoded", True
+        prev = name
+        if name in _LAUNCH:
+            state, (valued, skip), pending = "launch", _LAUNCH[name], False
+        elif name in _SHELL_NAMES or name in ("su", "runuser"):
+            state, keep = "shell", name in ("su", "runuser")
+        elif name not in _STAY:
+            state = "args"
+    return "", runs
+
+
+_HEREDOC = re.compile(r"(?<!<)<<-?[ \t]*([\w.-]+)")
+_FEEDS = _SHELL_NAMES | {"su", "runuser", "source", "eval", "osascript", "expect"}
+
+
+def _without_bodies(view: str) -> str:
+    """The view without the text of each heredoc that no shell reads (cat > x.sh <<EOF): it is data. One cursor."""
+    if "<<" not in view:
+        return view
+    out, pos, line_end = [], 0, -1
+    for m in _HEREDOC.finditer(view):
+        if m.start() < max(pos, line_end):
+            continue                         # a second heredoc of the same line: its text is read as before
+        head = view.rfind("\n", 0, m.start()) + 1
+        line_end = view.find("\n", m.end())
+        if line_end < 0:
+            break
+        words = re.split(r"[\s;&|()]+", view[head:m.start()])
+        if "|" in view[m.end():line_end] or any(w.rsplit("/", 1)[-1] in _FEEDS for w in words):
+            continue                         # sh <<EOF, cat <<EOF | sh: the text runs
+        end = re.compile(r"^\t*" + re.escape(m.group(1)) + r"$", re.M).search(view, line_end + 1)
+        stop = end.start() if end else len(view)
+        out += [view[pos:line_end + 1]]
+        pos = stop
+    return "".join(out) + view[pos:]
+
+
+def _built_or_decoded(view: str) -> str:
+    view = _without_bodies(view)
+    arrays = {m.group(1): m.group(2).split() for m in _ARRAY.finditer(view)} if "=(" in view else {}
+    return _scan(view, arrays, set())[0]
+
+
+def _unprinted(command: str) -> str:
+    """The line without each lone echo or printf: its text is printed, not run (no pipe, redirect or substitution)."""
+    parts = re.split(r"(;|\n|&&|\|\|)", command)
+    return "".join("" if k % 2 == 0 and re.match(r"\s*(?:echo|printf|print)\s", p)
+                   and not re.search(r"[|&<>`]|\$\(", p) else p for k, p in enumerate(parts))
+
+
 def _deny_decoded(command: str) -> "str | None":
     from .ssh_line import _deny_lines
     flat = command.replace('"', "").replace("'", "").replace("\\", "")
     if _deny_lines(flat):
         return None                          # the plain text denies already where it may
-    return _deny_lines(_view(command)[0])
+    return _deny_lines(_view(_unprinted(command))[0])
 
 
 def after(command: str, parse: Parser, verdict: Verdict, quiet_path=None, cwd: "str | None" = None,
@@ -283,7 +487,8 @@ def after(command: str, parse: Parser, verdict: Verdict, quiet_path=None, cwd: "
             if _RANK[verdict.kind] >= _RANK["unknown"]:
                 return verdict
     kind = kind or ("glued" if _glued(command) else "glob" if _glob(command) else "sudo" if _sudo(command)
-                    else "var" if _var(command, view, at) else "osa" if _osa(command, view, parse) else "")
+                    else "var" if _var(command, view, at) else "osa" if _osa(command, view, parse)
+                    else _built_or_decoded(view))
     if not kind:
         return verdict
     why = _WHY[kind]

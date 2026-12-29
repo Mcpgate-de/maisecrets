@@ -1,0 +1,13 @@
+# c21-a-printed-deny-pattern-does-not-deny: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-a-printed-deny-pattern-does-not-deny"
+control = "C21"
+serves = ["M3.4"]
+statement = "With ssh_consent on, a line that asks keeps the question, not a deny, when a deny pattern shows only after the ANSI-C escapes of a lone echo or printf are decoded (echo $'\\x72m -rf /'): that text is printed, not run. The same text piped into a shell, given to eval or bash -c, or after a ; that ends the echo still denies. Before (and on next 5f0871d2) the printed text denied (#309)."
+runner = [
+  "tests/test_ssh_built_names.py::BuiltNameTests::test_a_printed_deny_pattern_does_not_deny",
+]
+
+[proof]
+file = "maisecrets/ssh_net.py"
+find = '''    return _deny_lines(_view(_unprinted(command))[0])'''
+replace = '''    return _deny_lines(_view(command)[0])'''
