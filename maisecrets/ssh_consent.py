@@ -1928,6 +1928,9 @@ def _outer_at(command: str, segs: list[dict], k: int, first: list) -> "int | Non
     opener = segs[k - 1]["start"] - 2
     if opener < 0 or command[opener:opener + 2] != "$(":
         return None
+    from .ssh_line import _parser_program, _program_place, _subst_program
+    if _parser_program(command, segs, k, opener):
+        return _DYN                          # a='x y' sudo $(t), 2>x nice $(t) (#301)
     p, joined = opener, False
     while p and command[p - 1].isspace():    # \f \v … are no blank to bash: _dynamic_word asks for such a word
         if command[p - 1] == "\n":
@@ -1940,9 +1943,11 @@ def _outer_at(command: str, segs: list[dict], k: int, first: list) -> "int | Non
         p -= 1
     if p and command[p - 1] == "=":
         # x=$(date) ssh web1: an assignment, then the command. a= \⏎ $(t): bash joins a= $(t), so the views differ, ask
+        if _subst_program(command, p, opener):
+            return _DYN                      # a= $(t), $(x)=$(t): $(t) is the program (#301, #294)
         return first[opener] if joined else None
-    if not p or command[p - 1] in ";&|(":
-        return _DYN
+    if not p or command[p - 1] in ";&|(" or p < opener and _program_place(command, opener, opener + 2):
+        return _DYN                          # nice sudo $(t), \sudo $(t), a=$(t)b $(u) (#301)
     b = p - next((len(w) for w in _KW if command.endswith(w, 0, p)), 0)
     q = _back(command, b)
     if b < p < opener and (not q or command[q - 1] in " \t\n;&|()") and _command_position(command, b):
@@ -2019,20 +2024,21 @@ def _container_program_at(words: list[str]) -> int | None:
     return -1
 
 
-def _quiet_continuation(command: str, segs: list[dict], k: int, data_only) -> bool:
+def _quiet_continuation(command: str, segs: list[dict], k: int, data_only, ctxs=None) -> bool:
     """The part k only continues the arguments of a text command that shows them: echo $(date) ssh. Not when the outer
     command is find, git or a container client (find $(pwd) -exec ssh …), nor when the line pipes or writes the
     text on (echo $(true) ssh web1 | sh; Opus, review round 4). Once per part, not once per word in it (r6)."""
-    key = ("quiet", command, k, len(segs), _VIEW[0], _PASS.shell_view, data_only.__code__)     # each test of data
+    key = ("quiet", command, k, len(segs), _VIEW[0], _PASS.shell_view, data_only.__code__, ctxs is None)  # each test
     if key not in _NESTED:
-        _NESTED[key] = _quiet_part(command, segs, k, data_only)
+        _NESTED[key] = _quiet_part(command, segs, k, data_only, ctxs)
     return _NESTED[key]
 
 
-def _quiet_part(command: str, segs: list[dict], k: int, data_only) -> bool:
+def _quiet_part(command: str, segs: list[dict], k: int, data_only, ctxs=None) -> bool:
     outer = _continues_args(command, segs, k)
-    if outer is None or _base(outer.get("cmd", "")) not in _TEXT_SAFE_CMDS or not data_only(outer):
-        return False
+    if outer is None or _base(outer.get("cmd", "")) not in _TEXT_SAFE_CMDS or not data_only(outer) or ctxs and \
+            _dynamic_word(command, outer, ctxs):
+        return False                         # env -S $x echo $(t) ssh: x names the program (#301)
     if _writes_out(command, segs[k]):
         return False
     # piped on into a program that only shows or saves the text: echo $(date) ssh web1 | tee log (#16). Not into a
@@ -2055,9 +2061,24 @@ def _quiet_part(command: str, segs: list[dict], k: int, data_only) -> bool:
 def _dynamic_word(command: str, sg: dict, ctxs: "list[str] | None" = None) -> bool:
     """The part's command word is built at run time: $x, ${…}, $_, `…`, $(…) (the parser's command word). With ctxs
     also a program the parser word does not show (#286, ssh_line._hidden_program)."""
-    if re.match(r"\"*[$`]|.*?[^\S \t\n]", sg.get("cmd", "")):    # \v$(x), else\u3000: \v is no blank to bash
+    if _built_word(sg.get("cmd", "")):
         return True
     return ctxs is not None and _hidden_program(command, sg, ctxs)
+
+
+_BUILT = _PerPass("built")                      # command word: built at run time, for one pass of this thread
+
+
+def _built_word(cmd: str) -> bool:
+    """One scan per command word, not one per ssh word (bash -c$(:) 'echo ssh ssh …' was quadratic, round 6)."""
+    got = _BUILT.get(cmd)
+    if got is None:
+        got = _BUILT[cmd] = _built_scan(cmd)
+    return got
+
+
+def _built_scan(cmd: str) -> bool:
+    return bool(re.match(r"\"*[$`]|.*?[^\S \t\n]", cmd))     # \v$(x), else\u3000: \v is no blank to bash
 
 
 # #141: `for s in bash zsh; do $s FILE; done` builds its command word from a list of literal words (field ask of
@@ -2393,12 +2414,20 @@ def _starts_here(command: str, segs: list[dict], ctxs: list[str], m: "re.Match",
     if osa:
         # AppleScript or JXA hands shell code on; every string of the script can be that code (set c to "ssh …")
         return _Why(f"'{raw}' in the shell code of an AppleScript", "none")
+    sh = _moved("_shell_words")(command, segs, ctxs, k) if seg else None
+    cmd, words = sh or (cmd, words)
     if cmd in _SHELLS | {"eval"}:
-        codes, runs_args, sure = _part_code(command, ctxs, segs, seg, cmd)     # each reading on its own
+        from .ssh_line import _built_code, _view_code
+        # each reading on its own (#299); the shell words as bash runs them (#300), once per shell view, where
+        # runs_args is always true
+        codes, runs_args, sure = _view_code(command, ctxs, segs, sh) if sh else \
+            _part_code(command, ctxs, segs, seg, cmd)
         if not sure:                                                       # yash -T x -c (r10)
             return _Why(f"'{raw}' in a {cmd} command whose code this hook cannot read")
         if any(raw in c and classify(c, parse).kind != "none" for c in codes):
             return _Why(f"'{raw}' in the code of a nested shell")
+        if any(raw not in c and _built_code(command, seg, ctxs, c) for c in codes):
+            return _Why(f"'{raw}' in shell code this hook cannot read")     # bash -c $'…', bash -c "$(…)" (#300)
         code = any(raw in c for c in codes) or not codes
         if not code and cmd != "eval" and not runs_args:
             return ""                        # bash -c 'printf %s "$1"' _ ssh: $1 is printed (codex, round 4)
@@ -3004,6 +3033,7 @@ def classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | N
         _NESTED.clear()
         _WALKS.clear()
         _forget()
+        _BUILT.clear()
 
 
 def _deep(command: str = "") -> Verdict:
@@ -3135,7 +3165,7 @@ def _classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | 
         if re.match(r"\s*command\s+-[vV]\b", command[sg["start"]:sg["end"]]):
             continue                         # command -v ssh: a lookup, the program does not start
         if _quiet_continuation(command, segs, segs.index(sg), lambda o: o.get("cmd") in _DATA_CMDS and ">" not in
-                               _HARMLESS_REDIRECT.sub(" ", _plain(command, ctxs, o))):
+                               _HARMLESS_REDIRECT.sub(" ", _plain(command, ctxs, o)), ctxs):
             continue                         # echo $(date) ssh: an argument of echo, not a command
         text = command[sg["start"]:sg["end"]]
         local = _program_change(text, cmd, words[0] if words else "")
@@ -3369,8 +3399,11 @@ def _classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | 
                 calls.append(Call("ssh", "", "unknown", "an ssh-family start by a find in code that the line runs",
                                   "form"))
                 asks = True
+    # fish -C'…', sh -c 's''sh …', su -c, env -S: the code of a nested shell after quote removal (codex round 7, #300)
+    if all(c.kind != "deny" for c in calls):
+        calls += _moved("_nested_call")(command, parse, classify, asks)
     if not calls:
-        for sg in segs:                      # fish -C'ssh …': the code is glued to the option (codex, round 7)
+        for sg in segs:                      # fish -C'ssh …' in $(…): the reader above keeps $(…) as one mark (r7)
             words = sg.get("words") or []
             if _base(sg.get("cmd", "")) in _SHELLS:
                 glued = [w[2:] for w in words[1:] if re.match(r"-[cC].", w) and not w.startswith("--")]
