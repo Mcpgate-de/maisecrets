@@ -2992,6 +2992,14 @@ def classify(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | N
     None keeps every mention of ~/.ssh a question. cwd: the folder the command starts in (the hook payload's cwd; the
     hook's own folder when None), against which a write target is resolved. A sourced file is read once per spelling
     of its path in one call (Gate A round 4, M2)."""
+    if _PASS.env is not None:
+        return _classify_pass(command, parse, quiet_path, cwd)
+    from .ssh_net import after                   # #304: the last net of the line
+    return after(command, parse, _classify_pass(command, parse, quiet_path, cwd), quiet_path, cwd)
+
+
+def _classify_pass(command: str, parse: Parser, quiet_path: "Callable[[str], bool] | None" = None,
+                   cwd: "str | None" = None) -> Verdict:
     p = _PASS                                    # #306: this thread's pass; another thread's call has its own
     if p.env is not None:                        # a loop of the same command classifies its parts with the same cache
         # the depth is in the key: deeper, a text may reach the nesting limit (Codex on d5863fc2)

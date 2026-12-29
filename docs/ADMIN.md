@@ -420,7 +420,14 @@ nothing (#141). A comment after the remote words (`ssh lb1 uptime # note`) is no
   command (`BROWSER="ssh …"`); in a write to a startup file (`~/.bashrc`,
   `.envrc`, `.git/hooks/…`); and in
   any line that runs a command word it builds at run time (`S=ssh; $S web1`,
-  `…; $_`, `eval`), since no parser can tell which text that runs. A mention
+  `…; $_`, `eval`), since no parser can tell which text that runs. A line
+  also asks when an ssh word shows only with its quotes removed or its
+  escapes decoded (`sh<<<'s''sh h'`, `bash -c $'\x73sh h'`), in a name built
+  from an expansion (`$(printf s)sh`, `ssh$x`), in a glob program
+  (`/usr/bin/s[s]h`, `s[^x]h`, the extglob `s+(s)h`), in the code of `sudo -s` or `sudo -i`, and in an
+  osascript script that runs shell code where the hook does not read the
+  script (from a pipe, behind `xargs` or `find -exec`, built with a variable,
+  `concat`, `fromCharCode` or `argv`) (#304). A mention
   that starts nothing does not ask: `grep ssh README.md`, a path such as
   `~/work/ms-ssh`, a comment, a commit message, a `git clone ssh://…` URL,
   or the word in Python code. A comment or heredoc whose end the parser cannot

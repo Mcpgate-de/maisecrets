@@ -1,0 +1,15 @@
+# c21-code-the-reader-cannot-read-exactly-asks: the test owns the rule; this file names it and the mutation that must turn it red.
+belief = "c21-code-the-reader-cannot-read-exactly-asks"
+control = "C21"
+serves = ["M3.4"]
+statement = "With ssh_consent on, a line whose reader gives none, read or write asks (unknown) when it holds an ssh-family start that the reader cannot read exactly: a name split by quotes or written with escapes that a here-string, a pipe, a heredoc, a process substitution, su or runuser gives to a shell (sh<<<'s''sh h', bash -c $'\\x73sh h'); a name built from an expansion and a part of the name ($(printf s)sh, ssh$x); a glob in a program word that matches a name (/usr/bin/s[s]h); sudo -s or -i with code that names the family; a variable that holds an ssh-family program and is expanded on the line; and an osascript script that runs shell code where the osascript reader does not read it. A line that asks and holds a deny pattern after its ANSI-C escapes are decoded denies. Before (and on next 59fad05c) each form gave none (#304)."
+runner = [
+  "tests/test_ssh_more_feeds.py::MoreFeedsTests::test_each_form_of_the_issue_asks",
+]
+
+[proof]
+file = "maisecrets/ssh_net.py"
+find = '''    if not kind:
+        return verdict'''
+replace = '''    if True:
+        return verdict'''
