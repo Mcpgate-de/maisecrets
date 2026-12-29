@@ -23,9 +23,8 @@ replace = '''    return not _ssh_reads(full) and not _ssh_reads(real)'''
 [[proof]]
 path = "a cd is not followed"
 file = "maisecrets/ssh_consent.py"
-find = '''        d = os.path.normpath(os.path.join(d, os.path.expanduser(arg)))
-    return d'''
-replace = '''    return d'''
+find = '''            d = os.path.normpath(os.path.join(d, os.path.expanduser(arg)))'''
+replace = '''            pass'''
 
 [[proof]]
 path = "a cd that cannot be read is followed as the start folder"
@@ -38,11 +37,11 @@ replace = '''        if not arg or arg == "-" or re.search(r"[$`*?\[{\\]", arg):
 [[proof]]
 path = "no folder is known"
 file = "maisecrets/ssh_consent.py"
-find = '''    d = _CWD or os.getcwd()'''
+find = '''    d = _PASS.cwd or os.getcwd()'''
 replace = '''    return None'''
 
 [[proof]]
 path = "the folder of the command is ignored"
 file = "maisecrets/ssh_consent.py"
-find = '''    d = _CWD or os.getcwd()'''
+find = '''    d = _PASS.cwd or os.getcwd()'''
 replace = '''    d = os.getcwd()'''

@@ -115,12 +115,12 @@ def _per_word(lookup):
         if command not in parsed:
             parsed[command] = parse(command)
         segs, ctxs = parsed[command]
-        ssh_consent._ENV_CACHE = {}
+        ssh_consent._PASS.env = {}
         try:
             for pos in [m.start() for m in re.finditer(r"(?<![\w-])ssh\b", command)]:
                 lookup(command, segs, ctxs, pos)
         finally:
-            ssh_consent._ENV_CACHE = None
+            ssh_consent._PASS.env = None
             ssh_consent._NESTED.clear()
     return run
 

@@ -85,12 +85,12 @@ def _quiet_target(path: str, base: "str | None" = None) -> bool:
     ssh reads neither through the ssh files baseline or PATH (Gate B round 5, R5-3: notes.md -> .claude/…)."""
     if not _quiet_name(path):
         return False
-    full = os.path.normpath(os.path.join(base or os.getcwd(), os.path.expanduser(path)))
     try:
+        full = os.path.normpath(os.path.join(base or os.getcwd(), os.path.expanduser(path)))
         if os.path.islink(full):
             return False
         real = os.path.realpath(full)
-    except OSError:
+    except (OSError, ValueError):            # ValueError: a NUL or a lone surrogate in the path
         return False
     return _quiet_name(real) and not _ssh_reads(full) and not _ssh_reads(real)
 

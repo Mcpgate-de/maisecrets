@@ -7,5 +7,5 @@ runner = ["tests/test_ssh_script_and_launcher_forms.py::ScriptOverLinesTests::te
 
 [proof]
 file = "maisecrets/ssh_consent.py"
-find = "        _SHELL_VIEW, _SHELL_SPOTS[0] = True, 0"
-replace = "        _SHELL_VIEW, _SHELL_SPOTS[0] = False, 0"
+find = "        p.shell_view, _SHELL_SPOTS[0] = True, 0"
+replace = "        p.shell_view, _SHELL_SPOTS[0] = False, 0"

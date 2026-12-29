@@ -410,7 +410,9 @@ nothing (#141). A comment after the remote words (`ssh lb1 uptime # note`) is no
   looks up (`grep`, `which`, `git`, `gh` …): `uv run ssh`, `gcloud compute
   ssh`; in quoted code after `-c`, `--run` or `--`; in `find -exec`, `docker exec` or `git rebase --exec`; in the
   code of `bash -c`, `fish -C` or `eval`, in a shell's heredoc and in the
-  shell code of AppleScript's `do shell script`; as a path (`/usr/bin/ssh`)
+  shell code of AppleScript's `do shell script` (also from a heredoc, in
+  strings joined with `&` or `+`, in a JXA template and in a nested
+  `run script`); as a path (`/usr/bin/ssh`)
   or after an escape in a string (`printf '…\nssh …'`); in a command
   substitution, also inside double quotes; in a pipe into a shell; in a file
   the line writes and then runs; as a URL that `curl` or `docker -H` connects

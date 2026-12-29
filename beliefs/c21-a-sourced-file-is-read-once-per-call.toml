@@ -7,7 +7,7 @@ runner = ["tests/test_ssh_round4.py::SourcedRound4Tests::test_a_sourced_file_is_
 
 [proof]
 file = "maisecrets/ssh_consent.py"
-find = '''    if _ENV_CACHE is not None:
-        if word not in _ENV_CACHE:'''
+find = '''    if env is not None:
+        if word not in env:'''
 replace = '''    if False:
-        if word not in _ENV_CACHE:'''
+        if word not in env:'''
