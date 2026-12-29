@@ -133,6 +133,12 @@ class WaitTests(unittest.TestCase):
             with self.subTest(given=given):
                 self.assertEqual(self.run_call(http_error(429, given))[2], [5])
 
+    def test_a_retry_after_of_more_than_nine_digits_falls_back(self):
+        """#308: ten digits are no wait anybody means; the default wait, not a wait of years or a failure."""
+        self.assertIsNone(fr.retry_after(http_error(429, "1234567890")))
+        self.assertEqual(self.run_call(http_error(429, "1234567890")), ("done", 2, [5]))
+        self.assertEqual(fr.retry_after(http_error(429, "000000009")), 9.0, "nine digits are a number")
+
     def test_a_retry_after_date_in_the_past_asks_for_no_wait(self):
         self.assertEqual(self.run_call(http_error(503, "Wed, 21 Oct 2026 07:28:00 GMT")), ("done", 2, [0.0]))
 
@@ -195,7 +201,7 @@ class GitTests(unittest.TestCase):
 class PublishReadTests(unittest.TestCase):
     """sort_format_watch._request: a read tries again after a 504 and a broken connection, a write does not."""
 
-    def call(self, method, *failures):
+    def call(self, method, *failures, once=False):
         urlopen, sent = opener(*failures, body=b'[{"iid": 1}]')
         now = [1000.0]
 
@@ -205,7 +211,8 @@ class PublishReadTests(unittest.TestCase):
                 mock.patch.object(sfw.time, "monotonic", lambda: now[0]), \
                 mock.patch.dict(sfw.os.environ, {"FORMAT_WATCH_TOKEN": "test-token-not-real"}):
             try:
-                got = sfw._api(method, "/issues?state=all", None if method == "GET" else {"x": 1})
+                got = sfw._request(method, "/issues?state=all", None if method == "GET" else {"x": 1},
+                                   once=once)[0]
             except Exception as e:  # noqa: BLE001
                 got = e
         return got, len(sent)
@@ -220,6 +227,16 @@ class PublishReadTests(unittest.TestCase):
             with self.subTest(failure=failure):
                 got, sent = self.call("POST", failure)
                 self.assertEqual((isinstance(got, Exception), sent), (True, 1))
+
+    def test_a_single_send_request_is_never_sent_again(self):
+        """#308: GitLab can make the issue and still answer 429; with once=True no answer sends it again."""
+        self.assertEqual(self.call("POST", 429), ([{"iid": 1}], 2), "without once a 429 is waited out")
+        for method in ("POST", "GET"):
+            for failure in (429, 503, urllib.error.URLError("refused")):
+                with self.subTest(method=method, failure=failure):
+                    got, sent = self.call(method, failure, once=True)
+                    self.assertEqual((isinstance(got, Exception), sent), (True, 1))
+        self.assertEqual(self.call("POST", once=True), ([{"iid": 1}], 1))
 
 
 if __name__ == "__main__":

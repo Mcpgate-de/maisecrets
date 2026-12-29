@@ -179,7 +179,7 @@ and OpenAI plugin directories.
   themselves (a source or catalog not read, a crash), and the publisher only on its own failure. Every upstream fetch
   of these jobs and of `format_watch` tries again after an HTTP 429, a 5xx or a broken connection
   (`scripts/_fetch_retry.py`: 3 tries, Retry-After honoured, at most 120 s of waits); a write to GitLab only after a
-  429, as the server may have made the issue.
+  429, as the server may have made the issue. The POST of the weekly issue goes out once, also after a 429 (#308).
 - **The extended baseline adds the newer sets.** `scripts/extended_baseline.py CANDIDATE OUT --v3 GATE_OUT` takes the
   gate's V3 results and adds, each in a section of its own: the other scanners of V3 (a stored result of 2026-10-21 is
   reused only when its cases, scoring, configuration and scanner version are unchanged, else the scanner runs again),

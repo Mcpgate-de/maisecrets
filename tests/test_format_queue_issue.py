@@ -9,6 +9,8 @@ import datetime
 import email.message
 import io
 import json
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -52,9 +54,11 @@ class FakeGitLab:
     def __init__(self, issues=(), post_fails=(), made_anyway=False, shows_after=0):
         self.issues, self.writes = [dict(i) for i in issues], []
         self.post_fails, self.made_anyway, self.shows_after = list(post_fails), made_anyway, shows_after
-        self.hidden = None
+        self.hidden, self.post_once = None, []
 
-    def request(self, method, path, data=None, deadline=None):
+    def request(self, method, path, data=None, deadline=None, once=False):
+        if method == "POST":
+            self.post_once.append(once)
         if method == "GET":
             if self.hidden is not None:
                 if self.shows_after <= 0:
@@ -188,6 +192,88 @@ class TextTests(unittest.TestCase):
         self.assertIn("- and 7 more in the artifact of coverage_drift", text)
         self.assertNotIn(f"`r{fq.MAX_LINES}`", text)
 
+    def test_the_cut_total_adds_every_section(self):
+        gaps = [("gitleaks", f"g{i}") for i in range(fq.MAX_LINES + 1)]
+        candidates = [("gitleaks", f"c{i}") for i in range(fq.MAX_LINES + 2)]
+        self.assertIn("… 3 more items cut", fq.description(None, drift(gaps=gaps, candidates=candidates), []))
+
+    def test_the_cut_total_counts_every_omitted_draft(self):
+        """#308 point 6: the drafts past MAX_LINES, and all drafts when the block does not fit."""
+        drafts = [f"rule-{i}  x" for i in range(fq.MAX_LINES + 5)]
+        self.assertIn("… 5 more items cut", fq.description(intake(), None, drafts))
+        with mock.patch.object(fq, "MAX_DESCRIPTION", 3_000), mock.patch.object(fq, "RESERVE", 1_000):
+            text = fq.description(intake(), None, ["x" * 60] * 400)
+        self.assertIn("the drafts do not fit here", text)
+        self.assertIn("… 400 more items cut", text)
+
+    def test_a_url_loses_its_userinfo_query_and_fragment(self):
+        user, word = "us" + "er", "pa" + "55"   # from parts: no credential shape in the tree
+        items = [{"kind": "feed", "source": "github-changelog", "item": "a",
+                  "url": f"https://{user}:{word}" + "@github.blog/changelog/x?sig=abc123#frag"},
+                 {"kind": "feed", "source": "acme", "item": "b", "url": f"https://{user}@evil.example/y?k=v#f"},
+                 {"kind": "report", "source": "github-issue", "item": "c", "url": "https://github.com/o/r/issues/2#x"}]
+        text = fq.description(intake(items=items), None, [])
+        self.assertIn(" https://github.blog/changelog/x\n", text, "a link on the feed's host, cut")
+        self.assertIn("`https://evil.example/y`", text)
+        self.assertIn(" https://github.com/o/r/issues/2\n", text)
+        for gone in (user, word, "sig=", "abc123", "frag", "k=v", "#x"):
+            self.assertNotIn(gone, text)
+        self.assertEqual(fq.bare("//a:b@host.example/p?q"), "//host.example/p")
+        self.assertEqual(fq.bare("https://host.example:8443/p/q"), "https://host.example:8443/p/q")
+        for lead in (" ", "\t", "\n", "\u00a0", "\x00", "\x01", "\x1f", "\x01 \u00a0"):   # urlsplit/code() drop these
+            self.assertEqual(fq.bare(f"{lead}https://{user}:{word}@host.example/p"), "https://host.example/p")
+        for odd in (f"ht\ttps://{user}:{word}@host.example/p", f"https:/\t/{user}:{word}@host.example/p",
+                    f"https:/\n/{user}:{word}@host.example/p", f"https://{user}:{word}\r@host.example/p"):
+            self.assertEqual(fq.bare(odd), "https://host.example/p", "urlsplit drops tab, CR and LF")
+        self.assertEqual(fq.bare("https://host.example/a//b@c"), "https://host.example/a//b@c", "an @ in the path")
+        self.assertEqual(fq.bare("releases//build@v1/file"), "releases//build@v1/file", "no authority: no userinfo")
+
+    def test_a_port_on_a_trusted_host_keeps_the_link(self):
+        items = [{"kind": "report", "source": "github-issue", "item": "a", "url": "https://github.com:443/o/r/issues/3"},
+                 {"kind": "feed", "source": "github-changelog", "item": "b", "url": "https://github.blog:8443/c/y"}]
+        text = fq.description(intake(items=items), None, [])
+        self.assertIn(" https://github.com:443/o/r/issues/3\n", text)
+        self.assertIn(" https://github.blog:8443/c/y\n", text)
+
+    def test_a_url_that_is_no_plain_url_is_code_on_a_trusted_host_too(self):
+        items = [{"kind": "report", "source": "github-issue", "item": "a", "url": "https://github.com/o/r/issues/(4)"}]
+        self.assertIn("`https://github.com/o/r/issues/(4)`", fq.description(intake(items=items), None, []))
+
+    def test_a_feed_url_is_a_link_only_on_the_host_of_its_own_feed(self):
+        items = [{"kind": "feed", "source": "github-changelog", "item": "a", "url": "https://vercel.com/changelog/z"}]
+        self.assertIn("`https://vercel.com/changelog/z`", fq.description(intake(items=items), None, []),
+                      "the host of another feed is no link for this one")
+
+    def test_the_heading_of_an_unknown_kind_is_code(self):
+        items = [{"kind": "@all /close", "source": "s", "item": "a", "url": "", "date": ""}]
+        self.assertIn("### `@all /close` (1)", fq.description(intake(items=items), None, []))
+
+    def test_upstream_text_outside_the_rows_stays_within_the_budget(self):
+        """#308 point 3: the heading of an unknown kind, the artifact job URL and the pipeline line."""
+        kinds = [{"kind": f"k{i:02d}" + "x" * 150, "source": "src", "item": "a", "url": "", "date": ""}
+                 for i in range(50)]
+        long_job = "https://gitlab.example.com/" + "a" * 5_000 + "/-/jobs/1"
+        long_pipeline = "https://gitlab.example.com/" + "p" * 5_000
+        with mock.patch.object(fq, "MAX_DESCRIPTION", 3_000), mock.patch.object(fq, "RESERVE", 1_000), \
+                mock.patch.dict(fq.os.environ, {"CI_SERVER_HOST": "gitlab.example.com"}):
+            text = fq.description(intake(items=kinds, job_url=long_job), None, [], long_pipeline)
+        self.assertLessEqual(len(text), 3_000)
+        self.assertNotIn(long_job, text)
+        self.assertNotIn(long_pipeline, text)
+        shown = sum(line.startswith("- `src`") for line in text.splitlines())
+        self.assertLess(shown, 50)
+        self.assertIn(f"… {50 - shown} more items cut", text)
+        with mock.patch.dict(fq.os.environ, {"CI_SERVER_HOST": "gitlab.example.com"}):
+            text = fq.description(intake(job_url=JOB), None, [], "https://gitlab.example.com/g/p/-/pipelines/7")
+        self.assertIn("Pipeline: https://gitlab.example.com/g/p/-/pipelines/7", text)
+        self.assertIn(f"- format_intake: {JOB}/artifacts/browse", text)
+
+    def test_a_time_past_the_first_or_last_utc_day_is_now(self):
+        today = datetime.datetime.now(datetime.timezone.utc).date()
+        for given in ("0001-01-01T00:00:00+01:00", "9999-12-31T23:00:00-02:00"):
+            with self.subTest(given=given):
+                self.assertEqual(fq.pipeline_day(given), today)
+
 
 class FileTests(unittest.TestCase):
     TITLE = "Format intake: week 2026-W53"
@@ -219,7 +305,7 @@ class FileTests(unittest.TestCase):
         self.assertEqual([m for m, _p, _d in gl.writes], ["POST"])
 
     def test_a_post_with_no_answer_is_never_sent_again(self):
-        for failure in (error(504), error(500), urllib.error.URLError("reset"), TimeoutError("read")):
+        for failure in (error(504), error(500), error(429), urllib.error.URLError("reset"), TimeoutError("read")):
             for shows_after in (0, 1, 2):
                 with self.subTest(failure=failure, shows_after=shows_after):
                     gl = FakeGitLab(post_fails=[failure], made_anyway=True, shows_after=shows_after)
@@ -242,13 +328,61 @@ class FileTests(unittest.TestCase):
             self.assertEqual(fq.main([]), 1)
         self.assertIn("outcome unknown", out.getvalue())
 
-    def test_a_refused_or_rate_limited_post_fails_at_once(self):
-        for code in (400, 403, 429):
+    def test_a_refused_post_fails_at_once(self):
+        for code in (400, 403, 422):
             with self.subTest(code=code):
                 gl = FakeGitLab(post_fails=[error(code)])
                 with self.assertRaises(urllib.error.HTTPError):
                     self.file(gl)
                 self.assertEqual(len(gl.writes), 1)
+
+    def test_the_post_is_sent_once_and_a_429_reads_the_list_again(self):
+        """#308: GitLab can make the issue and answer 429; _request must not send the POST again."""
+        gl = FakeGitLab()
+        self.file(gl)
+        self.assertEqual(gl.post_once, [True])
+        gl = FakeGitLab(post_fails=[error(429)], made_anyway=False, shows_after=0)
+        sleeps = []
+        with mock.patch.object(fq.time, "sleep", sleeps.append), self.assertRaises(fq.Unknown):
+            self.file(gl)
+        self.assertEqual(([m for m, _p, _d in gl.writes], sleeps), (["POST"], list(fq.SHOW_WAITS)))
+
+    def test_a_failed_read_or_update_after_a_post_with_no_answer_names_the_retry(self):
+        """Gate A on #308: a timeout on the list or the PUT after a 429 escaped as a traceback without the retry."""
+        def failing(method_to_fail, exc):
+            gl = FakeGitLab(post_fails=[error(429)], made_anyway=True, shows_after=0)
+            real = gl.request
+
+            def request(method, path, data=None, deadline=None, once=False):
+                if method == method_to_fail and gl.writes and gl.writes[0][0] == "POST":
+                    raise exc
+                return real(method, path, data, deadline, once)
+            gl.request = request
+            return gl
+        for method, exc, what in (("GET", TimeoutError("read"), "reading the list again failed (TimeoutError)"),
+                                  ("GET", json.JSONDecodeError("x", "", 0), "failed (JSONDecodeError)"),
+                                  ("GET", RuntimeError("pages"), "failed (RuntimeError)"),
+                                  ("PUT", TimeoutError("read"), "issue #41 shows, but updating its text failed")):
+            with self.subTest(method=method, exc=exc):
+                gl = failing(method, exc)
+                with mock.patch.object(fq.time, "sleep", lambda s: None), mock.patch.dict(
+                        fq.os.environ, {"CI_JOB_URL": JOB}), self.assertRaises(fq.Unknown) as caught:
+                    self.file(gl)
+                self.assertIn(what, str(caught.exception))
+                self.assertIn(f"Retry this job ({JOB})", str(caught.exception))
+                self.assertEqual([m for m, _p, _d in gl.writes][:1], ["POST"])
+                self.assertEqual([m for m, _p, _d in gl.writes].count("POST"), 1)
+
+    def test_an_unknown_outcome_names_the_retry_that_repairs_it(self):
+        """#308 point 5: a later pipeline has no queue of this week; a retry of the job finds the issue."""
+        gl = FakeGitLab(post_fails=[error(504)], made_anyway=True, shows_after=99)
+        with mock.patch.object(fq.time, "sleep", lambda s: None), mock.patch.dict(
+                fq.os.environ, {"CI_JOB_URL": JOB}), self.assertRaises(fq.Unknown) as caught:
+            self.file(gl)
+        self.assertIn(f"Retry this job ({JOB})", str(caught.exception))
+        gl.shows_after = 0   # the retry, in the same pipeline: the same title, and the list now shows the issue
+        self.file(gl)
+        self.assertEqual([m for m, _p, _d in gl.writes], ["POST", "PUT"])
 
 
 class MainTests(unittest.TestCase):
@@ -286,9 +420,17 @@ class MainTests(unittest.TestCase):
     def test_an_artifact_that_is_no_queue_is_red_and_files_nothing(self):
         for files in ({"drift.json": "{not json"}, {"drift.json": json.dumps({"gaps": [["a"]]})},
                       {"drift.json": json.dumps({"gaps": "x"})}, {"format-intake/queue.jsonl": "[1]\n"},
-                      {"format-intake/queue.jsonl": "", "format-intake/source.json": json.dumps({"unread": [1]})}):
+                      {"format-intake/queue.jsonl": "", "format-intake/source.json": json.dumps({"unread": [1]})},
+                      {"format-intake/queue.jsonl": "", "format-intake/source.json": json.dumps({"unread": 5})}):
             with self.subTest(files=files):
                 self.assertEqual(self.run_main(files)[:2], (1, []))
+
+    def test_a_pipeline_time_past_year_one_files_under_this_week(self):
+        files = {"drift.json": json.dumps(drift())}
+        with mock.patch.dict(fq.os.environ, {"CI_PIPELINE_CREATED_AT": "0001-01-01T00:00:00+01:00"}):
+            code, writes, _ = self.run_main(files)
+        today = datetime.datetime.now(datetime.timezone.utc).date()
+        self.assertEqual((code, writes[0][2]["title"]), (0, fq.week_title(today)))
 
     def test_a_link_is_no_artifact(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -297,6 +439,69 @@ class MainTests(unittest.TestCase):
             Path(tmp, "drift.json").symlink_to(real)
             with self.assertRaises(fq.Unreadable):
                 fq.load_drift(Path(tmp, "drift.json"))
+
+
+@unittest.skipUnless(shutil.which("sh"), "no POSIX shell")
+class JobTests(unittest.TestCase):
+    """#308 point 8: format_queue_publish stops before the script when neither producer wrote a queue."""
+
+    @staticmethod
+    def guard() -> str:
+        ci = (ROOT / ".gitlab-ci.yml").read_text(encoding="utf-8")
+        job = ci[ci.index("\nformat_queue_publish:\n"):]
+        job = job[:job.index("\n\n")]
+        steps, cur = [], None
+        for line in job[job.index("  script:\n"):].splitlines()[1:]:
+            if line.startswith("    - "):
+                cur = [line[6:].strip()]
+                steps.append(cur)
+            elif cur is not None and line.startswith("      ") and not line.strip().startswith("#"):
+                cur.append(line.strip())
+        return [" ".join(s) for s in steps]
+
+    def run_guard(self, make) -> str:
+        steps = self.guard()
+        self.assertTrue(steps[-1].startswith('FORMAT_WATCH_TOKEN="$RENOVATE_TOKEN" python3 scripts/format_queue_issue'))
+        with tempfile.TemporaryDirectory() as tmp:
+            make(Path(tmp))
+            p = subprocess.run(["sh", "-e", "-c", "\n".join(steps[:-1]) + "\necho SCRIPT"],
+                               cwd=tmp, capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return p.stdout
+
+    def test_no_queue_stops_before_the_script(self):
+        for make in (lambda d: None, lambda d: (d / "format-drafts").mkdir()):
+            with self.subTest(make=make):
+                out = self.run_guard(make)
+                self.assertIn("no format queue in this pipeline", out)
+                self.assertNotIn("SCRIPT", out)
+
+    def test_a_draft_file_runs_the_script(self):
+        """The script checks a draft (size, UTF-8, link) and is red on a bad one, as on the base (Gate A on #308)."""
+        def draft_file(d):
+            (d / "format-drafts").mkdir()
+            (d / "format-drafts" / "prefixes-draft.txt").write_bytes(b"\xff\n")
+
+        def link(d):
+            (d / "format-drafts").mkdir()
+            (d / "format-drafts" / "prefixes-draft.txt").symlink_to(d / "absent")
+
+        def directory(d):
+            (d / "format-drafts" / "prefixes-draft.txt").mkdir(parents=True)
+        for make in (draft_file, link, directory):
+            with self.subTest(make=make):
+                self.assertIn("SCRIPT", self.run_guard(make))
+
+    def test_either_queue_or_a_link_in_its_place_runs_the_script(self):
+        def intake_queue(d):
+            (d / "format-intake").mkdir()
+            (d / "format-intake" / "queue.jsonl").write_text("", encoding="utf-8")
+        for make in (intake_queue, lambda d: (d / "coverage-drift-queue.json").write_text("{}", encoding="utf-8"),
+                     lambda d: (d / "coverage-drift-queue.json").symlink_to(d / "absent"),
+                     lambda d: ((d / "format-intake").mkdir(), (d / "format-intake" / "queue.jsonl").symlink_to(
+                         d / "absent"))):
+            with self.subTest(make=make):
+                self.assertIn("SCRIPT", self.run_guard(make), "the script decides; a link there is red in it")
 
 
 if __name__ == "__main__":
