@@ -188,6 +188,9 @@ class BuiltNameLinear(unittest.TestCase):
                 with self.subTest(make(40)[:30], n=n):
                     assert_linear(self, kind, make, n)
         assert_linear(self, kind, lambda n: "q" + ("{**," + "abcdefghi" * 5 + "}") * (n // 50), 1024000)
+        # Gate B r3: at the classify level the linear rest hides the ** growth; time _built alone
+        assert_linear(self, lambda w: ssh_net._built(w, {}, set()),
+                      lambda n: "q" + ("{**," + "abcdefghi" * 5 + "}") * (n // 50), 1024000)
 
 
 if __name__ == "__main__":
