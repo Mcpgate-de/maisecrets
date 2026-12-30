@@ -241,16 +241,26 @@ d.findings("0171 4829173", channel="tool")                                      
   or the string names an IBAN, a Konto or an account) and the Markdown key/value rows. In a record a gzip run in the
   string gives the output that the record scan inflated from its pool: the step inflates no run again. A hit inside
   the string is added where it overlaps no finding (in findings_with, no key part either). Then (#284) a string
-  with a lone CR is read a second time, where a lone CR ends a line as an LF does (a CR at the end of the string
-  too); the first read keeps its hits, as a rule of your own may take a CR inside a value. The hits of #284 enter no
+  with a lone CR is read a second time, where a lone CR ends a line as an LF does (a CR at the end of the string too)
+  and a CRLF stays; a string with a CRLF takes one more read, where a lone CR ends a line and the CR of a CRLF is a
+  blank before the LF (#311: the AUTH rule allows blanks before the line end, not a CR). The offsets stay, and the
+  first read keeps its hits, as a rule of your own may take a CR inside a value. The hits of #284 enter no
   step of the release before: they wait aside until the entry point (findings, findings_with, findings_by_leaf) has
   its finished result, after this step and its spread, the password alone on a first line (#240) and its spread, the
   read of the LF copy (#253), the rest of a password around a token (#262) and, in findings_with, the name service.
   Only then a hit of the second read is added on free characters, and a hit that holds each finding it overlaps
   whole and reaches past them replaces them with one finding of its span (`requirepass <IBAN>-…` is one SECRET, not
   an IBAN and a clear tail). So each character of the release before stays masked. The hits that the read of the LF
-  copy gives are not taken. A union ends before a closing tag (`</`) in it and, with `fields=`, before a field that
-  starts inside it (at the first separator after the findings it holds: `,next=ok` after the value stays out). It is
+  copy gives are not taken. A union ends before a closing tag in it: `</`, a tag name of letters, digits, `_`,
+  `:`, `.` and `-` (a letter first, any length), blanks, `>`, with the `>` at most 64 characters past the hit; a `</`
+  with no tag name and `>` is a part of the value (#311: `requirepass <IBAN>-xyz</9x!` is one SECRET). A tag that a
+  CR or an LF splits (`</code` and `>` on the next line) is no tag: the union keeps that `</`. The hits are admitted
+  in two passes: first each hit as the release before admits it (cut at its first `</`; the reads before the read
+  of a CRLF as a blank); then, on characters that are still free only, a union widens up to the closing tag, a hit
+  that took no union tries the longer cut, and the hits of the CRLF read come in. So each character that the
+  release before masks stays masked, and the part of a union before its first `</` spreads as before. With
+  `fields=` a union ends before a field that starts inside it too (at the first separator after the findings it
+  holds: `,next=ok` after the value stays out). It is
   taken only where the string alone, read by the rules of the step and the rules of the findings in the string, gives
   the hit too, so a rule that ranks before it and holds a part of it keeps its finding. That read runs once per
   string, not once per set of rules that a union holds, and not by every rule: that would be a second full scan of

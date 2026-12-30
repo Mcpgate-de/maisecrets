@@ -1,0 +1,42 @@
+# c1-an-auth-line-with-crlf-at-a-field-start-is-masked-whole: an invariant belief. Each mutation must turn at least one owning test red, and each owning test must be red under at least one mutation.
+belief = "c1-an-auth-line-with-crlf-at-a-field-start-is-masked-whole"
+kind = "invariant"
+control = "C1"
+serves = ["M1.3"]
+statement = "In findings() with fields= and in a record scan (findings_by_leaf, with the library's label or the caller's), a Redis `AUTH <value>` line at a field start with CRLF line ends, whose value holds an IBAN, a card or a phone number, is masked whole, as with LF or a lone CR: a string with a CRLF takes one more read of the string alone, where the CR of a CRLF is a blank (the AUTH rule allows blanks before the line end, not a CR) with the same offsets. The read of #284, where a lone CR ends a line and a CRLF stays, keeps its hits: a rule that needs a CRLF after a line that a lone CR starts is found as in 0.9.69. A hit of the blank read comes in after every hit of the reads before, on free characters only, and with fields= only where the read before the text after the field gives it too. The reads cost linear time (#311)."
+runner = ["tests/test_field_lines_311.py::AnAuthLineWithCrlf::test_an_auth_line_with_crlf_is_masked_whole",
+          "tests/test_field_lines_311.py::AnAuthLineWithCrlf::test_the_second_read_keeps_the_offsets",
+          "tests/test_field_line_start_union.py::TheUnionOfAnOverlap::test_an_auth_line_with_crlf_is_masked_whole",
+          "tests/test_field_lines_311.py::NoCharacterOfBaseIsLost::test_a_rule_that_needs_a_crlf_after_a_lone_cr_line_start_keeps_its_hit",
+          "tests/test_field_lines_311.py::NoCharacterOfBaseIsLost::test_a_blank_read_hit_of_an_outer_field_takes_no_place_of_the_inner_fields_hit",
+          "tests/test_field_lines_311.py::NoCharacterOfBaseIsLost::test_a_hit_of_the_blank_read_that_the_text_after_the_field_takes_away_is_dropped"]
+
+[[proof]]
+path = "a hit of the blank read comes in after every hit of the reads before"
+file = "maisecrets/detection/field_lines.py"
+find = '''        if lone == 2:'''
+replace = '''        if False:'''
+
+[[proof]]
+path = "with fields= a hit of the blank read must stay in the read before the text after the field"
+file = "maisecrets/detection/field_lines.py"
+find = '''                    extra = [(m, md) for m, md in extra if (md, m.kind, m.start, m.end) in full]'''
+replace = '''                    extra = extra'''
+
+[[proof]]
+path = "the CR of a CRLF is a blank in the read of mode 2"
+file = "maisecrets/detection/field_lines.py"
+find = '''    return _CR_LF.sub(" ", s) if mode == 2 else s'''
+replace = '''    return s'''
+
+[[proof]]
+path = "a string with a CRLF and no lone CR takes the second read"
+file = "maisecrets/detection/field_lines.py"
+find = '''    if "\r" not in part:   # as _alone reads it: the string first, then its tail'''
+replace = '''    if "\r" not in part or not _LONE_CR.search(part):'''
+
+[[proof]]
+path = "the read where a lone CR ends a line keeps each CRLF; the blank read is one more read"
+file = "maisecrets/detection/field_lines.py"
+find = '''    return tuple(n for n, rx in ((1, _LONE_CR), (2, _CR_LF)) if rx.search(part))'''
+replace = '''    return (2,) if "\r" in part else ()'''

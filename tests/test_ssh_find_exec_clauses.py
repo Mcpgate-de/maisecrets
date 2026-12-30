@@ -507,11 +507,17 @@ class FindQuotedWordTests(unittest.TestCase):
         from maisecrets import ssh_net
         with mock.patch.object(ssh_net, "after", lambda command, parse, verdict, *a, **k: verdict):
             for launcher in self.LAUNCHERS:
-                for name in ("s''sh", "s''cp"):
+                for name in ("s''sh", "s''cp", "$'\\x73sh'"):
                     line = f"find . -exec {launcher} {name} h reboot \\;"
                     with self.subTest(line=line):
                         self.assertEqual(kind(line), "unknown")
-            self.assertEqual(kind("find . -exec sudo --user root ls \\;"), "none")
+                with self.subTest(launcher=launcher):
+                    self.assertEqual(kind(f"ssh h uptime; find . -exec {launcher} s''sh h reboot \\;"), "unknown")
+                    self.assertEqual(kind(f"find . -exec {launcher} ls \\;"), "none")
+            # the find rule itself asks, not a later rule of the reader (#309, Gate A of !1039)
+            line = "find . -exec sudo --user root s''sh h reboot \\;"
+            whys = [c.why for c in ssh_consent.classify(line, parse).calls]
+            self.assertIn("'ssh' started by find, its name in quotes", whys)
 
     def test_quoted_code_in_a_clause_asks(self):
         for line in ("find . -exec env -S 's''sh h reboot' \\;", "find . -exec sh -c 's''sh h reboot' \\;",
