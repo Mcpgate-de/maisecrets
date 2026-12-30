@@ -805,16 +805,20 @@ class _Keeper:
             s, e = self.words.widen(s, e)
             if s >= e:
                 continue                          # white space only: no word to take
+            ghost = False
             if type_ == "NAME" and is_no_person_in(self.text, s, e, brand=not self._after_a_name(s, name_ends)):
-                continue                          # a product, a greeting, a UI label word or a company is no person
-            if _overlaps(self.occ, self.ends, s, e):
+                if not _is_mixed_acronym(self.text[s:e]):
+                    continue                      # a product, a greeting, a UI label word or a company is no person
+                ghost = True                      # #315: it holds its place as before, so a wider span that overlaps
+            if _overlaps(self.occ, self.ends, s, e):   # it never takes the place of a span kept beside it
                 continue
             taken = self.taken
             i = bisect.bisect_left(taken, (s, e))
             if (i > 0 and taken[i - 1][1] > s) or (i < len(taken) and taken[i][0] < e):
                 continue
             taken.insert(i, (s, e))
-            kept.append((s, e, type_, score))
+            if not ghost:
+                kept.append((s, e, type_, score))
         return kept
 
     def _after_a_name(self, s: int, name_ends: set) -> bool:
@@ -1040,7 +1044,8 @@ def _is_mixed_acronym(span: str) -> bool:
     word = unicodedata.normalize("NFC", word)
     if not (4 <= len(word) <= 5 and word.isalpha() and all(c.isupper() or c.islower() for c in word)):
         return False
-    shape = "".join("U" if c.isupper() or c == "\u00df" else "l" for c in word)   # a sharp s has no capital
+    # a letter outside ASCII counts as a capital: an upper-casing of ASCII only leaves it small (MUÑOZ, GROß)
+    shape = "".join("U" if c.isupper() or not c.isascii() else "l" for c in word)
     return shape.count("U") >= 3 and "l" in shape and _CAPS_SURNAME_RE.fullmatch(shape) is None
 
 
