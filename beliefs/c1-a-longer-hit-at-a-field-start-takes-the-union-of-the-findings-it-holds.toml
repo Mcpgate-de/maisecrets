@@ -290,6 +290,12 @@ find = '''    times, chars_of = (d._spare_time, d._spare_chars) if SPARE_READ.ge
 replace = '''    times, chars_of = d._regex_time, d._regex_chars'''
 
 [[proof]]
+path = "a reset in the read of the CR of a CRLF as a blank leaves the sums the read began with"
+file = "maisecrets/detection/core.py"
+find = '''            took, ran_over = times.get(rule.id, 0.0), chars_of.get(rule.id, 0)'''
+replace = '''            took, ran_over = (d._spare_time if SPARE_READ.get() else d._regex_time)[rule.id], chars_of[rule.id]'''
+
+[[proof]]
 path = "a cut in the admission reads no string that a spread may reach"
 file = "maisecrets/detection/leaves.py"
 find = '''            read = [x for x in every if leaf_key(x) not in waits and runs.isdisjoint(_RUN.findall(x.value))]'''
