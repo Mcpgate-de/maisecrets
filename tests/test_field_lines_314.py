@@ -27,7 +27,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _isolate  # noqa: E402,F401  first: a temp vault home, never the real one
 
 from _timing import assert_linear  # noqa: E402
-from maisecrets.detection import NO_REFERENCES, NO_SOURCES, Active, Detector, Host, leaves  # noqa: E402
+from unittest import mock  # noqa: E402
+from maisecrets.detection import (NO_REFERENCES, NO_SOURCES, Active, Detector, Host, Sources, core, leaves,  # noqa: E402
+                                  user_rule)
 
 SSNS = ("-".join(("987", "65", "4320")), "-".join(("536", "22", "8726")))
 ENDS = {"lf": "\n", "crlf": "\r\n", "cr": "\r"}
@@ -52,7 +54,28 @@ def with_fields(d, key: str, value: str, remote: bool = False) -> list:
     return sorted((m.start - len(pre), m.end - len(pre), m.type) for m in got if m.end > len(pre))
 
 
+_WORD = r"(SSN)(?=:)"
+_HEAD = r"(?m)^(SSN: \d{3})"
+
+
+def _own_rules(*rules) -> Detector:
+    """A detector with rules of your own: a pattern (str) is a rule `synth-<n>` of type SECRET for the word ssn."""
+    made = [user_rule(f"synth-{i}", "SECRET", r, keywords=("ssn",), secret_group=1) if isinstance(r, str) else r
+            for i, r in enumerate(rules)]
+
+    class Given(Sources):
+        def user_rules(self):
+            return made
+    return Detector(regions=Active(regions=("generic",), languages=("en",), source="test"), sources=Given(),
+                    references=NO_REFERENCES, host=Host(user="", year=2026))
+
+
 def reads(d, key: str, value: str) -> dict:
+    with mock.patch.object(core, "USER_RULE_BUDGET", 60.0):
+        return _reads(d, key, value)
+
+
+def _reads(d, key: str, value: str) -> dict:
     return {"by_leaf": by_leaf(d, key, value), "fields": with_fields(d, key, value),
             "findings_with": with_fields(d, key, value, remote=True)}
 
@@ -96,6 +119,11 @@ class AKeyValueLineAtAFieldStart(unittest.TestCase):
             with self.subTest(key=key):
                 self.assertEqual(by_leaf(self.d, key, text), [(start, start + len(SSNS[0]), "ID_NUMBER")])
                 self.assertEqual(with_fields(self.d, key, text), [(start, start + len(SSNS[0]), "ID_NUMBER")])
+                whole = key + ": " + text
+                raw = [m for m in self.d.findings(whole, "tool", fields=[(len(key) + 2, len(whole), (key,))])
+                       if m.kind == "kv-personal-field"]
+                self.assertEqual([(m.start - len(key) - 2, m.end - len(key) - 2) for m in raw],
+                                 [(start, start + len(SSNS[0]))])
 
     def test_a_record_of_two_lines_in_the_string_reads_as_before(self):
         text = "SSN: " + SSNS[0] + "\nCity: Berlin\nok then"
@@ -107,35 +135,60 @@ class AKeyValueLineAtAFieldStart(unittest.TestCase):
 
     def test_a_union_of_the_read_before_stays_whole(self):
         # a rule of your own that anchors at a line start finds `SSN: 987` at the field start and holds the finding
-        # of another rule of your own (`SSN`): its union (#284) masks the line, as in 0.9.70
-        from unittest import mock
-        from maisecrets.detection import Sources, core, user_rule
-        word = user_rule("synth-word", "SECRET", r"(SSN)(?=:)", keywords=("ssn",), secret_group=1)
-        head = user_rule("synth-head", "SECRET", r"(?m)^(SSN: \d{3})", keywords=("ssn",), secret_group=1)
-
-        class Given(Sources):
-            def user_rules(self):
-                return [head, word]
-        d = Detector(regions=Active(regions=("generic",), languages=("en",), source="test"), sources=Given(),
-                     references=NO_REFERENCES, host=Host(user="", year=2026))
+        # of another rule of your own (`SSN`): its union (#284) masks the line, as in 0.9.70. The hit after the label
+        # line comes last, on free characters only: it never stops the union
         text = "SSN: " + SSNS[0] + "\nok then"
+        for how, got in reads(_own_rules(_HEAD, _WORD), KEYS[0], text).items():
+            with self.subTest(read=how):
+                covered = {i for s, e, _t in got for i in range(s, e)}
+                self.assertLessEqual(set(range(0, 16)), covered)
+
+    def test_the_hit_after_the_label_line_comes_in_beside_a_finding_of_the_read_before(self):
+        # the other order: `SSN` alone is the finding of before, and the SSN after the label line is added
+        text = "SSN: " + SSNS[0] + "\nok then"
+        start = text.index(SSNS[0])
+        for how, got in reads(_own_rules(_WORD, _HEAD), KEYS[0], text).items():
+            with self.subTest(read=how):
+                self.assertIn((start, start + len(SSNS[0]), "ID_NUMBER"), got)
+                self.assertIn((0, 3, "SECRET"), got)
+
+    def test_a_value_after_the_label_line_never_takes_the_place_of_a_spread_value(self):
+        # Gate A of #314: the value of a rule of your own at a field start spreads into a third field first; the
+        # address after the label line, which holds that place too, comes in later on free characters only
+        d = _own_rules(user_rule("synth-old", "SECRET", r"(?m)^OLD: (Street-Alpha9)", keywords=("old",),
+                                 secret_group=1))
+        obj = {"SSN: " + SSNS[0]: "Address: 10  Maple  Street\nok then", "Note: x": "OLD: Street-Alpha9\nok then",
+               "note": "10  Maple  Street-Alpha9"}
         with mock.patch.object(core, "USER_RULE_BUDGET", 60.0):
-            for how, got in reads(d, KEYS[0], text).items():
-                with self.subTest(read=how):
-                    covered = {i for s, e, _t in got for i in range(s, e)}
-                    self.assertLessEqual(set(range(0, 16)), covered)
+            got = leaves.findings_by_leaf(d, obj, "tool", label=lambda path: str(path[-1]))
+        third = sorted((m.start, m.end, m.kind) for leaf, m in got if leaf is not None and leaf.path == ("note",))
+        self.assertEqual(third, [(11, 24, "user:synth-old")])   # b0e4a92b: (0, 17) the address, `-Alpha9` in clear
 
-    def test_a_hit_after_the_label_line_that_overlaps_a_hit_of_the_read_before_is_dropped(self):
-        # a hit of the read before that overlaps a finding waits for the union of #284; a hit after the label line
-        # that took its characters first could stop that union
-        from maisecrets.detection import core, field_lines
+    def test_a_long_label_line_is_read_up_to_the_look_back(self):
+        # a label line of 300 characters is a key/value line too (the look-back is 1,024 characters)
+        key = "Kontakt: " + "Details " * 37
+        text = "SSN: " + SSNS[0] + "\nok then"
+        start = text.index(SSNS[0])
+        self.assertEqual(with_fields(self.d, key.strip(), text), [(start, start + len(SSNS[0]), "ID_NUMBER")])
+        self.assertEqual(with_fields(self.d, "Kontakt: " + "D" * 1100, text), [])
 
-        def hit(a, b):
-            return core.Match("kv-personal-field", "ID_NUMBER", "x" * (b - a), a, b)
-        more = [hit(0, 3), hit(5, 16), hit(20, 24), hit(30, 31)]
-        reads_before = [hit(2, 4), hit(10, 12), hit(24, 30)]
-        self.assertEqual([(m.start, m.end) for m in field_lines._apart(more, reads_before)], [(20, 24), (30, 31)])
-        self.assertEqual(field_lines._apart(more, []), more)
+    def test_many_fields_whose_values_share_every_run_cost_linear_time(self):
+        # Gate A of #314: addresses that differ in their blanks only share each run of letters and digits; the
+        # spread of the values after the label line looked at each value for each field
+        import itertools
+
+        def make(n):
+            obj = {}
+            for i, w in zip(range(n), itertools.product(range(2, 10), repeat=5)):
+                sp = [" " * k for k in w]
+                obj[f"SSN: {SSNS[0]} #{i}"] = ("Address: 10" + sp[0] + "Maple" + sp[1] + "Oak" + sp[2] + "Pine" + sp[3]
+                                               + "Cedar" + sp[4] + "Street\nok then")
+            return obj
+
+        def run(obj):
+            got = leaves.findings_by_leaf(self.d, obj, "tool", label=lambda path: str(path[-1]))
+            self.assertEqual(sum(m.type == "ADDRESS" for _l, m in got), len(obj))
+        assert_linear(self, run, make, 4096, hang=40.0, wall=120.0)
 
     def test_many_fields_under_a_key_value_label_cost_linear_time(self):
         def make(n):

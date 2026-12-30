@@ -185,7 +185,8 @@ def _alone(part: str, on: frozenset, channel: str, path: str, tail: str, fixture
             for m in hits if 1 <= m.start and m.end <= len(part) + 1]
 
 
-_LEAD_MAX = 1024   # a key/value line is shorter (personal._KV_LINE_RE); a longer label line is not read
+_LEAD_MAX = 1024   # the look-back for a label line (#314), a limit of this step: a longer one is not read
+_LEAD = 3   # the mode of a hit after the label line: admitted after every other hit, unions too (_admit)
 
 
 def _lead(line: str) -> str:
@@ -218,18 +219,6 @@ def _after_lead(part: str, lead: str, channel: str, path: str, tail: str, fixtur
         core._IN_SCAN.reset(inner)
     return [core.Match(m.kind, m.type, _text_of(m, w, lf), m.start - k, m.end - k, m.score, m.label) for m in hits
             if k <= m.start and m.end <= k + len(part) and not (fixtures and core.is_fixture(m, w, path))]
-
-
-def _apart(more: list, reads: list) -> list:
-    """The hits of `more` that overlap no hit of `reads`: a read before keeps its place (#314)."""
-    spans = sorted((m.start, m.end) for m in reads)
-    starts, reach = _reach(spans)
-    out = []
-    for m in more:
-        j = bisect.bisect_left(starts, m.end)
-        if not (j and reach[j - 1] > m.start):
-            out.append(m)
-    return out
 
 
 def _text_of(m, w: str, lf: str) -> str:
@@ -467,7 +456,8 @@ def _admit(text: str, size: int, found: list, firm, items, whole: dict, on, chan
     findings_with). Returns (the hits added and unions, the id() of the findings they replaced).
     #311, in two passes: first each item as 0.9.69 admits it (its cut at the first `</`, the reads before mode 2);
     then, on characters still free only, a union widens up to a closing tag (_cut), an item with no union there tries
-    that cut, and the hits of mode 2 come in. So each character that 0.9.69 masks stays masked (codex round 3)."""
+    that cut, and the hits of mode 2 come in. So each character that 0.9.69 masks stays masked (codex round 3).
+    #314: a hit after the label line (_LEAD) comes in last of all, on free characters only."""
     taken, out, sets, inside = _Taken(firm, size, found), [], {}, None
 
     def ok(a, part, tails, m, lone) -> bool:
@@ -486,9 +476,12 @@ def _admit(text: str, size: int, found: list, firm, items, whole: dict, on, chan
             sets[mode] = whole[key]
         return (m.kind, m.start - a, m.end - a) in sets[mode]
 
-    firsts, later, wide = None, [], []
+    firsts, later, wide, last = None, [], [], []
     for item in items:
         a, part, tails, m, lone = item
+        if lone == _LEAD:   # #314: last, on characters that every other hit left free
+            last.append(item[3])
+            continue
         if lone == 2:
             later.append(item)
             continue
@@ -516,6 +509,7 @@ def _admit(text: str, size: int, found: list, firm, items, whole: dict, on, chan
         hit, group = _held(_cut(m, text), taken, text, starts)
         if group and ok(*item):
             out.append(_union(m, *taken.widen(hit), text))
+    out += [m for m in last if taken.take(m.start, m.end)]
     return out, taken.gone
 
 
@@ -1078,7 +1072,6 @@ def _lines_added(text: str, hits: list, fields, channel: str = "tool", path: str
         return hits
     token = core._deadline.set_for(deadline)
     out, budget, seen, far, todo = list(hits), _NESTED_READS * len(text) + 4096, {}, 0, []
-    leads: list = []   # #314: after every read before, on free characters only
     taken = _Taken([(m.start, m.end) for m in hits] + [(m.start, m.end) for m in also], len(text))
     try:
         on = _enabled()
@@ -1108,14 +1101,11 @@ def _lines_added(text: str, hits: list, fields, channel: str = "tool", path: str
             ls = max(text.rfind("\n", max(0, a - _LEAD_MAX - 1), a), text.rfind("\r", max(0, a - _LEAD_MAX - 1), a))
             lead = _lead(text[ls + 1:a]) if ls >= 0 or a <= _LEAD_MAX else ""
             if lead:   # #314: the label line is a key/value line of its own
-                if (lead, part, tail) not in seen:
-                    more = _after_lead(part, lead, channel, path, "", False)
-                    if more and tail:
-                        full = {(m.kind, m.start, m.end) for m in _after_lead(part, lead, channel, path, tail, False)}
-                        more = [m for m in more if (m.kind, m.start, m.end) in full]
-                    seen[lead, part, tail] = _apart(more, got + [m for m, _md in extra])
-                leads.append((a, seen[lead, part, tail]))
-        out += _kept(text, path, taken, todo + leads, items)
+                if (lead, part) not in seen:   # a hit is in the first line, which ends inside the span
+                    seen[lead, part] = [(m, _LEAD) for m in _after_lead(part, lead, channel, path, "", False)]
+                if seen[lead, part]:   # admitted last, as the hits of #284 (aside)
+                    todo.append((a, [], seen[lead, part], part, ()))
+        out += _kept(text, path, taken, todo, items)
     except core.ScanIncomplete as cut:   # the spans read before the cut keep their hits; the cut read gives none
         out += _kept(text, path, taken, todo)
         raise core.ScanIncomplete(sorted(out, key=lambda m: (m.start, m.end)), cut.reason) from None
@@ -1178,16 +1168,17 @@ def record_added(found: list, every: list, lab, channel: str, kwargs: dict, late
             lead = _lead(f"{lab(leaf.path)}: ")   # the label line as the scan of before writes it (leaves._lines)
             if lead and (lead, leaf.value) not in seen:   # #314: a key/value line of its own
                 v, p = leaf.value, kwargs.get("path", "")
-                seen[lead, v] = _apart(_after_lead(v, lead, channel, p, "\n"), got + [m for m, _md in extra])
+                seen[lead, v] = _after_lead(v, lead, channel, p, "\n")
             taken = _Taken([(m.start, m.end) for m in mine.get(id(leaf), [])], len(leaf.value) + 1)
             for m in got:
                 if taken.take(m.start, m.end):
                     new.append((leaf, m))
                 elif later is not None:
                     later.append((leaf, m, False))
-            new += [(leaf, m) for m in (seen[lead, leaf.value] if lead else ()) if taken.take(m.start, m.end)]
             if later is not None:
                 later += [(leaf, m, mode) for m, mode in extra]
+                # #314: admitted last (record_union), spread as found into free characters only
+                later += [(leaf, m, _LEAD) for m in (seen[lead, leaf.value] if lead else ())]
     except core.ScanIncomplete as cut:
         left = {id(x) for x in todo[i:]}
         raise core.ScanIncomplete(found + new, cut.reason, [x for x in every if id(x) not in left]) from None

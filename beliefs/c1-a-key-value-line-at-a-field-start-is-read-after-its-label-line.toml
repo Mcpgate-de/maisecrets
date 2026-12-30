@@ -3,10 +3,11 @@ belief = "c1-a-key-value-line-at-a-field-start-is-read-after-its-label-line"
 kind = "invariant"
 control = "C1"
 serves = ["M1.3"]
-statement = "In a record scan (findings_by_leaf with the caller's label) and in findings() and findings_with() with fields=, a personal key/value line as the first line of a multi-line field (`SSN: <number>`) is found as after a line break, where the field's label line is a key/value line of its own (`Kontakt: Details:`, `Feld=Wert:`, a key with `:` or `=`) and the string's first line is a key/value line: the step of #245 reads the string once more after that label line and a line break, by the key/value reader only, with a lone CR as a line end and the CR of a CRLF as a blank (the same offsets). A hit counts only inside the string, comes in after every read before on free characters only, never where it overlaps a hit of a read before of that string, and with fields= only where the read with the text after the field gives it too. A label line with no value of its own (`notes:`) adds no read. The reads cost linear time (#314)."
+statement = "In a record scan (findings_by_leaf with the caller's label) and in findings() and findings_with() with fields=, a personal key/value line as the first line of a multi-line field (`SSN: <number>`) is found as after a line break, where the field's label line is a key/value line of its own (`Kontakt: Details:`, `Feld=Wert:`, a key with `:` or `=`; looked for up to 1,024 characters back, a limit of the step) and the string's first line is a key/value line: the step of #245 reads the string once more after that label line and a line break, by the key/value reader only, with a lone CR as a line end and the CR of a CRLF as a blank (the same offsets). A hit counts only inside the string, and only on characters still free. In a record scan it goes aside with the hits of #284 and is admitted last, after every step, every union and every spread; its value then spreads as found (exact) into free characters only, so it never takes the place of a finding, a union or a spread value of before. With fields= it goes aside the same way. A label line with no value of its own (`notes:`) adds no read. The reads cost linear time, also for many values that share every run (#314)."
 runner = ["tests/test_field_lines_314.py::AKeyValueLineAtAFieldStart::test_the_line_at_the_field_start_is_found_as_after_a_line_break",
-          "tests/test_field_lines_314.py::AKeyValueLineAtAFieldStart::test_a_hit_after_the_label_line_that_overlaps_a_hit_of_the_read_before_is_dropped",
-          "tests/test_field_lines_314.py::AKeyValueLineAtAFieldStart::test_the_label_line_itself_is_never_a_finding_of_the_string"]
+          "tests/test_field_lines_314.py::AKeyValueLineAtAFieldStart::test_the_label_line_itself_is_never_a_finding_of_the_string",
+          "tests/test_field_lines_314.py::AKeyValueLineAtAFieldStart::test_a_value_after_the_label_line_never_takes_the_place_of_a_spread_value",
+          "tests/test_field_lines_314.py::AKeyValueLineAtAFieldStart::test_a_long_label_line_is_read_up_to_the_look_back"]
 
 [[proof]]
 path = "a label line that is a key/value line of its own is read"
@@ -15,16 +16,22 @@ find = '''    return line if m and m.end() == len(s) else ""'''
 replace = '''    return ""'''
 
 [[proof]]
-path = "a record scan adds the hits after the label line"
+path = "a record scan admits the hits after the label line last"
 file = "maisecrets/detection/field_lines.py"
-find = '''            new += [(leaf, m) for m in (seen[lead, leaf.value] if lead else ()) if taken.take(m.start, m.end)]'''
-replace = '''            new += []'''
+find = '''                later += [(leaf, m, _LEAD) for m in (seen[lead, leaf.value] if lead else ())]'''
+replace = '''                later += []'''
 
 [[proof]]
-path = "fields= adds the hits after the label line"
+path = "a record scan does not add the hits after the label line before the spread of the step"
 file = "maisecrets/detection/field_lines.py"
-find = '''                leads.append((a, seen[lead, part, tail]))'''
-replace = '''                leads.append((a, []))'''
+find = '''                later += [(leaf, m, _LEAD) for m in (seen[lead, leaf.value] if lead else ())]'''
+replace = '''                new += [(leaf, m) for m in (seen[lead, leaf.value] if lead else ()) if taken.take(m.start, m.end)]'''
+
+[[proof]]
+path = "fields= admits the hits after the label line"
+file = "maisecrets/detection/field_lines.py"
+find = '''                    seen[lead, part] = [(m, _LEAD) for m in _after_lead(part, lead, channel, path, "", False)]'''
+replace = '''                    seen[lead, part] = []'''
 
 [[proof]]
 path = "a lone CR ends a line in the read after the label line"
@@ -33,13 +40,13 @@ find = '''    lf = _second(w)'''
 replace = '''    lf = w'''
 
 [[proof]]
-path = "a hit that overlaps a hit of a read before is dropped"
-file = "maisecrets/detection/field_lines.py"
-find = '''        if not (j and reach[j - 1] > m.start):'''
-replace = '''        if True:'''
-
-[[proof]]
 path = "only a hit inside the string counts"
 file = "maisecrets/detection/field_lines.py"
 find = '''            if k <= m.start and m.end <= k + len(part) and not (fixtures and core.is_fixture(m, w, path))]'''
 replace = '''            if not (fixtures and core.is_fixture(m, w, path))]'''
+
+[[proof]]
+path = "the label line is looked for up to 1,024 characters back"
+file = "maisecrets/detection/field_lines.py"
+find = '''_LEAD_MAX = 1024   # the look-back for a label line (#314), a limit of this step: a longer one is not read'''
+replace = '''_LEAD_MAX = 64'''
