@@ -433,7 +433,8 @@ nothing (#141). A comment after the remote words (`ssh lb1 uptime # note`) is no
   `${…}` that changes a value (`${x/X/s}`), an array join, a glob behind a
   launcher with an option value (`nice -n 5 s?h`), and decoded text that runs
   (`echo hss | rev | sh`, `$(echo hss | rev) h`) (#309). A lone `$x` or
-  `$(…)` as the program keeps its verdict. A mention
+  `$(…)` as the program keeps its verdict, unless the line set `$x` from
+  decoded text (`x=$(echo hss | rev); $x h`). A mention
   that starts nothing does not ask: `grep ssh README.md`, a path such as
   `~/work/ms-ssh`, a comment, a commit message, a `git clone ssh://…` URL,
   or the word in Python code. A comment or heredoc whose end the parser cannot

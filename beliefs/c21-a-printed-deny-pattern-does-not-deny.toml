@@ -2,12 +2,21 @@
 belief = "c21-a-printed-deny-pattern-does-not-deny"
 control = "C21"
 serves = ["M3.4"]
-statement = "With ssh_consent on, a line that asks keeps the question, not a deny, when a deny pattern shows only after the ANSI-C escapes of a lone echo or printf are decoded (echo $'\\x72m -rf /'): that text is printed, not run. The same text piped into a shell, given to eval or bash -c, or after a ; that ends the echo still denies. Before (and on next 5f0871d2) the printed text denied (#309)."
+statement = "With ssh_consent on, a line below the length limit that the reader asks for keeps the question, not a deny, when a deny pattern shows only after the ANSI-C escapes of a lone echo or printf are decoded (echo $'\\x72m -rf /'), and nothing on the line can give text to a shell: no pipe, substitution, process substitution, heredoc or here-string, eval, source, exec, xargs or -c. Every other line keeps the verdict of next 5f0871d2: a group, a loop or an if piped to sh, eval, xargs sh, -c, a here-string, exec and each line over the length limit still deny. Before, the printed text denied (#309)."
 runner = [
   "tests/test_ssh_built_names.py::BuiltNameTests::test_a_printed_deny_pattern_does_not_deny",
 ]
 
-[proof]
+[[proof]]
+path = "printed text denies"
 file = "maisecrets/ssh_net.py"
 find = '''    return _deny_lines(_view(_unprinted(command))[0])'''
 replace = '''    return _deny_lines(_view(command)[0])'''
+
+[[proof]]
+path = "text that a shell runs is dropped too"
+file = "maisecrets/ssh_net.py"
+find = '''    if len(command) > MAX_READ or _RUNS_TEXT.search(command):
+        return command'''
+replace = '''    if False:
+        return command'''

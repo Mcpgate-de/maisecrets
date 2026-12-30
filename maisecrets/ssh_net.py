@@ -261,12 +261,19 @@ _DOLLAR = re.compile(r"\$(?:\{[^{}]*\}|\([^()]*\)|[A-Za-z_]\w*|[0-9@*#?$!-])|`[^
 _ASSIGN_WORD = re.compile(r"[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=")
 _ARRAY = re.compile(r"(?<![\w$])([A-Za-z_]\w*)=\(([^()]*)\)")
 _SUBST_OP = re.compile(r"(?:[A-Za-z_]\w*|[0-9]+|[@*])(?:\[[^\]]*\])?(:?[-=+])(.*)", re.S)
-_CHANGE_OP = re.compile(r"[A-Za-z_]\w*(?:\[[^\]]*\])?(?:/|#|%|:[^-=+?])")
+_CHANGE_OP = re.compile(r"![A-Za-z_]|[A-Za-z_]\w*(?:\[[^\]]*\])?(?:/|#|%|,|\^|:[^-=+?])")
 _SHELL_NAMES = frozenset(("sh", "bash", "zsh", "ksh", "ksh93", "dash", "ash", "mksh", "fish", "csh", "tcsh", "yash",
                           "posh", "oksh", "rbash", "busybox"))
-_DECODERS = frozenset(("rev", "tr", "base64", "base32", "basenc", "xxd", "uudecode", "openssl", "gunzip", "gzip",
-                       "zcat", "bzcat", "bzip2", "xzcat", "xz", "unxz", "sed", "gsed", "awk", "gawk", "mawk", "perl",
-                       "ruby", "python", "python3", "iconv", "cut", "dd"))
+# programs that decode or scramble text; tr only with a letter set (tr a-z n-za-m), not tr -d '\r'
+_DECODERS = frozenset(("rev", "tr", "base64", "base32", "basenc", "xxd", "uudecode", "openssl", "gunzip", "zcat",
+                       "bzcat", "xzcat", "unxz"))
+_TR_LETTERS = re.compile(r"[ \t]+[^-\s;&|]*[A-Za-z]-[A-Za-z]")
+_RUNS_C = re.compile(r"[^;&|\n]{0,64}?(?:^|[ \t])(?:-[A-Za-z]*c|--command)(?=[\s=]|$)")
+_LONG_VALUED = _SUDO_LONG_VALUED | {"--signal", "--kill-after", "--unset", "--adjustment", "--class", "--classdata",
+                                    "--input", "--output", "--error", "--replace", "--max-args", "--max-procs",
+                                    "--delimiter", "--arg-file"}
+_READER_WORD = re.compile(r"(?<![\w.-])(?:sh|bash|zsh|ksh|dash|ash|mksh|fish|csh|tcsh|yash|eval|su|runuser|source"
+                          r"|osascript|xargs|parallel|ssh)(?![\w-])")
 _LAUNCH = {"sudo": ("ugCDhpRrtTU", 0), "doas": ("uC", 0), "env": ("uCP", 0), "nice": ("n", 0), "ionice": ("cnp", 0),
            "timeout": ("sk", 1), "gtimeout": ("sk", 1), "chrt": ("", 1), "taskset": ("", 1), "stdbuf": ("ioe", 0),
            "nohup": ("", 0), "setsid": ("", 0), "exec": ("a", 0), "command": ("", 0), "builtin": ("", 0),
@@ -308,8 +315,7 @@ def _built(word: str, arrays: dict, tainted: set, depth: int = 0) -> bool:
             return True                      # x=$(echo hss | rev); $x h
         arr = re.fullmatch(r"([A-Za-z_]\w*)\[[^\]]*\]", inner)
         if arr:
-            items = [i.rsplit("/", 1)[-1].lower() for i in arrays.get(arr.group(1), [])]
-            return any(i in _NAMES for i in items) or any("".join(items).startswith(n) for n in _NAMES)
+            return arrays.get(arr.group(1), False)   # read once per array (_arrays)
         op = _SUBST_OP.fullmatch(inner)
         if op:
             rest = op.group(2)
@@ -325,6 +331,11 @@ def _built(word: str, arrays: dict, tainted: set, depth: int = 0) -> bool:
         if len(pats) * len(frags) > 32:
             frags = ["*"]
         pats = [a if f == "*" and a.endswith("*") else a + f for a in pats for f in frags]   # ** is *: short
+        # a pattern with more than 44 fixed characters (11 letters of at most 4 each) matches no name: drop it, so
+        # each step costs at most 32 short patterns ({a}{a}{a}… grew each pattern, quadratic before; Gate B r1)
+        pats = [a for a in pats if len(a) - a.count("*") <= 44]
+        if not pats:
+            return False
     for pat in pats:
         pat = re.sub(r"\*+", "*", pat)
         letters = sum(c.isalnum() for c in pat)
@@ -346,7 +357,7 @@ def _scan(text: str, arrays: dict, tainted: set, depth: int = 0) -> "tuple[str, 
         if gap:
             if gap[-1] in "<>":
                 continue                     # a redirect target
-            piped = gap in ("|", "|&")
+            piped = bool(re.fullmatch(r"\|&?\s*", gap))     # |⏎sh is a pipe too
             decoded = decoded and piped
             if ")" in gap:
                 feeds = False
@@ -371,7 +382,7 @@ def _scan(text: str, arrays: dict, tainted: set, depth: int = 0) -> "tuple[str, 
             continue
         if state == "launch":
             if pending or w.startswith("-") and len(w) > 1:
-                pending = not pending and len(w) == 2 and w[1] in valued
+                pending = not pending and (len(w) == 2 and w[1] in valued or w in _LONG_VALUED)
                 state = "cmd" if w == "--" else state
                 continue
             if skip or _ASSIGN_WORD.match(w):
@@ -391,13 +402,13 @@ def _scan(text: str, arrays: dict, tainted: set, depth: int = 0) -> "tuple[str, 
         name = w.lstrip("\\").rsplit("/", 1)[-1].lower()
         if sub or _built(w, arrays, tainted):
             return ("decoded" if sub else "built"), True
-        if name in _DECODERS:
+        if name in _DECODERS and (name != "tr" or _TR_LETTERS.match(text, end)):
             runs = True
             if feeds:
                 return "decoded", True
             decoded = True
-        elif (piped and decoded) and name in _SHELL_NAMES | {"source", "."}:
-            return "decoded", True
+        elif piped and decoded and name in _SHELL_NAMES | {"source", "."} and not _RUNS_C.match(text, end):
+            return "decoded", True           # sh -c 'cat' runs its code, not the text of the pipe
         prev = name
         if name in _LAUNCH:
             state, (valued, skip), pending = "launch", _LAUNCH[name], False
@@ -434,17 +445,83 @@ def _without_bodies(view: str) -> str:
     return "".join(out) + view[pos:]
 
 
-def _built_or_decoded(view: str) -> str:
+def _quoted(command: str) -> "list[bool]":
+    """Whether each character of the line stands in quotes ('…', "…", $'…'); a $(…) or `…` in double quotes is
+    code again. One pass with a stack of the open contexts."""
+    out, stack, i, n = [False] * len(command), [""], 0, len(command)
+    while i < n:
+        c, top, nxt = command[i], stack[-1], command[i + 1:i + 2]
+        if top in ("'", "$'"):
+            out[i] = True
+            if c == "\\" and top == "$'":
+                out[i + 1:i + 2] = [True] * len(nxt)
+                i += 2
+                continue
+            if c == "'":
+                stack.pop()
+        elif top == '"':
+            out[i] = True
+            if c == "\\":
+                out[i + 1:i + 2] = [True] * len(nxt)
+                i += 2
+                continue
+            if c == '"':
+                stack.pop()
+            elif c == "$" and nxt == "(" or c == "`":
+                stack.append(c)
+                i += 1 + (c == "$")
+                continue
+        elif c == "\\":
+            i += 2
+            continue
+        elif c in "'\"":
+            stack.append(c)
+        elif c == "$" and nxt == "'":
+            stack.append("$'")
+            i += 1
+        elif c == "$" and nxt == "(" or c == "(" and top == "$":
+            stack.append("$")
+            i += 1 + (c == "$")
+            continue
+        elif c == ")" and top == "$" or c == "`" and top == "`":
+            stack.pop()
+        elif c == "`":
+            stack.append("`")
+        i += 1
+    return out
+
+
+def _arrays(view: str) -> dict:
+    """Each array of the line (a=(s s h)) and whether it holds an ssh-family name or joins to one: once per array."""
+    got = {}
+    for m in _ARRAY.finditer(view) if "=(" in view else ():
+        items = [i.rsplit("/", 1)[-1].lower() for i in m.group(2).split()]
+        joined = "".join(items)[:16]
+        got[m.group(1)] = any(i in _NAMES for i in items) or any(joined.startswith(n) for n in _NAMES)
+    return got
+
+
+def _built_or_decoded(command: str, view: str, at: list) -> str:
+    inq = _quoted(command) if any(c in command for c in "'\"") else None
+    if inq and not any(not inq[at[m.start()]] for m in _READER_WORD.finditer(view)):
+        # no shell outside quotes reads quoted text: a quoted ; or | starts no command (git log --format='a; $x$y')
+        view = "".join("_" if ch in ";&|\n()<>`" and inq[at[k]] else ch for k, ch in enumerate(view))
     view = _without_bodies(view)
-    arrays = {m.group(1): m.group(2).split() for m in _ARRAY.finditer(view)} if "=(" in view else {}
-    return _scan(view, arrays, set())[0]
+    return _scan(view, _arrays(view), set())[0]
+
+
+_RUNS_TEXT = re.compile(r"[|`]|\$\(|[<>]\(|<<|(?<![\w-])(?:eval|source|xargs|exec|parallel)(?![\w-])"
+                        r"|(?<![\w.-])\.[ \t]|(?:^|\s)-[A-Za-z]*c(?![\w-])|--command")
 
 
 def _unprinted(command: str) -> str:
-    """The line without each lone echo or printf: its text is printed, not run (no pipe, redirect or substitution)."""
+    """The line without each lone echo or printf: its text is printed, not run. Only where nothing on the line can give
+    text to a shell (a pipe, a substitution, eval, -c, a heredoc …) and below the length limit; else the line stays."""
+    if len(command) > MAX_READ or _RUNS_TEXT.search(command):
+        return command
     parts = re.split(r"(;|\n|&&|\|\|)", command)
     return "".join("" if k % 2 == 0 and re.match(r"\s*(?:echo|printf|print)\s", p)
-                   and not re.search(r"[|&<>`]|\$\(", p) else p for k, p in enumerate(parts))
+                   and not re.search(r"[&<>]", p) else p for k, p in enumerate(parts))
 
 
 def _deny_decoded(command: str) -> "str | None":
@@ -488,7 +565,7 @@ def after(command: str, parse: Parser, verdict: Verdict, quiet_path=None, cwd: "
                 return verdict
     kind = kind or ("glued" if _glued(command) else "glob" if _glob(command) else "sudo" if _sudo(command)
                     else "var" if _var(command, view, at) else "osa" if _osa(command, view, parse)
-                    else _built_or_decoded(view))
+                    else _built_or_decoded(command, view, at))
     if not kind:
         return verdict
     why = _WHY[kind]

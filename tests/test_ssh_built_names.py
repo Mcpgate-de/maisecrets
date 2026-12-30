@@ -48,7 +48,11 @@ BUILT = {
     "a launcher with an argument before the program": [
         "nice -n 5 s?h h reboot", "timeout 5 s?h h reboot", "sudo -u root s{s,}h h reboot",
         "env -u X s{s,}h h reboot", "timeout -s KILL 5 $x$y h reboot", "find . -exec s{s,}h h reboot " + B + ";",
-        "xargs -n 1 s{s,}h h"],
+        "xargs -n 1 s{s,}h h", "sudo --user root s{s,}h h reboot", "sudo --user=root s{s,}h h reboot",
+        "timeout --signal KILL 5 s{s,}h h reboot", "timeout --signal=KILL 5 s{s,}h h reboot"],
+    "round 2: a pipe before a line break, a changed case or an indirect name, a path, a long name": [
+        "echo hss | rev |\nsh", "${x,,} h reboot", "${x^^} h reboot", "${!x} h reboot", "./s{s,}h h reboot",
+        "/opt/x/s{s,}h h reboot", "ss{h,x}-copy-id h", "bash -c 'true; s{s,}h h reboot'"],
     "a heredoc that a shell reads": ["sh <<'EOF'\ns{s,}h h reboot\nEOF", "cat <<EOF | sh\n$x$y h reboot\nEOF",
                                      "bash <<EOF\necho hss | rev | sh\nEOF"],
 }
@@ -63,7 +67,15 @@ DATA = {"none": ["echo s{s,}h", "ls {a,b}.txt", "mkdir -p x/{a,b}", "printf '%s'
                  "cat x | sed 's/a/b/' | sort", "a=(ls -la); \"${a[@]}\"", "echo {s,}sh", "echo ${#x}",
                  "find . -exec {} " + B + ";", "xargs -I {} {} x",
                  "grep ssh file", "cat > x.sh <<'EOF'\n${SSH:-ssh} h reboot\n$a$b x\nEOF",
-                 "cat <<EOF\ns{s,}h h\nEOF\necho done"],
+                 "cat <<EOF\ns{s,}h h\nEOF\necho done",
+                 # round 2 (Gate B r1): a quoted ; starts no command; a program that only edits text is no decoder;
+                 # sh -c runs its code, not the text of the pipe; a ; ends the pipe; one expansion without a letter
+                 "git log --format='subject; $x$y'", "python3 -c 'print(\"subject; $x$y\")'",
+                 "git commit -m 'fix: a; b $x$y'", "python3 gen.py | sh", "sed 's/a/b/' script.sh | bash",
+                 "ls | sed 's/^/rm /' | sh", "cat x | tr -d '\\r' | sh",
+                 "cat x | tr -d '%' | sh", "rev f > g; cat x | sh", "echo hss | rev | sh -c 'cat'",
+                 "echo hss | rev; sh x.sh", "echo a | rev; bash run.sh", "rev f > g; sh x.sh", "$x* q",
+                 "printf '%s\\n' 'x | rev | sh'", "echo 'run: a; $x$y; sh x'"],
         "unknown": ["x=ssh; echo $x", "echo ${x:-s}sh"]}
 
 
@@ -102,13 +114,25 @@ class BuiltNameTests(unittest.TestCase):
         self.assertEqual(kind("osascript -l JavaScript -e 'app.doShellScript(`echo ssh ${x}`)'"), "none")
 
     def test_a_printed_deny_pattern_does_not_deny(self):
-        asks = "sudo -s 'ssh h reboot'" + PAD + "; "
-        self.assertEqual(kind(asks + "echo $'" + B + "x72m -rf /'"), "unknown")
-        self.assertEqual(kind(asks + "printf '%s' $'" + B + "x72m -rf /'"), "unknown")
-        for tail in ("echo $'" + B + "x72m -rf /' | sh", "eval $'" + B + "x72m -rf /'",
-                     "echo x; eval $'" + B + "x72m -rf /'"):
+        # below the length limit, in a line that the reader asks for and where nothing gives text to a shell
+        rm = "$'" + B + "x72m -rf /'"
+        asks = "ssh -o ProxyCommand=true h uptime; "
+        self.assertEqual(kind(asks + "true"), "unknown", "the line asks: the test below can fail")
+        for tail in ("echo " + rm, "printf '%s' " + rm, "echo a && echo " + rm):
             with self.subTest(tail):
-                self.assertEqual(kind(asks + tail), "deny")
+                self.assertEqual(kind(asks + tail), "unknown")
+        # text that a shell can run still denies as on next 5f0871d2 (Gate B r1): a group, a loop or an if piped to
+        # sh, eval, xargs sh; with the reader's question also -c, a here-string, exec, and each line over the limit
+        code = "$'echo a" + B + "n" + B + "x72m -rf /'"
+        run = ["echo " + rm + " | sh", "eval " + rm, "echo x; eval " + rm, "{ echo a; echo " + rm + "; } | sh",
+               "( echo a; echo " + rm + "; ) | bash", "while false; do echo " + rm + "; done | sh",
+               "if true; then echo " + rm + "; fi | sh", "echo " + rm + " | xargs sh"]
+        more = ["bash -c " + code, "sh -c " + code, "sh <<< " + code, "exec " + rm, "echo " + rm + PAD,
+                "printf '%s' " + rm + PAD, "bash -c " + code + PAD]
+        for pre, tails in (("sudo -s 'ssh h reboot'; ", run), (asks, run + more)):
+            for tail in tails:
+                with self.subTest(pre=pre, tail=tail[:60]):
+                    self.assertEqual(kind(pre + tail), "deny")
 
 
 class BuiltNameLinear(unittest.TestCase):
@@ -133,7 +157,11 @@ class BuiltNameLinear(unittest.TestCase):
                      lambda n: "sh <<E " * (n // 7) + "\nx",
                      lambda n: "cat <<E " * (n // 8) + "\nx",
                      lambda n: "q" + "{a,b}$x" * (n // 7),
-                     lambda n: "q" + "?" * (n - 1)):
+                     lambda n: "q" + "?" * (n - 1),
+                     lambda n: "git log --format='a; $x$y'; " * (n // 28),      # round 2: the quote map
+                     lambda n: "echo \"$(echo \"$(" * (n // 16),
+                     lambda n: "tr " * (n // 3),
+                     lambda n: "echo a | rev | sh " * (n // 18)):
             with self.subTest(make(40)):
                 big = make(8000)
                 self.assertLessEqual(len(big), ssh_consent.MAX_READ)
@@ -144,6 +172,13 @@ class BuiltNameLinear(unittest.TestCase):
 
     def test_the_new_path_over_the_length_limit_costs_linear_time(self):
         assert_linear(self, kind, lambda n: "x{a,b}y $(echo a | rev) z; " * (n // 28), 64000)
+        # Gate B r1: single-item braces grew every pattern of _built (8 s at 256 KB); an array read once per use
+        for make in (lambda n: "q" + "{a,b}" * 5 + "{a}" * ((n - 32) // 3) + "?",
+                     lambda n: "a=(" + "x " * (n // 4) + "); " + "${a[0]} q; " * (n // 22),
+                     lambda n: "q" + "{.,-}" * (n // 5) + "?"):
+            for n in (8000, 64000, 256000):         # 256 KB: the growth showed only above 64 KB (8 s before)
+                with self.subTest(make(40)[:30], n=n):
+                    assert_linear(self, kind, make, n)
 
 
 if __name__ == "__main__":
