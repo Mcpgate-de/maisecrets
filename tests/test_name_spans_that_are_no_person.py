@@ -113,7 +113,8 @@ class SpanRuleTests(unittest.TestCase):
     def test_a_name_with_one_or_two_capitals_or_a_longer_word_stays_a_name(self):
         # 2 capitals ("SaaS", "OAuth", a name with a capital inside) is the shape of 19 gold names: not dropped
         # Gate B: a surname in capitals after a small prefix (genealogy, passenger lists, forms)
-        for span in ("McRae", "DeVos", "LeBlanc", "Sass", "SAAS", "McKAYs", "ABCdef", "SSo T", "SaaS", "OAuth", "ABC\u2170",
+        for span in ("McRae", "DeVos", "LeBlanc", "Sass", "SAAS", "McKAYs", "ABCdef", "SSo T", "SaaS", "OAuth",
+                     "ABC\u2170", "GRO\u00df", "PREU\u00df", "GRO\u00dfE",
                      "McKAY", "LeROY", "DuPRE", "h\u00c1RA", "(McKAY)"):
             with self.subTest(span=span):
                 self.assertFalse(rm.is_no_person(span))

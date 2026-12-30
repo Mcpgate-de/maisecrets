@@ -1032,11 +1032,12 @@ def _is_mixed_acronym(span: str) -> bool:
     """One word of 4 or 5 letters with at least 3 capitals and a small letter ("SSoT", "DBaaS", "APIs"; #315). A
     surname in capitals after a small prefix stays a name ("McKAY", "LeROY", "hÁRA": small letters, then only
     capitals). The gold person names of the Nemotron PII test split (143,639, title case) have 0 of this shape; with
-    2 capitals ("SaaS", a name with a capital inside) they have 19, so that stays a name."""
+    2 capitals ("SaaS", a name with a capital inside) they have 19, so that stays a name. A surname in capitals with
+    a plural s ("LEEs") has the shape of "APIs" and is dropped too."""
     word = unicodedata.normalize("NFC", span.strip().strip("()[].,:;").strip())
     if not (4 <= len(word) <= 5 and word.isalpha() and all(c.isupper() or c.islower() for c in word)):
         return False
-    shape = "".join("U" if c.isupper() else "l" for c in word)
+    shape = "".join("U" if c.isupper() or c == "\u00df" else "l" for c in word)   # a sharp s has no capital
     return shape.count("U") >= 3 and "l" in shape and _CAPS_SURNAME_RE.fullmatch(shape) is None
 
 

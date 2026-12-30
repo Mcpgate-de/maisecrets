@@ -2,7 +2,7 @@
 belief = "c1-a-short-mixed-case-acronym-is-no-person"
 control = "C1"
 serves = ["M1.3"]
-statement = "Since #315, remote.is_no_person drops one word of 4 or 5 letters with at least 3 capitals and a small letter (0 of 143,639 gold person names of the Nemotron PII test split have this shape); a name with one or two capitals stays a name."
+statement = "Since #315, remote.is_no_person drops one word of 4 or 5 letters with at least 3 capitals and a small letter (0 of 143,639 gold person names of the Nemotron PII test split have this shape); a name with one or two capitals, a surname in capitals after a small prefix (Mc, Le) and a surname in capitals with a sharp s stay names."
 runner = ["tests/test_name_spans_that_are_no_person.py::SpanRuleTests::test_a_short_mixed_case_acronym_is_no_person"]
 
 [proof]
