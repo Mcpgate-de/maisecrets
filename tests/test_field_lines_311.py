@@ -443,16 +443,14 @@ class TheReadOfACrlfAsABlankComesLast(unittest.TestCase):
                                    ("synth-y", "ID_NUMBER", r"(?<=masterauth qz7k-)(Y\d{5})", ("masterauth",)),
                                    ("synth-h", "ID_NUMBER", r"(?m)^copy (\w*X\d)\S* $", ()), tail]),
                   {"notes": f"requirepass {v1}</9x!\nbind 1\n", "conf": f"masterauth {v3}</9x!\nbind 2\n",
-                   "body": f"copy {v1}-Y54321\r\nthere"}, set(range(5, 7)) | set(range(12, 23))),   # base [5,7) [12,23)
+                   "body": f"copy {v1}-Y54321\r\nthere"}, 23),   # base [5,7) [12,23)
                  ("gate A", given([("synth-x", "ID_NUMBER", r"(?<=requirepass )(X\d{5})", ("requirepass",)),
                                    ("synth-a", "ID_NUMBER", r"(?<=masterauth )(Ab\d{3})", ("masterauth",)), tail]),
                   {"notes": f"requirepass {v1}</9x!\nbind 1\n", "conf": f"masterauth {v2}</9x!\nbind 2\n",
-                   "body": f"copy Ab345-{v1}\r\nthere"}, set(range(5, 17)) | set(range(18, 22))))   # base: both
-        for name, d, obj, base in cases:
+                   "body": f"copy Ab345-{v1}\r\nthere"}, 22))   # base [5,17) [18,22)
+        for name, d, obj, end in cases:
             with self.subTest(case=name):
-                got = in_record(d, obj, "body")
-                self.assertLessEqual(base, {i for s, e, _t in got for i in range(s, e)})
-                self.assertTrue(all(a[1] <= b[0] for a, b in zip(got, got[1:])), got)   # no overlap
+                self.assertEqual(in_record(d, obj, "body"), [(5, end, "SECRET")])   # one union holds all of base
 
     def test_a_deadline_in_the_crlf_read_keeps_the_hit_of_the_first_read(self):
         # finding 2: the deadline passes inside the read of mode 2; the hit that the first read of the same string
@@ -515,8 +513,8 @@ class TheReadOfACrlfAsABlankComesLast(unittest.TestCase):
         self.assertEqual(spend(False, spent + 0.5)[1:], (0, found))
 
     def test_a_rule_slow_only_in_the_crlf_read_is_watched_and_taken_out(self):
-        # round 1 of the gates (HIGH): the time of the read of mode 2 has its own sum, but the watch sees it, and over
-        # the budget that sum takes the rule out as base does. One tick of a fake clock per step of the regex
+        # round 1 of the gates (HIGH): the time of the read of mode 2 has its own sum, but the watch sees it. Over the
+        # budget only the read of mode 2 stops (round 2). One tick of a fake clock per step of the regex
         import time
         from unittest import mock
         from maisecrets.detection import core, field_lines
@@ -544,13 +542,90 @@ class TheReadOfACrlfAsABlankComesLast(unittest.TestCase):
                     mock.patch.object(field_lines, "_modes", (lambda p: tuple(x for x in modes(p) if x != 2))
                                       if without_mode_2 else modes):
                 d.findings(text, "tool", fields=[(7, len(text), ("notes",))])
-                return d.slowest_user_rule(), slow
-        (_r, main), _slow = scan(60.0, True)
-        (watched, total), slow = scan(60.0)
+                return d.slowest_user_rule(), slow, d
+        (_r, main), _slow, _d = scan(60.0, True)
+        (watched, total), slow, _d = scan(60.0)
         self.assertEqual((watched.id, slow.call_count), ("user:synth-blank", 0))
         self.assertGreater(total, main + 1)   # the watch sees the time of the read of mode 2
-        _seen, slow = scan(main + 0.5)
-        self.assertEqual([c.args[1].id for c in slow.call_args_list][:1], ["user:synth-blank"])
+        _seen, slow, d = scan(main + 0.5)
+        self.assertEqual((slow.call_count, d._spare_off), (0, {"user:synth-blank"}))
+        spent = dict(d._spare_time)
+        d.findings(text, "tool", fields=[(7, len(text), ("notes",))])   # the read of mode 2 no longer runs the rule
+        self.assertEqual(d._spare_time, spent)
+
+    @staticmethod
+    def _charged(charge: float):
+        """core.time with a perf_counter that adds `charge` seconds to the first step of a rule's regex in the read of
+        mode 2 (field_lines._alone with lone_cr 2) and nothing to any other step. Base 1a6fb298 has that read too."""
+        import contextlib
+        import time
+        from unittest import mock
+        from maisecrets.detection import core, field_lines
+        state, alone = {"mode2": False, "n": 100.0, "calls": 0}, field_lines._alone
+
+        class Clock:
+            def __getattr__(self, name):
+                return getattr(time, name)
+
+            def perf_counter(self):
+                if state["mode2"]:
+                    state["calls"] += 1
+                    if state["calls"] == 2:   # the end of the first step
+                        state["n"] += charge
+                return state["n"]
+
+        def mode_2(part, on, channel, path, tail, fixtures=True, lone_cr=False):
+            state["mode2"] = lone_cr == 2
+            try:
+                return alone(part, on, channel, path, tail, fixtures, lone_cr)
+            finally:
+                state["mode2"] = False
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch.object(core, "time", Clock()))
+        stack.enter_context(mock.patch.object(field_lines, "_alone", mode_2))
+        return stack
+
+    def _watched(self):
+        from maisecrets.detection import Sources, user_rule
+        rules, slow = [user_rule(*self.RULE[:3], keywords=self.RULE[3], secret_group=1)], []
+
+        class Given(Sources):
+            def user_rules(self):
+                return rules
+
+            def note_slow(self, rule, ms):
+                slow.append(rule.id)
+        return Detector(regions=Active(regions=("generic",), languages=("en",), source="test"), sources=Given(),
+                        references=NO_REFERENCES, host=Host(user="", year=2026)), slow
+
+    def test_a_crlf_read_within_the_allowance_of_both_reads_keeps_the_rule(self):
+        # round 2 of the gates: a large read earns the rule time for each MB; the read of mode 2 costs more than the
+        # floor of the budget but less than the allowance of both reads. 1a6fb298 keeps the rule; so must this
+        self.budget.stop()   # the default budget (0.5 s, and 0.1 s for each MB)
+        self.addCleanup(self.budget.start)
+        d, slow = self._watched()
+        big = "synth-ticket " + "w" * 1_000_000
+        body = "synth-ticket " + self.TOKEN + "\r\nmore\r\n"
+        with self._charged(0.55):
+            d.findings(big, "tool")
+            leaves.findings_by_leaf(d, {"title": "t", "notes": body}, "tool")
+        got = [(m.start, m.end) for leaf, m in leaves.findings_by_leaf(d, {"notes": "synth-ticket zz9Yx8Ww\n"}, "tool")
+               if leaf]
+        self.assertEqual((slow, getattr(d, "_spare_off", set()), got), ([], set(), [(13, 21)]))
+
+    def test_a_slow_crlf_read_loses_no_hit_of_the_other_reads_of_the_record(self):
+        # round 2 of the gates: one step of the read of mode 2 goes over the budget (default constants). With the LF
+        # string first, 1a6fb298 masks it; here no order loses it and only the read of mode 2 stops, on one detector
+        self.budget.stop()   # the default budget (0.5 s, and 0.1 s for each MB)
+        self.addCleanup(self.budget.start)
+        d, slow = self._watched()
+        notes, message = "synth-ticket " + self.TOKEN + "\r\nmore\r\n", "synth-ticket zz9Yx8Ww\nmore\n"
+        for call, obj in enumerate(({"message": message, "notes": notes}, {"notes": notes, "message": message}) * 2):
+            with self.subTest(call=call, first=next(iter(obj))), self._charged(0.500005):
+                got = {(leaf.path, m.start, m.end) for leaf, m in leaves.findings_by_leaf(d, obj, "tool") if leaf}
+                self.assertIn((("message",), 13, 21), got)
+                self.assertIn((("notes",), 13, 21), got)
+        self.assertEqual(slow, [])
 
     def test_a_reset_during_the_crlf_read_keeps_the_scan(self):
         # round 1 of the gates: Detector.reset() while a rule of your own runs in the read of mode 2 replaced the sums

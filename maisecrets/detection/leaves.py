@@ -982,9 +982,9 @@ def admitted(detector, obj, channel: str, numbers: bool, found: list, later: lis
             res = _spread(out, every, source, deadline, True)
             if not second:
                 return res
-            # #313: a hit of the read of the CR of a CRLF as a blank (the second pass of _admit) took its characters
-            # before the spread and refused a copy of a value of the first pass. The spread again without those hits
-            # taken, with them added after it; both results merge, so no character of either is lost
+            # #313: a pair of the second pass of _admit (a CRLF read as a blank, a lone CR, a union to a tag) took its
+            # characters before the spread and refused a copy of a value of the first pass. The spread runs again
+            # without them taken, with them added after it; both results merge, so no character of either is lost
             late = {id(m) for _leaf, m in second}
             first = [(leaf, m) for leaf, m in new if id(m) not in late]
             out = replaced(found, first) + first

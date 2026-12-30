@@ -3,7 +3,7 @@ belief = "c1-a-longer-hit-at-a-field-start-takes-the-union-of-the-findings-it-ho
 kind = "invariant"
 control = "C1"
 serves = ["M1.3"]
-statement = "In findings() and findings_with() with fields= and in a record scan (findings_by_leaf, layout lines), a hit of the step of #245 that holds each finding it overlaps whole and reaches past them replaces them with one finding of its span, where the string alone read by the rules of the step and of the findings in the string gives that hit too: a Redis requirepass or masterauth value that holds a card number, an IBAN or a phone number is masked whole with LF, CRLF or a lone CR line ends, and an AUTH value with LF, CRLF (#311), a lone CR or CR CR LF; a line ended by CR CR LF is masked whole for all three, also as the last line of the field; a union stops before a closing tag (`</` with no tag name and `>` is a part of the value, #311) and before a field of fields= that starts inside it. The finding is a SECRET when any of them is one, and its value is its text. A hit that a finding covers in part, that the findings cover whole, or that touches a key part of findings_with adds nothing. A lone CR ends a line in a second read of the string alone, a CR at its end too, and the CR of a CRLF is a blank there (#311); the read as the text is keeps its hits. These hits enter no step of the release before: each entry point admits them on its finished result, after the LF copy of #253 and the rest of a password around a token of #262, so each character that the scan of next masked stays masked; the confirmation read runs once per string, not once per set of rules; their values spread as found, into free characters, in linear time; a cut in the admission reads no string that a hit or its spread may change to its end (#284). The read of the CR of a CRLF as a blank comes last (#313): the spread runs again with its hits added after it and both results merge (spans that overlap become their union, so no character of the spread of next is lost), a deadline in it keeps the hits of the first read, and its time adds to sums of its own that the watch of the slowest rule sees and that take a rule of your own out only on their own."
+statement = "In findings() and findings_with() with fields= and in a record scan (findings_by_leaf, layout lines), a hit of the step of #245 that holds each finding it overlaps whole and reaches past them replaces them with one finding of its span, where the string alone read by the rules of the step and of the findings in the string gives that hit too: a Redis requirepass or masterauth value that holds a card number, an IBAN or a phone number is masked whole with LF, CRLF or a lone CR line ends, and an AUTH value with LF, CRLF (#311), a lone CR or CR CR LF; a line ended by CR CR LF is masked whole for all three, also as the last line of the field; a union stops before a closing tag (`</` with no tag name and `>` is a part of the value, #311) and before a field of fields= that starts inside it. The finding is a SECRET when any of them is one, and its value is its text. A hit that a finding covers in part, that the findings cover whole, or that touches a key part of findings_with adds nothing. A lone CR ends a line in a second read of the string alone, a CR at its end too, and the CR of a CRLF is a blank there (#311); the read as the text is keeps its hits. These hits enter no step of the release before: each entry point admits them on its finished result, after the LF copy of #253 and the rest of a password around a token of #262, so each character that the scan of next masked stays masked; the confirmation read runs once per string, not once per set of rules; their values spread as found, into free characters, in linear time; a cut in the admission reads no string that a hit or its spread may change to its end (#284). The pairs of the second pass of _admit come last (#313): the spread runs again with them added after it and both results merge (spans that overlap become their union, so no character of the spread of next is lost), a deadline in the read of the CR of a CRLF as a blank keeps the hits of the first read, and the time of that read adds to sums of its own that the watch of the slowest rule sees; a rule of your own is left out only where the sums of both reads and those of the other reads are over (never where 1a6fb298 keeps it), and where only both are, that read alone stops for the rule."
 runner = ["tests/test_field_line_start_union.py::TheUnionOfAnOverlap::test_a_password_that_holds_a_card_iban_or_phone_is_masked_whole_at_a_field_start",
           "tests/test_field_line_start_union.py::TheUnionOfAnOverlap::test_the_value_of_the_union_is_its_text",
           "tests/test_field_line_start_union.py::ALoneCarriageReturn::test_a_lone_cr_in_a_text_with_lf_lines_ends_the_line_of_the_field",
@@ -38,7 +38,9 @@ runner = ["tests/test_field_line_start_union.py::TheUnionOfAnOverlap::test_a_pas
           "tests/test_field_lines_311.py::TheReadOfACrlfAsABlankComesLast::test_the_crlf_read_does_not_spend_the_budget_of_a_rule_of_your_own",
           "tests/test_field_lines_311.py::TheReadOfACrlfAsABlankComesLast::test_a_copy_that_meets_two_other_copies_keeps_every_character_of_base",
           "tests/test_field_lines_311.py::TheReadOfACrlfAsABlankComesLast::test_a_rule_slow_only_in_the_crlf_read_is_watched_and_taken_out",
-          "tests/test_field_lines_311.py::TheReadOfACrlfAsABlankComesLast::test_a_reset_during_the_crlf_read_keeps_the_scan"]
+          "tests/test_field_lines_311.py::TheReadOfACrlfAsABlankComesLast::test_a_reset_during_the_crlf_read_keeps_the_scan",
+          "tests/test_field_lines_311.py::TheReadOfACrlfAsABlankComesLast::test_a_crlf_read_within_the_allowance_of_both_reads_keeps_the_rule",
+          "tests/test_field_lines_311.py::TheReadOfACrlfAsABlankComesLast::test_a_slow_crlf_read_loses_no_hit_of_the_other_reads_of_the_record"]
 
 [[proof]]
 path = "the values of the first pass spread before the hits of the second pass come in"
@@ -286,14 +288,34 @@ replace = '''            pass'''
 [[proof]]
 path = "the read of the CR of a CRLF as a blank adds to sums of its own"
 file = "maisecrets/detection/core.py"
-find = '''    times, chars_of = (d._spare_time, d._spare_chars) if SPARE_READ.get() else (d._regex_time, d._regex_chars)'''
-replace = '''    times, chars_of = d._regex_time, d._regex_chars'''
+find = '''    times, chars_of = (spare_t, spare_c) if spare else (main_t, main_c)'''
+replace = '''    times, chars_of = main_t, main_c'''
 
 [[proof]]
 path = "a reset in the read of the CR of a CRLF as a blank leaves the sums the read began with"
 file = "maisecrets/detection/core.py"
-find = '''            took, ran_over = times.get(rule.id, 0.0), chars_of.get(rule.id, 0)'''
-replace = '''            took, ran_over = (d._spare_time if SPARE_READ.get() else d._regex_time)[rule.id], chars_of[rule.id]'''
+find = '''            took, ran_over = main_t.get(rule.id, 0.0), main_c.get(rule.id, 0)'''
+replace = '''            took, ran_over = d._regex_time[rule.id], d._regex_chars[rule.id]'''
+
+[[proof]]
+path = "a slow read of the CR of a CRLF as a blank leaves the rule in where the other reads are within their budget"
+file = "maisecrets/detection/core.py"
+find = '''            if took > USER_RULE_BUDGET + USER_RULE_BUDGET_PER_MB * ran_over / 1e6:'''
+replace = '''            if True:'''
+
+[[proof]]
+path = "the allowance of both reads counts the characters of both"
+file = "maisecrets/detection/core.py"
+find = '''            both, ran_both = took + spare_t.get(rule.id, 0.0), ran_over + spare_c.get(rule.id, 0)'''
+replace = '''            both, ran_both = took + spare_t.get(rule.id, 0.0), spare_c.get(rule.id, 0)'''
+
+[[proof]]
+path = "a read of the CR of a CRLF as a blank over the budget stops for the rule"
+file = "maisecrets/detection/core.py"
+find = '''    if spare and rule.id in off:
+        return'''
+replace = '''    if False:
+        return'''
 
 [[proof]]
 path = "a cut in the admission reads no string that a spread may reach"

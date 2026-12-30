@@ -1401,12 +1401,16 @@ def slowest_user_rule():
 def _timed(rule: Rule, found, chars: int):
     """The matches of a rule of your own; the time inside its regex adds to the rule's sum for the process. Over the
     budget, the rule is left out of this process and, by the state file, of the next ones. The sums belong to the
-    detector of the scan."""
+    detector of the scan. The read of SPARE_READ has sums of its own (#313): the rule is left out only where the sums
+    of both reads and those of the other reads are over; where only both are, that read alone stops."""
     d = _det()
-    # #313: the read of SPARE_READ adds to sums of its own; over the budget, those sums take the rule out too
-    times, chars_of = (d._spare_time, d._spare_chars) if SPARE_READ.get() else (d._regex_time, d._regex_chars)
+    main_t, main_c, spare_t, spare_c, off = d._regex_time, d._regex_chars, d._spare_time, d._spare_chars, d._spare_off
+    spare = SPARE_READ.get()
+    times, chars_of = (spare_t, spare_c) if spare else (main_t, main_c)
     running, lock = d._running, d._lock
     me = threading.get_ident()
+    if spare and rule.id in off:
+        return
     with lock:
         d._regex_rule[rule.id] = rule
         chars_of[rule.id] = chars_of.get(rule.id, 0) + chars
@@ -1426,9 +1430,16 @@ def _timed(rule: Rule, found, chars: int):
             yield m
     finally:
         with lock:
-            took, ran_over = times.get(rule.id, 0.0), chars_of.get(rule.id, 0)
-        if took > USER_RULE_BUDGET + USER_RULE_BUDGET_PER_MB * ran_over / 1e6:
-            _too_slow(d, rule, took)
+            took, ran_over = main_t.get(rule.id, 0.0), main_c.get(rule.id, 0)
+            both, ran_both = took + spare_t.get(rule.id, 0.0), ran_over + spare_c.get(rule.id, 0)
+        # #313: out only where both sums (1a6fb298) and the sum of the other reads (0.9.69) are over; else only the
+        # read of SPARE_READ stops
+        if both > USER_RULE_BUDGET + USER_RULE_BUDGET_PER_MB * ran_both / 1e6:
+            if took > USER_RULE_BUDGET + USER_RULE_BUDGET_PER_MB * ran_over / 1e6:
+                _too_slow(d, rule, both)
+            else:
+                with lock:
+                    off.add(rule.id)
 
 
 def _too_slow(d: "Detector", rule: Rule, spent: float) -> None:
@@ -1699,6 +1710,7 @@ class Detector(_LabelNumbers):
         self._regex_chars = {}              # the characters it ran over,
         self._regex_rule = {}               # and the rule of each id
         self._spare_time, self._spare_chars = {}, {}   # the same two sums in the read of SPARE_READ (#313)
+        self._spare_off = set()             # the ids that the read of SPARE_READ no longer runs (#313)
         self._running = {}                  # thread id -> (rule, perf_counter at the start) while a step runs
         self._lock = threading.Lock()       # the sums and the running steps of several threads
         self._load_lock = threading.RLock()  # one rule load at a time, and a reset not inside one
@@ -1713,7 +1725,7 @@ class Detector(_LabelNumbers):
                 self._allow = None
             if times:
                 self._regex_time, self._regex_chars, self._regex_rule = {}, {}, {}
-                self._spare_time, self._spare_chars = {}, {}
+                self._spare_time, self._spare_chars, self._spare_off = {}, {}, set()
 
     def _sources_now(self) -> Sources:
         return _plugin_sources() if self._given_sources is None else self._given_sources
