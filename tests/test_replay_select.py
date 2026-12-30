@@ -1,6 +1,7 @@
 """The beliefs a merge request into next replays (scripts/replay_select.py, the selection M1+ of #122): those whose
 mutated file, runner test file, own file or imported test helper the change touches; every belief when the replay,
 its job or test data changes; the mod's beliefs when the mod or a *.test.ts file changes."""
+import re
 import shutil
 import subprocess
 import sys
@@ -130,8 +131,9 @@ class RealBeliefsTests(unittest.TestCase):
         # the job runs in a merge request only when a path of .tested_when_changed changed: a belief's file outside it
         # would never be selected (Gate A, 2026-11-30: scripts/replay_select.py was missing)
         ci = (ROOT / ".gitlab-ci.yml").read_text(encoding="utf-8")
-        block = ci.split("\n.tested_when_changed:\n", 1)[1].split("changes:\n", 1)[1].split("    - if:", 1)[0]
-        globs = [line.strip()[2:] for line in block.splitlines() if line.strip().startswith("- ")]
+        # every changes: list of the template (the paths outside tests/, then tests/), up to the next top-level key
+        block = re.split(r"\n(?=\S)", ci.split("\n.tested_when_changed:\n", 1)[1], maxsplit=1)[0]
+        globs = [line.strip()[2:] for line in block.splitlines() if line.startswith("        - ")]
         self.assertGreater(len(globs), 5)
         paths = set(S.ALL_FILES)
         for b in self.beliefs:

@@ -251,22 +251,28 @@ reuse_mr_result:
 # the pass of that exact tree, scripts/ci_reuse.py): the release needs them
 .tested_when_changed:
   rules:
-    - if: $CI_COMMIT_TAG
+    - &not_on_a_tag
+      if: $CI_COMMIT_TAG
       when: never
     # The schedule nightly-replay (MAISECRETS_SCHEDULE=nightly-replay, on next, each night) runs the jobs that set
     # NIGHTLY_REPLAY, the full replay of the Python beliefs and of the mod's: a test that lost its bite through a file
     # the selection of a merge request did not name shows within a day, not only at the next release. Its failed
     # pipeline is the notice.
-    - if: $CI_PIPELINE_SOURCE == "schedule" && $MAISECRETS_SCHEDULE == "nightly-replay" && $NIGHTLY_REPLAY == "true"
-    - if: $CI_PIPELINE_SOURCE == "schedule"
+    - &nightly_replay
+      if: $CI_PIPELINE_SOURCE == "schedule" && $MAISECRETS_SCHEDULE == "nightly-replay" && $NIGHTLY_REPLAY == "true"
+    - &no_other_schedule
+      if: $CI_PIPELINE_SOURCE == "schedule"
       when: never
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME =~ /^chore\/baseline-/
+    - &not_in_a_baseline_mr
+      if: $CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME =~ /^chore\/baseline-/
       when: never
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "main"
+    - &not_in_the_release_mr
+      if: $CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "main"
         && $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME == "next"
       when: never
+    # .harness_when_changed shares this list (the alias): only the tests/ rule below differs
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-      changes:
+      changes: &read_outside_tests
         - maisecrets/**/*
         - hooks/**/*
         - claude-mod/**/*
@@ -276,7 +282,6 @@ reuse_mr_result:
         - .codex-plugin/**/*
         - harness/**/*
         - beliefs/**/*
-        - tests/**/*
         - scripts/replay_can_fail.py
         - scripts/_run_tests_json.py
         - scripts/replay_select.py
@@ -286,8 +291,35 @@ reuse_mr_result:
         - bench/bank/**/*
         - .gitlab-ci.yml
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        - tests/**/*
+    - &no_other_mr
+      if: $CI_PIPELINE_SOURCE == "merge_request_event"
       when: never
-    - when: on_success
+    - &otherwise
+      when: on_success
+
+# The two harnesses: the rules of .tested_when_changed (aliases), but under tests/ only the files the harness jobs read.
+# A change of a unit test alone started them for nothing: 8 of 54 merge requests into next, about 17 runner minutes
+# each (#272). The reads: claude plugin test runs every *.test.ts (and what they import); harness/inventory.py reads
+# client_tools.json; harness/codex_trust_probe.py imports test_codex_trust. tests/test_harness_rule.py reads the
+# harness files and the scripts of both jobs and fails when one reads a tests/ path that this list does not name.
+.harness_when_changed:
+  rules:
+    - *not_on_a_tag
+    - *nightly_replay
+    - *no_other_schedule
+    - *not_in_a_baseline_mr
+    - *not_in_the_release_mr
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes: *read_outside_tests
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        - tests/**/*.{ts,mts,cts,tsx,js,mjs,cjs,jsx}
+        - tests/client_tools.json
+        - tests/test_codex_trust.py
+    - *no_other_mr
+    - *otherwise
 
 # The baseline merge request of a release (chore/baseline-X): it adds bench/results/<run>/, a line of
 # bench/HOLDOUT-LOG.md and docs/coverage.json, nothing else. It ran the whole suite (11 to 19 minutes,
@@ -425,7 +457,7 @@ beliefs_can_fail_replay:
 # needs no login (measured 2026-09-26). Versions pinned to the ones proven locally.
 harness_claude:
   stage: test
-  extends: .tested_when_changed
+  extends: .harness_when_changed
   # starts at once, beside the validate stage: the tests do not need its jobs (release needs every job, mirror its
   # own list, as before)
   needs: *needs_reuse
@@ -435,7 +467,7 @@ harness_claude:
     CLAUDE_CODE_VERSION: "2.1.330"   # 2.1.300 checks updatedInput like model input, 2.1.301 narrows a mod .catch; the entry needs command.run's isTextDisplayOnly
     ANTHROPIC_API_KEY: "sk-ant-dummy-for-the-fake-upstream-000000000000"
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
-    NIGHTLY_REPLAY: "true"   # the schedule nightly-replay runs this job (.tested_when_changed)
+    NIGHTLY_REPLAY: "true"   # the schedule nightly-replay runs this job (.harness_when_changed)
   script:
     - *reused
     - npm install --global --no-fund --no-audit "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
@@ -461,7 +493,7 @@ harness_claude:
 
 harness_codex:
   stage: test
-  extends: .tested_when_changed
+  extends: .harness_when_changed
   # starts at once, beside the validate stage: the tests do not need its jobs (release needs every job, mirror its
   # own list, as before)
   needs: *needs_reuse
