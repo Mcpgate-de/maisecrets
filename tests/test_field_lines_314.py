@@ -142,6 +142,7 @@ class AKeyValueLineAtAFieldStart(unittest.TestCase):
             with self.subTest(read=how):
                 covered = {i for s, e, _t in got for i in range(s, e)}
                 self.assertLessEqual(set(range(0, 16)), covered)
+                self.assertFalse([1 for (a, b, _t), (c, _d, _u) in zip(got, got[1:]) if c < b])   # no overlap
 
     def test_the_hit_after_the_label_line_comes_in_beside_a_finding_of_the_read_before(self):
         # the other order: `SSN` alone is the finding of before, and the SSN after the label line is added
@@ -172,17 +173,55 @@ class AKeyValueLineAtAFieldStart(unittest.TestCase):
         self.assertEqual(with_fields(self.d, key.strip(), text), [(start, start + len(SSNS[0]), "ID_NUMBER")])
         self.assertEqual(with_fields(self.d, "Kontakt: " + "D" * 1100, text), [])
 
+    def test_a_value_after_the_label_line_never_takes_the_place_of_a_union_value_in_either_field_order(self):
+        # Gate B round 2 of #314: the union of #284 in `notes` (`Street: <ssn>`) spreads into `note`; the address
+        # after the label line holds the start of that place and comes in last, into its own string only
+        d = _own_rules(user_rule("synth-w", "SECRET", r"(?<=: )(Street)(?=:)", keywords=("street",), secret_group=1),
+                       user_rule("synth-h", "SECRET", r"(?m)^(Street: \d{3})", keywords=("street",), secret_group=1))
+        first = ("SSN: " + SSNS[0], "Address: 10  Maple  Street\nok then")
+        union = ("notes", "Street: " + SSNS[0] + "\nok then")
+        for order in ((first, union), (union, first)):
+            obj = dict(order)
+            obj["note"] = "10  Maple  Street: " + SSNS[0]
+            with self.subTest(first=order[0][0]), mock.patch.object(core, "USER_RULE_BUDGET", 60.0):
+                got = leaves.findings_by_leaf(d, obj, "tool", label=lambda path: str(path[-1]))
+                third = {i for leaf, m in got if leaf is not None and leaf.path == ("note",)
+                         for i in range(m.start, m.end)}
+                self.assertLessEqual(set(range(11, 30)), third)   # 70b1955e, address first: (0, 17) only
+
+    def test_a_value_after_the_label_line_never_takes_the_place_of_a_spread_user_finding(self):
+        # Gate A round 2 of #314: a finding of a rule of your own in one field spreads into the others (#245); the
+        # address after the label line holds part of that place and comes in last, so the whole value stays masked
+        def old(first):
+            return _own_rules(user_rule("synth-a", "SECRET", first, keywords=("old",), secret_group=1),
+                              user_rule("synth-b", "SECRET", r"(?<=OLD: )(Maple)", keywords=("old",), secret_group=1))
+        cases = (
+            (old(r"(?m)^OLD: (Maple  Street-Alpha9)"), [("SSN: " + SSNS[0], "Address: 10  Maple  Street\nok then"),
+                                                        ("Note: x", "OLD: Maple  Street-Alpha9\nok then"),
+                                                        ("plain", "10  Maple  Street-Alpha9")], "plain", (4, 24)),
+            (old(r"(?m)^OLD: (Maple  Street\nAlpha9)"),
+             [("Note: x", "OLD: Maple  Street\nAlpha9\nok then"),
+              ("SSN: " + SSNS[0], "Address: 10  Maple  Street\nAlpha9\nok then")], "SSN: " + SSNS[0], (13, 33)))
+        for d, fields, watch, (a, b) in cases:
+            for order in (fields, fields[::-1]):
+                with self.subTest(order=[k for k, _v in order]), mock.patch.object(core, "USER_RULE_BUDGET", 60.0):
+                    got = leaves.findings_by_leaf(d, dict(order), "tool", label=lambda path: str(path[-1]))
+                    seen = {i for leaf, m in got if leaf is not None and leaf.path == (watch,)
+                            for i in range(m.start, m.end)}
+                    self.assertLessEqual(set(range(a, b)), seen)   # 70b1955e: the address only, the rest visible
+
     def test_many_fields_whose_values_share_every_run_cost_linear_time(self):
-        # Gate A of #314: addresses that differ in their blanks only share each run of letters and digits; the
-        # spread of the values after the label line looked at each value for each field
+        # Gate A and Gate B of #314: addresses that share each run of letters and digits, with blanks of each width
+        # and signs before them of each length: one shape (offset, length) per value. A spread of the values after
+        # the label line looked at each value for each field (_spread), or at each shape for each place (_spread_exact)
         import itertools
 
         def make(n):
             obj = {}
-            for i, w in zip(range(n), itertools.product(range(2, 10), repeat=5)):
-                sp = [" " * k for k in w]
-                obj[f"SSN: {SSNS[0]} #{i}"] = ("Address: 10" + sp[0] + "Maple" + sp[1] + "Oak" + sp[2] + "Pine" + sp[3]
-                                               + "Cedar" + sp[4] + "Street\nok then")
+            for i, (k, w) in zip(range(n), itertools.product(range(0, 120), itertools.product(range(2, 6), repeat=3))):
+                sp = [" " * x for x in w]
+                obj[f"SSN: {SSNS[0]} #{i}"] = ("Address: " + "~" * k + "10" + sp[0] + "Maple" + sp[1] + "Oak" + sp[2]
+                                               + "Street\nok then")
             return obj
 
         def run(obj):

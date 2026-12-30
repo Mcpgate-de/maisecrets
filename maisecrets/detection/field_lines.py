@@ -1101,7 +1101,7 @@ def _lines_added(text: str, hits: list, fields, channel: str = "tool", path: str
             ls = max(text.rfind("\n", max(0, a - _LEAD_MAX - 1), a), text.rfind("\r", max(0, a - _LEAD_MAX - 1), a))
             lead = _lead(text[ls + 1:a]) if ls >= 0 or a <= _LEAD_MAX else ""
             if lead:   # #314: the label line is a key/value line of its own
-                if (lead, part) not in seen:   # a hit is in the first line, which ends inside the span
+                if (lead, part) not in seen:   # one read per field: the label line and the string, no tail
                     seen[lead, part] = [(m, _LEAD) for m in _after_lead(part, lead, channel, path, "", False)]
                 if seen[lead, part]:   # admitted last, as the hits of #284 (aside)
                     todo.append((a, [], seen[lead, part], part, ()))
@@ -1177,7 +1177,7 @@ def record_added(found: list, every: list, lab, channel: str, kwargs: dict, late
                     later.append((leaf, m, False))
             if later is not None:
                 later += [(leaf, m, mode) for m, mode in extra]
-                # #314: admitted last (record_union), spread as found into free characters only
+                # #314: admitted last of all, into this string only (leaves._lead_last)
                 later += [(leaf, m, _LEAD) for m in (seen[lead, leaf.value] if lead else ())]
     except core.ScanIncomplete as cut:
         left = {id(x) for x in todo[i:]}
