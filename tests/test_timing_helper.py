@@ -57,7 +57,10 @@ def scripted(small, big, *, warm=0.0, big_first=0.0, **limits):
     """assert_linear on a scripted call: `small` are the costs of the three small batches (each over the batch time,
     so one call each), `big` the costs of the two timed large calls. Returns (result, the sizes in call order)."""
     clock = _Clock()
-    script = _Script(clock, {WARM: [warm], SMALL: list(small), BIG: [big_first, *big]})
+    small, big = list(small), list(big)
+    small += [small[-1]] * (5 - len(small))   # the two extra turns over the bound repeat the last cost
+    big += [big[-1]] * (4 - len(big))
+    script = _Script(clock, {WARM: [warm], SMALL: small, BIG: [big_first, *big]})
     case = unittest.TestCase()
     with mock.patch.object(_timing, "time", clock):
         try:
@@ -119,6 +122,20 @@ class ScriptedAssertLinearTests(unittest.TestCase):
             with self.subTest(big=big):
                 self.assertEqual(self.passes([self.S] * 3, big), (self.S, 0.5))
         self.fails([self.S] * 3, [2.0, 2.0])
+
+    def test_over_the_bound_two_more_turns_run_and_a_wave_that_passes_clears(self):
+        # #293: a wave of load met the large input in the first two turns only
+        result, calls = scripted([self.S] * 5, [2.0, 2.0, 2.0, 0.5])
+        self.assertEqual(calls, ORDER + [BIG, SMALL, BIG, SMALL])
+        self.assertEqual(result, (self.S, 0.5))
+        result, calls = scripted([self.S] * 4, [2.0, 2.0, 0.5])
+        self.assertEqual(calls, ORDER + [BIG, SMALL])
+        self.assertEqual(result, (self.S, 0.5))
+
+    def test_a_call_over_the_bound_in_every_turn_fails_after_four_turns(self):
+        result, calls = scripted([self.S] * 5, [4.0] * 4)   # 64 times: quadratic
+        self.assertIsNone(result)
+        self.assertEqual(calls, ORDER + [BIG, SMALL, BIG, SMALL])
 
     def test_the_warm_up_and_the_first_large_call_are_not_counted(self):
         self.passes([self.S] * 3, [0.5, 0.5], warm=100.0)

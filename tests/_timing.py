@@ -56,7 +56,8 @@ def cpu_per_call(fn, *args, runs: int = 3, batch: float = 0.05, most: int = 256)
 
 def assert_linear(case, run, make, n: int, *, hang: float = 3.0, wall: float = 7.0, slack: float = SLACK) -> tuple:
     """run(make(n // 8)), the fastest of three batches (cpu_per_call), and run(make(n)), the faster of two, in
-    turns: at most 16 times plus the slack (linear is 8 times, quadratic 64 times), and below `hang` seconds. The
+    turns (two turns, and up to two more when the ratio is over the bound): at most 16 times plus the slack (linear
+    is 8 times, quadratic 64 times), and below `hang` seconds. The
     inputs are made before the clock starts, and one call of run(make(64)) before the first measurement compiles what
     a first call compiles. One call of the large input once took 17 times its usual time (a first allocation of that
     size): so one untimed call of it first, and two timed. Returns (small, big)."""
@@ -84,9 +85,14 @@ def assert_linear(case, run, make, n: int, *, hang: float = 3.0, wall: float = 7
     timed(big_input)   # the first call of the large size allocates for it (once 17 times its usual time); not counted
     small = cpu_per_call(timed, small_input, runs=1)
     big = None
-    for _ in range(2):
+    # two turns; over the bound, up to two more (#293: one wave of load on a shared runner met the large input only,
+    # 22 times for 8 times the input). Each turn only adds a sample to the least of each size, so a quadratic call
+    # stays near 64 times in every turn and still fails; the bound is the same
+    for turn in range(4):
         big = cpu_best(timed, big_input, runs=1) if big is None else min(big, cpu_best(timed, big_input, runs=1))
         small = min(small, cpu_per_call(timed, small_input, runs=1))
+        if turn >= 1 and big < 16 * small + slack:
+            break
     case.assertLess(slowest[0], wall, "a call waited, not only computed")
     case.assertLess(big, 16 * small + slack, f"{small * 1000:.1f} ms, then {big * 1000:.1f} ms for 8 times the input")
     case.assertLess(big, hang)
