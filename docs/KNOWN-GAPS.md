@@ -118,7 +118,8 @@ a to-do.
   two key/value lines, a record: `notes: SSN: <number>` with `ok then` on the next line stays in clear, at the field
   start and after a line break, as one `Name: …` line in prose is no record. Since #314 a label line that is a
   key/value line of its own (`Kontakt: Details:`, a key with `:` or `=`) counts at the field start, as it did after
-  a line break.
+  a line break. In a record scan, a value found that way is masked in its own field only: it does not spread to the
+  same text in another field, as a value found after a line break does.
 - **A value from a server that holds half a surrogate pair withholds the result (#268).** The encoded forms of a value
   a server gave the session (base64, hex, URL) need its UTF-8 bytes, and half a pair has none. In a PostToolUse
   result that holds such a value, the hook fails closed and withholds the whole result. Nothing leaks. In the
