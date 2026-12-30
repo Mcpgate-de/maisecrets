@@ -35,6 +35,7 @@ import json
 import math
 import queue
 import re
+import unicodedata
 import secrets
 import socket
 import threading
@@ -1032,14 +1033,13 @@ def _is_mixed_acronym(span: str) -> bool:
     surname in capitals after a small prefix stays a name ("McKAY", "LeROY", "hÁRA": small letters, then only
     capitals). The gold person names of the Nemotron PII test split (143,639, title case) have 0 of this shape; with
     2 capitals ("SaaS", a name with a capital inside) they have 19, so that stays a name."""
-    word = span.strip().strip("()[].,:;")
-    if _MIXED_ACRONYM_RE.fullmatch(word) is None:
+    word = unicodedata.normalize("NFC", span.strip().strip("()[].,:;").strip())
+    if not (4 <= len(word) <= 5 and word.isalpha() and all(c.isupper() or c.islower() for c in word)):
         return False
     shape = "".join("U" if c.isupper() else "l" for c in word)
     return shape.count("U") >= 3 and "l" in shape and _CAPS_SURNAME_RE.fullmatch(shape) is None
 
 
-_MIXED_ACRONYM_RE = re.compile(r"[^\W\d_]{4,5}")
 _CAPS_SURNAME_RE = re.compile(r"U?l+U{2,}")   # Mc, Le, De, Du, h before a surname in capitals
 
 

@@ -106,14 +106,14 @@ class SpanRuleTests(unittest.TestCase):
 
     def test_a_short_mixed_case_acronym_is_no_person(self):
         # #315: a word of 4 or 5 letters with at least 3 capitals and a small letter; 0 of 143,639 gold names
-        for span in ("SSoT", "(SSoT)", " DBaaS ", "MFAs", "APIs", "SSoT.", "[SSoT]"):
+        for span in ("SSoT", "(SSoT)", " DBaaS ", "MFAs", "APIs", "SSoT.", "[SSoT]", "( SSoT )", "E\u0301TSa"):
             with self.subTest(span=span):
                 self.assertTrue(rm.is_no_person(span))
 
     def test_a_name_with_one_or_two_capitals_or_a_longer_word_stays_a_name(self):
         # 2 capitals ("SaaS", "OAuth", a name with a capital inside) is the shape of 19 gold names: not dropped
         # Gate B: a surname in capitals after a small prefix (genealogy, passenger lists, forms)
-        for span in ("McRae", "DeVos", "LeBlanc", "Sass", "SAAS", "McKAYs", "ABCdef", "SSo T", "SaaS", "OAuth",
+        for span in ("McRae", "DeVos", "LeBlanc", "Sass", "SAAS", "McKAYs", "ABCdef", "SSo T", "SaaS", "OAuth", "ABC\u2170",
                      "McKAY", "LeROY", "DuPRE", "h\u00c1RA", "(McKAY)"):
             with self.subTest(span=span):
                 self.assertFalse(rm.is_no_person(span))
