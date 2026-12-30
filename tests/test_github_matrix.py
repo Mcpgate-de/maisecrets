@@ -332,9 +332,9 @@ class WaitJobTests(unittest.TestCase):
                 self.assertEqual(self.wait(decision), (1, []))
 
     def test_the_wait_takes_the_pushed_commit_and_a_red_matrix_fails(self):
-        rc, calls = self.wait({"sha": "a" * 40, "reused": ""}, {"MATRIX_TIMEOUT_MIN": "32"})
+        rc, calls = self.wait({"sha": "a" * 40, "reused": ""}, {"MATRIX_TIMEOUT_MIN": "62"})
         self.assertEqual(rc, 1)
-        self.assertEqual(calls, [("a" * 40, G.CI_REPO, 32.0)])
+        self.assertEqual(calls, [("a" * 40, G.CI_REPO, 62.0)])
 
     def test_the_jobs_read_no_variable_for_the_commit_or_the_reuse(self):
         # matrix.json carries both: a dotenv or pipeline variable must not be able to stand in for it

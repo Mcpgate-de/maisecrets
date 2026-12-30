@@ -302,6 +302,15 @@ class RuleTests(unittest.TestCase):
         # an artifact, not a dotenv report: a pipeline variable outranks a dotenv variable
         self.assertEqual(self._get("windows_macos", "artifacts")["paths"], ["matrix.json"])
 
+    def test_the_wait_of_the_matrix_outlasts_a_slow_macos_runner(self):
+        # #310: a GitHub macOS job sometimes waits over 30 minutes for a runner; a failed wait cancels the merge
+        # request pipeline (auto_cancel on_job_failure) and its replay. 8 minutes of delay and 62 of polling: 70 in all
+        polling = int(self._get("windows_macos_wait", "variables")["MATRIX_TIMEOUT_MIN"])
+        timeout = self._get("windows_macos_wait", "timeout")
+        self.assertRegex(timeout, r"^\d+m$")
+        self.assertEqual((polling, timeout), (62, "75m"))
+        self.assertGreater(int(timeout[:-1]), polling + 5, "the job must end after the polling, not before it")
+
     def test_a_baseline_branch_runs_baseline_only_as_before(self):
         for paths in ([RESULT], [CODE], [".gitlab-ci.yml"]):
             with self.subTest(paths=paths):

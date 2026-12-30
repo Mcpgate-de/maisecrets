@@ -627,13 +627,14 @@ windows_macos:
 # for its start, and the matrix needs about 13 minutes (p50 of a green windows_macos): the wait held 1 of 6 slots,
 # 3,651 runner minutes in 14 days (#122). It starts 8 minutes after the push and then polls as before. A red or
 # missing matrix fails it, and a merge request needs a green pipeline, so it blocks the merge as before. Its rules
-# are the rules of windows_macos, each one delayed (tests/test_mr_scope.py compares them). The total wait stays 40
-# minutes: 8 of delay and MATRIX_TIMEOUT_MIN of polling.
+# are the rules of windows_macos, each one delayed (tests/test_mr_scope.py compares them). The total wait is 70
+# minutes: 8 of delay and MATRIX_TIMEOUT_MIN of polling (#310: a GitHub macOS job sometimes waits over 30 minutes for
+# a runner, and a failed wait cancels the pipeline with its replay).
 windows_macos_wait:
   stage: matrix
   image: alpine:3.20
   needs: [windows_macos]
-  timeout: 45m
+  timeout: 75m
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_LABELS =~ /(^|,)no-public-ci(,|$)/
       when: never
@@ -650,7 +651,7 @@ windows_macos_wait:
       when: delayed
       start_in: 8 minutes
   variables:
-    MATRIX_TIMEOUT_MIN: "32"
+    MATRIX_TIMEOUT_MIN: "62"
   script:
     - apk add --no-cache python3 >/dev/null
     - python3 -u scripts/github_matrix.py wait
