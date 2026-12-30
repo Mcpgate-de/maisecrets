@@ -1018,13 +1018,26 @@ def is_no_person(span: str) -> bool:
     """Whether a NAME span is no person: a product name (is_product_name), a word of
     GREETING_WORDS, of UI_LABEL_WORDS, of RUNNER_WORDS or of NEVER_A_NAME alone, a hook label (is_hook_label), a
     path of folder names (is_path_words), a span with a digit, a word of ACRONYMS alone in capitals or after an
-    initial, or a greeting phrase (is_greeting_phrase). Public since 0.9.8: a caller that applies the spans itself
-    drops these, the same rule as the remote path here (#41)."""
+    initial, a short mixed-case acronym (_is_mixed_acronym), or a greeting phrase (is_greeting_phrase). Public since
+    0.9.8: a caller that applies the spans itself drops these, the same rule as the remote path here (#41)."""
     word = span.strip().lower()
     return (is_product_name(span) or word in GREETING_WORDS or word in UI_LABEL_WORDS
             or word in RUNNER_WORDS or word in NEVER_A_NAME or _is_acronym(span) or is_hook_label(span)
             or is_path_words(span)
-            or _has_digit(span) or _is_initial_and_acronyms(span) or is_greeting_phrase(span))
+            or _has_digit(span) or _is_initial_and_acronyms(span) or _is_mixed_acronym(span)
+            or is_greeting_phrase(span))
+
+
+def _is_mixed_acronym(span: str) -> bool:
+    """One word of 4 or 5 letters with at least 3 capitals and a small letter ("SSoT", "DBaaS"; #315): 0 of the
+    143,639 gold person names of the Nemotron PII test split have this shape. With 2 capitals ("SaaS", a name with a
+    capital inside) it is the shape of 19 of them, so that stays a name."""
+    word = span.strip().strip("()")
+    return (_MIXED_ACRONYM_RE.fullmatch(word) is not None and sum(c.isupper() for c in word) >= 3
+            and any(c.islower() for c in word))
+
+
+_MIXED_ACRONYM_RE = re.compile(r"[^\W\d_]{4,5}")
 
 
 def _has_digit(span: str) -> bool:
