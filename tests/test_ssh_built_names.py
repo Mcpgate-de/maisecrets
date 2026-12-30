@@ -53,6 +53,9 @@ BUILT = {
     "round 2: a pipe before a line break, a changed case or an indirect name, a path, a long name": [
         "echo hss | rev |\nsh", "${x,,} h reboot", "${x^^} h reboot", "${!x} h reboot", "./s{s,}h h reboot",
         "/opt/x/s{s,}h h reboot", "ss{h,x}-copy-id h", "bash -c 'true; s{s,}h h reboot'"],
+    "round 3: a substitution in double quotes, an escaped quote in $'…', a reserved word": [
+        "echo \"$(true; s{s,}h h reboot)\"", "echo $'a" + B + "'b'; s{s,}h h reboot", "if s{s,}h h reboot; then :; fi",
+        "git log --format='a; b' && sudo bash -c 'true; s{s,}h h reboot'"],
     "a heredoc that a shell reads": ["sh <<'EOF'\ns{s,}h h reboot\nEOF", "cat <<EOF | sh\n$x$y h reboot\nEOF",
                                      "bash <<EOF\necho hss | rev | sh\nEOF"],
 }
@@ -75,7 +78,9 @@ DATA = {"none": ["echo s{s,}h", "ls {a,b}.txt", "mkdir -p x/{a,b}", "printf '%s'
                  "ls | sed 's/^/rm /' | sh", "cat x | tr -d '\\r' | sh",
                  "cat x | tr -d '%' | sh", "rev f > g; cat x | sh", "echo hss | rev | sh -c 'cat'",
                  "echo hss | rev; sh x.sh", "echo a | rev; bash run.sh", "rev f > g; sh x.sh", "$x* q",
-                 "printf '%s\\n' 'x | rev | sh'", "echo 'run: a; $x$y; sh x'"],
+                 "printf '%s\\n' 'x | rev | sh'", "echo 'run: a; $x$y; sh x'",
+                 # round 3: a decoder that gives a folder; a redirect target before the program; a bare bash operand
+                 "$(echo a | rev)/bin/x", "> $x$y echo hi", "git log --format='subject; $x$y' -- bash"],
         "unknown": ["x=ssh; echo $x", "echo ${x:-s}sh"]}
 
 
@@ -113,22 +118,22 @@ class BuiltNameTests(unittest.TestCase):
                 self.assertEqual(kind(line), "unknown")
         self.assertEqual(kind("osascript -l JavaScript -e 'app.doShellScript(`echo ssh ${x}`)'"), "none")
 
-    def test_a_printed_deny_pattern_does_not_deny(self):
-        # below the length limit, in a line that the reader asks for and where nothing gives text to a shell
+    def test_a_decoded_deny_pattern_keeps_the_deny_of_next(self):
+        # #309 r3: a printed $'…' text is not dropped from the deny check; bash runs it through printf -v, $_, an
+        # alias or trap (Gate B on afba5390), so each line keeps the deny of next 5f0871d2
         rm = "$'" + B + "x72m -rf /'"
         asks = "ssh -o ProxyCommand=true h uptime; "
         self.assertEqual(kind(asks + "true"), "unknown", "the line asks: the test below can fail")
-        for tail in ("echo " + rm, "printf '%s' " + rm, "echo a && echo " + rm):
-            with self.subTest(tail):
-                self.assertEqual(kind(asks + tail), "unknown")
-        # text that a shell can run still denies as on next 5f0871d2 (Gate B r1): a group, a loop or an if piped to
-        # sh, eval, xargs sh; with the reader's question also -c, a here-string, exec, and each line over the limit
         code = "$'echo a" + B + "n" + B + "x72m -rf /'"
         run = ["echo " + rm + " | sh", "eval " + rm, "echo x; eval " + rm, "{ echo a; echo " + rm + "; } | sh",
                "( echo a; echo " + rm + "; ) | bash", "while false; do echo " + rm + "; done | sh",
                "if true; then echo " + rm + "; fi | sh", "echo " + rm + " | xargs sh"]
         more = ["bash -c " + code, "sh -c " + code, "sh <<< " + code, "exec " + rm, "echo " + rm + PAD,
-                "printf '%s' " + rm + PAD, "bash -c " + code + PAD]
+                "printf '%s' " + rm + PAD, "bash -c " + code + PAD, "echo " + rm, "printf '%s' " + rm,
+                "printf -v x " + rm + "; $x", "printf -v x '%s' " + rm + "; $x", "printf -v x " + rm + "\n${x}",
+                "print -v x " + rm + "; $x", "echo x " + rm + "; $_", "echo x " + rm + "\n$_",
+                "echo -n " + rm + " && $_", "shopt -s expand_aliases; alias echo=command\necho " + rm,
+                "enable -n echo; hash -p /usr/bin/env echo; echo " + rm, "trap \"echo " + rm + "\" EXIT"]
         for pre, tails in (("sudo -s 'ssh h reboot'; ", run), (asks, run + more)):
             for tail in tails:
                 with self.subTest(pre=pre, tail=tail[:60]):
@@ -175,10 +180,14 @@ class BuiltNameLinear(unittest.TestCase):
         # Gate B r1: single-item braces grew every pattern of _built (8 s at 256 KB); an array read once per use
         for make in (lambda n: "q" + "{a,b}" * 5 + "{a}" * ((n - 32) // 3) + "?",
                      lambda n: "a=(" + "x " * (n // 4) + "); " + "${a[0]} q; " * (n // 22),
-                     lambda n: "q" + "{.,-}" * (n // 5) + "?"):
+                     lambda n: "q" + "{.,-}" * (n // 5) + "?",
+                     # Gate A r3: an arm of only * kept one pattern that grew by ** per step (0.26 s more at 1 MB)
+                     lambda n: "q" + ("{**," + "abcdefghi" * 5 + "}") * (n // 50),
+                     lambda n: "echo 'a; b' sh; " * (n // 16)):
             for n in (8000, 64000, 256000):         # 256 KB: the growth showed only above 64 KB (8 s before)
                 with self.subTest(make(40)[:30], n=n):
                     assert_linear(self, kind, make, n)
+        assert_linear(self, kind, lambda n: "q" + ("{**," + "abcdefghi" * 5 + "}") * (n // 50), 1024000)
 
 
 if __name__ == "__main__":

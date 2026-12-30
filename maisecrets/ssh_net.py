@@ -18,8 +18,7 @@ reads the code, each only finds a form:
 - text from a decoder (rev, base64 -d, tr, …) that a pipe or a process substitution gives to a shell, or a
   substitution in the program word that runs one ($(echo hss | rev) h).
 
-A line that asks already and holds a deny pattern after its ANSI-C escapes are decoded ($'\\x72m -rf /') denies;
-the text of a lone echo or printf is no command there."""
+A line that asks already and holds a deny pattern after its ANSI-C escapes are decoded ($'\\x72m -rf /') denies."""
 from __future__ import annotations
 
 import fnmatch
@@ -257,6 +256,7 @@ def _osa(command: str, view: str, parse: "Parser | None") -> bool:
 _BUILT_WORD = re.compile(r"(?:\$\([^()`]*\)|`[^`]*`|\$\{[^{}]*\}|[^\s;&|()<>`])+")
 _PIECE = re.compile(r"(\$\([^()`]*\)|`[^`]*`)|(\$\{[^{}]*\}|\$(?:[A-Za-z_]\w*|[0-9@*#?$!-]))"
                     r"|\{([^{}\s]{0,64})\}|(\[[!^]?\]?[^\]]{0,32}\]|[*?])|(.)", re.S)
+_STARS = re.compile(r"\*+")
 _DOLLAR = re.compile(r"\$(?:\{[^{}]*\}|\([^()]*\)|[A-Za-z_]\w*|[0-9@*#?$!-])|`[^`]*`")
 _ASSIGN_WORD = re.compile(r"[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=")
 _ARRAY = re.compile(r"(?<![\w$])([A-Za-z_]\w*)=\(([^()]*)\)")
@@ -290,7 +290,7 @@ def _fragments(piece: "re.Match") -> "list[str]":
         return ["*"]
     if brace is not None:
         if "," in brace:
-            return [_DOLLAR.sub("*", item).lower() for item in brace.split(",")]
+            return [_STARS.sub("*", _DOLLAR.sub("*", item)).lower() for item in brace.split(",")]   # {**,x}: one *
         return ["*"] if ".." in brace else ["{" + _DOLLAR.sub("*", brace).lower() + "}"]   # {a..z}: a range
     if glob:
         return ["*" if glob == "*" else "?"]
@@ -330,7 +330,7 @@ def _built(word: str, arrays: dict, tainted: set, depth: int = 0) -> bool:
         frags = _fragments(p)
         if len(pats) * len(frags) > 32:
             frags = ["*"]
-        pats = [a if f == "*" and a.endswith("*") else a + f for a in pats for f in frags]   # ** is *: short
+        pats = [a + (f[1:] if f[:1] == "*" and a.endswith("*") else f) for a in pats for f in frags]   # ** is *
         # a pattern with more than 44 fixed characters (11 letters of at most 4 each) matches no name: drop it, so
         # each step costs at most 32 short patterns ({a}{a}{a}… grew each pattern, quadratic before; Gate B r1)
         pats = [a for a in pats if len(a) - a.count("*") <= 44]
@@ -503,25 +503,12 @@ def _arrays(view: str) -> dict:
 
 def _built_or_decoded(command: str, view: str, at: list) -> str:
     inq = _quoted(command) if any(c in command for c in "'\"") else None
-    if inq and not any(not inq[at[m.start()]] for m in _READER_WORD.finditer(view)):
+    if inq and not any(not inq[at[m.start()]] and (_command_position(view, m.start(), join=False) or _LAUNCHER.search(
+            view, max(0, m.start() - 64), m.start())) for m in _READER_WORD.finditer(view)):
         # no shell outside quotes reads quoted text: a quoted ; or | starts no command (git log --format='a; $x$y')
         view = "".join("_" if ch in ";&|\n()<>`" and inq[at[k]] else ch for k, ch in enumerate(view))
     view = _without_bodies(view)
     return _scan(view, _arrays(view), set())[0]
-
-
-_RUNS_TEXT = re.compile(r"[|`]|\$\(|[<>]\(|<<|(?<![\w-])(?:eval|source|xargs|exec|parallel)(?![\w-])"
-                        r"|(?<![\w.-])\.[ \t]|(?:^|\s)-[A-Za-z]*c(?![\w-])|--command")
-
-
-def _unprinted(command: str) -> str:
-    """The line without each lone echo or printf: its text is printed, not run. Only where nothing on the line can give
-    text to a shell (a pipe, a substitution, eval, -c, a heredoc …) and below the length limit; else the line stays."""
-    if len(command) > MAX_READ or _RUNS_TEXT.search(command):
-        return command
-    parts = re.split(r"(;|\n|&&|\|\|)", command)
-    return "".join("" if k % 2 == 0 and re.match(r"\s*(?:echo|printf|print)\s", p)
-                   and not re.search(r"[&<>]", p) else p for k, p in enumerate(parts))
 
 
 def _deny_decoded(command: str) -> "str | None":
@@ -529,7 +516,7 @@ def _deny_decoded(command: str) -> "str | None":
     flat = command.replace('"', "").replace("'", "").replace("\\", "")
     if _deny_lines(flat):
         return None                          # the plain text denies already where it may
-    return _deny_lines(_view(_unprinted(command))[0])
+    return _deny_lines(_view(command)[0])
 
 
 def after(command: str, parse: Parser, verdict: Verdict, quiet_path=None, cwd: "str | None" = None,
