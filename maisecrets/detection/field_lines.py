@@ -365,8 +365,8 @@ def _cut(m, text: str):
 
 
 def _cut_at_any(m, text: str):
-    """The cut of 0.9.69: the hit up to the first `</` in it, or None when it holds none. _admit takes the longer union
-    of this and _cut, so no union of 0.9.69 is lost (#311)."""
+    """The cut of 0.9.69: the hit up to the first `</` in it, or None when it holds none. The first pass of _admit cuts
+    with it, so each union of 0.9.69 comes first (#311)."""
     from . import core
     k = text.find("</", m.start, m.end)
     return None if k < 0 else core.Match(m.kind, m.type, m.value, m.start, k, m.score, m.label)
@@ -417,20 +417,14 @@ def _admit(text: str, size: int, found: list, firm, items, whole: dict, on, chan
     the step and of the findings in the string gives it too (_whole, cached in `whole`: one read per string and its
     findings' rules, not one per rule set of a union; Gate B round 5: 68K characters took 4.96 s, base 0.87 s). Each
     character of `found` stays masked: a union holds it whole. `firm`: spans that stay whole (the key parts of
-    findings_with). Returns (the hits added and unions, the id() of the findings they replaced)."""
+    findings_with). Returns (the hits added and unions, the id() of the findings they replaced).
+    #311, in two passes: first each item as 0.9.69 admits it (its cut at the first `</`, the reads before mode 2);
+    then, on characters still free only, a union widens up to a closing tag (_cut), an item with no union there tries
+    that cut, and the hits of mode 2 come in. So each character that 0.9.69 masks stays masked (codex round 3)."""
     taken, out, sets, inside = _Taken(firm, size, found), [], {}, None
-    for a, part, tails, m, lone in items:
-        if lone and taken.take(m.start, m.end):
-            out.append(m)
-            continue
-        hit, group = _held(_cut(m, text), taken, text, starts)
-        old = _cut_at_any(m, text)   # #311: the hit up to its first `</`, as 0.9.69 cut it: the longer union wins
-        if old is not None:
-            o_hit, o_group = _held(old, taken, text, starts)
-            if o_group and (not group or o_hit.end > hit.end):
-                hit, group = o_hit, o_group
-        if not group:
-            continue
+
+    def ok(a, part, tails, m, lone) -> bool:
+        nonlocal inside, firsts
         b = a + len(part)
         mode = a, b, tails, lone
         if mode not in sets:   # once per string and read: `whole` compares the string, a hit only its offsets here
@@ -443,9 +437,51 @@ def _admit(text: str, size: int, found: list, firm, items, whole: dict, on, chan
             if key not in whole:
                 whole[key] = _whole(part, _on(part, on) | key[3], channel, path, tails, False, lone)
             sets[mode] = whole[key]
-        if (m.kind, m.start - a, m.end - a) in sets[mode]:
+        return (m.kind, m.start - a, m.end - a) in sets[mode]
+
+    firsts, later, wide = None, [], []
+    for item in items:
+        a, part, tails, m, lone = item
+        if lone == 2:
+            later.append(item)
+            continue
+        if lone and taken.take(m.start, m.end):
+            out.append(m)
+            continue
+        hit, group = _held(_cut_at_any(m, text) or m, taken, text, starts)
+        if not group:
+            later.append(item)
+        elif ok(*item):
+            lo, hi, group = taken.widen(hit)
+            wide.append((len(out), m, group, hi))
+            out.append(_union(m, lo, hi, group, text))
+    for i, m, group, hi in wide:
+        hit = _cut(m, text)
+        if starts and hit.end > hi:
+            hit = _bound(hit, group, text, starts)
+        if hit and hit.end > hi and taken.take(hi, hit.end):
+            out[i] = _union(m, m.start, hit.end, group, text)
+    for item in later:
+        a, part, tails, m, lone = item
+        if lone and taken.take(m.start, m.end):
+            out.append(m)
+            continue
+        hit, group = _held(_cut(m, text), taken, text, starts)
+        if group and ok(*item):
             out.append(_union(m, *taken.widen(hit), text))
     return out, taken.gone
+
+
+def before_tag(new: list) -> list:
+    """(leaf, the part of a union before its first `</`) of each union in `new` that holds one: the value that 0.9.69
+    found and spread (#311 widens a union past a `</` that starts no closing tag)."""
+    from . import core
+    out = []
+    for leaf, m in new:
+        k = leaf.value.find("</", m.start, m.end) if leaf is not None else -1
+        if k > m.start:
+            out.append((leaf, core.Match(m.kind, m.type, leaf.value[m.start:k], m.start, k, m.score, m.label)))
+    return out
 
 
 def _kept(text: str, path: str, taken: _Taken, todo: list, items=None) -> list:

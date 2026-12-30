@@ -119,8 +119,8 @@ replace = '''        if False:'''
 [[proof]]
 path = "the read of the string alone must give the hit"
 file = "maisecrets/detection/field_lines.py"
-find = '''        if (m.kind, m.start - a, m.end - a) in sets[mode]:'''
-replace = '''        if True:'''
+find = '''        return (m.kind, m.start - a, m.end - a) in sets[mode]'''
+replace = '''        return True'''
 
 [[proof]]
 path = "the rules of the findings in the string read the string alone too"

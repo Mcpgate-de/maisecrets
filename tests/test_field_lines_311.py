@@ -74,6 +74,12 @@ def with_fields(d, key: str, value: str) -> list:
                   for m in d.findings(text, "tool", fields=[(len(pre), len(text), (key,))]) if m.end > len(pre))
 
 
+def core_findings(d, text: str, spans) -> list:
+    """findings() of `text` with the fields= spans (start, end) under the key `notes`."""
+    fields = [(a, b, ("notes",)) for a, b in spans]
+    return sorted((m.start, m.end, m.type) for m in d.findings(text, "tool", fields=fields))
+
+
 def reads(d, key: str, value: str, other=None) -> dict:
     """The record scan with the library's label and with the caller's, and findings() with fields=."""
     obj = {"title": "One line.", key: value} if other is None else {**other, key: value}
@@ -302,15 +308,15 @@ class NoCharacterOfBaseIsLost(unittest.TestCase):
                 self.assertIn((start, start + 8, "SECRET"), got)   # base: [18,26) in each API
 
     def test_the_part_of_a_union_before_its_first_angle_slash_spreads_as_before(self):
-        # Gate A round 1 (GA-B2): base spread the union up to `</` into a copy in another string; the wider union
-        # of this release does not stand there, or is longer than a value that spreads (256 characters)
-        d = given([("synth-x", "SECRET", r"(?<=requirepass )(X\d{5})", ("requirepass",))])
-        for tail in ("</9x!", "</" + "z" * 300):
-            value = "X12345" + "-xyz"
+        # Gate A rounds 1 and 3 (GA-B2): base spread the union up to `</` into a copy in another string; the wider
+        # union of this release does not stand there. An ID_NUMBER rule: no other step finds the copy (with a SECRET
+        # rule a step of the release before finds it, and the test could not fail)
+        d = given([("synth-x", "ID_NUMBER", r"(?<=requirepass )(X\d{5})", ("requirepass",))])
+        for value, tail in (("X12345" + "-xyz", "</9x!"), ("X12345" + "-qv7k", "</a!b")):
             obj = {"notes": f"requirepass {value}{tail}\nbind 127.0.0.1\n", "body": f"copy {value} there"}
             got = in_record(d, obj, "body")
-            with self.subTest(tail=tail[:5]):
-                self.assertEqual(got, [(5, 5 + len(value), "SECRET")])   # base: [5,15)
+            with self.subTest(tail=tail):
+                self.assertEqual([(s, e) for s, e, _t in got], [(5, 5 + len(value))])   # base: [5,15)
 
     def test_many_crlf_lines_with_a_hit_of_the_blank_read_each_cost_linear_time(self):
         # Gate A round 1 (GA-B3): two anchored rules that need a blank before the line end; the read of the CR of
@@ -322,7 +328,35 @@ class NoCharacterOfBaseIsLost(unittest.TestCase):
 
         def run(obj):
             leaves.findings_by_leaf(d, obj, "tool")
+        # the fixture times what it claims: each line of it gives a hit of the blank read
+        got = [m for leaf, m in leaves.findings_by_leaf(d, make(64), "tool") if leaf and leaf.path == ("notes",)]
+        self.assertEqual(len(got), 128)
         assert_linear(self, run, make, 4096, wall=20.0)
+
+    def test_a_blank_read_hit_of_an_outer_field_takes_no_place_of_the_inner_fields_hit(self):
+        # Gate A round 2 (GA-B1): the outer field's read of a CRLF as a blank gave `alpha` first, and the inner field's
+        # hit of the read of #284 (`alpha omega`) was refused. The reads of the release before are admitted first
+        d = given([("synth-crlf", "SECRET", r"(?m)^inner\ncue (alpha omega)\r\n", ("cue",)),
+                   ("synth-blank", "SECRET", r"(?m)^cue (alpha) omega $", ("cue",))])
+        text = "wrap: outside inner\rcue alpha omega\r\nend"
+        fields = [(text.index("outside"), len(text), ("wrap",)), (text.index("inner"), len(text), ("wrap", "inner"))]
+        a = text.index("alpha")
+        for api, got in (("fields", d.findings(text, "tool", fields=fields)),
+                         ("with", d.findings_with(text, "tool", fields=fields).findings)):
+            with self.subTest(api=api):
+                covered = {i for m in got for i in range(m.start, m.end)}
+                self.assertLessEqual(set(range(a, a + len("alpha omega"))), covered)   # base: `alpha omega`
+
+    def test_a_hit_of_the_lone_cr_read_after_the_angle_slash_keeps_its_characters(self):
+        # Gate B round 2 (GB-M2), not reproduced: base masks the union up to `</` only ([12,38)); the rule of your
+        # own adds no hit there. Every character of base stays masked
+        d = given([("synth-tail", "SECRET", r"(?m)(9x!$\s^\w+)", ())], regions=("generic", "de"))
+        value = IBAN + "-xyz</9x!"
+        text = f"requirepass {value}\rbind 127.0.0.1\n"
+        for how, got in (("record", in_record(d, {"title": "t", "notes": text}, "notes")),
+                         ("fields", with_fields(d, "notes", text))):
+            with self.subTest(read=how):
+                self.assertLessEqual(set(range(12, text.index("</"))), {i for s, e, _t in got for i in range(s, e)})
 
     def test_the_closing_tag_needs_a_name_and_an_angle(self):
         # Gate B round 1 (M1): `</ab!` has no `>`: it stays in the value; `</td >` with a blank is a tag
@@ -338,6 +372,26 @@ class NoCharacterOfBaseIsLost(unittest.TestCase):
                     self.assertEqual(got, [(12, 12 + len(IBAN), "IBAN")])
                 else:
                     self.assertEqual(got, [(12, end, "SECRET")])
+
+    def test_a_hit_with_an_angle_slash_before_the_finding_it_holds_takes_the_union(self):
+        # round 3 (the second pass): the cut of base at the first `</` leaves no part of the IBAN in the hit, so base
+        # masks the IBAN alone; with no closing tag the hit holds it whole and the union masks the value
+        d = detector()
+        value = "ab</9x!" + IBAN
+        text = f"requirepass {value}\nbind 127.0.0.1\n"
+        self.assertEqual(in_record(d, {"title": "t", "notes": text}, "notes"), [(12, 12 + len(value), "SECRET")])
+
+    def test_a_hit_of_the_blank_read_that_the_text_after_the_field_takes_away_is_dropped(self):
+        # round 3 (L4): fields= reads the field before the text after it; a hit of the read where the CR of a CRLF is
+        # a blank that needs the end of the text stays only where the field ends the text
+        d = given([("synth-end", "SECRET", r"(?m)^cue (alpha) \n\Z", ())])
+        field = "head\r\ncue alpha\r\n"
+        for after, hit in (("", True), ("more text\n", False)):
+            text = "wrap: " + field + after
+            got = core_findings(d, text, [(6, 6 + len(field))])
+            a = text.index("alpha")
+            with self.subTest(after=after):
+                self.assertEqual(any(s <= a and a + 5 <= e for s, e, _t in got), hit)
 
 
 if __name__ == "__main__":

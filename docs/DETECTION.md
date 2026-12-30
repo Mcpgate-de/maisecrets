@@ -253,8 +253,12 @@ d.findings("0171 4829173", channel="tool")                                      
   an IBAN and a clear tail). So each character of the release before stays masked. The hits that the read of the LF
   copy gives are not taken. A union ends before a closing tag in it: `</`, a tag name of letters, digits, `_`,
   `:`, `.` and `-` (a letter first, any length), blanks, `>`, with the `>` at most 64 characters past the hit; a `</`
-  with no tag name and `>` is a part of the value (#311: `requirepass <IBAN>-xyz</9x!` is one SECRET). The hit up to
-  its first `</`, as the release before cut it, is tried too, and the longer union of both is taken. With
+  with no tag name and `>` is a part of the value (#311: `requirepass <IBAN>-xyz</9x!` is one SECRET). A tag that a
+  CR or an LF splits (`</code` and `>` on the next line) is no tag: the union keeps that `</`. The hits are admitted
+  in two passes: first each hit as the release before admits it (cut at its first `</`; the reads before the read
+  of a CRLF as a blank); then, on characters that are still free only, a union widens up to the closing tag, a hit
+  that took no union tries the longer cut, and the hits of the CRLF read come in. So each character that the
+  release before masks stays masked, and the part of a union before its first `</` spreads as before. With
   `fields=` a union ends before a field that starts inside it too (at the first separator after the findings it
   holds: `,next=ok` after the value stays out). It is
   taken only where the string alone, read by the rules of the step and the rules of the findings in the string, gives
