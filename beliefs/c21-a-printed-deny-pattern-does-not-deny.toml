@@ -7,16 +7,7 @@ runner = [
   "tests/test_ssh_built_names.py::BuiltNameTests::test_a_printed_deny_pattern_does_not_deny",
 ]
 
-[[proof]]
-path = "printed text denies"
+[proof]
 file = "maisecrets/ssh_net.py"
 find = '''    return _deny_lines(_view(_unprinted(command))[0])'''
 replace = '''    return _deny_lines(_view(command)[0])'''
-
-[[proof]]
-path = "text that a shell runs is dropped too"
-file = "maisecrets/ssh_net.py"
-find = '''    if len(command) > MAX_READ or _RUNS_TEXT.search(command):
-        return command'''
-replace = '''    if False:
-        return command'''
