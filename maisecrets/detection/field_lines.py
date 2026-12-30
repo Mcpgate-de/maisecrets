@@ -185,6 +185,53 @@ def _alone(part: str, on: frozenset, channel: str, path: str, tail: str, fixture
             for m in hits if 1 <= m.start and m.end <= len(part) + 1]
 
 
+_LEAD_MAX = 1024   # a key/value line is shorter (personal._KV_LINE_RE); a longer label line is not read
+
+
+def _lead(line: str) -> str:
+    """`line` (a field's label line: the text before its start on its line) where it is a key/value line of its own
+    (`Kontakt: Details: `), else "" (#314)."""
+    from .personal import _KV_LINE_RE
+    s = line.rstrip(" \t")
+    if not s or len(line) > _LEAD_MAX or "\n" in s or "\r" in s:
+        return ""
+    m = _KV_LINE_RE.match(s)
+    return line if m and m.end() == len(s) else ""
+
+
+def _after_lead(part: str, lead: str, channel: str, path: str, tail: str, fixtures=True) -> list:
+    """#314: the key/value reader's hits in the string read after its label line `lead` and a line break, as the scan
+    of before reads the string with a line break first: the label line and the string's first line are two key/value
+    lines, a record. Only hits inside the string count. A CR reads as in the read of #311 (_second, the same offsets):
+    a lone CR ends a line, the CR of a CRLF is a blank, so no value runs over a CR into the next line."""
+    from . import core
+    br = _BREAK_RE.search(part)
+    if not _lead(part[:br.start() if br else len(part)]):   # no key/value line first: the label line stays alone
+        return []
+    ch, k = "tool" if channel == "tool" else "prompt", len(lead) + 1
+    w = lead + "\n" + part + tail
+    lf = _second(w)
+    inner = core._IN_SCAN.set(True)   # as _alone: no late step of its own
+    try:
+        hits = core._scan(lf, frozenset(("kv-personal-field",)), channel=ch, path=path or "")
+    finally:
+        core._IN_SCAN.reset(inner)
+    return [core.Match(m.kind, m.type, _text_of(m, w, lf), m.start - k, m.end - k, m.score, m.label) for m in hits
+            if k <= m.start and m.end <= k + len(part) and not (fixtures and core.is_fixture(m, w, path))]
+
+
+def _apart(more: list, reads: list) -> list:
+    """The hits of `more` that overlap no hit of `reads`: a read before keeps its place (#314)."""
+    spans = sorted((m.start, m.end) for m in reads)
+    starts, reach = _reach(spans)
+    out = []
+    for m in more:
+        j = bisect.bisect_left(starts, m.end)
+        if not (j and reach[j - 1] > m.start):
+            out.append(m)
+    return out
+
+
 def _text_of(m, w: str, lf: str) -> str:
     """The value of a hit of the LF form `lf` in the string `w` (the same offsets): the slice of `w` where the value
     is a slice of `lf` in the hit; a value of its own (decoded, joined) as it is."""
@@ -1031,6 +1078,7 @@ def _lines_added(text: str, hits: list, fields, channel: str = "tool", path: str
         return hits
     token = core._deadline.set_for(deadline)
     out, budget, seen, far, todo = list(hits), _NESTED_READS * len(text) + 4096, {}, 0, []
+    leads: list = []   # #314: after every read before, on free characters only
     taken = _Taken([(m.start, m.end) for m in hits] + [(m.start, m.end) for m in also], len(text))
     try:
         on = _enabled()
@@ -1057,7 +1105,17 @@ def _lines_added(text: str, hits: list, fields, channel: str = "tool", path: str
                 seen[part, tail] = got, extra
             got, extra = seen[part, tail]
             todo.append((a, got, extra, part, ("", tail) if tail else ("",)))
-        out += _kept(text, path, taken, todo, items)
+            ls = max(text.rfind("\n", max(0, a - _LEAD_MAX - 1), a), text.rfind("\r", max(0, a - _LEAD_MAX - 1), a))
+            lead = _lead(text[ls + 1:a]) if ls >= 0 or a <= _LEAD_MAX else ""
+            if lead:   # #314: the label line is a key/value line of its own
+                if (lead, part, tail) not in seen:
+                    more = _after_lead(part, lead, channel, path, "", False)
+                    if more and tail:
+                        full = {(m.kind, m.start, m.end) for m in _after_lead(part, lead, channel, path, tail, False)}
+                        more = [m for m in more if (m.kind, m.start, m.end) in full]
+                    seen[lead, part, tail] = _apart(more, got + [m for m, _md in extra])
+                leads.append((a, seen[lead, part, tail]))
+        out += _kept(text, path, taken, todo + leads, items)
     except core.ScanIncomplete as cut:   # the spans read before the cut keep their hits; the cut read gives none
         out += _kept(text, path, taken, todo)
         raise core.ScanIncomplete(sorted(out, key=lambda m: (m.start, m.end)), cut.reason) from None
@@ -1117,12 +1175,17 @@ def record_added(found: list, every: list, lab, channel: str, kwargs: dict, late
                 got = _alone(v, _on(v, on), channel, p, "\n")
                 seen[v] = got, _extra(v, _on(v, on), channel, p, "\n", True, got)   # #284: a lone CR ends a line
             got, extra = seen[leaf.value]
+            lead = _lead(f"{lab(leaf.path)}: ")   # the label line as the scan of before writes it (leaves._lines)
+            if lead and (lead, leaf.value) not in seen:   # #314: a key/value line of its own
+                v, p = leaf.value, kwargs.get("path", "")
+                seen[lead, v] = _apart(_after_lead(v, lead, channel, p, "\n"), got + [m for m, _md in extra])
             taken = _Taken([(m.start, m.end) for m in mine.get(id(leaf), [])], len(leaf.value) + 1)
             for m in got:
                 if taken.take(m.start, m.end):
                     new.append((leaf, m))
                 elif later is not None:
                     later.append((leaf, m, False))
+            new += [(leaf, m) for m in (seen[lead, leaf.value] if lead else ()) if taken.take(m.start, m.end)]
             if later is not None:
                 later += [(leaf, m, mode) for m, mode in extra]
     except core.ScanIncomplete as cut:

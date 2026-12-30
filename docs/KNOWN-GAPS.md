@@ -114,6 +114,11 @@ a to-do.
   with a separator after the card or IBAN part where a declared field starts inside the Redis value (the union ends
   at that separator). In findings_with the union is not taken when the name service timed out or the deadline passed
   before its last step; the findings of before stay.
+- **One personal key/value line alone in a field (#314).** The reader of key/value lines (kv-personal-field) needs
+  two key/value lines, a record: `notes: SSN: <number>` with `ok then` on the next line stays in clear, at the field
+  start and after a line break, as one `Name: …` line in prose is no record. Since #314 a label line that is a
+  key/value line of its own (`Kontakt: Details:`, a key with `:` or `=`) counts at the field start, as it did after
+  a line break.
 - **A value from a server that holds half a surrogate pair withholds the result (#268).** The encoded forms of a value
   a server gave the session (base64, hex, URL) need its UTF-8 bytes, and half a pair has none. In a PostToolUse
   result that holds such a value, the hook fails closed and withholds the whole result. Nothing leaks. In the

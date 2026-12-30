@@ -1,0 +1,45 @@
+# c1-a-key-value-line-at-a-field-start-is-read-after-its-label-line: an invariant belief. Each mutation must turn at least one owning test red, and each owning test must be red under at least one mutation.
+belief = "c1-a-key-value-line-at-a-field-start-is-read-after-its-label-line"
+kind = "invariant"
+control = "C1"
+serves = ["M1.3"]
+statement = "In a record scan (findings_by_leaf with the caller's label) and in findings() and findings_with() with fields=, a personal key/value line as the first line of a multi-line field (`SSN: <number>`) is found as after a line break, where the field's label line is a key/value line of its own (`Kontakt: Details:`, `Feld=Wert:`, a key with `:` or `=`) and the string's first line is a key/value line: the step of #245 reads the string once more after that label line and a line break, by the key/value reader only, with a lone CR as a line end and the CR of a CRLF as a blank (the same offsets). A hit counts only inside the string, comes in after every read before on free characters only, never where it overlaps a hit of a read before of that string, and with fields= only where the read with the text after the field gives it too. A label line with no value of its own (`notes:`) adds no read. The reads cost linear time (#314)."
+runner = ["tests/test_field_lines_314.py::AKeyValueLineAtAFieldStart::test_the_line_at_the_field_start_is_found_as_after_a_line_break",
+          "tests/test_field_lines_314.py::AKeyValueLineAtAFieldStart::test_a_hit_after_the_label_line_that_overlaps_a_hit_of_the_read_before_is_dropped",
+          "tests/test_field_lines_314.py::AKeyValueLineAtAFieldStart::test_the_label_line_itself_is_never_a_finding_of_the_string"]
+
+[[proof]]
+path = "a label line that is a key/value line of its own is read"
+file = "maisecrets/detection/field_lines.py"
+find = '''    return line if m and m.end() == len(s) else ""'''
+replace = '''    return ""'''
+
+[[proof]]
+path = "a record scan adds the hits after the label line"
+file = "maisecrets/detection/field_lines.py"
+find = '''            new += [(leaf, m) for m in (seen[lead, leaf.value] if lead else ()) if taken.take(m.start, m.end)]'''
+replace = '''            new += []'''
+
+[[proof]]
+path = "fields= adds the hits after the label line"
+file = "maisecrets/detection/field_lines.py"
+find = '''                leads.append((a, seen[lead, part, tail]))'''
+replace = '''                leads.append((a, []))'''
+
+[[proof]]
+path = "a lone CR ends a line in the read after the label line"
+file = "maisecrets/detection/field_lines.py"
+find = '''    lf = _second(w)'''
+replace = '''    lf = w'''
+
+[[proof]]
+path = "a hit that overlaps a hit of a read before is dropped"
+file = "maisecrets/detection/field_lines.py"
+find = '''        if not (j and reach[j - 1] > m.start):'''
+replace = '''        if True:'''
+
+[[proof]]
+path = "only a hit inside the string counts"
+file = "maisecrets/detection/field_lines.py"
+find = '''            if k <= m.start and m.end <= k + len(part) and not (fixtures and core.is_fixture(m, w, path))]'''
+replace = '''            if not (fixtures and core.is_fixture(m, w, path))]'''
