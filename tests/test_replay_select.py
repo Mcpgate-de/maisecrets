@@ -171,10 +171,16 @@ class ControlTests(unittest.TestCase):
                 self.assertEqual(self.chosen("maisecrets/net.py", population=self.everyone + [odd])[0],
                                  ["x-line", "x-net"])
 
-    def test_an_empty_control_touches_no_control(self):
+    def test_an_empty_control_is_a_control_as_before(self):
+        # Gate A round 3: reading "" as no control selected fewer beliefs than the base
         empty = belief("empty", ["tests/test_e.py::T::t"], "maisecrets/net.py", control="")
         other = belief("other", ["tests/test_o.py::T::t"], "maisecrets/other.py", control="")
-        self.assertEqual(self.chosen("maisecrets/net.py", beliefs=[empty, other])[0], ["empty"])
+        self.assertEqual(self.chosen("maisecrets/net.py", beliefs=[empty, other])[0], ["empty", "other"])
+
+    def test_a_belief_of_the_other_run_without_a_name_stops_no_selection(self):
+        nameless = {"control": "CX", "runner": ["claude-mod/n.test.ts::t"], "proof": {"file": "maisecrets/net.py"}}
+        self.assertEqual(self.chosen("maisecrets/net.py", population=self.everyone + [nameless])[0],
+                         ["x-line", "x-net"])
 
     def hub(self, *controls):
         """One belief per control that mutates maisecrets/hub.py, and one more belief of the first control."""

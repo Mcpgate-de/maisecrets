@@ -152,7 +152,7 @@ def _control(belief: dict) -> str | None:
     """The control of a belief when it is a string; a belief with none or another type (only a test builds one:
     tests/test_harness_rule.py) touches no control and is selected by its own files alone."""
     control = belief.get("control")
-    return control if isinstance(control, str) and control else None
+    return control if isinstance(control, str) else None
 
 
 def controls_by_file(population: list[dict], changed: set[str]) -> dict[str, set[str]]:
