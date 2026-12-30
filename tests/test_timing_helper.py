@@ -123,19 +123,33 @@ class ScriptedAssertLinearTests(unittest.TestCase):
                 self.assertEqual(self.passes([self.S] * 3, big), (self.S, 0.5))
         self.fails([self.S] * 3, [2.0, 2.0])
 
-    def test_over_the_bound_two_more_turns_run_and_a_wave_that_passes_clears(self):
+    def test_over_the_bound_two_more_rounds_run_and_a_wave_that_passes_clears(self):
         # #293: a wave of load met the large input in the first two turns only
         result, calls = scripted([self.S] * 5, [2.0, 2.0, 2.0, 0.5])
-        self.assertEqual(calls, ORDER + [BIG, SMALL, BIG, SMALL])
+        self.assertEqual(calls, ORDER + [SMALL, BIG, SMALL, BIG])
         self.assertEqual(result, (self.S, 0.5))
         result, calls = scripted([self.S] * 4, [2.0, 2.0, 0.5])
-        self.assertEqual(calls, ORDER + [BIG, SMALL])
+        self.assertEqual(calls, ORDER + [SMALL, BIG])
         self.assertEqual(result, (self.S, 0.5))
 
-    def test_a_call_over_the_bound_in_every_turn_fails_after_four_turns(self):
-        result, calls = scripted([self.S] * 5, [4.0] * 4)   # 64 times: quadratic
+    def test_a_call_over_the_bound_in_every_round_fails_by_the_growth_bound(self):
+        # Gate A: 2 s is 32 times, under the hang limit, so only the growth bound rejects it
+        result, calls = scripted([self.S] * 5, [2.0] * 4)
         self.assertIsNone(result)
-        self.assertEqual(calls, ORDER + [BIG, SMALL, BIG, SMALL])
+        self.assertEqual(calls, ORDER + [SMALL, BIG, SMALL, BIG])
+
+    def test_a_round_does_not_pass_a_quadratic_call_on_a_slow_small_input_or_on_the_slack(self):
+        # Gate A: the small batches read 0.1 s (a clean 0.0625 s), the large 6 s, then a clean 4 s (64 times): the
+        # round judges 4 s against 16 times its own small input, 1.6 s, and fails
+        self.assertIsNone(scripted([0.1] * 5, [6.0, 6.0, 4.0, 4.0], hang=10.0)[0])
+        # a round whose small input reads over 1.25 times the least of before is not judged
+        self.assertIsNone(scripted([self.S] * 3 + [0.1, 0.1], [2.0, 2.0, 1.5, 1.5])[0])
+
+    def test_a_retry_never_overturns_the_hang_limit(self):
+        # Gate A: both large calls over 3 s fail at once; no round runs
+        result, calls = scripted([0.18] * 5, [3.125, 3.125, 2.875, 2.875])
+        self.assertIsNone(result)
+        self.assertEqual(calls, ORDER)
 
     def test_the_warm_up_and_the_first_large_call_are_not_counted(self):
         self.passes([self.S] * 3, [0.5, 0.5], warm=100.0)
