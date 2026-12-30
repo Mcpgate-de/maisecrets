@@ -3,25 +3,45 @@ belief = "c1-a-union-at-a-field-start-ends-only-at-a-closing-tag"
 kind = "invariant"
 control = "C1"
 serves = ["M1.3"]
-statement = "In findings() with fields= and in a record scan (findings_by_leaf, with the library's label or the caller's), a union of #284 at a field start ends at a closing tag (`</`, a tag name, `>`) only: `requirepass <IBAN>-xyz</9x!` or `masterauth` with a card or phone part is masked whole with LF, CRLF or a lone CR line ends. Where the hit up to a closing tag takes no union (it overlaps a finding in part), the hit up to its first `</` is taken, as in 0.9.69, so no union of 0.9.69 is lost. The cut reads each `</` in the hit once (#311)."
+statement = "In findings() with fields= and in a record scan (findings_by_leaf, with the library's label or the caller's), a union of #284 at a field start ends at a closing tag only (`</`, a tag name of any length, blanks up to 64 characters past the hit, `>`): `requirepass <IBAN>-xyz</9x!` or `masterauth` with a card or phone part is masked whole with LF, CRLF or a lone CR line ends, and `</ab!` stays in the value. The hit up to its first `</`, as 0.9.69 cut it, is tried too, and the longer union of both is taken (also where a field of fields= starts inside the value), so no union of 0.9.69 is lost. The cut reads each `</` in the hit once (#311)."
 runner = ["tests/test_field_lines_311.py::AUnionEndsOnlyAtAClosingTag::test_a_password_with_a_lone_angle_slash_is_masked_whole_at_a_field_start",
           "tests/test_field_lines_311.py::AUnionEndsOnlyAtAClosingTag::test_a_union_of_the_cut_of_before_is_kept_where_the_longer_hit_takes_none",
-          "tests/test_field_lines_311.py::AUnionEndsOnlyAtAClosingTag::test_a_closing_tag_still_ends_the_union"]
+          "tests/test_field_lines_311.py::AUnionEndsOnlyAtAClosingTag::test_a_closing_tag_still_ends_the_union",
+          "tests/test_field_lines_311.py::NoCharacterOfBaseIsLost::test_a_field_inside_the_value_keeps_the_union_up_to_the_first_angle_slash",
+          "tests/test_field_lines_311.py::NoCharacterOfBaseIsLost::test_the_closing_tag_needs_a_name_and_an_angle"]
 
 [[proof]]
 path = "a `</` with no tag name and `>` does not end the union"
 file = "maisecrets/detection/field_lines.py"
-find = '''    while k >= 0 and not _CLOSING_TAG.match(text, k):'''
+find = '''    while k >= 0 and not _CLOSING_TAG.match(text, k, end):'''
 replace = '''    while False:'''
 
 [[proof]]
-path = "the hit up to its first `</` is taken where the longer hit takes no union"
+path = "the hit up to its first `</` is tried"
 file = "maisecrets/detection/field_lines.py"
-find = '''            old = _cut_at_any(m, text)'''
-replace = '''            old = None'''
+find = '''        old = _cut_at_any(m, text)'''
+replace = '''        old = None'''
+
+[[proof]]
+path = "the longer of both unions is taken"
+file = "maisecrets/detection/field_lines.py"
+find = '''            if o_group and (not group or o_hit.end > hit.end):'''
+replace = '''            if o_group and not group:'''
 
 [[proof]]
 path = "a closing tag ends the union"
 file = "maisecrets/detection/field_lines.py"
-find = '''_CLOSING_TAG = re.compile(r"</[A-Za-z][\w:.-]{0,63}[ \t]{0,4}>")'''
+find = '''_CLOSING_TAG = re.compile(r"</[A-Za-z][\w:.-]*[ \t]*>")'''
 replace = '''_CLOSING_TAG = re.compile(r"(?!)")'''
+
+[[proof]]
+path = "a tag name of any length is a tag"
+file = "maisecrets/detection/field_lines.py"
+find = '''_CLOSING_TAG = re.compile(r"</[A-Za-z][\w:.-]*[ \t]*>")'''
+replace = '''_CLOSING_TAG = re.compile(r"</[A-Za-z][\w:.-]{0,63}[ \t]*>")'''
+
+[[proof]]
+path = "the tag needs `>`"
+file = "maisecrets/detection/field_lines.py"
+find = '''_CLOSING_TAG = re.compile(r"</[A-Za-z][\w:.-]*[ \t]*>")'''
+replace = '''_CLOSING_TAG = re.compile(r"</[A-Za-z]")'''

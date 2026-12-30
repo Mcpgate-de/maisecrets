@@ -257,5 +257,88 @@ class AVatIdAfterItsCompanysAddress(unittest.TestCase):
         self.assertEqual(in_record(self.d, obj, "vat"), [(0, 11, "DE_VAT_ID")])
 
 
+def given(patterns, regions=("generic",)) -> Detector:
+    """A detector with rules of your own, (id, type, pattern, keywords) each, the secret in group 1."""
+    from maisecrets.detection import Sources, user_rule
+    rules = [user_rule(i, t, p, keywords=k, secret_group=1) for i, t, p, k in patterns]
+
+    class Given(Sources):
+        def user_rules(self):
+            return rules
+    return Detector(regions=Active(regions=regions, languages=("en",), source="test"), sources=Given(),
+                    references=NO_REFERENCES, host=Host(user="", year=2026))
+
+
+class NoCharacterOfBaseIsLost(unittest.TestCase):
+    """Round 2 of the reviews of #311: forms where the first version masked fewer characters than base (5f0871d2).
+    The spans in the comments are those of base."""
+
+    def setUp(self):
+        from unittest import mock
+        from maisecrets.detection import core
+        self.budget = mock.patch.object(core, "USER_RULE_BUDGET", 60.0)   # the rules here are not about their time
+        self.budget.start()
+        self.addCleanup(self.budget.stop)
+
+    def test_a_field_inside_the_value_keeps_the_union_up_to_the_first_angle_slash(self):
+        # Gate B round 1 (GB-B1): the hit up to its end is cut at the separator before the inner field (`IBAN-x`);
+        # the cut of 0.9.69 at `</` gave the longer union `IBAN-x,y`. The longer of both is taken
+        d = detector()
+        text = "description: requirepass " + IBAN + "-x,y</9x!,next=ok\nbind x"
+        k = text.index("ok\n")
+        got = d.findings(text, "tool", fields=[(13, len(text), ("description",)), (k, k + 2, ("description", "next"))])
+        covered = {i for m in got for i in range(m.start, m.end)}
+        start = text.index(IBAN)
+        self.assertLessEqual(set(range(start, text.index("</"))), covered)   # base: [25,51), `IBAN-x,y`
+
+    def test_a_rule_that_needs_a_crlf_after_a_lone_cr_line_start_keeps_its_hit(self):
+        # Gate A round 1 (GA-B1): the read where a lone CR ends a line keeps each CRLF as it is; the read of the CR
+        # of a CRLF as a blank is one more read, not its replacement
+        d = given([("synth-crlf", "SECRET", r"(?m)^synth-ticket (\w{8})\r\n", ("synth-ticket",))])
+        body = "note\rsynth-ticket " + "Ab3d" + "Ef5g" + "\r\nmore"
+        start = body.index("Ab3d")
+        for how, got in reads(d, "notes", body).items():
+            with self.subTest(read=how):
+                self.assertIn((start, start + 8, "SECRET"), got)   # base: [18,26) in each API
+
+    def test_the_part_of_a_union_before_its_first_angle_slash_spreads_as_before(self):
+        # Gate A round 1 (GA-B2): base spread the union up to `</` into a copy in another string; the wider union
+        # of this release does not stand there, or is longer than a value that spreads (256 characters)
+        d = given([("synth-x", "SECRET", r"(?<=requirepass )(X\d{5})", ("requirepass",))])
+        for tail in ("</9x!", "</" + "z" * 300):
+            value = "X12345" + "-xyz"
+            obj = {"notes": f"requirepass {value}{tail}\nbind 127.0.0.1\n", "body": f"copy {value} there"}
+            got = in_record(d, obj, "body")
+            with self.subTest(tail=tail[:5]):
+                self.assertEqual(got, [(5, 5 + len(value), "SECRET")])   # base: [5,15)
+
+    def test_many_crlf_lines_with_a_hit_of_the_blank_read_each_cost_linear_time(self):
+        # Gate A round 1 (GA-B3): two anchored rules that need a blank before the line end; the read of the CR of
+        # a CRLF as a blank gives a hit on each line
+        d = given([("synth-a", "SECRET", r"(?m)^a(\d{6}) $", ()), ("synth-b", "SECRET", r"(?m)^b(\d{6}) $", ())])
+
+        def make(n):
+            return {"title": "t", "notes": "note\n" + "".join(f"a{i:06d}\r\nb{i:06d}\r\n" for i in range(n))}
+
+        def run(obj):
+            leaves.findings_by_leaf(d, obj, "tool")
+        assert_linear(self, run, make, 4096, wall=20.0)
+
+    def test_the_closing_tag_needs_a_name_and_an_angle(self):
+        # Gate B round 1 (M1): `</ab!` has no `>`: it stays in the value; `</td >` with a blank is a tag
+        d = detector()
+        tails = (("</ab!", False), ("</td >", True), ("</" + "t" * 80 + ">", True), ("</td" + " " * 6 + ">", True))
+        for tail, tag in tails:
+            value = IBAN + "-xyz"
+            text = f"requirepass {value}{tail}\nbind 127.0.0.1\n"
+            got = in_record(d, {"title": "t", "notes": text}, "notes")
+            end = 12 + len(value) + (0 if tag else len(tail))
+            with self.subTest(tail=tail[:8]):
+                if tag and " " in tail:   # the Redis rule takes one word: no hit, the IBAN alone as in base
+                    self.assertEqual(got, [(12, 12 + len(IBAN), "IBAN")])
+                else:
+                    self.assertEqual(got, [(12, end, "SECRET")])
+
+
 if __name__ == "__main__":
     unittest.main()

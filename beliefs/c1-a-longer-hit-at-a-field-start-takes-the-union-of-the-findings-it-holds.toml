@@ -23,6 +23,7 @@ runner = ["tests/test_field_line_start_union.py::TheUnionOfAnOverlap::test_a_pas
           "tests/test_field_line_start_union.py::WhatStaysAsItWas::test_a_hit_that_a_finding_covers_in_part_adds_nothing",
           "tests/test_field_line_start_union.py::WhatStaysAsItWas::test_the_union_is_a_secret_when_any_part_is_one",
           "tests/test_field_line_start_union.py::WhatStaysAsItWas::test_a_hit_that_overlaps_a_key_part_adds_nothing",
+          "tests/test_field_line_start_union.py::TheFinishedResultKeepsEveryCharacter::test_a_union_of_the_lf_copy_over_two_types_stays_whole",
           "tests/test_field_line_start_union.py::TheFinishedResultKeepsEveryCharacter::test_a_short_hit_of_a_lone_cr_line_keeps_the_longer_finding_of_the_lf_copy",
           "tests/test_field_line_start_union.py::TheFinishedResultKeepsEveryCharacter::test_a_hit_of_a_lone_cr_line_keeps_the_rest_of_the_password_around_a_token",
           "tests/test_field_line_start_union.py::TheFinishedResultKeepsEveryCharacter::test_a_spread_hit_of_a_lone_cr_line_keeps_the_password_of_another_string",
@@ -150,7 +151,7 @@ replace = '''        mode = a, b, tails, lone, frozenset(o.kind for o in group)
 [[proof]]
 path = "a CR at the end of a record string is lone before the record's line break"
 file = "maisecrets/detection/field_lines.py"
-find = '''    lf = _second("\n" + part) + _second(tail) if lone_cr and "\r" in w else w'''
+find = '''    lf = _second("\n" + part, lone_cr) + _second(tail, lone_cr) if lone_cr and "\r" in w else w'''
 replace = '''    lf = _LONE_CR.sub(_as_lf, w) if lone_cr and "\r" in w else w'''
 
 [[proof]]
@@ -168,7 +169,7 @@ replace = '''_LONE_CR = re.compile(r"\r(?![\r\n])")'''
 [[proof]]
 path = "a lone CR ends a line in the string alone"
 file = "maisecrets/detection/field_lines.py"
-find = '''    lf = _second("\n" + part) + _second(tail) if lone_cr and "\r" in w else w'''
+find = '''    lf = _second("\n" + part, lone_cr) + _second(tail, lone_cr) if lone_cr and "\r" in w else w'''
 replace = '''    lf = w'''
 
 [[proof]]

@@ -172,7 +172,7 @@ def _alone(part: str, on: frozenset, channel: str, path: str, tail: str, fixture
     from . import core
     from . import fields as _fields
     ch, w = "tool" if channel == "tool" else "prompt", "\n" + part + tail
-    lf = _second("\n" + part) + _second(tail) if lone_cr and "\r" in w else w
+    lf = _second("\n" + part, lone_cr) + _second(tail, lone_cr) if lone_cr and "\r" in w else w
     held = core._IN_SCAN.set(True)   # a scan inside a scan: no late step of its own
     try:
         hits = core._scan(lf, on, channel=ch, path=path or "")
@@ -198,10 +198,19 @@ def _as_lf(m) -> str:
     return "\n" * (m.end() - m.start())
 
 
-def _second(s: str) -> str:
-    """The text of the second read (#284, #311), with the same offsets: a lone CR is an LF, and the CR of a CRLF is a
-    blank before the LF (`AUTH <value>\\r\\n`: the rule allows blanks before the line end, not a CR)."""
-    return _CR_LF.sub(" ", _LONE_CR.sub(_as_lf, s)) if "\r" in s else s
+def _second(s: str, mode=2) -> str:
+    """The text of a second read, with the same offsets: a lone CR is an LF (mode 1, #284); in mode 2 (#311) the CR of
+    a CRLF is a blank before the LF too (`AUTH <value>\\r\\n`: the rule allows blanks before the line end, not a CR)."""
+    if "\r" not in s:
+        return s
+    s = _LONE_CR.sub(_as_lf, s)
+    return _CR_LF.sub(" ", s) if mode == 2 else s
+
+
+def _modes(part: str) -> tuple:
+    """The second reads a string takes: mode 1 where it holds a lone CR, mode 2 where it holds a CRLF (#311: one more
+    read, so a rule that needs the CRLF after a line that a lone CR starts keeps its hit of mode 1)."""
+    return tuple(n for n, rx in ((1, _LONE_CR), (2, _CR_LF)) if rx.search(part))
 
 
 class _Taken:
@@ -330,13 +339,18 @@ def _whole(part: str, on: frozenset, channel: str, path: str, tails, fixtures: b
 
 
 def _extra(part: str, on, channel: str, path: str, tail: str, fixtures: bool, got: list) -> list:
-    """The hits of the read of #284 where a lone CR ends a line and the CR of a CRLF is a blank (_alone, lone_cr, #311)
-    that the read as the text is (`got`) does not give: candidates after every hit of that read. Read only for a
-    string with a CR."""
+    """(hit, mode) of each second read of the string (_modes: a lone CR ends a line; #311 also the CR of a CRLF is a
+    blank) that no read before gives (`got`, then the read of mode 1): candidates after every hit of those reads. Read
+    only for a string with a CR."""
     if "\r" not in part:   # as _alone reads it: the string first, then its tail
         return []
-    have = {(m.kind, m.start, m.end) for m in got}
-    return [m for m in _alone(part, on, channel, path, tail, fixtures, True) if (m.kind, m.start, m.end) not in have]
+    have, out = {(m.kind, m.start, m.end) for m in got}, []
+    for mode in _modes(part):
+        for m in _alone(part, on, channel, path, tail, fixtures, mode):
+            if (m.kind, m.start, m.end) not in have:
+                have.add((m.kind, m.start, m.end))
+                out.append((m, mode))
+    return out
 
 
 def _cut(m, text: str):
@@ -344,22 +358,24 @@ def _cut(m, text: str):
     a part of the value (Codex Gate A of #284). `</` with no tag name and `>` after it (`-xyz</9x!`) is a part of the
     value (#311). The hit as it is when it holds no tag."""
     from . import core
-    k = text.find("</", m.start, m.end)
-    while k >= 0 and not _CLOSING_TAG.match(text, k):
+    k, end = text.find("</", m.start, m.end), min(len(text), m.end + _TAG_BLANKS)
+    while k >= 0 and not _CLOSING_TAG.match(text, k, end):
         k = text.find("</", k + 2, m.end)
     return m if k < 0 else core.Match(m.kind, m.type, m.value, m.start, k, m.score, m.label)
 
 
 def _cut_at_any(m, text: str):
-    """The cut of 0.9.69: the hit up to the first `</` in it, or None when it holds none. _admit takes it where the hit
-    up to a closing tag only (_cut) takes no union, so no union of 0.9.69 is lost (#311)."""
+    """The cut of 0.9.69: the hit up to the first `</` in it, or None when it holds none. _admit takes the longer union
+    of this and _cut, so no union of 0.9.69 is lost (#311)."""
     from . import core
     k = text.find("</", m.start, m.end)
     return None if k < 0 else core.Match(m.kind, m.type, m.value, m.start, k, m.score, m.label)
 
 
-# a closing tag: `</`, a tag name, blanks, `>` (bounded: one match reads at most 70 characters)
-_CLOSING_TAG = re.compile(r"</[A-Za-z][\w:.-]{0,63}[ \t]{0,4}>")
+# a closing tag: `</`, a tag name, blanks, `>`, read up to _TAG_BLANKS characters past the hit. A tag name holds no
+# `<`, so the names of the `</` in one hit do not overlap: the matches of a hit read it once
+_CLOSING_TAG = re.compile(r"</[A-Za-z][\w:.-]*[ \t]*>")
+_TAG_BLANKS = 64
 
 
 # where a value ends before a field that starts inside a hit: a separator, a quote or a bracket (#284)
@@ -408,13 +424,13 @@ def _admit(text: str, size: int, found: list, firm, items, whole: dict, on, chan
             out.append(m)
             continue
         hit, group = _held(_cut(m, text), taken, text, starts)
-        if not group:   # #311: the hit up to its first `</`, as 0.9.69 cut it, when that holds the findings
-            old = _cut_at_any(m, text)
-            if old is None:
-                continue
-            hit, group = _held(old, taken, text, starts)
-            if not group:
-                continue
+        old = _cut_at_any(m, text)   # #311: the hit up to its first `</`, as 0.9.69 cut it: the longer union wins
+        if old is not None:
+            o_hit, o_group = _held(old, taken, text, starts)
+            if o_group and (not group or o_hit.end > hit.end):
+                hit, group = o_hit, o_group
+        if not group:
+            continue
         b = a + len(part)
         mode = a, b, tails, lone
         if mode not in sets:   # once per string and read: `whole` compares the string, a hit only its offsets here
@@ -447,7 +463,7 @@ def _kept(text: str, path: str, taken: _Taken, todo: list, items=None) -> list:
     out, held = [], _DEADLINE.set(None)
     try:
         for a, found, *more in todo:
-            for m, lone in [(m, False) for m in found] + [(m, True) for m in (more[0] if more else ())]:
+            for m, lone in [(m, False) for m in found] + list(more[0] if more else ()):   # lone: the mode of the read
                 m = core.Match(m.kind, m.type, m.value, m.start + a, m.end + a, m.score, m.label)
                 if core.is_fixture(m, text, path):
                     continue
@@ -999,9 +1015,9 @@ def _lines_added(text: str, hits: list, fields, channel: str = "tool", path: str
                 # #284: a lone CR ends a line, read only for the entry point's admission
                 extra = [] if items is None else _extra(part, _on(part, on), channel, path, "", False, got)
                 if extra and tail:
-                    full = {(m.kind, m.start, m.end) for m in _alone(part, _on(part, on), channel, path, tail, False,
-                                                                     True)}
-                    extra = [m for m in extra if (m.kind, m.start, m.end) in full]
+                    full = {(mode, m.kind, m.start, m.end) for mode in {md for _m, md in extra}
+                            for m in _alone(part, _on(part, on), channel, path, tail, False, mode)}
+                    extra = [(m, md) for m, md in extra if (md, m.kind, m.start, m.end) in full]
                 seen[part, tail] = got, extra
             got, extra = seen[part, tail]
             todo.append((a, got, extra, part, ("", tail) if tail else ("",)))
@@ -1072,7 +1088,7 @@ def record_added(found: list, every: list, lab, channel: str, kwargs: dict, late
                 elif later is not None:
                     later.append((leaf, m, False))
             if later is not None:
-                later += [(leaf, m, True) for m in extra]
+                later += [(leaf, m, mode) for m, mode in extra]
     except core.ScanIncomplete as cut:
         left = {id(x) for x in todo[i:]}
         raise core.ScanIncomplete(found + new, cut.reason, [x for x in every if id(x) not in left]) from None
