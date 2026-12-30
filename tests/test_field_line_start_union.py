@@ -88,21 +88,19 @@ class TheUnionOfAnOverlap(unittest.TestCase):
             start = shape.index("{v}")
             for vname, value in VALUES.items():
                 for ename, end in ENDS.items():
-                    if (form, ename) == ("auth", "crlf"):
-                        continue   # the AUTH rule ends at an LF only; docs/KNOWN-GAPS.md, and the next test
                     text = shape.format(v=value, e=end)
                     want = [(start, start + len(value), "SECRET")]
                     for how, got in reads(self.d, text).items():
                         with self.subTest(form=form, value=vname, end=ename, read=how):
                             self.assertEqual(got, want)
 
-    def test_an_auth_line_with_crlf_keeps_its_reading_of_before(self):
-        # the AUTH rule ends a line at an LF only (no CR before it); the second read of #253 finds it in the LF form
-        # and adds only where each hit it overlaps has its type, so the IBAN stays alone (docs/KNOWN-GAPS.md)
+    def test_an_auth_line_with_crlf_is_masked_whole(self):
+        # #311: the AUTH rule allows blanks before the line end, not a CR. 0.9.69 masked the IBAN only; the second
+        # read of the step reads the CR of a CRLF as a blank
         text = ANCHORED["auth"].format(v=VALUES["iban"], e="\r\n")
         for how, got in reads(self.d, text).items():
             with self.subTest(read=how):
-                self.assertEqual(got, [(5, 5 + len(IBAN), "IBAN")])
+                self.assertEqual(got, [(5, 5 + len(VALUES["iban"]), "SECRET")])
 
     def test_every_character_that_next_masked_stays_masked(self):
         # the differential on the issue's shapes: next's span of the card, IBAN or phone part lies inside the union
@@ -579,6 +577,8 @@ class TheFinishedResultKeepsEveryCharacter(unittest.TestCase):
         d = typed([("MYNUM", r"(?m)(QZ\d{9})(?=-ab-cd$)"), ("OTHER", r"QZ\d{9}(-ab)")])
         got = covered(d, f"AUTH {v}-ab-cd\r\nPING synth-ticket\r\n")
         self.assertKeeps(got, {"fields": (5, 19), "with": (5, 19), "notes": (5, 19)})
+        # #311: the step's second read now takes the whole AUTH value itself, the CR of the CRLF read as a blank
+        self.assertKeeps(got, {"fields": (5, 22), "with": (5, 22), "notes": (5, 22)})
 
     def test_a_short_hit_of_a_lone_cr_line_keeps_the_longer_finding_of_the_lf_copy(self):
         # codex round 5: a NAME of the read where a lone CR ends a line took six characters first, and the LF merge

@@ -1,0 +1,21 @@
+# c1-an-auth-line-with-crlf-at-a-field-start-is-masked-whole: an invariant belief. Each mutation must turn at least one owning test red, and each owning test must be red under at least one mutation.
+belief = "c1-an-auth-line-with-crlf-at-a-field-start-is-masked-whole"
+kind = "invariant"
+control = "C1"
+serves = ["M1.3"]
+statement = "In findings() with fields= and in a record scan (findings_by_leaf, with the library's label or the caller's), a Redis `AUTH <value>` line at a field start with CRLF line ends, whose value holds an IBAN, a card or a phone number, is masked whole, as with LF or a lone CR: the second read of the string alone reads the CR of a CRLF as a blank (the AUTH rule allows blanks before the line end, not a CR) with the same offsets, for each string with a CR, in linear time (#311)."
+runner = ["tests/test_field_lines_311.py::AnAuthLineWithCrlf::test_an_auth_line_with_crlf_is_masked_whole",
+          "tests/test_field_lines_311.py::AnAuthLineWithCrlf::test_the_second_read_keeps_the_offsets",
+          "tests/test_field_line_start_union.py::TheUnionOfAnOverlap::test_an_auth_line_with_crlf_is_masked_whole"]
+
+[[proof]]
+path = "the CR of a CRLF is a blank in the second read"
+file = "maisecrets/detection/field_lines.py"
+find = '''    return _CR_LF.sub(" ", _LONE_CR.sub(_as_lf, s)) if "\r" in s else s'''
+replace = '''    return _LONE_CR.sub(_as_lf, s) if "\r" in s else s'''
+
+[[proof]]
+path = "a string with a CRLF and no lone CR takes the second read"
+file = "maisecrets/detection/field_lines.py"
+find = '''    if "\r" not in part:   # as _alone reads it: the string first, then its tail'''
+replace = '''    if "\r" not in part or not _LONE_CR.search(part):'''

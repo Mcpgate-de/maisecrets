@@ -1,0 +1,261 @@
+"""The gateway's feedback on 0.9.69 (#311): the forms that masked less than its second per-field label-line scan.
+
+1. A union of #284 ended at the first `</` in the hit: `requirepass <IBAN>-xyz</9x!` at a field start left `</9x!`
+   in clear. Now only a closing tag (`</`, a tag name, `>`) ends it; where that hit takes no union, the cut of 0.9.69
+   is taken, so no union of 0.9.69 is lost.
+2. The same with a lone CR as the line end.
+3. A key/value line in a multi-line field under a key with `:` or `=`: intended. The reader of key/value lines needs
+   two of them (a record); the consumer's label line `Kontakt: Details:` is a key/value line of its own and gave the
+   second one. Under `notes` its label line has no value, and the number stays in clear in both readings.
+4. A VAT id after its company's address in the same record: intended. The id of a company is no personal data, as in
+   the single-line form; the consumer's second scan reads the string without the address.
+5. `AUTH <IBAN>-extra-testpass9` with CRLF line ends: the AUTH rule allows blanks before the line end, not a CR. The
+   second read of the step reads the CR of a CRLF as a blank.
+
+Synthetic values only: a documented test IBAN, a card number that passes the Luhn check and is no documented one, a
+phone number of the reserved Berlin test range, an SSN that the repository uses as a test value, and a VAT id with a
+valid check digit built from parts.
+
+Run: python3 -m unittest tests.test_field_lines_311 -v
+"""
+from __future__ import annotations
+
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _isolate  # noqa: E402,F401  first: a temp vault home, never the real one
+
+from _timing import assert_linear  # noqa: E402
+from maisecrets.detection import NO_REFERENCES, NO_SOURCES, Active, Detector, Host, leaves  # noqa: E402
+
+IBAN = "DE89" + "3704" + "0044" + "0532" + "0130" + "00"
+CARD = "4532" + "0151" + "1283" + "0366"
+PHONE = "+4930" + "12345678"
+SSN = "-".join(("536", "22", "8726"))
+ENDS = {"lf": "\n", "crlf": "\r\n", "cr": "\r"}
+PARTS = {"iban": IBAN, "card": CARD, "phone": PHONE}
+ADDRESS = "Beispiel GmbH, Lindenstrasse 11, 10115 Berlin"
+
+
+def vat_id(digits: str) -> str:
+    """A German VAT id with the check digit of ISO 7064 MOD 11,10 for eight digits."""
+    p = 10
+    for c in digits:
+        s = (int(c) + p) % 10 or 10
+        p = 2 * s % 11
+    return "DE" + digits + str((11 - p) % 10)
+
+
+VAT = vat_id("1357" + "9246")
+
+
+def detector(regions=("generic", "de")) -> Detector:
+    return Detector(regions=Active(regions=regions, languages=("en", "de"), source="test"),
+                    sources=NO_SOURCES, references=NO_REFERENCES, host=Host(user="", year=2026))
+
+
+def last_key(path) -> str:
+    return next((str(k) for k in reversed(path) if not isinstance(k, int)), "")
+
+
+def in_record(d, obj: dict, key: str, label=None) -> list:
+    kw = {"label": label} if label else {}
+    return sorted((m.start, m.end, m.type) for leaf, m in leaves.findings_by_leaf(d, obj, "tool", **kw)
+                  if leaf is not None and leaf.path and leaf.path[-1] == key)
+
+
+def with_fields(d, key: str, value: str) -> list:
+    pre = key + ": "
+    text = pre + value
+    return sorted((m.start - len(pre), m.end - len(pre), m.type)
+                  for m in d.findings(text, "tool", fields=[(len(pre), len(text), (key,))]) if m.end > len(pre))
+
+
+def reads(d, key: str, value: str, other=None) -> dict:
+    """The record scan with the library's label and with the caller's, and findings() with fields=."""
+    obj = {"title": "One line.", key: value} if other is None else {**other, key: value}
+    return {"library": in_record(d, obj, key), "caller": in_record(d, obj, key, last_key),
+            "fields": with_fields(d, key, value)}
+
+
+class AUnionEndsOnlyAtAClosingTag(unittest.TestCase):
+    """Classes 1 and 2: `</` with no tag name and `>` is a part of the password."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.d = detector()
+
+    def test_a_password_with_a_lone_angle_slash_is_masked_whole_at_a_field_start(self):
+        for label in ("requirepass", "masterauth"):
+            for pname, part in PARTS.items():
+                value = part + "-xyz</9x!"
+                for ename, end in ENDS.items():
+                    text = f"{label} {value}{end}bind 127.0.0.1{end}"
+                    start = len(label) + 1
+                    for how, got in reads(self.d, "notes", text).items():
+                        with self.subTest(label=label, part=pname, end=ename, read=how):
+                            self.assertEqual(got, [(start, start + len(value), "SECRET")])   # 0.9.69: up to `</`
+
+    def test_the_same_password_after_a_line_break_stays_masked_whole(self):
+        # the control of the issue: with a line break first the scan of before reads the line start itself. A lone
+        # CR first is no line start for the rules, and the step does not read a string whose first line is blank:
+        # 0.9.69 and this release mask the IBAN only there (docs/KNOWN-GAPS.md)
+        for ename, end in (("lf", "\n"), ("crlf", "\r\n")):
+            value = IBAN + "-xyz</9x!"
+            text = f"{end}requirepass {value}{end}bind 127.0.0.1{end}"
+            start = text.index(value)
+            got = reads(self.d, "notes", text)
+            with self.subTest(end=ename):
+                self.assertEqual(got["library"], [(start, start + len(value), "SECRET")])
+
+    def test_a_closing_tag_still_ends_the_union(self):
+        # Codex Gate A of #284: in HTML `</code>` after the Redis value is markup
+        for tag in ("</code>", "</td>", "</ns:item>"):
+            value = IBAN + "-xyz"
+            text = f"<code>\rrequirepass {value}{tag}\nnext"
+            start = text.index(value)
+            for how, got in reads(self.d, "notes", text).items():
+                with self.subTest(tag=tag, read=how):
+                    self.assertEqual(got, [(start, start + len(value), "SECRET")])
+
+    def test_a_union_of_the_cut_of_before_is_kept_where_the_longer_hit_takes_none(self):
+        # a rule of your own finds `9x!` and the line after it: the hit up to its end overlaps that finding in part
+        # and takes no union. The cut of 0.9.69 (up to `</`) holds the IBAN whole and stays: without it `-xyz`
+        # was in clear
+        from unittest import mock
+        from maisecrets.detection import Sources, core, user_rule
+        rule = user_rule("synth-tail", "SECRET", r"(9x!\s+bind)", keywords=("bind",), secret_group=1)
+
+        class Given(Sources):
+            def user_rules(self):
+                return [rule]
+        d = Detector(regions=Active(regions=("generic",), languages=("en",), source="test"), sources=Given(),
+                     references=NO_REFERENCES, host=Host(user="", year=2026))
+        value = IBAN + "-xyz</9x!"
+        text = f"requirepass {value}\nbind 127.0.0.1\n"
+        with mock.patch.object(core, "USER_RULE_BUDGET", 60.0):
+            got = reads(d, "notes", text)
+        tail = text.index("9x!")
+        for how, spans in got.items():
+            with self.subTest(read=how):
+                covered = {i for s, e, _t in spans for i in range(s, e)}
+                self.assertLessEqual(set(range(12, text.index("</"))), covered)   # 0.9.69: the union up to `</`
+                self.assertLessEqual(set(range(tail, text.index("bind") + 4)), covered)
+
+    def test_the_cut_reads_each_angle_slash_once(self):
+        from maisecrets.detection import core, field_lines
+
+        def make(n):
+            text = "requirepass " + "a</9" * n + "</b>"
+            return core.Match("k", "SECRET", "", 12, len(text), 1.0, None), text
+
+        def run(arg):
+            m, text = arg
+            self.assertEqual(field_lines._cut(m, text).end, len(text) - 4)
+        assert_linear(self, run, make, 262144)
+
+
+class AnAuthLineWithCrlf(unittest.TestCase):
+    """Class 5: the CR of a CRLF reads as a blank in the second read of the step."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.d = detector()
+
+    def test_an_auth_line_with_crlf_is_masked_whole(self):
+        for pname, part in PARTS.items():
+            value = part + "-extra-testpass9"
+            for ename, end in ENDS.items():
+                text = f"AUTH {value}{end}PING{end}"
+                for how, got in reads(self.d, "notes", text).items():
+                    with self.subTest(part=pname, end=ename, read=how):
+                        self.assertEqual(got, [(5, 5 + len(value), "SECRET")])   # 0.9.69 CRLF: the part only
+
+    def test_the_second_read_keeps_the_offsets(self):
+        from maisecrets.detection import field_lines
+        for s, want in (("a\r\nb", "a \nb"), ("a\rb", "a\nb"), ("a\r\r\nb", "a\n \nb"), ("ab", "ab"), ("a\r", "a\n")):
+            with self.subTest(s=s):
+                self.assertEqual(field_lines._second(s), want)
+
+    def test_a_long_run_of_crlf_costs_linear_time(self):
+        from maisecrets.detection import field_lines
+        assert_linear(self, field_lines._second, lambda n: "\r" * n + "\r\n" * n, 262144)
+
+    def test_many_crlf_lines_cost_linear_time_up_to_a_large_field(self):
+        def make(n):
+            return {"title": "t", "notes": "".join(f"AUTH {IBAN}-x{i:06d}\r\nPING\r\n" for i in range(n))}
+
+        def run(obj):
+            got = leaves.findings_by_leaf(self.d, obj, "tool")
+            self.assertTrue(got)
+        assert_linear(self, run, make, 2048, wall=20.0)
+
+
+class AKeyValueLineUnderAKeyWithAColon(unittest.TestCase):
+    """Class 3, intended: the reader of key/value lines (personal._kv_line_hits) needs a record of two lines."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.d = detector()
+        cls.us = detector(("generic", "de", "us"))
+
+    def test_one_key_value_line_is_no_record_under_any_key(self):
+        # the issue's shape, as the gateway pins it: one `SSN: …` line and a line of text. The consumer's second scan
+        # wrote `Kontakt: Details:` on a line of its own, a key/value line itself, so its scan read two such lines
+        for key in ("Kontakt: Details", "a=b", "notes"):
+            for ename, end in ENDS.items():
+                with self.subTest(key=key, end=ename):
+                    self.assertEqual(reads(self.d, key, f"SSN: {SSN}{end}ok then")["library"], [])
+
+    def test_the_finding_of_the_consumer_comes_from_its_label_line(self):
+        start = len("Kontakt: Details:\nSSN: ")
+        self.assertEqual([(m.start, m.end) for m in self.d.findings(f"Kontakt: Details:\nSSN: {SSN}\nok then", "tool")],
+                         [(start, start + len(SSN))])
+        self.assertEqual(self.d.findings(f"notes:\nSSN: {SSN}\nok then", "tool"), [])   # a label with no value
+
+    def test_a_second_key_value_line_in_the_string_masks_the_number_under_every_key(self):
+        for key in ("Kontakt: Details", "a=b", "notes"):
+            for ename, end in ENDS.items():
+                text = f"name: synthetic{end}SSN: {SSN}{end}ok then"
+                start = text.index(SSN)
+                with self.subTest(key=key, end=ename):
+                    self.assertEqual(reads(self.d, key, text)["library"], [(start, start + len(SSN), "ID_NUMBER")])
+
+    def test_with_the_us_region_the_number_is_masked_under_every_key(self):
+        for key in ("Kontakt: Details", "a=b", "notes"):
+            for ename, end in ENDS.items():
+                for how, got in reads(self.us, key, f"SSN: {SSN}{end}ok then").items():
+                    with self.subTest(key=key, end=ename, read=how):
+                        self.assertEqual(got, [(5, 5 + len(SSN), "US_SSN")])
+
+
+class AVatIdAfterItsCompanysAddress(unittest.TestCase):
+    """Class 4, intended: company_numbers._free_company_numbers (docs/DETECTION.md, the record guarantee)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.d = detector()
+
+    def test_the_vat_id_of_a_company_stays_text_in_one_line_and_in_several(self):
+        for value in [VAT] + [VAT + end + "Deutschland" for end in ENDS.values()]:
+            with self.subTest(value=value[11:]):
+                self.assertEqual(in_record(self.d, {"address": ADDRESS, "vat": value}, "vat"), [])
+
+    def test_without_the_address_the_vat_id_is_masked(self):
+        for end in ENDS.values():
+            value = VAT + end + "Deutschland"
+            with self.subTest(end=repr(end)):
+                self.assertEqual(in_record(self.d, {"title": "x", "vat": value}, "vat"), [(0, 11, "DE_VAT_ID")])
+                self.assertEqual(with_fields(self.d, "vat", value), [(0, 11, "DE_VAT_ID")])
+
+    def test_after_a_persons_address_the_vat_id_is_masked(self):
+        # no legal form before the address: a sole trader's id stays masked
+        obj = {"address": "Lindenstrasse 11, 10115 Berlin", "vat": VAT + "\nDeutschland"}
+        self.assertEqual(in_record(self.d, obj, "vat"), [(0, 11, "DE_VAT_ID")])
+
+
+if __name__ == "__main__":
+    unittest.main()

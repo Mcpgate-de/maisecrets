@@ -27,6 +27,7 @@ _ANCHORED: dict = {}
 _BREAK = ("\n", "\r")
 _BREAK_RE = re.compile(r"[\r\n]")
 _LONE_CR = re.compile(r"\r(?!\n)")   # a CR with no LF right after it: "\r\r\n" reads as "\n\r\n" (#284)
+_CR_LF = re.compile(r"\r(?=\n)")   # the CR of a CRLF: a blank in the second read (#311)
 _BLANK_FIRST = re.compile(r"[ \t]*[\r\n]")
 # the readers of the personal step that read a line start: key/value lines and a name above a bank block
 _PERSONAL = ("kv-personal-field", "name-after-label")
@@ -164,13 +165,14 @@ def _alone(part: str, on: frozenset, channel: str, path: str, tail: str, fixture
     (what follows it: a line break in a record; for fields= nothing, then the text after the span, see added()). The
     rules `on`, then the table rows (their label scan with every rule), without the fixtures of a pasted test. A hit
     outside the string is dropped. `fixtures=False`: the caller checks the fixtures in its own text. `lone_cr`: the
-    read of #284, where a lone CR ends a line as an LF does (the same offsets; a CR at the end of the string is lone
-    before the line break that a record adds after it). It is a second read: the read as the text is keeps its hits,
-    as a rule of your own may take a CR inside a value (Codex Gate A of #284)."""
+    read of #284, where a lone CR ends a line as an LF does and the CR of a CRLF is a blank (#311; _second: the same
+    offsets; a CR at the end of the string is lone before the line break that a record adds after it). It is a second
+    read: the read as the text is keeps its hits, as a rule of your own may take a CR inside a value (Codex Gate A of
+    #284)."""
     from . import core
     from . import fields as _fields
     ch, w = "tool" if channel == "tool" else "prompt", "\n" + part + tail
-    lf = _LONE_CR.sub(_as_lf, "\n" + part) + _LONE_CR.sub(_as_lf, tail) if lone_cr and "\r" in w else w
+    lf = _second("\n" + part) + _second(tail) if lone_cr and "\r" in w else w
     held = core._IN_SCAN.set(True)   # a scan inside a scan: no late step of its own
     try:
         hits = core._scan(lf, on, channel=ch, path=path or "")
@@ -194,6 +196,12 @@ def _text_of(m, w: str, lf: str) -> str:
 
 def _as_lf(m) -> str:
     return "\n" * (m.end() - m.start())
+
+
+def _second(s: str) -> str:
+    """The text of the second read (#284, #311), with the same offsets: a lone CR is an LF, and the CR of a CRLF is a
+    blank before the LF (`AUTH <value>\\r\\n`: the rule allows blanks before the line end, not a CR)."""
+    return _CR_LF.sub(" ", _LONE_CR.sub(_as_lf, s)) if "\r" in s else s
 
 
 class _Taken:
@@ -322,9 +330,10 @@ def _whole(part: str, on: frozenset, channel: str, path: str, tails, fixtures: b
 
 
 def _extra(part: str, on, channel: str, path: str, tail: str, fixtures: bool, got: list) -> list:
-    """The hits of the read of #284 where a lone CR ends a line (_alone, lone_cr) that the read as the text is (`got`)
-    does not give: candidates after every hit of that read. Read only for a string with a lone CR."""
-    if "\r" not in part or not _LONE_CR.search(part):   # as _alone reads it: the string first, then its tail
+    """The hits of the read of #284 where a lone CR ends a line and the CR of a CRLF is a blank (_alone, lone_cr, #311)
+    that the read as the text is (`got`) does not give: candidates after every hit of that read. Read only for a
+    string with a CR."""
+    if "\r" not in part:   # as _alone reads it: the string first, then its tail
         return []
     have = {(m.kind, m.start, m.end) for m in got}
     return [m for m in _alone(part, on, channel, path, tail, fixtures, True) if (m.kind, m.start, m.end) not in have]
@@ -332,10 +341,25 @@ def _extra(part: str, on, channel: str, path: str, tail: str, fixtures: bool, go
 
 def _cut(m, text: str):
     """A hit of a union up to a closing tag in it (`</code>` after a Redis value in HTML): the tag is markup, not
-    a part of the value (Codex Gate A of #284). The hit as it is when it holds none."""
+    a part of the value (Codex Gate A of #284). `</` with no tag name and `>` after it (`-xyz</9x!`) is a part of the
+    value (#311). The hit as it is when it holds no tag."""
     from . import core
     k = text.find("</", m.start, m.end)
+    while k >= 0 and not _CLOSING_TAG.match(text, k):
+        k = text.find("</", k + 2, m.end)
     return m if k < 0 else core.Match(m.kind, m.type, m.value, m.start, k, m.score, m.label)
+
+
+def _cut_at_any(m, text: str):
+    """The cut of 0.9.69: the hit up to the first `</` in it, or None when it holds none. _admit takes it where the hit
+    up to a closing tag only (_cut) takes no union, so no union of 0.9.69 is lost (#311)."""
+    from . import core
+    k = text.find("</", m.start, m.end)
+    return None if k < 0 else core.Match(m.kind, m.type, m.value, m.start, k, m.score, m.label)
+
+
+# a closing tag: `</`, a tag name, blanks, `>` (bounded: one match reads at most 70 characters)
+_CLOSING_TAG = re.compile(r"</[A-Za-z][\w:.-]{0,63}[ \t]{0,4}>")
 
 
 # where a value ends before a field that starts inside a hit: a separator, a quote or a bracket (#284)
@@ -359,6 +383,15 @@ def _bound(m, group: list, text: str, starts: list):
     return core.Match(m.kind, m.type, m.value, m.start, end, m.score, m.label) if end > reach else None
 
 
+def _held(hit, taken: _Taken, text: str, starts) -> tuple:
+    """(the hit up to a field that starts inside it (_bound), the findings of before it holds) or (hit, None)."""
+    group = taken.holds(hit.start, hit.end)
+    if group and starts:
+        hit = _bound(hit, group, text, starts)
+        group = hit and taken.holds(hit.start, hit.end)
+    return hit, group
+
+
 def _admit(text: str, size: int, found: list, firm, items, whole: dict, on, channel: str, path: str, starts=()):
     """#284, on the finished result of an entry point (`found`: every step of the release before ran, the LF copy of
     #253 and the rest of a password around a token of #262 too): the hits of `items` ((a, string, its reads, hit in the
@@ -374,13 +407,14 @@ def _admit(text: str, size: int, found: list, firm, items, whole: dict, on, chan
         if lone and taken.take(m.start, m.end):
             out.append(m)
             continue
-        hit = _cut(m, text)
-        group = taken.holds(hit.start, hit.end)
-        if group and starts:
-            hit = _bound(hit, group, text, starts)
-            group = hit and taken.holds(hit.start, hit.end)
-        if not group:
-            continue
+        hit, group = _held(_cut(m, text), taken, text, starts)
+        if not group:   # #311: the hit up to its first `</`, as 0.9.69 cut it, when that holds the findings
+            old = _cut_at_any(m, text)
+            if old is None:
+                continue
+            hit, group = _held(old, taken, text, starts)
+            if not group:
+                continue
         b = a + len(part)
         mode = a, b, tails, lone
         if mode not in sets:   # once per string and read: `whole` compares the string, a hit only its offsets here
