@@ -11,5 +11,5 @@ runner = [
 
 [proof]
 file = "maisecrets/ssh_net.py"
-find = '''                    else _built_or_decoded(view))'''
+find = '''                    else _built_or_decoded(command, view, at))'''
 replace = '''                    else "")'''
