@@ -20,9 +20,9 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import replay_select as S  # noqa: E402
 
 
-def belief(name, runner, *files):
+def belief(name, runner, *files, control="C1"):
     proofs = [{"file": f, "find": "x", "replace": "y"} for f in files]
-    return {"belief": name, "control": "C1", "runner": runner, "proof": proofs[0] if len(proofs) == 1 else proofs}
+    return {"belief": name, "control": control, "runner": runner, "proof": proofs[0] if len(proofs) == 1 else proofs}
 
 
 class SelectionTests(unittest.TestCase):
@@ -89,6 +89,53 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(self.chosen("maisecrets/hooks.py")[0], [], "a Python change leaves the mod's beliefs")
 
 
+class ControlTests(unittest.TestCase):
+    """A change of a mutated file selects every other belief of that belief's control too (#310), except for the
+    controls of CONTROLS_NOT_EXPANDED."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="maisecrets-select-"))
+        self.addCleanup(shutil.rmtree, self.root, True)
+        (self.root / "tests").mkdir()
+        self.net = belief("x-net", ["tests/test_x.py::T::a"], "maisecrets/net.py", control="CX")
+        self.line = belief("x-line", ["tests/test_x.py::T::b"], "maisecrets/line.py", control="CX")
+        self.xmod = belief("x-mod", ["tests/x.test.ts::holds"], "claude-mod/x.mjs", control="CX")
+        self.other = belief("y", ["tests/test_y.py::T::t"], "maisecrets/y.py", control="CY")
+        self.c1a = belief("c1-a", ["tests/test_c1.py::T::a"], "maisecrets/c1a.py", control="C1")
+        self.c1b = belief("c1-b", ["tests/test_c1.py::T::b"], "maisecrets/c1b.py", control="C1")
+        self.python = [self.net, self.line, self.other, self.c1a, self.c1b]
+        self.everyone = self.python + [self.xmod]
+
+    def chosen(self, *changed, beliefs=None, population=None):
+        picked, why, every = S.select(beliefs or self.python, list(changed), self.root, population)
+        self.assertEqual(every, "")
+        return sorted(b["belief"] for b in picked), why
+
+    def test_a_mutated_file_of_a_control_selects_every_belief_of_that_control(self):
+        picked, why = self.chosen("maisecrets/net.py")
+        self.assertEqual(picked, ["x-line", "x-net"])
+        self.assertIn("control CX", why["x-line"][0])
+        self.assertIn("maisecrets/net.py", why["x-line"][0])
+        self.assertEqual(why["x-net"], ["its mutated file maisecrets/net.py changed"])
+
+    def test_c1_selects_only_the_beliefs_of_the_changed_file(self):
+        self.assertEqual(S.CONTROLS_NOT_EXPANDED, frozenset({"C1"}))
+        self.assertEqual(self.chosen("maisecrets/c1a.py")[0], ["c1-a"])
+
+    def test_a_file_no_proof_names_selects_nothing_more(self):
+        self.assertEqual(self.chosen("maisecrets/other.py", "docs/TESTING.md")[0], [])
+        # a runner test file or a belief's own file selects that belief alone: the control follows the mutated files
+        self.assertEqual(self.chosen("tests/test_y.py")[0], ["y"])
+        self.assertEqual(self.chosen("tests/test_x.py")[0], ["x-line", "x-net"], "both name the runner file")
+        self.assertEqual(self.chosen("beliefs/x-net.toml")[0], ["x-net"])
+
+    def test_a_mutated_file_of_the_mod_selects_the_python_beliefs_of_its_control(self):
+        # the replay selects the Python and the mod beliefs in two runs: the control is read from every belief
+        self.assertEqual(self.chosen("claude-mod/x.mjs", population=self.everyone)[0], ["x-line", "x-net"])
+        self.assertEqual(self.chosen("maisecrets/line.py", beliefs=[self.xmod], population=self.everyone)[0],
+                         ["x-mod"])
+
+
 @unittest.skipIf(tomllib is None, "tomllib is Python 3.11+, like the replay")
 class RealBeliefsTests(unittest.TestCase):
     """The selection over the real beliefs/*.toml."""
@@ -125,6 +172,41 @@ class RealBeliefsTests(unittest.TestCase):
         self.assertGreater(len(runs_it), 60)
         picked = {b["belief"] for b in S.select(self.beliefs, ["tests/test_sref_client.py"], ROOT)[0]}
         self.assertEqual(sorted(set(runs_it) - picked), [])
+
+    def test_a_change_of_ssh_net_selects_the_c21_belief_of_ssh_line(self):
+        # !1036 changed maisecrets/ssh_net.py; this belief (its mutated file is ssh_line.py) went red on main only
+        c21 = {b["belief"] for b in self.beliefs if b["control"] == "C21"}
+        self.assertGreater(len(c21), 50)
+        name = "c21-a-find-program-is-read-without-its-quotes"
+        self.assertIn(name, c21)
+        self.assertNotIn("maisecrets/ssh_net.py", {p["file"] for b in self.beliefs if b["belief"] == name
+                                                   for p in self.proofs_of(b)})
+        picked = {b["belief"] for b in S.select(self.beliefs, ["maisecrets/ssh_net.py"], ROOT)[0]}
+        self.assertEqual(sorted(c21 - picked), [])
+
+    def test_a_file_only_c1_names_selects_only_the_beliefs_that_name_it(self):
+        c1 = [b for b in self.beliefs if b["control"] == "C1"]
+        self.assertGreater(len(c1), 200)
+        by_file = {}
+        for b in self.beliefs:
+            for p in self.proofs_of(b):
+                by_file.setdefault(p["file"], set()).add(b["control"])
+        only_c1 = sorted(f for f, controls in by_file.items() if controls == {"C1"})
+        self.assertTrue(only_c1, "a file that only C1 beliefs mutate")
+        for f in only_c1:
+            with self.subTest(f):
+                naming = {b["belief"] for b in c1 if f in {p["file"] for p in self.proofs_of(b)}}
+                self.assertLess(len(naming), len(c1))
+                picked, why, every = S.select(self.beliefs, [f], ROOT)
+                self.assertEqual(({b["belief"] for b in picked}, every), (naming, ""))
+
+    def test_a_file_no_belief_names_selects_none(self):
+        for f in ("docs/TESTING.md", "maisecrets/__init__.py", "README.md"):
+            with self.subTest(f):
+                names = {p["file"] for b in self.beliefs for p in self.proofs_of(b)}
+                names |= {t.partition("::")[0] for b in self.beliefs for t in b["runner"]}
+                self.assertNotIn(f, names)
+                self.assertEqual(S.select(self.beliefs, [f], ROOT)[0], [])
 
     def test_every_file_the_selection_reads_starts_the_job(self):
         # the job runs in a merge request only when a path of .tested_when_changed changed: a belief's file outside it
@@ -184,6 +266,22 @@ class ScopeTests(unittest.TestCase):
         self.assertIn("selection M1+: 0 of 2 Python beliefs", log)
         rc, scope, _log = self.run_main("--list")
         self.assertIsNone(scope, "a list runs nothing and writes no scope")
+
+    def test_the_python_run_reads_the_controls_of_the_mod_beliefs_too(self):
+        import contextlib
+        import io
+        from unittest import mock
+        import replay_can_fail as R
+        beliefs = [belief("x-line", ["tests/test_x.py::T::t"], "maisecrets/line.py", control="CX"),
+                   belief("y", ["tests/test_y.py::T::t"], "maisecrets/y.py", control="CY"),
+                   belief("x-mod", ["tests/x.test.ts::holds"], "claude-mod/x.mjs", control="CX")]
+        with mock.patch.object(R, "load", return_value=beliefs), \
+                mock.patch.object(S, "changed_files", return_value=["claude-mod/x.mjs"]), \
+                contextlib.redirect_stdout(io.StringIO()) as log:
+            rc = R.main(["--changed-since", "a" * 40, "--list"])
+        listed = [line.split()[0] for line in log.getvalue().splitlines() if line and not line[0].isspace()
+                  and not line.startswith("selection")]
+        self.assertEqual((rc, listed), (0, ["x-line"]))
 
 class ChangedFilesTests(unittest.TestCase):
     def test_both_sides_of_a_rename_count_and_a_missing_base_raises(self):

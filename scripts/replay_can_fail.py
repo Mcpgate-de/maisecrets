@@ -1018,8 +1018,9 @@ def default_jobs() -> int:
     return max(1, min(8, _cpus.usable()))
 
 
-def _selected(beliefs: list[dict], base: str, kind: str) -> list[dict]:
-    """The beliefs of the selection M1+ (scripts/replay_select.py), with the reason of each in the log."""
+def _selected(beliefs: list[dict], base: str, kind: str, population: list[dict]) -> list[dict]:
+    """The beliefs of the selection M1+ (scripts/replay_select.py), with the reason of each in the log. ``population``:
+    every belief, of both kinds, whose mutated file can touch a control."""
     sys.path.insert(0, str(ROOT / "scripts"))
     import replay_select
     try:
@@ -1028,7 +1029,7 @@ def _selected(beliefs: list[dict], base: str, kind: str) -> list[dict]:
         print(f"selection M1+: every belief: no list of the changes since {base[:12]} ({type(exc).__name__})",
               flush=True)
         return beliefs
-    chosen, why, every = replay_select.select(beliefs, changed, ROOT)
+    chosen, why, every = replay_select.select(beliefs, changed, ROOT, population)
     if every:
         print(f"selection M1+: every {kind} belief ({len(beliefs)}): {every}", flush=True)
         return beliefs
@@ -1076,7 +1077,7 @@ def main(argv: list[str]) -> int:
 
 
 def _main(args) -> int:
-    beliefs = load()
+    beliefs = population = load()
     left = []
     if args.belief:
         beliefs = [b for b in beliefs if b["belief"] == args.belief]
@@ -1090,7 +1091,7 @@ def _main(args) -> int:
         beliefs = [b for b in beliefs if not is_mod_belief(b)]
     total = len(beliefs)
     if args.changed_since and not args.belief:
-        beliefs = _selected(beliefs, args.changed_since, "mod" if args.mod else "Python")
+        beliefs = _selected(beliefs, args.changed_since, "mod" if args.mod else "Python", population)
     kind = "mod" if args.mod else "python"
     full = not args.belief and len(beliefs) == total
     if args.list:

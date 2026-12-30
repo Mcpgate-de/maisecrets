@@ -5,7 +5,11 @@ A belief is replayed when the change touches a file the belief names:
 
 - a mutated file of the belief (its `[proof]` files),
 - a runner test file of the belief,
-- its own file beliefs/<name>.toml.
+- its own file beliefs/<name>.toml,
+- a mutated file of another belief of its control (#310): the tests of a control often read code of each other's
+  files (!1036 changed ssh_net.py, and a C21 belief that mutates ssh_line.py went red on main only). Not for the
+  controls of CONTROLS_NOT_EXPANDED (C1: 223 beliefs, a replay of about 90 minutes); 52 of the 89 beliefs of C21
+  replayed in 1.0 minute.
 
 Every belief is replayed when the change touches the replay itself or its job (ALL_FILES), or a file under tests/
 that is no test module (not tests/test_*.py, not *.test.ts): a shared test helper or test data. A test module that
@@ -36,6 +40,9 @@ ALL_FILES = frozenset({
     "scripts/replay_select.py",
     ".gitlab-ci.yml",
 })
+
+# a changed mutated file selects every belief of its control (#310), except C1: 223 beliefs, about 90 minutes
+CONTROLS_NOT_EXPANDED = frozenset({"C1"})
 
 
 def changed_files(base: str, root: Path) -> list[str]:
@@ -127,9 +134,28 @@ def reasons(belief: dict, changed: set[str], root: Path) -> list[str]:
     return why
 
 
-def select(beliefs: list[dict], changed: list[str], root: Path) -> tuple[list[dict], dict[str, list[str]], str]:
+def _proof_files(belief: dict) -> set[str]:
+    proofs = belief["proof"] if isinstance(belief["proof"], list) else [belief["proof"]]
+    return {p["file"] for p in proofs}
+
+
+def touched_controls(population: list[dict], changed: set[str]) -> dict[str, str]:
+    """For each control (outside CONTROLS_NOT_EXPANDED) of which a belief's mutated file changed: that file and the
+    belief, for the log."""
+    out: dict[str, str] = {}
+    for b in sorted(population, key=lambda b: b["belief"]):
+        if b["control"] in CONTROLS_NOT_EXPANDED:
+            continue
+        for f in sorted(_proof_files(b) & changed):
+            out.setdefault(b["control"], f"{f}, the mutated file of {b['belief']}")
+    return out
+
+
+def select(beliefs: list[dict], changed: list[str], root: Path,
+           population: list[dict] | None = None) -> tuple[list[dict], dict[str, list[str]], str]:
     """(the beliefs to replay, the reasons by belief, the reason for every belief or ""). Every belief when the change
-    touches ALL_FILES or a file under tests/ that is no test module."""
+    touches ALL_FILES or a file under tests/ that is no test module. ``population`` (default: ``beliefs``) holds every
+    belief whose mutated file can touch a control; the replay passes the Python and the mod beliefs both."""
     ch = set(changed)
     every = sorted(ch & ALL_FILES)
     if every:
@@ -138,4 +164,8 @@ def select(beliefs: list[dict], changed: list[str], root: Path) -> tuple[list[di
     if shared:
         return list(beliefs), {}, f"{shared[0]} changed (a test helper or test data: any test may use it)"
     why = {b["belief"]: reasons(b, ch, root) for b in beliefs}
+    controls = touched_controls(beliefs if population is None else population, ch)
+    for b in beliefs:
+        if b["control"] in controls and not _proof_files(b) & ch:
+            why[b["belief"]].append(f"its control {b['control']} is touched: {controls[b['control']]} changed")
     return [b for b in beliefs if why[b["belief"]]], {k: v for k, v in why.items() if v}, ""
