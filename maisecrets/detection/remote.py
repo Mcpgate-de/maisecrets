@@ -1034,7 +1034,10 @@ def _is_mixed_acronym(span: str) -> bool:
     capitals). The gold person names of the Nemotron PII test split (143,639, title case) have 0 of this shape; with
     2 capitals ("SaaS", a name with a capital inside) they have 19, so that stays a name. A surname in capitals with
     a plural s ("LEEs") has the shape of "APIs" and is dropped too."""
-    word = unicodedata.normalize("NFC", span.strip().strip("()[].,:;").strip())
+    word = span.strip().strip("()[].,:;").strip()
+    if len(word) > 20:   # 5 letters with their marks at most: NFC of a long text costs more in old Pythons
+        return False
+    word = unicodedata.normalize("NFC", word)
     if not (4 <= len(word) <= 5 and word.isalpha() and all(c.isupper() or c.islower() for c in word)):
         return False
     shape = "".join("U" if c.isupper() or c == "\u00df" else "l" for c in word)   # a sharp s has no capital
