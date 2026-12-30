@@ -102,12 +102,15 @@ a to-do.
   still mask only the card, IBAN or phone part, and the rest of the value stays in clear. (1) A field of one line
   (`description: requirepass <IBAN>-extra-testpass9`): #245 reads only a field with a line break as a line start, as
   the gateway's own second scan did; a field of one line has the form of an id or a title. (2) A Redis `AUTH` line
-  with CRLF line ends, and any such line with a lone CR in a text with no field: the rule finds the value only in the
-  LF form of #253, which adds a hit only where each hit it overlaps has its type. (3) A copy of the value in another
-  field of the record: a value spreads only into free characters. A phone number with spaces (`+49 30 …`) in such a
-  value is no Redis value at all (the rule takes one word). `AUTH my-test-token-…` stays text by design: the value
-  names itself as a test value, at any line start. Two more forms keep a part in clear: a password that holds `</`
-  (the union ends before it, as a closing tag after the value in HTML is markup), and, with `fields=`, a password
+  with CRLF line ends or a lone CR in a text with no field (no `fields=`, no record): the rule finds the value only
+  in the LF form of #253, which adds a hit only where each hit it overlaps has its type. At a field start the step
+  reads the CR of a CRLF as a blank since #311. (3) A copy of the value in another field of the record: a value
+  spreads only into free characters. (4) A field whose first line is a lone CR (`\rrequirepass <IBAN>-…`): a lone CR
+  is no line start for the rules, and the step does not read a field whose first line is blank. A phone number with
+  spaces (`+49 30 …`) in such a value is no Redis value at all (the rule takes one word). `AUTH my-test-token-…` stays
+  text by design: the value names itself as a test value, at any line start. Two more forms keep a part in clear: a
+  password that holds a closing tag (`</code>`: the union ends before it, as a closing tag after the value in HTML is
+  markup; a `</` with no tag name and `>` is a part of the value since #311), and, with `fields=`, a password
   with a separator after the card or IBAN part where a declared field starts inside the Redis value (the union ends
   at that separator). In findings_with the union is not taken when the name service timed out or the deadline passed
   before its last step; the findings of before stay.

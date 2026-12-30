@@ -3,7 +3,7 @@ belief = "c1-a-longer-hit-at-a-field-start-takes-the-union-of-the-findings-it-ho
 kind = "invariant"
 control = "C1"
 serves = ["M1.3"]
-statement = "In findings() and findings_with() with fields= and in a record scan (findings_by_leaf, layout lines), a hit of the step of #245 that holds each finding it overlaps whole and reaches past them replaces them with one finding of its span, where the string alone read by the rules of the step and of the findings in the string gives that hit too: a Redis requirepass or masterauth value that holds a card number, an IBAN or a phone number is masked whole with LF, CRLF or a lone CR line ends, and an AUTH value with LF, a lone CR or CR CR LF (not CRLF: docs/KNOWN-GAPS.md); a line ended by CR CR LF is masked whole for all three, also as the last line of the field; a union stops before a closing tag and before a field of fields= that starts inside it. The finding is a SECRET when any of them is one, and its value is its text. A hit that a finding covers in part, that the findings cover whole, or that touches a key part of findings_with adds nothing. A lone CR ends a line in a second read of the string alone, a CR at its end too; the read as the text is keeps its hits. These hits enter no step of the release before: each entry point admits them on its finished result, after the LF copy of #253 and the rest of a password around a token of #262, so each character that the scan of next masked stays masked; the confirmation read runs once per string, not once per set of rules; their values spread as found, into free characters, in linear time; a cut in the admission reads no string that a hit or its spread may change to its end (#284)."
+statement = "In findings() and findings_with() with fields= and in a record scan (findings_by_leaf, layout lines), a hit of the step of #245 that holds each finding it overlaps whole and reaches past them replaces them with one finding of its span, where the string alone read by the rules of the step and of the findings in the string gives that hit too: a Redis requirepass or masterauth value that holds a card number, an IBAN or a phone number is masked whole with LF, CRLF or a lone CR line ends, and an AUTH value with LF, CRLF (#311), a lone CR or CR CR LF; a line ended by CR CR LF is masked whole for all three, also as the last line of the field; a union stops before a closing tag (`</` with no tag name and `>` is a part of the value, #311) and before a field of fields= that starts inside it. The finding is a SECRET when any of them is one, and its value is its text. A hit that a finding covers in part, that the findings cover whole, or that touches a key part of findings_with adds nothing. A lone CR ends a line in a second read of the string alone, a CR at its end too, and the CR of a CRLF is a blank there (#311); the read as the text is keeps its hits. These hits enter no step of the release before: each entry point admits them on its finished result, after the LF copy of #253 and the rest of a password around a token of #262, so each character that the scan of next masked stays masked; the confirmation read runs once per string, not once per set of rules; their values spread as found, into free characters, in linear time; a cut in the admission reads no string that a hit or its spread may change to its end (#284)."
 runner = ["tests/test_field_line_start_union.py::TheUnionOfAnOverlap::test_a_password_that_holds_a_card_iban_or_phone_is_masked_whole_at_a_field_start",
           "tests/test_field_line_start_union.py::TheUnionOfAnOverlap::test_the_value_of_the_union_is_its_text",
           "tests/test_field_line_start_union.py::ALoneCarriageReturn::test_a_lone_cr_in_a_text_with_lf_lines_ends_the_line_of_the_field",
@@ -119,8 +119,8 @@ replace = '''        if False:'''
 [[proof]]
 path = "the read of the string alone must give the hit"
 file = "maisecrets/detection/field_lines.py"
-find = '''        if (m.kind, m.start - a, m.end - a) in sets[mode]:'''
-replace = '''        if True:'''
+find = '''        return (m.kind, m.start - a, m.end - a) in sets[mode]'''
+replace = '''        return True'''
 
 [[proof]]
 path = "the rules of the findings in the string read the string alone too"
@@ -151,7 +151,7 @@ replace = '''        mode = a, b, tails, lone, frozenset(o.kind for o in group)
 [[proof]]
 path = "a CR at the end of a record string is lone before the record's line break"
 file = "maisecrets/detection/field_lines.py"
-find = '''    lf = _LONE_CR.sub(_as_lf, "\n" + part) + _LONE_CR.sub(_as_lf, tail) if lone_cr and "\r" in w else w'''
+find = '''    lf = _second("\n" + part, lone_cr) + _second(tail, lone_cr) if lone_cr and "\r" in w else w'''
 replace = '''    lf = _LONE_CR.sub(_as_lf, w) if lone_cr and "\r" in w else w'''
 
 [[proof]]
@@ -169,7 +169,7 @@ replace = '''_LONE_CR = re.compile(r"\r(?![\r\n])")'''
 [[proof]]
 path = "a lone CR ends a line in the string alone"
 file = "maisecrets/detection/field_lines.py"
-find = '''    lf = _LONE_CR.sub(_as_lf, "\n" + part) + _LONE_CR.sub(_as_lf, tail) if lone_cr and "\r" in w else w'''
+find = '''    lf = _second("\n" + part, lone_cr) + _second(tail, lone_cr) if lone_cr and "\r" in w else w'''
 replace = '''    lf = w'''
 
 [[proof]]
@@ -251,5 +251,5 @@ replace = '''    return m'''
 [[proof]]
 path = "a union stops before a field that starts inside it"
 file = "maisecrets/detection/field_lines.py"
-find = '''        if group and starts:'''
-replace = '''        if False:'''
+find = '''    if group and starts:'''
+replace = '''    if False:'''
