@@ -185,7 +185,7 @@ def touched_controls(population: list[dict], changed: set[str]) -> dict[str, str
             continue
         for f in sorted(_proof_files(b) & changed):
             if counts[f] <= MAX_CONTROLS_PER_FILE:
-                out.setdefault(control, f"{f}, the mutated file of {b['belief']}")
+                out.setdefault(control, f"{f}, the mutated file of {b.get('belief')}")
     return out
 
 
