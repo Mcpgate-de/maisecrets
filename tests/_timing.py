@@ -58,8 +58,7 @@ def assert_linear(case, run, make, n: int, *, hang: float = 3.0, wall: float = 7
     """run(make(n // 8)), the fastest of three batches (cpu_per_call), and run(make(n)), the faster of two, in
     turns: at most 16 times plus the slack (linear is 8 times, quadratic 64 times), and below `hang` seconds. Over
     the bound only (the hang and wall limits already hold), up to two more rounds of one small batch and one large
-    call, each judged alone without the slack, with its small input at most 1.25 times the least of before
-    (#293). The
+    call, each judged alone without the slack against the least small sample (#293). The
     inputs are made before the clock starts, and one call of run(make(64)) before the first measurement compiles what
     a first call compiles. One call of the large input once took 17 times its usual time (a first allocation of that
     size): so one untimed call of it first, and two timed. Returns (small, big)."""
@@ -94,14 +93,13 @@ def assert_linear(case, run, make, n: int, *, hang: float = 3.0, wall: float = 7
     case.assertLess(big, hang)
     if not big < 16 * small + slack:
         # #293: one wave of load on a shared runner met the large input only (22 times for 8 times the input). Up to
-        # two more rounds, each judged alone and without the slack: its small input is measured again and must read
-        # at most 1.25 times the least of before, and its large input below 16 times that. A quadratic call (64
-        # times) passes a round only if every small batch read 4 times its cost
+        # two more rounds of one small batch and one large call, each judged alone: the large call below 16 times the
+        # least small sample, without the slack. So a round is never looser than the first two turns
         for _ in range(2):
-            again = cpu_per_call(timed, small_input, runs=1)
+            small = min(small, cpu_per_call(timed, small_input, runs=1))
             more = cpu_best(timed, big_input, runs=1)
-            if again <= 1.25 * small and more < 16 * again and more < hang:
-                small, big = again, more
+            if more < 16 * small and more < hang:
+                big = more
                 break
     case.assertLess(slowest[0], wall, "a call waited, not only computed")
     case.assertLess(big, 16 * small + slack, f"{small * 1000:.1f} ms, then {big * 1000:.1f} ms for 8 times the input")

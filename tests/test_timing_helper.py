@@ -142,8 +142,22 @@ class ScriptedAssertLinearTests(unittest.TestCase):
         # Gate A: the small batches read 0.1 s (a clean 0.0625 s), the large 6 s, then a clean 4 s (64 times): the
         # round judges 4 s against 16 times its own small input, 1.6 s, and fails
         self.assertIsNone(scripted([0.1] * 5, [6.0, 6.0, 4.0, 4.0], hang=10.0)[0])
-        # a round whose small input reads over 1.25 times the least of before is not judged
+        # a slower small sample in a round does not raise the bound
         self.assertIsNone(scripted([self.S] * 3 + [0.1, 0.1], [2.0, 2.0, 1.5, 1.5])[0])
+
+    def test_a_round_never_judges_against_a_small_sample_larger_than_before(self):
+        # Gate A round 2: an 18-times call (1.125 s on 62.5 ms) fails the first turns; a retry small sample 18.75 %
+        # slower must not raise the bound to 1.1875 s
+        self.assertIsNone(scripted([self.S] * 3 + [0.07421875] * 2, [1.125] * 4)[0])
+
+    def test_a_round_has_no_slack(self):
+        # 1 + 1/32 s on 62.5 ms fits only with the slack; the first turns fail it at 2 s, the rounds do not pass it
+        self.assertIsNone(scripted([self.S] * 5, [2.0, 2.0, 1 + 1 / 32, 1 + 1 / 32])[0])
+        self.assertIsNotNone(scripted([self.S] * 5, [2.0, 2.0, 0.99, 0.99])[0])
+
+    def test_a_round_call_that_waits_fails_the_wall_limit(self):
+        result, _calls = scripted([self.S] * 5, [2.0, 2.0, (0.5, 8.0)])
+        self.assertIsNone(result)
 
     def test_a_retry_never_overturns_the_hang_limit(self):
         # Gate A: both large calls over 3 s fail at once; no round runs
