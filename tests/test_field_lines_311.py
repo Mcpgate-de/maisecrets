@@ -393,6 +393,21 @@ class NoCharacterOfBaseIsLost(unittest.TestCase):
             with self.subTest(after=after):
                 self.assertEqual(any(s <= a and a + 5 <= e for s, e, _t in got), hit)
 
+    def test_a_widening_takes_no_characters_of_a_finding_after_the_angle_slash(self):
+        # Gate B r3: without the overlap check of the widening, the union ran over a card or phone after `</` and gave
+        # overlapping spans; head and base keep the cut part and the finding after it apart
+        d = detector()
+        for pname, part in (("card", CARD), ("phone", PHONE)):
+            value = IBAN + "-x</9x!" + part
+            text = f"requirepass {value}\nbind 127.0.0.1\n"
+            after = text.index(part)
+            for how, got in reads(d, "notes", text).items():
+                with self.subTest(part=pname, read=how):
+                    spans = sorted((s, e) for s, e, _t in got)
+                    self.assertTrue(all(a[1] <= b[0] for a, b in zip(spans, spans[1:])), got)   # no overlap
+                    self.assertIn((12, text.index("</")), spans)
+                    self.assertTrue(any(s <= after and after + len(part) <= e for s, e in spans), got)
+
 
 if __name__ == "__main__":
     unittest.main()
