@@ -809,8 +809,10 @@ class _Keeper:
             if type_ == "NAME" and is_no_person_in(self.text, s, e, brand=not self._after_a_name(s, name_ends)):
                 if not _is_mixed_acronym(self.text[s:e]):
                     continue                      # a product, a greeting, a UI label word or a company is no person
-                ghost = True                      # #315: it holds its place as before, so a wider span that overlaps
-            if _overlaps(self.occ, self.ends, s, e):   # it never takes the place of a span kept beside it
+                # #315: it holds its place as before, so a wider span that overlaps it never takes the place of a
+                # span kept beside it
+                ghost = True
+            if _overlaps(self.occ, self.ends, s, e):
                 continue
             taken = self.taken
             i = bisect.bisect_left(taken, (s, e))
