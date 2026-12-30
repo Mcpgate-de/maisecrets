@@ -1035,6 +1035,8 @@ def _selected(beliefs: list[dict], base: str, kind: str, population: list[dict])
         return beliefs
     print(f"selection M1+: {len(chosen)} of {len(beliefs)} {kind} beliefs; {len(changed)} file(s) changed since "
           f"{base[:12]}")
+    for line in replay_select.capped(population, set(changed)):
+        print(f"  {line}")
     for b in chosen:
         print(f"  {b['belief']}: {'; '.join(why[b['belief']])}")
     # at once: a job that is cancelled or times out keeps its log only up to the last flush

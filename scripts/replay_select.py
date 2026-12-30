@@ -6,10 +6,12 @@ A belief is replayed when the change touches a file the belief names:
 - a mutated file of the belief (its `[proof]` files),
 - a runner test file of the belief,
 - its own file beliefs/<name>.toml,
-- a mutated file of another belief of its control (#310): the tests of a control often read code of each other's
-  files (!1036 changed ssh_net.py, and a C21 belief that mutates ssh_line.py went red on main only). Not for the
-  controls of CONTROLS_NOT_EXPANDED (C1: 223 beliefs, a replay of about 90 minutes); 52 of the 89 beliefs of C21
-  replayed in 1.0 minute.
+- a mutated file of another belief of its control, of either runner (#310): the tests of a control often read code
+  of each other's files (!1036 changed ssh_net.py, and a C21 belief that mutates ssh_line.py went red on main only);
+  52 of the 89 beliefs of C21 replayed in 1.0 minute. Two limits, both on this rule alone: the controls of
+  CONTROLS_NOT_EXPANDED (C1: 223 beliefs, a replay of about 90 minutes) are not expanded, and a file that beliefs of
+  more than MAX_CONTROLS_PER_FILE controls mutate (C1 counted) expands no control (maisecrets/hooks.py: about 460
+  more beliefs). The log names each such file.
 
 Every belief is replayed when the change touches the replay itself or its job (ALL_FILES), or a file under tests/
 that is no test module (not tests/test_*.py, not *.test.ts): a shared test helper or test data. A test module that
@@ -17,7 +19,8 @@ another test file imports counts as a runner test file of the beliefs of that fi
 or reads such a file the source does not say for sure (an import by a string, a relative import, a file a helper
 reads, a deleted helper), and in the 50 merge requests before 2026-11-30 one changed such a file (tests/_isolate.py,
 which nearly every test imports). A belief of the mod (runners tests/*.test.ts, run by `claude plugin test`, which
-runs every *.test.ts at once) is replayed when the change touches claude-mod/ or a *.test.ts file, or its own file.
+runs every *.test.ts at once) is replayed when the change touches claude-mod/ or a *.test.ts file, its own file, or
+a mutated file of another belief of its control (the control rule above, with its limits).
 
 What the selection lets through: a test that loses its bite through a change in another file, for example a new
 guard earlier in another module. The full replay catches it on main, which a release needs, and every night on next
@@ -43,6 +46,9 @@ ALL_FILES = frozenset({
 
 # a changed mutated file selects every belief of its control (#310), except C1: 223 beliefs, about 90 minutes
 CONTROLS_NOT_EXPANDED = frozenset({"C1"})
+# a file that beliefs of more than this many controls mutate (C1 counted) expands none: maisecrets/hooks.py would add
+# about 460 beliefs, about 35 minutes per merge request
+MAX_CONTROLS_PER_FILE = 5
 
 
 def changed_files(base: str, root: Path) -> list[str]:
@@ -139,16 +145,44 @@ def _proof_files(belief: dict) -> set[str]:
     return {p["file"] for p in proofs}
 
 
+def _control(belief: dict) -> str | None:
+    """The control of a belief when it is a string; a belief with none or another type (only a test builds one:
+    tests/test_harness_rule.py) touches no control and is selected by its own files alone."""
+    control = belief.get("control")
+    return control if isinstance(control, str) else None
+
+
+def controls_by_file(population: list[dict], changed: set[str]) -> dict[str, set[str]]:
+    """For each changed file: the controls of the beliefs whose mutated file it is (C1 included)."""
+    out: dict[str, set[str]] = {}
+    for b in population:
+        control = _control(b)
+        for f in _proof_files(b) & changed:
+            out.setdefault(f, set())
+            if control is not None:
+                out[f].add(control)
+    return out
+
+
+def capped(population: list[dict], changed: set[str]) -> list[str]:
+    """One log line for each changed file that expands no control: it is the mutated file of more than
+    MAX_CONTROLS_PER_FILE controls."""
+    return [f"{f} is the mutated file of {len(c)} controls (more than {MAX_CONTROLS_PER_FILE}): no control expansion"
+            for f, c in sorted(controls_by_file(population, changed).items()) if len(c) > MAX_CONTROLS_PER_FILE]
+
+
 def touched_controls(population: list[dict], changed: set[str]) -> dict[str, str]:
-    """For each control (outside CONTROLS_NOT_EXPANDED) of which a belief's mutated file changed: that file and the
-    belief, for the log. A belief with no control (only a test builds one: tests/test_beliefs_well_formed.py) has
-    none to touch."""
+    """For each control (outside CONTROLS_NOT_EXPANDED) of which a belief's mutated file changed, when that file is
+    the mutated file of at most MAX_CONTROLS_PER_FILE controls: that file and the belief, for the log."""
+    counts = {f: len(c) for f, c in controls_by_file(population, changed).items()}
     out: dict[str, str] = {}
     for b in sorted(population, key=lambda b: b["belief"]):
-        if b.get("control") is None or b["control"] in CONTROLS_NOT_EXPANDED:
+        control = _control(b)
+        if control is None or control in CONTROLS_NOT_EXPANDED:
             continue
         for f in sorted(_proof_files(b) & changed):
-            out.setdefault(b["control"], f"{f}, the mutated file of {b['belief']}")
+            if counts[f] <= MAX_CONTROLS_PER_FILE:
+                out.setdefault(control, f"{f}, the mutated file of {b['belief']}")
     return out
 
 
@@ -167,6 +201,7 @@ def select(beliefs: list[dict], changed: list[str], root: Path,
     why = {b["belief"]: reasons(b, ch, root) for b in beliefs}
     controls = touched_controls(beliefs if population is None else population, ch)
     for b in beliefs:
-        if b.get("control") in controls and not _proof_files(b) & ch:
-            why[b["belief"]].append(f"its control {b['control']} is touched: {controls[b['control']]} changed")
+        control = _control(b)
+        if control in controls and not _proof_files(b) & ch:
+            why[b["belief"]].append(f"its control {control} is touched: {controls[control]} changed")
     return [b for b in beliefs if why[b["belief"]]], {k: v for k, v in why.items() if v}, ""

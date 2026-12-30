@@ -20,9 +20,11 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import replay_select as S  # noqa: E402
 
 
-def belief(name, runner, *files, control="C1"):
+def belief(name, runner, *files, control=None):
+    """A belief; by default in a control of its own, so the control rule adds no other belief to it."""
     proofs = [{"file": f, "find": "x", "replace": "y"} for f in files]
-    return {"belief": name, "control": control, "runner": runner, "proof": proofs[0] if len(proofs) == 1 else proofs}
+    return {"belief": name, "control": control or f"K-{name}", "runner": runner,
+            "proof": proofs[0] if len(proofs) == 1 else proofs}
 
 
 class SelectionTests(unittest.TestCase):
@@ -107,7 +109,8 @@ class ControlTests(unittest.TestCase):
         self.everyone = self.python + [self.xmod]
 
     def chosen(self, *changed, beliefs=None, population=None):
-        picked, why, every = S.select(beliefs or self.python, list(changed), self.root, population)
+        picked, why, every = S.select(self.python if beliefs is None else beliefs, list(changed), self.root,
+                                      population)
         self.assertEqual(every, "")
         return sorted(b["belief"] for b in picked), why
 
@@ -124,7 +127,8 @@ class ControlTests(unittest.TestCase):
 
     def test_a_file_no_proof_names_selects_nothing_more(self):
         self.assertEqual(self.chosen("maisecrets/other.py", "docs/TESTING.md")[0], [])
-        # a runner test file or a belief's own file selects that belief alone: the control follows the mutated files
+        # the control rule follows the mutated files only: a runner test file or a belief's own file adds no belief of
+        # its control (the older rules for test modules, helpers and *.test.ts files stay as they were)
         self.assertEqual(self.chosen("tests/test_y.py")[0], ["y"])
         self.assertEqual(self.chosen("tests/test_x.py")[0], ["x-line", "x-net"], "both name the runner file")
         self.assertEqual(self.chosen("beliefs/x-net.toml")[0], ["x-net"])
@@ -139,6 +143,43 @@ class ControlTests(unittest.TestCase):
         self.assertEqual(self.chosen("claude-mod/x.mjs", population=self.everyone)[0], ["x-line", "x-net"])
         self.assertEqual(self.chosen("maisecrets/line.py", beliefs=[self.xmod], population=self.everyone)[0],
                          ["x-mod"])
+
+    def test_no_candidates_select_nothing_whatever_the_population(self):
+        self.assertEqual(self.chosen("maisecrets/net.py", beliefs=[], population=self.everyone), ([], {}))
+
+    def test_a_control_that_is_no_string_touches_no_control(self):
+        # Gate A: a TOML array as control raised TypeError, also for a belief of the other runner
+        odd = belief("odd", ["tests/test_odd.py::T::t"], "maisecrets/net.py", "maisecrets/odd.py")
+        odd["control"] = ["CX", "CY"]
+        self.assertEqual(self.chosen("maisecrets/net.py", beliefs=self.python + [odd])[0], ["odd", "x-line", "x-net"])
+        self.assertEqual(self.chosen("maisecrets/odd.py", beliefs=self.python + [odd])[0], ["odd"])
+        self.assertEqual(self.chosen("maisecrets/odd.py", population=self.everyone + [odd])[0], [])
+        self.assertEqual(self.chosen("maisecrets/net.py", population=self.everyone + [odd])[0], ["x-line", "x-net"])
+
+    def hub(self, *controls):
+        """One belief per control that mutates maisecrets/hub.py, and one more belief of the first control."""
+        out = [belief(f"hub-{c}", [f"tests/test_hub.py::T::{c}"], "maisecrets/hub.py", control=c) for c in controls]
+        return out + [belief("first-other", ["tests/test_first.py::T::t"], "maisecrets/first.py", control=controls[0])]
+
+    def test_a_file_of_more_than_five_controls_expands_none(self):
+        self.assertEqual(S.MAX_CONTROLS_PER_FILE, 5)
+        six = self.hub("K1", "K2", "K3", "K4", "K5", "K6")
+        picked = self.chosen("maisecrets/hub.py", beliefs=six)[0]
+        self.assertEqual(picked, sorted(f"hub-K{i}" for i in range(1, 7)), "the file selection alone")
+        self.assertEqual(S.capped(six, {"maisecrets/hub.py"}),
+                         ["maisecrets/hub.py is the mutated file of 6 controls (more than 5): no control expansion"])
+        # C1 counts as one of the controls, although it is never expanded
+        with_c1 = self.hub("K1", "K2", "K3", "K4", "K5", "C1")
+        self.assertNotIn("first-other", self.chosen("maisecrets/hub.py", beliefs=with_c1)[0])
+
+    def test_a_file_of_exactly_five_controls_expands_them(self):
+        five = self.hub("K1", "K2", "K3", "K4", "K5")
+        self.assertIn("first-other", self.chosen("maisecrets/hub.py", beliefs=five)[0])
+        self.assertEqual(S.capped(five, {"maisecrets/hub.py"}), [])
+        # a file under the limit still expands when another changed file is over it
+        six = self.hub("K1", "K2", "K3", "K4", "K5", "K6")
+        extra = belief("first-third", ["tests/test_first.py::T::u"], "maisecrets/third.py", control="K1")
+        self.assertIn("first-other", self.chosen("maisecrets/hub.py", "maisecrets/third.py", beliefs=six + [extra])[0])
 
 
 @unittest.skipIf(tomllib is None, "tomllib is Python 3.11+, like the replay")
@@ -186,8 +227,24 @@ class RealBeliefsTests(unittest.TestCase):
         self.assertIn(name, c21)
         self.assertNotIn("maisecrets/ssh_net.py", {p["file"] for b in self.beliefs if b["belief"] == name
                                                    for p in self.proofs_of(b)})
+        self.assertTrue([b for b in self.beliefs if b["control"] == "C21"
+                         and "maisecrets/ssh_net.py" in {p["file"] for p in self.proofs_of(b)}],
+                        "the premise: a C21 belief mutates ssh_net.py")
+        self.assertLessEqual(len(S.controls_by_file(self.beliefs, {"maisecrets/ssh_net.py"})["maisecrets/ssh_net.py"]),
+                             S.MAX_CONTROLS_PER_FILE)
         picked = {b["belief"] for b in S.select(self.beliefs, ["maisecrets/ssh_net.py"], ROOT)[0]}
         self.assertEqual(sorted(c21 - picked), [])
+
+    def test_a_change_of_hooks_py_expands_no_control(self):
+        # maisecrets/hooks.py is the mutated file of about 30 controls: expanded, it would add about 460 beliefs
+        f = "maisecrets/hooks.py"
+        self.assertGreater(len(S.controls_by_file(self.beliefs, {f})[f]), S.MAX_CONTROLS_PER_FILE)
+        picked, why, every = S.select(self.beliefs, [f], ROOT)
+        self.assertEqual(every, "")
+        self.assertEqual([n for n, rs in why.items() if any("its control" in r for r in rs)], [])
+        naming = {b["belief"] for b in self.beliefs if f in {p["file"] for p in self.proofs_of(b)}}
+        self.assertEqual({b["belief"] for b in picked}, naming)
+        self.assertEqual(len(S.capped(self.beliefs, {f})), 1)
 
     def test_a_file_only_c1_names_selects_only_the_beliefs_that_name_it(self):
         c1 = [b for b in self.beliefs if b["control"] == "C1"]

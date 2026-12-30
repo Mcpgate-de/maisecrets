@@ -516,7 +516,8 @@ harness_claude:
     # the mod's own tests (tests/mod.test.ts), with $.process.run stubbed: the fallback order and every failure path
     - claude plugin test .
     # the beliefs whose tests are the mod's: beliefs_can_fail_replay has no claude binary and leaves them here
-    # the mod's beliefs only when the change touches claude-mod/ or a *.test.ts file (scripts/replay_select.py)
+    # the mod's beliefs only when the change touches claude-mod/, a *.test.ts file, a belief's own file or a mutated
+    # file of a belief of the same control (scripts/replay_select.py)
     - *replay_selection
     - python3 scripts/replay_can_fail.py --mod --jobs 2 $SELECT --scope-file replay-scope-mod.json
     - python3 harness/run.py
@@ -627,8 +628,9 @@ windows_macos:
 # for its start, and the matrix needs about 13 minutes (p50 of a green windows_macos): the wait held 1 of 6 slots,
 # 3,651 runner minutes in 14 days (#122). It starts 8 minutes after the push and then polls as before. A red or
 # missing matrix fails it, and a merge request needs a green pipeline, so it blocks the merge as before. Its rules
-# are the rules of windows_macos, each one delayed (tests/test_mr_scope.py compares them). The total wait is 70
-# minutes: 8 of delay and MATRIX_TIMEOUT_MIN of polling (#310: a GitHub macOS job sometimes waits over 30 minutes for
+# are the rules of windows_macos, each one delayed (tests/test_mr_scope.py compares them). The nominal wait is 70
+# minutes: 8 of delay and MATRIX_TIMEOUT_MIN of polling, plus up to about 6 for a rerun after a runner miss
+# (RERUN_GRACE_S in scripts/wait_for_github_checks.py) (#310: a GitHub macOS job sometimes waits over 30 minutes for
 # a runner, and a failed wait cancels the pipeline with its replay).
 windows_macos_wait:
   stage: matrix
