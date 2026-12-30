@@ -972,53 +972,64 @@ def admitted(detector, obj, channel: str, numbers: bool, found: list, later: lis
                 from None
         if not new:
             return found
-        late = {id(m) for _leaf, m in second}
-        first = [(leaf, m) for leaf, m in new if id(m) not in late]
-        out = replaced(found, first) + first
+        out = replaced(found, new) + new
         # _spread_exact needs a run; a union widened past a `</` spreads its part before it too, as 0.9.69 (#311)
         source = [(leaf, m) for leaf, m in new + before_tag(new) if _RUN.search(leaf.value, m.start, m.end)]
         if not source:
-            return _second_in(out, len(out), second)
+            return out
         token = _deadline.set_for(deadline)
         try:
-            return _second_in(_spread(out, every, source, deadline, True), len(out), second)
+            res = _spread(out, every, source, deadline, True)
+            if not second:
+                return res
+            # #313: a hit of the read of the CR of a CRLF as a blank (the second pass of _admit) took its characters
+            # before the spread and refused a copy of a value of the first pass. The spread again without those hits
+            # taken, with them added after it; both results merge, so no character of either is lost
+            late = {id(m) for _leaf, m in second}
+            first = [(leaf, m) for leaf, m in new if id(m) not in late]
+            out = replaced(found, first) + first
+            try:
+                ours = _spread(out, every, source, deadline, True) + second
+            except ScanIncomplete:   # the result before is whole
+                return res
+            return _both_orders(res, ours)
         except ScanIncomplete as e:
-            e.findings = _second_in(e.findings, len(out), second)
             raise _timing.attach(e) from None
         finally:
             _deadline.reset(token)
 
 
-def _second_in(res: list, n: int, second: list) -> list:
-    """admitted() (#313): `res` (the first pass and, from `n` on, the copies the spread placed) with the pairs of the
-    second pass of _admit. A pair that overlaps such copies takes their union with them: a hit of the read of the CR of
-    a CRLF as a blank no longer takes the characters of a value of the first pass before its spread. One sort per
-    string."""
-    if not second:
-        return res
-    from .field_lines import _union, leaf_key, replaced
+def _both_orders(a: list, b: list) -> list:
+    """admitted() (#313): the pairs of `a` and of `b`, a pair of `b` that `a` holds (the same match or the same span of
+    its string) once; the spans of one string that overlap become one finding, their union (field_lines._union). Each
+    character of either stays masked. One sort per string with a pair of `b` of its own."""
+    from .field_lines import _union, leaf_key
+    have = {id(m) for _leaf, m in a} | {(leaf_key(leaf), m.start, m.end) for leaf, m in a if leaf is not None}
+    extra = [(leaf, m) for leaf, m in b if id(m) not in have and (leaf is None or
+                                                                  (leaf_key(leaf), m.start, m.end) not in have)]
+    if not extra:
+        return a
+    every, keys = a + extra, {leaf_key(leaf) for leaf, _m in extra if leaf is not None}
     by: dict = {}
-    for leaf, m in second:   # a pair of the second pass first at the same start: it leads a tie (_union)
-        by.setdefault(leaf_key(leaf), []).append((m.start, 0, leaf, m))
-    for leaf, m in res[n:]:
-        if leaf_key(leaf) in by:
-            by[leaf_key(leaf)].append((m.start, 1, leaf, m))
-    out = []
+    for i, (leaf, m) in enumerate(every):
+        if leaf is not None and leaf_key(leaf) in keys:
+            by.setdefault(leaf_key(leaf), []).append((m.start, i, leaf, m))
+    gone, unions = set(), []
     for spans in by.values():
         spans.sort(key=lambda s: (s[0], s[1]))
         chain, hi = [], -1
         for s in spans + [None]:
             if chain and (s is None or s[3].start >= hi):
-                ours = [c for c in chain if c[1] == 0]
-                if ours:
-                    head, leaf = ours[0][3], ours[0][2]
-                    rest = [c[3] for c in chain if c[3] is not head]
-                    out.append((leaf, _union(head, chain[0][3].start, hi, rest, leaf.value) if rest else head))
+                if len(chain) > 1:
+                    gone.update(c[1] for c in chain)
+                    leaf = chain[0][2]
+                    unions.append((leaf, _union(chain[0][3], chain[0][3].start, hi, [c[3] for c in chain[1:]],
+                                                leaf.value)))
                 chain = []
             if s is not None:
+                hi = max(hi, s[3].end) if chain else s[3].end
                 chain.append(s)
-                hi = max(hi, s[3].end) if len(chain) > 1 else s[3].end
-    return replaced(res, out) + out
+    return [p for i, p in enumerate(every) if i not in gone] + unions
 
 
 def _lone_last(run, out: list, every: list, lab, channel: str, deadline, path: str = "") -> list:
