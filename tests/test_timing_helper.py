@@ -153,7 +153,27 @@ class ScriptedAssertLinearTests(unittest.TestCase):
     def test_a_round_has_no_slack(self):
         # 1 + 1/32 s on 62.5 ms fits only with the slack; the first turns fail it at 2 s, the rounds do not pass it
         self.assertIsNone(scripted([self.S] * 5, [2.0, 2.0, 1 + 1 / 32, 1 + 1 / 32])[0])
-        self.assertIsNotNone(scripted([self.S] * 5, [2.0, 2.0, 0.99, 0.99])[0])
+        self.assertIsNotNone(scripted([self.S] * 5, [2.0, 2.0, 0.7, 0.7])[0])
+
+    def test_a_round_is_stricter_than_the_first_turns(self):
+        # Gate A round 3: an 18-times call (1.125 s) with every small sample 15 % slow (71.9 ms) and a clean large call
+        # in the round: 16 times would pass it, 12 times does not
+        self.assertIsNone(scripted([0.071875] * 5, [1.26, 1.26, 1.125, 1.125])[0])
+        self.assertIsNone(scripted([self.S] * 5, [2.0, 2.0, 0.76, 0.76])[0])
+
+    def test_a_round_refuses_a_large_call_that_reads_as_no_time(self):
+        # Gate A round 3: a coarse clock read a 64-times call as 0 s in the round
+        self.assertIsNone(scripted([self.S] * 5, [2.0, 2.0, 0.0, 0.0])[0])
+        self.assertIsNone(scripted([self.S] * 5, [2.0, 2.0, 0.24, 0.24])[0])
+        self.assertIsNotNone(scripted([self.S] * 5, [2.0, 2.0, 0.25, 0.25])[0])
+
+    def test_a_round_takes_a_faster_small_sample(self):
+        # Gate A round 3: 0.125 s small first, then 0.0625 s in the round: the bound is 12 times 0.0625 s
+        self.assertIsNone(scripted([0.125] * 3 + [0.0625] * 2, [2.5, 2.5, 1.4, 1.4])[0])
+        # Gate B round 3: the round's own slower sample does not raise the bound (12 times 62.5 ms is 0.75 s), and
+        # its faster sample lowers it (12 times 55 ms is 0.66 s)
+        self.assertIsNone(scripted([self.S] * 3 + [0.07421875] * 2, [2.0, 2.0, 0.85, 0.85])[0])
+        self.assertIsNone(scripted([self.S] * 3 + [0.055] * 2, [2.0, 2.0, 0.7, 0.7])[0])
 
     def test_a_round_call_that_waits_fails_the_wall_limit(self):
         result, _calls = scripted([self.S] * 5, [2.0, 2.0, (0.5, 8.0)])

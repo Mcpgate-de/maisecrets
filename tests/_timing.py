@@ -55,14 +55,14 @@ def cpu_per_call(fn, *args, runs: int = 3, batch: float = 0.05, most: int = 256)
 
 
 def assert_linear(case, run, make, n: int, *, hang: float = 3.0, wall: float = 7.0, slack: float = SLACK) -> tuple:
-    """run(make(n // 8)), the fastest of three batches (cpu_per_call), and run(make(n)), the faster of two, in
-    turns: at most 16 times plus the slack (linear is 8 times, quadratic 64 times), and below `hang` seconds. Over
-    the bound only (the hang and wall limits already hold), up to two more rounds of one small batch and one large
-    call, each judged alone without the slack against the least small sample (#293). The inputs are made before the
-    clock starts, and one call of run(make(64)) before the first measurement compiles what a first call compiles. One
-    call of the large input once took 17 times its usual time (a first allocation of that size): so one untimed call
-    of it first, and two timed. A quadratic call passes a round only if every small sample read over 4 times its
-    cost. Returns (small, big)."""
+    """run(make(n // 8)), the fastest of three batches (cpu_per_call), and run(make(n)), the faster of two, in turns: at
+    most 16 times plus the slack (linear is 8 times, quadratic 64 times), and below `hang` seconds. Over the bound only
+    (the hang and wall limits already hold), up to two more rounds of one small batch and one large call, each judged
+    alone: between 4 and 12 times the least small sample, without the slack (#293). The inputs are made before the clock
+    starts, and one call of run(make(64)) before the first measurement compiles what a first call compiles. One call of
+    the large input once took 17 times its usual time (a first allocation of that size): so one untimed call of it
+    first, and two timed. A quadratic call passes a round only if every small sample read over 5 times its cost while
+    the large call of the round read clean. Returns (small, big)."""
     # CPU time does not see a wait (a sleep, a lock, blocking I/O): each call here, the first one included, stays below
     # `wall` seconds of wall time, the 7 s watchdog of a hook by default (Gate A review, rounds 2 and 3: a sum over two
     # calls let one wait of 13 s pass, and a wait in the first call only was never measured). The few calls that take
@@ -91,15 +91,16 @@ def assert_linear(case, run, make, n: int, *, hang: float = 3.0, wall: float = 7
         big = cpu_best(timed, big_input, runs=1) if big is None else min(big, cpu_best(timed, big_input, runs=1))
         small = min(small, cpu_per_call(timed, small_input, runs=1))
     case.assertLess(slowest[0], wall, "a call waited, not only computed")
-    case.assertLess(big, hang)
+    case.assertLess(big, hang, f"{small * 1000:.1f} ms, then {big * 1000:.1f} ms for 8 times the input")
     if not big < 16 * small + slack:
         # #293: one wave of load on a shared runner met the large input only (22 times for 8 times the input). Up to
-        # two more rounds of one small batch and one large call, each judged alone: the large call below 16 times the
-        # least small sample, without the slack. So a round is never looser than the first two turns
+        # two more rounds of one small batch and one large call, each judged alone and stricter than the first turns:
+        # the large call between 4 and 12 times the least small sample, without the slack. Linear reads 8 times; the
+        # lower limit refuses a large call that a coarse clock read as no time (one tick is 15.6 ms on Windows)
         for _ in range(2):
             small = min(small, cpu_per_call(timed, small_input, runs=1))
             more = cpu_best(timed, big_input, runs=1)
-            if more < 16 * small and more < hang:
+            if 4 * small <= more < 12 * small and more < hang:
                 big = more
                 break
     case.assertLess(slowest[0], wall, "a call waited, not only computed")
