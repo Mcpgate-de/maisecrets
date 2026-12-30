@@ -20,10 +20,13 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import replay_select as S  # noqa: E402
 
 
-def belief(name, runner, *files, control=None):
+_OWN = object()
+
+
+def belief(name, runner, *files, control=_OWN):
     """A belief; by default in a control of its own, so the control rule adds no other belief to it."""
     proofs = [{"file": f, "find": "x", "replace": "y"} for f in files]
-    return {"belief": name, "control": control or f"K-{name}", "runner": runner,
+    return {"belief": name, "control": f"K-{name}" if control is _OWN else control, "runner": runner,
             "proof": proofs[0] if len(proofs) == 1 else proofs}
 
 
@@ -155,6 +158,23 @@ class ControlTests(unittest.TestCase):
         self.assertEqual(self.chosen("maisecrets/odd.py", beliefs=self.python + [odd])[0], ["odd"])
         self.assertEqual(self.chosen("maisecrets/odd.py", population=self.everyone + [odd])[0], [])
         self.assertEqual(self.chosen("maisecrets/net.py", population=self.everyone + [odd])[0], ["x-line", "x-net"])
+
+    def test_a_malformed_belief_of_the_other_runner_stops_no_selection(self):
+        # Gate A round 2: a list as proof file or a number as name raised TypeError in the other run
+        bad_file = belief("bad-file", ["claude-mod/x.test.ts::t"], "claude-mod/x.mjs", control="CX")
+        bad_file["proof"]["file"] = ["claude-mod/x.mjs"]
+        bad_name = belief("bad-name", ["claude-mod/y.test.ts::t"], "claude-mod/y.mjs", control="CX")
+        bad_name["belief"] = 7
+        no_proof = {"belief": "no-proof", "control": "CX", "runner": ["claude-mod/z.test.ts::t"]}
+        for odd in (bad_file, bad_name, no_proof):
+            with self.subTest(odd=odd["belief"]):
+                self.assertEqual(self.chosen("maisecrets/net.py", population=self.everyone + [odd])[0],
+                                 ["x-line", "x-net"])
+
+    def test_an_empty_control_touches_no_control(self):
+        empty = belief("empty", ["tests/test_e.py::T::t"], "maisecrets/net.py", control="")
+        other = belief("other", ["tests/test_o.py::T::t"], "maisecrets/other.py", control="")
+        self.assertEqual(self.chosen("maisecrets/net.py", beliefs=[empty, other])[0], ["empty"])
 
     def hub(self, *controls):
         """One belief per control that mutates maisecrets/hub.py, and one more belief of the first control."""

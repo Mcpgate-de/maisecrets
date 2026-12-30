@@ -141,15 +141,18 @@ def reasons(belief: dict, changed: set[str], root: Path) -> list[str]:
 
 
 def _proof_files(belief: dict) -> set[str]:
-    proofs = belief["proof"] if isinstance(belief["proof"], list) else [belief["proof"]]
-    return {p["file"] for p in proofs}
+    """The mutated files of a belief. A malformed proof (test_beliefs_well_formed refuses it) gives no file, so a
+    belief of the other runner cannot stop the selection of this runner."""
+    proof = belief.get("proof")
+    proofs = proof if isinstance(proof, list) else [proof]
+    return {p["file"] for p in proofs if isinstance(p, dict) and isinstance(p.get("file"), str)}
 
 
 def _control(belief: dict) -> str | None:
     """The control of a belief when it is a string; a belief with none or another type (only a test builds one:
     tests/test_harness_rule.py) touches no control and is selected by its own files alone."""
     control = belief.get("control")
-    return control if isinstance(control, str) else None
+    return control if isinstance(control, str) and control else None
 
 
 def controls_by_file(population: list[dict], changed: set[str]) -> dict[str, set[str]]:
@@ -176,7 +179,7 @@ def touched_controls(population: list[dict], changed: set[str]) -> dict[str, str
     the mutated file of at most MAX_CONTROLS_PER_FILE controls: that file and the belief, for the log."""
     counts = {f: len(c) for f, c in controls_by_file(population, changed).items()}
     out: dict[str, str] = {}
-    for b in sorted(population, key=lambda b: b["belief"]):
+    for b in sorted(population, key=lambda b: str(b.get("belief"))):
         control = _control(b)
         if control is None or control in CONTROLS_NOT_EXPANDED:
             continue
