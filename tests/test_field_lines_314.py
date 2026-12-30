@@ -210,6 +210,22 @@ class AKeyValueLineAtAFieldStart(unittest.TestCase):
                             for i in range(m.start, m.end)}
                     self.assertLessEqual(set(range(a, b)), seen)   # 70b1955e: the address only, the rest visible
 
+    def test_a_deadline_in_the_read_after_the_label_line_keeps_the_hits_of_the_reads_before(self):
+        # Gate A round 3 of #314: the cut read raised ScanIncomplete with no findings, and the finding of the read
+        # before was lost; now only the read after the label line gives nothing
+        from maisecrets.detection import field_lines
+        d = _own_rules(user_rule("synth-old", "SECRET", r"(?m)^OLD: (Street-Alpha9)", keywords=("old",),
+                                 secret_group=1))
+        cut = mock.Mock(side_effect=core.ScanIncomplete([]))
+        with mock.patch.object(core, "USER_RULE_BUDGET", 60.0), mock.patch.object(field_lines, "_lead_read", cut):
+            got = leaves.findings_by_leaf(d, {"Note: x": "OLD: Street-Alpha9\nok then"}, "tool",
+                                          label=lambda path: str(path[-1]))
+            spans = {(m.start, m.end) for leaf, m in got if leaf is not None}
+            text = with_fields(d, "Note: x", "OLD: Street-Alpha9\nok then")
+        self.assertTrue(cut.called, "the read after the label line ran")
+        self.assertIn((5, 18), spans)
+        self.assertIn((5, 18), {(a, b) for a, b, _t in text})
+
     def test_many_fields_whose_values_share_every_run_cost_linear_time(self):
         # Gate A and Gate B of #314: addresses that share each run of letters and digits, with blanks of each width
         # and signs before them of each length: one shape (offset, length) per value. A spread of the values after

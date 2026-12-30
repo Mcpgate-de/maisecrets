@@ -201,6 +201,15 @@ def _lead(line: str) -> str:
 
 
 def _after_lead(part: str, lead: str, channel: str, path: str, tail: str, fixtures=True) -> list:
+    """_lead_read, and none where the deadline cuts it: the reads of before keep their hits (Gate A, round 3)."""
+    from . import core
+    try:
+        return _lead_read(part, lead, channel, path, tail, fixtures)
+    except core.ScanIncomplete:
+        return []
+
+
+def _lead_read(part: str, lead: str, channel: str, path: str, tail: str, fixtures=True) -> list:
     """#314: the key/value reader's hits in the string read after its label line `lead` and a line break, as the scan
     of before reads the string with a line break first: the label line and the string's first line are two key/value
     lines, a record. Only hits inside the string count. A CR reads as in the read of #311 (_second, the same offsets):
