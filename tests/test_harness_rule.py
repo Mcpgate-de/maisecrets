@@ -1,19 +1,24 @@
 """The rule that starts the two harness jobs (.harness_when_changed in .gitlab-ci.yml, #272): the rules of
-.tested_when_changed, but a change of unit test modules alone (tests/**/test_*.py, except tests/test_codex_trust.py)
-does not start them. Every other file under tests/ does: the mod's tests, test helpers and test data.
+.tested_when_changed, but in a merge request into next a change of unit test modules alone (tests/**/test_*.py,
+except tests/test_codex_trust.py) does not start them. Only there does harness_claude replay a selection of the mod's
+beliefs (scripts/replay_select.py); every other merge request keeps tests/**/* and replays all of them.
 
 The test holds three things:
 
-- The rules equal those of .tested_when_changed, and the one changes list equals that list with tests/**/* replaced
-  by the harness patterns (one clause: GitLab counts a clause of more than 50,000 path-pattern pairs as matched).
+- For every pipeline but a merge request into next, the rules equal those of .tested_when_changed. For a merge
+  request into next, one changes list equals that list with tests/**/* replaced by the harness patterns.
 - The tests/ patterns leave out exactly the test modules (checked on every file under tests/ and on synthetic names),
   and every path for which scripts/replay_select.py replays every belief, the mod's included, starts the harness.
 - No file that the two jobs run reads a tests/ path that the rule does not name. The scan reads harness/, the files
   of the job script lines and what their Python imports, the runtime the harness starts (maisecrets/, hooks/,
-  claude-mod/, skills/, commands/, the shell and cmd entry points too), the mod's tests that `claude plugin test` runs
-  and the local JS/TS modules they import, and the beliefs of the mod. It sees a tests/ path written in the code: a
-  literal, a path built with / or join from literals, an import. It does not see a path built at run time from data
-  (a name read from a file or the environment); a "tests" literal joined with a computed part counts as tests/**/*.
+  claude-mod/, skills/, commands/, the shell and cmd entry points and the scripts they name), the mod's tests that
+  `claude plugin test` runs and the local JS/TS modules they import, and the beliefs of the mod.
+
+What the scan sees: a tests/ path written in the code as a literal, a + of literals, an f-string whose parts are
+literals or constants, a path built with / or join from literals, a Python import, a JS/TS import, a shell or cmd
+file named by a static path. A "tests" path that goes on with a computed part counts as tests/**/*. What it does not
+see: a path built at run time from data (a name read from a file, an argument or the environment, or a string the
+code assembles in a variable first and joins later), a script that a shell file names through a variable.
 
 Run: python3 -m unittest tests.test_harness_rule -v
 """
@@ -37,6 +42,7 @@ except ImportError:  # Python 3.9
     tomllib = None
 
 JOBS = ("harness_claude", "harness_codex")
+INTO_NEXT = '$CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "next"'
 EVERY_FILE = "tests/**/*"
 # the only test module that a harness file reads (harness/codex_trust_probe.py imports it)
 READ_TEST_MODULE = "tests/test_codex_trust.py"
@@ -117,12 +123,51 @@ def python_reads_of(text: str, name: str = "<code>") -> tuple[set[str], set[str]
         elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
             modules.add(node.module)
             modules |= {f"{node.module}.{a.name}" for a in node.names}
+    # each string expression whole: a literal, a + of literals, an f-string; its computed parts become a HOLE
+    parts_of = {id(c) for n in ast.walk(tree) if _is_string_join(n) for c in ast.iter_child_nodes(n)}
+    parts_of |= {id(c) for n in ast.walk(tree) if isinstance(n, ast.FormattedValue) for c in ast.walk(n)}
     for node in ast.walk(tree):
-        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in skip | used:
-            if node.value.strip("/") == "tests":
-                reads.add(EVERY_FILE)
-            reads |= {m.rstrip(".,") for m in NAMED.findall(node.value)}
+        if id(node) in parts_of or id(node) in skip | used:
+            continue
+        if (isinstance(node, ast.Constant) and isinstance(node.value, str)) or _is_string_join(node):
+            reads |= string_reads(_render(node))
     return reads, modules
+
+
+HOLE = "\x00"
+
+
+def _is_string_join(node: ast.AST) -> bool:
+    return isinstance(node, ast.JoinedStr) or (isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add))
+
+
+def _render(node: ast.AST) -> str:
+    """The text of a string expression: literals as they are, a constant in an f-string as its text, every computed
+    part as HOLE."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        return _render(node.left) + _render(node.right)
+    if isinstance(node, ast.JoinedStr):
+        return "".join(_render(v) for v in node.values)
+    if isinstance(node, ast.FormattedValue) and isinstance(node.value, ast.Constant) and node.conversion == -1 \
+            and node.format_spec is None:
+        return str(node.value.value)
+    return HOLE
+
+
+def string_reads(text: str) -> set[str]:
+    """The tests/ paths a string names. A tests/ path that goes on with a computed part, or the bare folder, is
+    tests/**/*."""
+    out = set()
+    if text.strip("/") == "tests":
+        out.add(EVERY_FILE)
+    for m in re.finditer(r"(?<![\w.-])tests(/[\w.*{}/,-]*)?", text):
+        if text[m.end():m.end() + 1] == HOLE:
+            out.add(EVERY_FILE)
+        elif m.group(1) and len(m.group(1)) > 1:
+            out.add(("tests" + m.group(1)).rstrip(".,"))
+    return out
 
 
 def module_files(name: str, importer: Path) -> list[Path]:
@@ -185,6 +230,20 @@ def text_reads_of(text: str, shell: bool = True) -> set[str]:
     if shell and re.search(r"""(?<![\w.-])tests/?(?=["'\s]|$)""", code, re.M):
         reads.add(EVERY_FILE)
     return reads
+
+
+def shell_refs(text: str, path: Path) -> set[Path]:
+    """The repository files a shell or cmd file runs or sources by a static name: "$HERE/dispatch.py",
+    "$ROOT/hooks/run.sh", "%HERE%dispatch.py", `. ./lib.sh`. A name built from data is not seen."""
+    out = set()
+    lines = [x for x in text.splitlines() if not re.match(r"\s*(#|::|@?rem\b)", x, re.I)]
+    for m in re.finditer(r"""(?:\$\{?\w+\}?/|%~dp0|%\w+%)?([\w./-]*[\w-]\.(?:sh|bash|cmd|bat|ps1|py|mjs|js))\b""",
+                         "\n".join(lines)):
+        for base in (path.parent, ROOT):
+            target = (base / m.group(1)).resolve()
+            if target.is_file() and ROOT in target.parents:
+                out.add(target)
+    return out
 
 
 def job_script(job: dict) -> list[str]:
@@ -266,7 +325,10 @@ def reads_of_the_jobs(doc: dict, root_files: dict[str, str] | None = None) -> di
             reads, local = js_reads_of(text(path), path)
             todo += sorted(local)
         elif TEXT.search(path.name):
-            reads = text_reads_of(text(path), shell=path.suffix in SHELL or not path.suffix)
+            shell = path.suffix in SHELL or not path.suffix
+            reads = text_reads_of(text(path), shell=shell)
+            if shell:
+                todo += sorted(shell_refs(text(path), path))
         else:
             reads = set()   # binary files (assets) name no path
         for read in reads:
@@ -300,9 +362,11 @@ class HarnessRuleTests(unittest.TestCase):
             raise unittest.SkipTest("PyYAML is not installed (CI installs PyYAML)")
         cls.doc = yaml.safe_load((ROOT / ".gitlab-ci.yml").read_text(encoding="utf-8"))
         cls.rules = cls.doc[".harness_when_changed"]["rules"]
-        clauses = [r for r in cls.rules if "changes" in r]
-        assert len(clauses) == 1, clauses
-        cls.globs = list(clauses[0]["changes"])
+        cls.tested = cls.doc[".tested_when_changed"]["rules"]
+        into_next = [r for r in cls.rules if INTO_NEXT in r.get("if", "")]
+        assert len(into_next) == 2 and "changes" in into_next[0], into_next
+        cls.next_rules = into_next
+        cls.globs = list(into_next[0]["changes"])
         cls.tests_globs = [g for g in cls.globs if g.startswith("tests/")]
         cls.found = reads_of_the_jobs(cls.doc)   # one scan of the tree (seconds), shared
 
@@ -311,23 +375,73 @@ class HarnessRuleTests(unittest.TestCase):
             self.assertEqual(self.doc[name].get("extends"), ".harness_when_changed", name)
             self.assertNotIn("rules", self.doc[name], name)
 
-    def test_only_the_tests_patterns_differ_from_tested_when_changed(self):
-        # the tag, schedule, baseline, release and fallback rules and every path outside tests/ are those of the
-        # other long jobs; the one changes list replaces tests/**/* by the harness patterns, at the same place
-        tested = self.doc[".tested_when_changed"]["rules"]
-        self.assertEqual(len(tested), len(self.rules))
-        for a, b in zip(tested, self.rules):
-            if "changes" not in a:
-                self.assertEqual(a, b)
-                continue
-            self.assertEqual({k: v for k, v in a.items() if k != "changes"},
-                             {k: v for k, v in b.items() if k != "changes"})
-            i = a["changes"].index(EVERY_FILE)
-            want = a["changes"][:i] + self.tests_globs + a["changes"][i + 1:]
-            self.assertEqual(b["changes"], want)
+    def test_without_the_next_rules_the_rules_are_those_of_tested_when_changed(self):
+        # every pipeline but a merge request into next: tag, schedule, baseline, release, hotfix into main, main
+        rest = [r for r in self.rules if r not in self.next_rules]
+        self.assertEqual(rest, self.tested)
+
+    def test_into_next_only_the_tests_patterns_differ(self):
+        base = [r for r in self.tested if "changes" in r]
+        self.assertEqual(len(base), 1)
+        base = base[0]
+        clause, never = self.next_rules
+        self.assertEqual(clause["if"], base["if"] + " && " + INTO_NEXT)
+        self.assertEqual(set(clause), {"if", "changes"})
+        i = base["changes"].index(EVERY_FILE)
+        self.assertEqual(clause["changes"], base["changes"][:i] + self.tests_globs + base["changes"][i + 1:])
+        self.assertEqual(never, {"if": clause["if"], "when": "never"})
+        # both come right before the rule of the other merge requests, after the tag, schedule and release rules
+        at = self.rules.index(clause)
+        self.assertEqual(self.rules[at + 1], never)
+        self.assertEqual(self.rules[at + 2], base)
         self.assertNotIn(EVERY_FILE, self.globs)
-        # a narrower clause, so it stays under GitLab's 50,000 pairs whenever .tested_when_changed does
-        self.assertLessEqual(len(self.globs), len([r for r in tested if "changes" in r][0]["changes"]) + 1)
+        # one more pattern than .tested_when_changed: GitLab counts a clause of more than 50,000 path-pattern pairs as
+        # matched, so this clause gets there with fewer changed paths and then STARTS the harness (the safe side)
+        self.assertEqual(len(self.globs), len(base["changes"]) + 1)
+
+    def test_the_jobs_start_as_tested_when_changed_except_test_modules_into_next(self):
+        from tests.test_mr_scope import _if
+
+        def starts(rules, env, paths):
+            for rule in rules:
+                if "if" in rule and not _if(rule["if"], env):
+                    continue
+                if "changes" in rule and not any(S.glob_match(g, p) for g in rule["changes"] for p in paths):
+                    continue
+                return rule.get("when", "on_success") != "never"
+            return False
+
+        mr = "merge_request_event"
+        envs = {
+            "into next": {"CI_PIPELINE_SOURCE": mr, "CI_MERGE_REQUEST_TARGET_BRANCH_NAME": "next",
+                          "CI_MERGE_REQUEST_SOURCE_BRANCH_NAME": "fix/x"},
+            "into main": {"CI_PIPELINE_SOURCE": mr, "CI_MERGE_REQUEST_TARGET_BRANCH_NAME": "main",
+                          "CI_MERGE_REQUEST_SOURCE_BRANCH_NAME": "fix/x"},
+            "into another branch": {"CI_PIPELINE_SOURCE": mr, "CI_MERGE_REQUEST_TARGET_BRANCH_NAME": "release-codex",
+                                    "CI_MERGE_REQUEST_SOURCE_BRANCH_NAME": "fix/x"},
+            "the release": {"CI_PIPELINE_SOURCE": mr, "CI_MERGE_REQUEST_TARGET_BRANCH_NAME": "main",
+                            "CI_MERGE_REQUEST_SOURCE_BRANCH_NAME": "next"},
+            "a baseline": {"CI_PIPELINE_SOURCE": mr, "CI_MERGE_REQUEST_TARGET_BRANCH_NAME": "next",
+                           "CI_MERGE_REQUEST_SOURCE_BRANCH_NAME": "chore/baseline-0.9.70"},
+            "main": {"CI_PIPELINE_SOURCE": "push", "CI_COMMIT_BRANCH": "main"},
+            "a tag": {"CI_PIPELINE_SOURCE": "push", "CI_COMMIT_TAG": "v1.2.3"},
+            "nightly": {"CI_PIPELINE_SOURCE": "schedule", "MAISECRETS_SCHEDULE": "nightly-replay",
+                        "NIGHTLY_REPLAY": "true"},
+        }
+        sets = [[p] for p in candidates()] + [["docs/USING.md"], ["maisecrets/hooks.py"], [".gitlab-ci.yml"],
+                                              ["tests/test_x.py", "docs/USING.md"], ["tests/test_x.py", "hooks/run.sh"]]
+        wrong = []
+        for name, env in envs.items():
+            for paths in sets:
+                # into next the test modules do not count; everywhere else every path counts as before
+                if name == "into next":
+                    paths_that_count = [p for p in paths if not is_test_module(p) or p == READ_TEST_MODULE]
+                else:
+                    paths_that_count = paths
+                want = starts(self.tested, env, paths_that_count)
+                if starts(self.rules, env, paths) != want:
+                    wrong.append((name, paths))
+        self.assertEqual(wrong, [])
 
     def test_the_tests_patterns_leave_out_only_the_test_modules(self):
         cands = candidates()
@@ -372,6 +486,13 @@ class HarnessRuleTests(unittest.TestCase):
                          {"tests/test_b.py"})
         self.assertEqual(text_reads_of("@echo off\r\ncd tests\r\n"), {EVERY_FILE})
         self.assertEqual(text_reads_of("the unit tests run in CI\n", shell=False), set())
+        # the scripts a shell or cmd file runs by a static name are scanned too
+        self.assertIn(ROOT / "hooks" / "run.sh", shell_refs('exec bash "$ROOT/hooks/run.sh" pending\n',
+                                                            ROOT / "hooks" / "ms.sh"))
+        self.assertIn(ROOT / "hooks" / "dispatch.py", shell_refs('  py -3 "%HERE%dispatch.py" %*\r\n',
+                                                                 ROOT / "hooks" / "run.cmd"))
+        self.assertEqual(shell_refs('# exec "$ROOT/hooks/run.sh"\nexec "$X/$NAME.sh"\n', ROOT / "hooks" / "ms.sh"),
+                         set())
         # the hook entry points are among the scanned files: a tests/ read added to one turns the scan red
         entry = sorted(p for p in (ROOT / "hooks").iterdir() if p.suffix in SHELL)
         self.assertTrue(entry)
@@ -390,6 +511,13 @@ class HarnessRuleTests(unittest.TestCase):
             'x = "tests"': {EVERY_FILE},
             '"""Reads tests/_isolate.py in prose only."""': set(),
             'y = "unit tests run elsewhere"': set(),
+            'p = "tests/test_" + "guard.py"': {"tests/test_guard.py"},
+            "p = f\"tests/test_{'guard'}.py\"": {"tests/test_guard.py"},
+            'p = R + "/tests/" + "test_guard.py"': {"tests/test_guard.py"},
+            'p = "tests/test_" + name + ".py"': {EVERY_FILE},
+            'p = f"tests/test_{name}.py"': {EVERY_FILE},
+            'p = f"{n} unit tests ran"': set(),
+            'p = 1 + 2': set(),
         }
         for code, want in cases.items():
             with self.subTest(code=code):

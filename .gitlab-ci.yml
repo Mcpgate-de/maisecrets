@@ -289,15 +289,17 @@ reuse_mr_result:
       when: never
     - when: on_success
 
-# The two harnesses: the rules of .tested_when_changed, but a change of unit test modules alone (tests/**/test_*.py)
-# does not start them (#272: 8 of the 60 merge requests into next to 2026-12-30, about 17 runner minutes each). Every
-# other file under tests/ does: the mod's tests and what they import, test helpers
-# and test data (scripts/replay_select.py replays every belief, the mod's too, for such a change), and
-# tests/test_codex_trust.py (harness/codex_trust_probe.py imports it). The second tests/ pattern is "a name that is not
-# test_*.py": a prefix other than test_, or test_ and an end other than .py. One changes clause, as in
-# .tested_when_changed (GitLab counts a clause of more than 50,000 path-pattern pairs as matched). A skipped merge
-# request records no harness pass, so main runs the harness instead of reusing one. tests/test_harness_rule.py holds
-# the list, its equality with .tested_when_changed and the tests/ reads of the harness jobs.
+# The two harnesses: the rules of .tested_when_changed, but in a merge request into next a change of unit test modules
+# alone (tests/**/test_*.py) does not start them (#272: 8 of the 60 merge requests into next to 2026-12-30, about 17
+# runner minutes each). Only there does harness_claude replay a selection of the mod's beliefs; any other merge request
+# replays all of them and keeps tests/**/*. In next, every other file under tests/ starts them: the mod's tests and what
+# they import, test helpers and test data (scripts/replay_select.py replays every belief for such a change). The
+# second tests/ pattern is "a name that is not test_*.py": a prefix other than test_, or test_ and an end other than
+# .py. tests/test_codex_trust.py is a conservative exception: the standalone probe harness/codex_trust_probe.py imports
+# it, and no CI job runs that probe. One changes clause each (GitLab counts a clause of more than 50,000 path-pattern
+# pairs as matched; with 19 patterns against 18 the next clause reaches that sooner and then starts the harness). A
+# skipped merge request records no harness pass, so main runs the harness instead of reusing one.
+# tests/test_harness_rule.py holds the rules against .tested_when_changed and the tests/ reads of the harness jobs.
 .harness_when_changed:
   rules:
     - if: $CI_COMMIT_TAG
@@ -311,7 +313,8 @@ reuse_mr_result:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "main"
         && $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME == "next"
       when: never
-    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    # a merge request into next: the tests/ part narrowed, and nothing else starts it there
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "next"
       changes:
         - maisecrets/**/*
         - hooks/**/*
@@ -324,6 +327,29 @@ reuse_mr_result:
         - beliefs/**/*
         - tests/test_codex_trust.py
         - 'tests/**/{[!t]*,t,t[!e]*,te,te[!s]*,tes,tes[!t]*,test,test[!_]*,test_,test_*[!y],test_y,test_*[!p]y,test_py,test_*[!.]py}'
+        - scripts/replay_can_fail.py
+        - scripts/_run_tests_json.py
+        - scripts/replay_select.py
+        - scripts/lint_plugin.py
+        - scripts/build_release_tree.py
+        - scripts/sort_format_watch.py
+        - bench/bank/**/*
+        - .gitlab-ci.yml
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "next"
+      when: never
+    # every other merge request: exactly the rule of .tested_when_changed
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        - maisecrets/**/*
+        - hooks/**/*
+        - claude-mod/**/*
+        - commands/**/*
+        - skills/**/*
+        - .claude-plugin/**/*
+        - .codex-plugin/**/*
+        - harness/**/*
+        - beliefs/**/*
+        - tests/**/*
         - scripts/replay_can_fail.py
         - scripts/_run_tests_json.py
         - scripts/replay_select.py
