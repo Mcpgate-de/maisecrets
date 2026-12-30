@@ -954,7 +954,7 @@ def admitted(detector, obj, channel: str, numbers: bool, found: list, later: lis
     place of a first run and shape of a value). A string is known by leaf_key. Past the deadline it raises
     ScanIncomplete with `found`, the unions so far and their spread; its `read` leaves out each string that a hit
     waits for or a spread may reach: one whose runs meet those of a hit (codex round 5)."""
-    from .field_lines import leaf_key, record_union, replaced
+    from .field_lines import before_tag, leaf_key, record_union, replaced
     deadline = kwargs.get("deadline")
     ours = {leaf_key(leaf): leaf for leaf, _m, _lone in later}   # one leaf per string: the spread knows it by it
     ours.update((leaf_key(leaf), leaf) for leaf, _m in found if leaf is not None)
@@ -972,7 +972,8 @@ def admitted(detector, obj, channel: str, numbers: bool, found: list, later: lis
         if not new:
             return found
         out = replaced(found, new) + new
-        source = [(leaf, m) for leaf, m in new if _RUN.search(leaf.value, m.start, m.end)]   # _spread_exact needs a run
+        # _spread_exact needs a run; a union widened past a `</` spreads its part before it too, as 0.9.69 (#311)
+        source = [(leaf, m) for leaf, m in new + before_tag(new) if _RUN.search(leaf.value, m.start, m.end)]
         if not source:
             return out
         token = _deadline.set_for(deadline)

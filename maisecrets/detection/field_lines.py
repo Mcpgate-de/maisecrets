@@ -27,6 +27,7 @@ _ANCHORED: dict = {}
 _BREAK = ("\n", "\r")
 _BREAK_RE = re.compile(r"[\r\n]")
 _LONE_CR = re.compile(r"\r(?!\n)")   # a CR with no LF right after it: "\r\r\n" reads as "\n\r\n" (#284)
+_CR_LF = re.compile(r"\r(?=\n)")   # the CR of a CRLF: a blank in the second read (#311)
 _BLANK_FIRST = re.compile(r"[ \t]*[\r\n]")
 # the readers of the personal step that read a line start: key/value lines and a name above a bank block
 _PERSONAL = ("kv-personal-field", "name-after-label")
@@ -164,13 +165,14 @@ def _alone(part: str, on: frozenset, channel: str, path: str, tail: str, fixture
     (what follows it: a line break in a record; for fields= nothing, then the text after the span, see added()). The
     rules `on`, then the table rows (their label scan with every rule), without the fixtures of a pasted test. A hit
     outside the string is dropped. `fixtures=False`: the caller checks the fixtures in its own text. `lone_cr`: the
-    read of #284, where a lone CR ends a line as an LF does (the same offsets; a CR at the end of the string is lone
-    before the line break that a record adds after it). It is a second read: the read as the text is keeps its hits,
-    as a rule of your own may take a CR inside a value (Codex Gate A of #284)."""
+    read of #284, where a lone CR ends a line as an LF does and the CR of a CRLF is a blank (#311; _second: the same
+    offsets; a CR at the end of the string is lone before the line break that a record adds after it). It is a second
+    read: the read as the text is keeps its hits, as a rule of your own may take a CR inside a value (Codex Gate A of
+    #284)."""
     from . import core
     from . import fields as _fields
     ch, w = "tool" if channel == "tool" else "prompt", "\n" + part + tail
-    lf = _LONE_CR.sub(_as_lf, "\n" + part) + _LONE_CR.sub(_as_lf, tail) if lone_cr and "\r" in w else w
+    lf = _second("\n" + part, lone_cr) + _second(tail, lone_cr) if lone_cr and "\r" in w else w
     held = core._IN_SCAN.set(True)   # a scan inside a scan: no late step of its own
     try:
         hits = core._scan(lf, on, channel=ch, path=path or "")
@@ -194,6 +196,21 @@ def _text_of(m, w: str, lf: str) -> str:
 
 def _as_lf(m) -> str:
     return "\n" * (m.end() - m.start())
+
+
+def _second(s: str, mode=2) -> str:
+    """The text of a second read, with the same offsets: a lone CR is an LF (mode 1, #284); in mode 2 (#311) the CR of
+    a CRLF is a blank before the LF too (`AUTH <value>\\r\\n`: the rule allows blanks before the line end, not a CR)."""
+    if "\r" not in s:
+        return s
+    s = _LONE_CR.sub(_as_lf, s)
+    return _CR_LF.sub(" ", s) if mode == 2 else s
+
+
+def _modes(part: str) -> tuple:
+    """The second reads a string takes: mode 1 where it holds a lone CR, mode 2 where it holds a CRLF (#311: one more
+    read, so a rule that needs the CRLF after a line that a lone CR starts keeps its hit of mode 1)."""
+    return tuple(n for n, rx in ((1, _LONE_CR), (2, _CR_LF)) if rx.search(part))
 
 
 class _Taken:
@@ -322,20 +339,43 @@ def _whole(part: str, on: frozenset, channel: str, path: str, tails, fixtures: b
 
 
 def _extra(part: str, on, channel: str, path: str, tail: str, fixtures: bool, got: list) -> list:
-    """The hits of the read of #284 where a lone CR ends a line (_alone, lone_cr) that the read as the text is (`got`)
-    does not give: candidates after every hit of that read. Read only for a string with a lone CR."""
-    if "\r" not in part or not _LONE_CR.search(part):   # as _alone reads it: the string first, then its tail
+    """(hit, mode) of each second read of the string (_modes: a lone CR ends a line; #311 also the CR of a CRLF is a
+    blank) that no read before gives (`got`, then the read of mode 1): candidates after every hit of those reads. Read
+    only for a string with a CR."""
+    if "\r" not in part:   # as _alone reads it: the string first, then its tail
         return []
-    have = {(m.kind, m.start, m.end) for m in got}
-    return [m for m in _alone(part, on, channel, path, tail, fixtures, True) if (m.kind, m.start, m.end) not in have]
+    have, out = {(m.kind, m.start, m.end) for m in got}, []
+    for mode in _modes(part):
+        for m in _alone(part, on, channel, path, tail, fixtures, mode):
+            if (m.kind, m.start, m.end) not in have:
+                have.add((m.kind, m.start, m.end))
+                out.append((m, mode))
+    return out
 
 
 def _cut(m, text: str):
     """A hit of a union up to a closing tag in it (`</code>` after a Redis value in HTML): the tag is markup, not
-    a part of the value (Codex Gate A of #284). The hit as it is when it holds none."""
+    a part of the value (Codex Gate A of #284). `</` with no tag name and `>` after it (`-xyz</9x!`) is a part of the
+    value (#311). The hit as it is when it holds no tag."""
+    from . import core
+    k, end = text.find("</", m.start, m.end), min(len(text), m.end + _TAG_BLANKS)
+    while k >= 0 and not _CLOSING_TAG.match(text, k, end):
+        k = text.find("</", k + 2, m.end)
+    return m if k < 0 else core.Match(m.kind, m.type, m.value, m.start, k, m.score, m.label)
+
+
+def _cut_at_any(m, text: str):
+    """The cut of 0.9.69: the hit up to the first `</` in it, or None when it holds none. The first pass of _admit cuts
+    with it, so each union of 0.9.69 comes first (#311)."""
     from . import core
     k = text.find("</", m.start, m.end)
-    return m if k < 0 else core.Match(m.kind, m.type, m.value, m.start, k, m.score, m.label)
+    return None if k < 0 else core.Match(m.kind, m.type, m.value, m.start, k, m.score, m.label)
+
+
+# a closing tag: `</`, a tag name, blanks, `>`, read up to _TAG_BLANKS characters past the hit. A tag name holds no
+# `<`, so the names of the `</` in one hit do not overlap: the matches of a hit read it once
+_CLOSING_TAG = re.compile(r"</[A-Za-z][\w:.-]*[ \t]*>")
+_TAG_BLANKS = 64
 
 
 # where a value ends before a field that starts inside a hit: a separator, a quote or a bracket (#284)
@@ -359,6 +399,15 @@ def _bound(m, group: list, text: str, starts: list):
     return core.Match(m.kind, m.type, m.value, m.start, end, m.score, m.label) if end > reach else None
 
 
+def _held(hit, taken: _Taken, text: str, starts) -> tuple:
+    """(the hit up to a field that starts inside it (_bound), the findings of before it holds) or (hit, None)."""
+    group = taken.holds(hit.start, hit.end)
+    if group and starts:
+        hit = _bound(hit, group, text, starts)
+        group = hit and taken.holds(hit.start, hit.end)
+    return hit, group
+
+
 def _admit(text: str, size: int, found: list, firm, items, whole: dict, on, channel: str, path: str, starts=()):
     """#284, on the finished result of an entry point (`found`: every step of the release before ran, the LF copy of
     #253 and the rest of a password around a token of #262 too): the hits of `items` ((a, string, its reads, hit in the
@@ -368,19 +417,14 @@ def _admit(text: str, size: int, found: list, firm, items, whole: dict, on, chan
     the step and of the findings in the string gives it too (_whole, cached in `whole`: one read per string and its
     findings' rules, not one per rule set of a union; Gate B round 5: 68K characters took 4.96 s, base 0.87 s). Each
     character of `found` stays masked: a union holds it whole. `firm`: spans that stay whole (the key parts of
-    findings_with). Returns (the hits added and unions, the id() of the findings they replaced)."""
+    findings_with). Returns (the hits added and unions, the id() of the findings they replaced).
+    #311, in two passes: first each item as 0.9.69 admits it (its cut at the first `</`, the reads before mode 2);
+    then, on characters still free only, a union widens up to a closing tag (_cut), an item with no union there tries
+    that cut, and the hits of mode 2 come in. So each character that 0.9.69 masks stays masked (codex round 3)."""
     taken, out, sets, inside = _Taken(firm, size, found), [], {}, None
-    for a, part, tails, m, lone in items:
-        if lone and taken.take(m.start, m.end):
-            out.append(m)
-            continue
-        hit = _cut(m, text)
-        group = taken.holds(hit.start, hit.end)
-        if group and starts:
-            hit = _bound(hit, group, text, starts)
-            group = hit and taken.holds(hit.start, hit.end)
-        if not group:
-            continue
+
+    def ok(a, part, tails, m, lone) -> bool:
+        nonlocal inside, firsts
         b = a + len(part)
         mode = a, b, tails, lone
         if mode not in sets:   # once per string and read: `whole` compares the string, a hit only its offsets here
@@ -393,9 +437,51 @@ def _admit(text: str, size: int, found: list, firm, items, whole: dict, on, chan
             if key not in whole:
                 whole[key] = _whole(part, _on(part, on) | key[3], channel, path, tails, False, lone)
             sets[mode] = whole[key]
-        if (m.kind, m.start - a, m.end - a) in sets[mode]:
+        return (m.kind, m.start - a, m.end - a) in sets[mode]
+
+    firsts, later, wide = None, [], []
+    for item in items:
+        a, part, tails, m, lone = item
+        if lone == 2:
+            later.append(item)
+            continue
+        if lone and taken.take(m.start, m.end):
+            out.append(m)
+            continue
+        hit, group = _held(_cut_at_any(m, text) or m, taken, text, starts)
+        if not group:
+            later.append(item)
+        elif ok(*item):
+            lo, hi, group = taken.widen(hit)
+            wide.append((len(out), m, group, hi))
+            out.append(_union(m, lo, hi, group, text))
+    for i, m, group, hi in wide:
+        hit = _cut(m, text)
+        if starts and hit.end > hi:
+            hit = _bound(hit, group, text, starts)
+        if hit and hit.end > hi and taken.take(hi, hit.end):
+            out[i] = _union(m, m.start, hit.end, group, text)
+    for item in later:
+        a, part, tails, m, lone = item
+        if lone and taken.take(m.start, m.end):
+            out.append(m)
+            continue
+        hit, group = _held(_cut(m, text), taken, text, starts)
+        if group and ok(*item):
             out.append(_union(m, *taken.widen(hit), text))
     return out, taken.gone
+
+
+def before_tag(new: list) -> list:
+    """(leaf, the part of a union before its first `</`) of each union in `new` that holds one: the value that 0.9.69
+    found and spread (#311 widens a union past a `</` that starts no closing tag)."""
+    from . import core
+    out = []
+    for leaf, m in new:
+        k = leaf.value.find("</", m.start, m.end) if leaf is not None else -1
+        if k > m.start:
+            out.append((leaf, core.Match(m.kind, m.type, leaf.value[m.start:k], m.start, k, m.score, m.label)))
+    return out
 
 
 def _kept(text: str, path: str, taken: _Taken, todo: list, items=None) -> list:
@@ -413,7 +499,7 @@ def _kept(text: str, path: str, taken: _Taken, todo: list, items=None) -> list:
     out, held = [], _DEADLINE.set(None)
     try:
         for a, found, *more in todo:
-            for m, lone in [(m, False) for m in found] + [(m, True) for m in (more[0] if more else ())]:
+            for m, lone in [(m, False) for m in found] + list(more[0] if more else ()):   # lone: the mode of the read
                 m = core.Match(m.kind, m.type, m.value, m.start + a, m.end + a, m.score, m.label)
                 if core.is_fixture(m, text, path):
                     continue
@@ -965,9 +1051,9 @@ def _lines_added(text: str, hits: list, fields, channel: str = "tool", path: str
                 # #284: a lone CR ends a line, read only for the entry point's admission
                 extra = [] if items is None else _extra(part, _on(part, on), channel, path, "", False, got)
                 if extra and tail:
-                    full = {(m.kind, m.start, m.end) for m in _alone(part, _on(part, on), channel, path, tail, False,
-                                                                     True)}
-                    extra = [m for m in extra if (m.kind, m.start, m.end) in full]
+                    full = {(mode, m.kind, m.start, m.end) for mode in {md for _m, md in extra}
+                            for m in _alone(part, _on(part, on), channel, path, tail, False, mode)}
+                    extra = [(m, md) for m, md in extra if (md, m.kind, m.start, m.end) in full]
                 seen[part, tail] = got, extra
             got, extra = seen[part, tail]
             todo.append((a, got, extra, part, ("", tail) if tail else ("",)))
@@ -1038,7 +1124,7 @@ def record_added(found: list, every: list, lab, channel: str, kwargs: dict, late
                 elif later is not None:
                     later.append((leaf, m, False))
             if later is not None:
-                later += [(leaf, m, True) for m in extra]
+                later += [(leaf, m, mode) for m, mode in extra]
     except core.ScanIncomplete as cut:
         left = {id(x) for x in todo[i:]}
         raise core.ScanIncomplete(found + new, cut.reason, [x for x in every if id(x) not in left]) from None
