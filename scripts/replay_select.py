@@ -141,10 +141,11 @@ def _proof_files(belief: dict) -> set[str]:
 
 def touched_controls(population: list[dict], changed: set[str]) -> dict[str, str]:
     """For each control (outside CONTROLS_NOT_EXPANDED) of which a belief's mutated file changed: that file and the
-    belief, for the log."""
+    belief, for the log. A belief with no control (only a test builds one: tests/test_beliefs_well_formed.py) has
+    none to touch."""
     out: dict[str, str] = {}
     for b in sorted(population, key=lambda b: b["belief"]):
-        if b["control"] in CONTROLS_NOT_EXPANDED:
+        if b.get("control") is None or b["control"] in CONTROLS_NOT_EXPANDED:
             continue
         for f in sorted(_proof_files(b) & changed):
             out.setdefault(b["control"], f"{f}, the mutated file of {b['belief']}")
@@ -166,6 +167,6 @@ def select(beliefs: list[dict], changed: list[str], root: Path,
     why = {b["belief"]: reasons(b, ch, root) for b in beliefs}
     controls = touched_controls(beliefs if population is None else population, ch)
     for b in beliefs:
-        if b["control"] in controls and not _proof_files(b) & ch:
+        if b.get("control") in controls and not _proof_files(b) & ch:
             why[b["belief"]].append(f"its control {b['control']} is touched: {controls[b['control']]} changed")
     return [b for b in beliefs if why[b["belief"]]], {k: v for k, v in why.items() if v}, ""

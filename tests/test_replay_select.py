@@ -129,6 +129,11 @@ class ControlTests(unittest.TestCase):
         self.assertEqual(self.chosen("tests/test_x.py")[0], ["x-line", "x-net"], "both name the runner file")
         self.assertEqual(self.chosen("beliefs/x-net.toml")[0], ["x-net"])
 
+    def test_a_belief_with_no_control_is_selected_by_its_files_alone(self):
+        bare = {"belief": "bare", "runner": ["tests/test_z.py::T::t"], "proof": {"file": "maisecrets/net.py"}}
+        self.assertEqual(self.chosen("maisecrets/net.py", beliefs=self.python + [bare])[0], ["bare", "x-line", "x-net"])
+        self.assertEqual(self.chosen("maisecrets/line.py", beliefs=self.python + [bare])[0], ["x-line", "x-net"])
+
     def test_a_mutated_file_of_the_mod_selects_the_python_beliefs_of_its_control(self):
         # the replay selects the Python and the mod beliefs in two runs: the control is read from every belief
         self.assertEqual(self.chosen("claude-mod/x.mjs", population=self.everyone)[0], ["x-line", "x-net"])
