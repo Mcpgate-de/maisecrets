@@ -960,9 +960,10 @@ def admitted(detector, obj, channel: str, numbers: bool, found: list, later: lis
     ours.update((leaf_key(leaf), leaf) for leaf, _m in found if leaf is not None)
     every = [ours.get(leaf_key(x), x) for x in json_text(_numbers_as_text(obj) if numbers else obj)[1]]
     run = getattr(detector, "_run", None) or (lambda f, *a: f(*a))
+    second: list = []   # #313: the pairs of the second pass, which come in after the spread of the first
     with _enclosing.recorded(deadline):
         try:
-            new = run(record_union, found, later, ours, channel, kwargs)
+            new = run(record_union, found, later, ours, channel, kwargs, second)
         except ScanIncomplete as e:
             waits = {leaf_key(leaf) for leaf, _m, _lone in later}
             runs = {r.group() for leaf, m, _lone in later for r in _RUN.finditer(leaf.value, m.start, m.end)}
@@ -971,18 +972,53 @@ def admitted(detector, obj, channel: str, numbers: bool, found: list, later: lis
                 from None
         if not new:
             return found
-        out = replaced(found, new) + new
+        late = {id(m) for _leaf, m in second}
+        first = [(leaf, m) for leaf, m in new if id(m) not in late]
+        out = replaced(found, first) + first
         # _spread_exact needs a run; a union widened past a `</` spreads its part before it too, as 0.9.69 (#311)
         source = [(leaf, m) for leaf, m in new + before_tag(new) if _RUN.search(leaf.value, m.start, m.end)]
         if not source:
-            return out
+            return _second_in(out, len(out), second)
         token = _deadline.set_for(deadline)
         try:
-            return _spread(out, every, source, deadline, True)
+            return _second_in(_spread(out, every, source, deadline, True), len(out), second)
         except ScanIncomplete as e:
+            e.findings = _second_in(e.findings, len(out), second)
             raise _timing.attach(e) from None
         finally:
             _deadline.reset(token)
+
+
+def _second_in(res: list, n: int, second: list) -> list:
+    """admitted() (#313): `res` (the first pass and, from `n` on, the copies the spread placed) with the pairs of the
+    second pass of _admit. A pair that overlaps such copies takes their union with them: a hit of the read of the CR of
+    a CRLF as a blank no longer takes the characters of a value of the first pass before its spread. One sort per
+    string."""
+    if not second:
+        return res
+    from .field_lines import _union, leaf_key, replaced
+    by: dict = {}
+    for leaf, m in second:   # a pair of the second pass first at the same start: it leads a tie (_union)
+        by.setdefault(leaf_key(leaf), []).append((m.start, 0, leaf, m))
+    for leaf, m in res[n:]:
+        if leaf_key(leaf) in by:
+            by[leaf_key(leaf)].append((m.start, 1, leaf, m))
+    out = []
+    for spans in by.values():
+        spans.sort(key=lambda s: (s[0], s[1]))
+        chain, hi = [], -1
+        for s in spans + [None]:
+            if chain and (s is None or s[3].start >= hi):
+                ours = [c for c in chain if c[1] == 0]
+                if ours:
+                    head, leaf = ours[0][3], ours[0][2]
+                    rest = [c[3] for c in chain if c[3] is not head]
+                    out.append((leaf, _union(head, chain[0][3].start, hi, rest, leaf.value) if rest else head))
+                chain = []
+            if s is not None:
+                chain.append(s)
+                hi = max(hi, s[3].end) if len(chain) > 1 else s[3].end
+    return replaced(res, out) + out
 
 
 def _lone_last(run, out: list, every: list, lab, channel: str, deadline, path: str = "") -> list:

@@ -3,7 +3,7 @@ belief = "c1-a-longer-hit-at-a-field-start-takes-the-union-of-the-findings-it-ho
 kind = "invariant"
 control = "C1"
 serves = ["M1.3"]
-statement = "In findings() and findings_with() with fields= and in a record scan (findings_by_leaf, layout lines), a hit of the step of #245 that holds each finding it overlaps whole and reaches past them replaces them with one finding of its span, where the string alone read by the rules of the step and of the findings in the string gives that hit too: a Redis requirepass or masterauth value that holds a card number, an IBAN or a phone number is masked whole with LF, CRLF or a lone CR line ends, and an AUTH value with LF, CRLF (#311), a lone CR or CR CR LF; a line ended by CR CR LF is masked whole for all three, also as the last line of the field; a union stops before a closing tag (`</` with no tag name and `>` is a part of the value, #311) and before a field of fields= that starts inside it. The finding is a SECRET when any of them is one, and its value is its text. A hit that a finding covers in part, that the findings cover whole, or that touches a key part of findings_with adds nothing. A lone CR ends a line in a second read of the string alone, a CR at its end too, and the CR of a CRLF is a blank there (#311); the read as the text is keeps its hits. These hits enter no step of the release before: each entry point admits them on its finished result, after the LF copy of #253 and the rest of a password around a token of #262, so each character that the scan of next masked stays masked; the confirmation read runs once per string, not once per set of rules; their values spread as found, into free characters, in linear time; a cut in the admission reads no string that a hit or its spread may change to its end (#284)."
+statement = "In findings() and findings_with() with fields= and in a record scan (findings_by_leaf, layout lines), a hit of the step of #245 that holds each finding it overlaps whole and reaches past them replaces them with one finding of its span, where the string alone read by the rules of the step and of the findings in the string gives that hit too: a Redis requirepass or masterauth value that holds a card number, an IBAN or a phone number is masked whole with LF, CRLF or a lone CR line ends, and an AUTH value with LF, CRLF (#311), a lone CR or CR CR LF; a line ended by CR CR LF is masked whole for all three, also as the last line of the field; a union stops before a closing tag (`</` with no tag name and `>` is a part of the value, #311) and before a field of fields= that starts inside it. The finding is a SECRET when any of them is one, and its value is its text. A hit that a finding covers in part, that the findings cover whole, or that touches a key part of findings_with adds nothing. A lone CR ends a line in a second read of the string alone, a CR at its end too, and the CR of a CRLF is a blank there (#311); the read as the text is keeps its hits. These hits enter no step of the release before: each entry point admits them on its finished result, after the LF copy of #253 and the rest of a password around a token of #262, so each character that the scan of next masked stays masked; the confirmation read runs once per string, not once per set of rules; their values spread as found, into free characters, in linear time; a cut in the admission reads no string that a hit or its spread may change to its end (#284). The read of the CR of a CRLF as a blank comes last (#313): the values of the first pass spread before its hits come in (a hit over a copy takes their union), a deadline in it keeps the hits of the first read, and its time has a budget of its own that never takes a rule of your own out."
 runner = ["tests/test_field_line_start_union.py::TheUnionOfAnOverlap::test_a_password_that_holds_a_card_iban_or_phone_is_masked_whole_at_a_field_start",
           "tests/test_field_line_start_union.py::TheUnionOfAnOverlap::test_the_value_of_the_union_is_its_text",
           "tests/test_field_line_start_union.py::ALoneCarriageReturn::test_a_lone_cr_in_a_text_with_lf_lines_ends_the_line_of_the_field",
@@ -32,7 +32,37 @@ runner = ["tests/test_field_line_start_union.py::TheUnionOfAnOverlap::test_a_pas
           "tests/test_field_line_start_union.py::TheFinishedResultKeepsEveryCharacter::test_a_hit_over_a_finding_that_starts_before_it_or_ends_after_it_takes_no_union",
           "tests/test_field_line_start_union.py::AStringIsNotItsPath::test_two_strings_with_the_same_path_keep_their_own_findings",
           "tests/test_field_line_start_union.py::AStringIsNotItsPath::test_equal_strings_of_two_objects_compare_once_per_string",
-          "tests/test_field_start_is_a_line_start.py::EveryAnchoredRule::test_the_review_cases_keep_the_text_and_stay_inside_both_scans"]
+          "tests/test_field_start_is_a_line_start.py::EveryAnchoredRule::test_the_review_cases_keep_the_text_and_stay_inside_both_scans",
+          "tests/test_field_lines_311.py::TheReadOfACrlfAsABlankComesLast::test_a_copy_of_a_spread_value_before_a_crlf_is_masked_whole",
+          "tests/test_field_lines_311.py::TheReadOfACrlfAsABlankComesLast::test_a_deadline_in_the_crlf_read_keeps_the_hit_of_the_first_read",
+          "tests/test_field_lines_311.py::TheReadOfACrlfAsABlankComesLast::test_the_crlf_read_does_not_spend_the_budget_of_a_rule_of_your_own"]
+
+[[proof]]
+path = "the values of the first pass spread before the hits of the second pass come in"
+file = "maisecrets/detection/leaves.py"
+find = '''            new = run(record_union, found, later, ours, channel, kwargs, second)'''
+replace = '''            new = run(record_union, found, later, ours, channel, kwargs, None)'''
+
+[[proof]]
+path = "a deadline in the second reads of a span keeps the hits of its first read"
+file = "maisecrets/detection/field_lines.py"
+find = '''                    todo.append((a, got))
+                    raise'''
+replace = '''                    raise'''
+
+[[proof]]
+path = "a deadline in the second reads of a record string keeps the hits of its first read"
+file = "maisecrets/detection/field_lines.py"
+find = '''                    seen[v] = got, cut
+'''
+replace = '''                    raise
+'''
+
+[[proof]]
+path = "the read of the CR of a CRLF as a blank has a budget of its own"
+file = "maisecrets/detection/field_lines.py"
+find = '''    spare = core.SPARE_READ.set(lone_cr == 2)'''
+replace = '''    spare = core.SPARE_READ.set(False)'''
 
 [[proof]]
 path = "a span of fields= takes the union"
@@ -50,6 +80,8 @@ replace = '''            pass'''
 path = "a record string takes the hits of #284"
 file = "maisecrets/detection/field_lines.py"
 find = '''            new += [(leaf, m) for m in got]
+            if second is not None:
+                second += [(leaf, m) for m in got[first:]]
     except core.ScanIncomplete as cut:
         raise core.ScanIncomplete(new, cut.reason) from None'''
 replace = '''            pass
@@ -77,8 +109,8 @@ replace = '''        if True:'''
 [[proof]]
 path = "a union replaces the findings of a record string"
 file = "maisecrets/detection/leaves.py"
-find = '''        out = replaced(found, new) + new'''
-replace = '''        out = found + new'''
+find = '''        out = replaced(found, first) + first'''
+replace = '''        out = found + first'''
 
 [[proof]]
 path = "the union keeps the value of its text when a finding leads it"
@@ -224,17 +256,17 @@ replace = '''    ours = {}'''
 path = "a value of #284 spreads"
 file = "maisecrets/detection/leaves.py"
 find = '''        if not source:
-            return out
+            return _second_in(out, len(out), second)
         token = _deadline.set_for(deadline)'''
 replace = '''        if True:
-            return out
+            return _second_in(out, len(out), second)
         token = _deadline.set_for(deadline)'''
 
 [[proof]]
 path = "a value of #284 spreads as found, one lookup per place of a first run and shape"
 file = "maisecrets/detection/leaves.py"
-find = '''            return _spread(out, every, source, deadline, True)'''
-replace = '''            return _spread(out, every, source, deadline)'''
+find = '''            return _second_in(_spread(out, every, source, deadline, True), len(out), second)'''
+replace = '''            return _second_in(_spread(out, every, source, deadline), len(out), second)'''
 
 [[proof]]
 path = "a cut in the admission reads no string that a spread may reach"

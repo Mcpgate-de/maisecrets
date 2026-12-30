@@ -1373,6 +1373,8 @@ def reset_rules() -> None:
 # MB of text it ran over); a rule that spends more is left out from then on (maisecrets/user_rules.py, note_slow)
 USER_RULE_BUDGET = 0.5
 USER_RULE_BUDGET_PER_MB = 0.1
+# the read of the CR of a CRLF as a blank (field_lines, mode 2, #311) is optional: its time has a sum of its own (#313)
+SPARE_READ = contextvars.ContextVar("maisecrets_spare_read", default=False)
 
 
 def slowest_user_rule():
@@ -1399,6 +1401,9 @@ def _timed(rule: Rule, found, chars: int):
     budget, the rule is left out of this process and, by the state file, of the next ones. The sums belong to the
     detector of the scan."""
     d = _det()
+    if SPARE_READ.get():
+        yield from _spare(d, rule, found, chars)
+        return
     times, chars_of, running, lock = d._regex_time, d._regex_chars, d._running, d._lock
     me = threading.get_ident()
     with lock:
@@ -1423,6 +1428,27 @@ def _timed(rule: Rule, found, chars: int):
             took, ran_over = times.get(rule.id, 0.0), chars_of.get(rule.id, 0)
         if took > USER_RULE_BUDGET + USER_RULE_BUDGET_PER_MB * ran_over / 1e6:
             _too_slow(d, rule, took)
+
+
+def _spare(d: "Detector", rule: Rule, found, chars: int):
+    """_timed in the read of SPARE_READ (#313): the time adds to a sum of its own, and over the budget that read
+    skips the rule. The sum that takes the rule out holds only the reads of the release before."""
+    with d._lock:
+        took, ran = d._spare_time.get(rule.id, (0.0, 0))
+        d._spare_time[rule.id] = took, ran + chars
+    if took > USER_RULE_BUDGET + USER_RULE_BUDGET_PER_MB * (ran + chars) / 1e6:
+        return
+    while True:
+        t = time.perf_counter()
+        try:
+            m = next(found)
+        except StopIteration:
+            return
+        finally:
+            with d._lock:
+                took, ran = d._spare_time[rule.id]
+                d._spare_time[rule.id] = took + time.perf_counter() - t, ran
+        yield m
 
 
 def _too_slow(d: "Detector", rule: Rule, spent: float) -> None:
@@ -1692,6 +1718,7 @@ class Detector(_LabelNumbers):
         self._regex_time = {}               # the time each rule of your own spent inside its regex (seconds),
         self._regex_chars = {}              # the characters it ran over,
         self._regex_rule = {}               # and the rule of each id
+        self._spare_time = {}               # (time, characters) of each in the read of SPARE_READ (#313)
         self._running = {}                  # thread id -> (rule, perf_counter at the start) while a step runs
         self._lock = threading.Lock()       # the sums and the running steps of several threads
         self._load_lock = threading.RLock()  # one rule load at a time, and a reset not inside one
@@ -1705,7 +1732,7 @@ class Detector(_LabelNumbers):
             if allow:
                 self._allow = None
             if times:
-                self._regex_time, self._regex_chars, self._regex_rule = {}, {}, {}
+                self._regex_time, self._regex_chars, self._regex_rule, self._spare_time = {}, {}, {}, {}
 
     def _sources_now(self) -> Sources:
         return _plugin_sources() if self._given_sources is None else self._given_sources

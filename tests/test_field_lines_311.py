@@ -409,5 +409,92 @@ class NoCharacterOfBaseIsLost(unittest.TestCase):
                     self.assertTrue(any(s <= after and after + len(part) <= e for s, e in spans), got)
 
 
+class TheReadOfACrlfAsABlankComesLast(unittest.TestCase):
+    """#313: the read of the CR of a CRLF as a blank (mode 2 of #311) is optional. It takes no characters of a value of
+    the first pass before its spread, it runs after the first read is kept, and its time has a budget of its own."""
+
+    RULE = ("synth-tk", "SECRET", r"(?m)^synth-ticket (\w{8})", ("synth-ticket",))
+    TOKEN = "Ab3d" + "Ef5g"
+
+    def setUp(self):
+        from unittest import mock
+        from maisecrets.detection import core
+        self.budget = mock.patch.object(core, "USER_RULE_BUDGET", 60.0)
+        self.budget.start()
+        self.addCleanup(self.budget.stop)
+
+    def test_a_copy_of_a_spread_value_before_a_crlf_is_masked_whole(self):
+        # finding 1: the rule `synth-tail` takes the end of the copy in the read of the CR of a CRLF as a blank; that
+        # hit took its characters before the spread, and the copy of the value of `notes` was refused whole
+        d = given([("synth-x", "ID_NUMBER", r"(?<=requirepass )(X\d{5})", ("requirepass",)),
+                   ("synth-tail", "ID_NUMBER", r"(?m)^copy \S+?-(qz\w*) $", ())])
+        value = "X12345" + "-qz7k"
+        for end in ("\n", "\r\n"):
+            obj = {"notes": f"requirepass {value}</9x!\nbind 127.0.0.1\n", "body": f"copy {value}{end}there"}
+            with self.subTest(end=repr(end)):
+                got = in_record(d, obj, "body")
+                self.assertLessEqual(set(range(5, 5 + len(value))), {i for s, e, _t in got for i in range(s, e)})
+
+    def test_a_deadline_in_the_crlf_read_keeps_the_hit_of_the_first_read(self):
+        # finding 2: the deadline passes inside the read of mode 2; the hit that the first read of the same string
+        # gave is in ScanIncomplete.findings
+        from unittest import mock
+        from maisecrets.detection import ScanIncomplete, core, field_lines
+        d = given([self.RULE])
+        body = "synth-ticket " + self.TOKEN + "\r\nmore\r\n"
+        text = "notes: " + body
+        clock, alone = {"now": 1000.0}, field_lines._alone
+
+        def late_in_mode_2(part, on, channel, path, tail, fixtures=True, lone_cr=False):
+            if lone_cr == 2:
+                clock["now"] = 1e9
+            return alone(part, on, channel, path, tail, fixtures, lone_cr)
+        calls = (("fields", lambda: d.findings(text, "tool", fields=[(7, len(text), ("notes",))], deadline=2000.0),
+                  lambda m: m, 20),
+                 ("record", lambda: leaves.findings_by_leaf(d, {"title": "t", "notes": body}, "tool", deadline=2000.0),
+                  lambda p: p[1] if p[0] is not None and p[0].path == ("notes",) else None, 13))
+        for api, call, match, at in calls:
+            clock["now"] = 1000.0
+            with self.subTest(api=api), mock.patch.object(field_lines, "_alone", late_in_mode_2), \
+                    mock.patch.object(core.time, "monotonic", lambda: clock["now"]):
+                with self.assertRaises(ScanIncomplete) as cm:
+                    call()
+                self.assertIn((at, at + 8), [(m.start, m.end) for m in map(match, cm.exception.findings) if m])
+
+    def test_the_crlf_read_does_not_spend_the_budget_of_a_rule_of_your_own(self):
+        # finding 3: each step of a rule's regex costs one tick of a fake clock. The budget is set just above what the
+        # rule spends without the read of mode 2; that read must not take the rule out
+        import time
+        from unittest import mock
+        from maisecrets.detection import core, field_lines
+
+        class Ticks:
+            n = 0.0
+
+            def __getattr__(self, name):
+                return getattr(time, name)
+
+            def perf_counter(self):
+                self.n += 1.0
+                return self.n
+        body = "synth-ticket " + self.TOKEN + "\r\nmore\r\nsynth-ticket zz\r\n"
+        text = "notes: " + body
+        modes = field_lines._modes
+
+        def spend(without_mode_2: bool, budget: float):
+            d, slow = given([self.RULE]), mock.Mock()
+            with mock.patch.object(core, "time", Ticks()), mock.patch.object(core, "USER_RULE_BUDGET", budget), \
+                    mock.patch.object(core, "USER_RULE_BUDGET_PER_MB", 0.0), \
+                    mock.patch.object(core, "_too_slow", slow), \
+                    mock.patch.object(field_lines, "_modes", (lambda p: tuple(x for x in modes(p) if x != 2))
+                                      if without_mode_2 else modes):
+                got = d.findings(text, "tool", fields=[(7, len(text), ("notes",))])
+                got += [m for leaf, m in leaves.findings_by_leaf(d, {"title": "t", "notes": body}, "tool") if leaf]
+            return d._regex_time["user:synth-tk"], slow.call_count, sorted((m.start, m.end) for m in got)
+        spent, _slow, found = spend(True, 60.0)
+        self.assertIn((20, 28), found)   # the fixture reads the field: the rule runs in the step
+        self.assertEqual(spend(False, spent + 0.5)[1:], (0, found))
+
+
 if __name__ == "__main__":
     unittest.main()
