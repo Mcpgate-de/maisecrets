@@ -427,7 +427,14 @@ nothing (#141). A comment after the remote words (`ssh lb1 uptime # note`) is no
   (`/usr/bin/s[s]h`, `s[^x]h`, the extglob `s+(s)h`), in the code of `sudo -s` or `sudo -i`, and in an
   osascript script that runs shell code where the hook does not read the
   script (from a pipe, behind `xargs` or `find -exec`, built with a variable,
-  `concat`, `fromCharCode` or `argv`) (#304). A mention
+  `concat`, `fromCharCode` or `argv`) (#304). A program word that the shell
+  can build into an ssh-family name asks too: a brace expansion (`s{s,}h`),
+  expansions joined to each other or to letters (`$x$y`, `s${x:-s}h`), a
+  `${…}` that changes a value (`${x/X/s}`), an array join, a glob behind a
+  launcher with an option value (`nice -n 5 s?h`), and decoded text that runs
+  (`echo hss | rev | sh`, `$(echo hss | rev) h`) (#309). A lone `$x` or
+  `$(…)` as the program keeps its verdict, unless the line set `$x` from
+  decoded text (`x=$(echo hss | rev); $x h`). A mention
   that starts nothing does not ask: `grep ssh README.md`, a path such as
   `~/work/ms-ssh`, a comment, a commit message, a `git clone ssh://…` URL,
   or the word in Python code. A comment or heredoc whose end the parser cannot
