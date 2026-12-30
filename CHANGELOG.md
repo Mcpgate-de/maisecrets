@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## [0.9.70] - 2026-12-30
+
+### Fixes
+
+- the wider union at a field start first takes each hit as 0.9.69 did (7a1967d)
+- a decoded deny pattern denies as before, and a built name reads in linear time (31ca7c3)
+- the wider Redis password at a field start keeps every character that 0.9.69 masked (0d55a91)
+- a Redis password with </ in it or an AUTH line with CRLF is masked whole at a field start (0ebc264)
+- a printed deny pattern keeps every real deny, and built names read in linear time (7c2c437)
+- ssh consent asks for an ssh name that the shell builds at run time (e4f700e)
+
 ## [0.9.69] - 2026-12-29
 
 ### Fixes
