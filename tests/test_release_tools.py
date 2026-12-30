@@ -207,12 +207,10 @@ class ListingManifestTests(unittest.TestCase):
         self.assertIn("extends: .tested_before_the_tag", jobs["unit"])
         for name in ("beliefs_can_fail_replay", "unit_free_threaded"):
             self.assertIn("extends: .tested_when_changed", jobs[name], name)
-        # the harnesses: the same rules by alias, a narrower tests/ list (tests/test_harness_rule.py compares them)
+        # the harnesses: the same rules, a narrower tests/ part (tests/test_harness_rule.py compares them)
         for name in ("harness_claude", "harness_codex"):
             self.assertIn("extends: .harness_when_changed", jobs[name], name)
-        for alias in ("- *not_on_a_tag\n", "- *not_in_the_release_mr\n"):
-            self.assertIn(alias, jobs[".harness_when_changed"], alias)
-        for template in (".tested_before_the_tag", ".tested_when_changed"):
+        for template in (".tested_before_the_tag", ".tested_when_changed", ".harness_when_changed"):
             self.assertIn("if: $CI_COMMIT_TAG\n      when: never", jobs[template], template)
             # the release merge request (from next) skips them; the pipeline on main runs them before the release
             self.assertIn('$CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "main"\n'
