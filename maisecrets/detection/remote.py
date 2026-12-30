@@ -1023,9 +1023,8 @@ def is_no_person(span: str) -> bool:
     word = span.strip().lower()
     return (is_product_name(span) or word in GREETING_WORDS or word in UI_LABEL_WORDS
             or word in RUNNER_WORDS or word in NEVER_A_NAME or _is_acronym(span) or is_hook_label(span)
-            or is_path_words(span)
-            or _has_digit(span) or _is_initial_and_acronyms(span) or _is_mixed_acronym(span)
-            or is_greeting_phrase(span))
+            or is_path_words(span) or _is_mixed_acronym(span)
+            or _has_digit(span) or _is_initial_and_acronyms(span) or is_greeting_phrase(span))
 
 
 def _is_mixed_acronym(span: str) -> bool:
