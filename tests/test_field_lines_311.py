@@ -550,7 +550,8 @@ class TheReadOfACrlfAsABlankComesLast(unittest.TestCase):
         _seen, slow, d = scan(main + 0.5)
         self.assertEqual((slow.call_count, d._spare_off), (0, {"user:synth-blank"}))
         spent = dict(d._spare_time)
-        d.findings(text, "tool", fields=[(7, len(text), ("notes",))])   # the read of mode 2 no longer runs the rule
+        with mock.patch.object(core, "USER_RULE_BUDGET", main + 0.5):   # still over: mode 2 no longer runs the rule
+            d.findings(text, "tool", fields=[(7, len(text), ("notes",))])
         self.assertEqual(d._spare_time, spent)
 
     @staticmethod
@@ -585,9 +586,10 @@ class TheReadOfACrlfAsABlankComesLast(unittest.TestCase):
         stack.enter_context(mock.patch.object(field_lines, "_alone", mode_2))
         return stack
 
-    def _watched(self):
+    def _watched(self, rule=None):
         from maisecrets.detection import Sources, user_rule
-        rules, slow = [user_rule(*self.RULE[:3], keywords=self.RULE[3], secret_group=1)], []
+        rule = rule or self.RULE
+        rules, slow = [user_rule(*rule[:3], keywords=rule[3], secret_group=1)], []
 
         class Given(Sources):
             def user_rules(self):
@@ -609,6 +611,7 @@ class TheReadOfACrlfAsABlankComesLast(unittest.TestCase):
         with self._charged(0.55):
             d.findings(big, "tool")
             leaves.findings_by_leaf(d, {"title": "t", "notes": body}, "tool")
+        self.assertGreater(d.slowest_user_rule()[1], 0.549)   # the charge landed in the read of mode 2
         got = [(m.start, m.end) for leaf, m in leaves.findings_by_leaf(d, {"notes": "synth-ticket zz9Yx8Ww\n"}, "tool")
                if leaf]
         self.assertEqual((slow, getattr(d, "_spare_off", set()), got), ([], set(), [(13, 21)]))
@@ -626,6 +629,27 @@ class TheReadOfACrlfAsABlankComesLast(unittest.TestCase):
                 self.assertIn((("message",), 13, 21), got)
                 self.assertIn((("notes",), 13, 21), got)
         self.assertEqual(slow, [])
+        self.assertGreater(d.slowest_user_rule()[1], 0.500004)   # the charge landed in the read of mode 2
+
+    def test_the_crlf_read_runs_again_once_the_rule_is_back_inside_its_allowance(self):
+        # gate A round 3: a CRLF read over the budget stopped that read for the rule for good, also after a reload of
+        # the rules (use_regions: _forget without the sums) and after a large read earned the rule more time. Base
+        # 1a6fb298 runs the read again there and finds the value. Default budget constants
+        self.budget.stop()   # the default budget (0.5 s, and 0.1 s for each MB)
+        self.addCleanup(self.budget.start)
+        rule = ("synth-blank", "SECRET", r"(?m)^synth-ticket (\w{8}) $", ("synth-ticket",))   # hits in mode 2 only
+        d, _slow = self._watched(rule)
+        with self._charged(0.55):
+            leaves.findings_by_leaf(d, {"title": "t", "notes": "synth-ticket Ab3d0001\r\nmore\r\n"}, "tool")
+        self.assertGreater(d.slowest_user_rule()[1], 0.549)   # the charge landed in the read of mode 2
+        d._forget()   # what use_regions() does to the default detector
+        d.findings("synth-ticket " + "w" * 1_120_000, "tool")   # 0.112 s more allowance: both sums are inside again
+        body = "synth-ticket " + self.TOKEN + "\r\nmore\r\n"
+        text = "notes: " + body
+        got = d.findings(text, "tool", fields=[(7, len(text), ("notes",))])
+        self.assertIn((20, 28), [(m.start, m.end) for m in got])
+        self.assertIn((13, 21), [(m.start, m.end) for leaf, m in leaves.findings_by_leaf(d, {"notes": body}, "tool")
+                                 if leaf])
 
     def test_a_reset_during_the_crlf_read_keeps_the_scan(self):
         # round 1 of the gates: Detector.reset() while a rule of your own runs in the read of mode 2 replaced the sums

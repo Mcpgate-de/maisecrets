@@ -1410,7 +1410,12 @@ def _timed(rule: Rule, found, chars: int):
     running, lock = d._running, d._lock
     me = threading.get_ident()
     if spare and rule.id in off:
-        return
+        with lock:   # off only while both sums are over: more characters read since give the read its turn again
+            both = main_t.get(rule.id, 0.0) + spare_t.get(rule.id, 0.0)
+            ran_both = main_c.get(rule.id, 0) + spare_c.get(rule.id, 0)
+            if both > USER_RULE_BUDGET + USER_RULE_BUDGET_PER_MB * ran_both / 1e6:
+                return
+            off.discard(rule.id)
     with lock:
         d._regex_rule[rule.id] = rule
         chars_of[rule.id] = chars_of.get(rule.id, 0) + chars
