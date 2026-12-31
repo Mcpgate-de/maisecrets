@@ -104,6 +104,30 @@ class SpanRuleTests(unittest.TestCase):
             with self.subTest(span=span):
                 self.assertFalse(rm.is_no_person(span))
 
+    def test_a_short_mixed_case_acronym_is_no_person(self):
+        # #315: a word of 4 or 5 letters with at least 3 capitals and a small letter; 0 of 143,639 gold names
+        for span in ("SSoT", "(SSoT)", " DBaaS ", "MFAs", "APIs", "SSoT.", "[SSoT]", "( SSoT )", "E\u0301TSa"):
+            with self.subTest(span=span):
+                self.assertTrue(rm.is_no_person(span))
+
+    def test_a_dropped_acronym_holds_its_place_so_no_wider_span_takes_an_address(self):
+        # Gate A round 3 of #315: with the acronym dropped, the wider NAME took the place and the ADDRESS that
+        # reaches past it was refused: its last letters stayed visible. Every character base masks stays masked.
+        import time
+        text = "SSoT River Lane"
+        spans = [(0, 4, "NAME", 0.9), (0, 10, "NAME", 0.9), (5, 15, "ADDRESS", 0.9)]
+        kept = rm._Keeper(text, []).add(spans, time.monotonic() + 30)
+        self.assertEqual(kept, [(5, 15, "ADDRESS", 0.9)])
+
+    def test_a_name_with_one_or_two_capitals_or_a_longer_word_stays_a_name(self):
+        # 2 capitals ("SaaS", "OAuth", a name with a capital inside) is the shape of 19 gold names: not dropped
+        # Gate B: a surname in capitals after a small prefix (genealogy, passenger lists, forms)
+        for span in ("McRae", "DeVos", "LeBlanc", "Sass", "SAAS", "McKAYs", "ABCdef", "SSo T", "SaaS", "OAuth",
+                     "ABC\u2170", "GRO\u00df", "PREU\u00df", "GRO\u00dfE", "MU\u00f1OZ", "JOS\u00e9",
+                     "McKAY", "LeROY", "DuPRE", "h\u00c1RA", "(McKAY)"):
+            with self.subTest(span=span):
+                self.assertFalse(rm.is_no_person(span))
+
     def test_a_short_name_that_is_no_acronym_stays_a_name(self):
         for span in ("Lee", "Kim", "Nera", "NER Lee", "Lee NER", "Neri"):
             with self.subTest(span=span):

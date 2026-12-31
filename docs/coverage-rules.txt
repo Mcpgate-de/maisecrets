@@ -450,7 +450,7 @@ gitlab	Mailchimp API key	1	1
 gitlab	Mailgun private API token	0	1
 gitlab	Mailgun public validation key	0	1
 gitlab	Mailgun webhook signing key	0	1
-gitlab	Mapbox API token	0	1
+gitlab	Mapbox API token	1	1
 gitlab	MapboxSecretApiToken	1	1
 gitlab	MaxMind License Key	1	1
 gitlab	New Relic REST API Key	1	1
@@ -698,7 +698,7 @@ kingfisher	kingfisher.abuseipdb.1	0	1
 kingfisher	kingfisher.adafruitio.1	1	1
 kingfisher	kingfisher.adobe.1	0	1
 kingfisher	kingfisher.adobe.2	0	1
-kingfisher	kingfisher.adobe.3	0	1
+kingfisher	kingfisher.adobe.3	1	1
 kingfisher	kingfisher.adobe.4	0	1
 kingfisher	kingfisher.age.1	0	1
 kingfisher	kingfisher.age.2	1	1
@@ -1299,7 +1299,7 @@ kingfisher	kingfisher.mailgun.3	0	1
 kingfisher	kingfisher.mailjet.1	0	1
 kingfisher	kingfisher.mailjet.2	0	1
 kingfisher	kingfisher.mandrill.1	0	1
-kingfisher	kingfisher.mapbox.1	0	1
+kingfisher	kingfisher.mapbox.1	1	1
 kingfisher	kingfisher.mapbox.2	1	1
 kingfisher	kingfisher.mapbox.3	1	1
 kingfisher	kingfisher.mappedin.1	1	1
@@ -1424,7 +1424,7 @@ kingfisher	kingfisher.paypal.1	0	1
 kingfisher	kingfisher.paypal.2	0	1
 kingfisher	kingfisher.paystack.1	1	1
 kingfisher	kingfisher.pdflayer.1	0	1
-kingfisher	kingfisher.pem.1	0	0
+kingfisher	kingfisher.pem.1	1	0
 kingfisher	kingfisher.pem.2	1	1
 kingfisher	kingfisher.pendo.1	0	1
 kingfisher	kingfisher.pepipost.1	0	1
@@ -1648,7 +1648,7 @@ kingfisher	kingfisher.teamcity.1	1	1
 kingfisher	kingfisher.telegram.1	1	1
 kingfisher	kingfisher.telnyx.1	0	1
 kingfisher	kingfisher.temporal.1	1	1
-kingfisher	kingfisher.tencent.1	0	0
+kingfisher	kingfisher.tencent.1	0	1
 kingfisher	kingfisher.tencent.2	0	1
 kingfisher	kingfisher.terraform.1	0	1
 kingfisher	kingfisher.testkube.1	1	1
@@ -1785,7 +1785,7 @@ kingfisher	kingfisher.zoom.1	0	1
 kingfisher	kingfisher.zoom.2	0	1
 kingfisher	kingfisher.zuplo.1	1	1
 noseyparker	np.adafruit.1	1	1
-noseyparker	np.adobe.1	0	1
+noseyparker	np.adobe.1	1	1
 noseyparker	np.age.1	0	1
 noseyparker	np.age.2	1	1
 noseyparker	np.anthropic.1	1	1
@@ -1896,7 +1896,7 @@ noseyparker	np.linkedin.1	0	1
 noseyparker	np.linkedin.2	0	1
 noseyparker	np.mailchimp.1	1	1
 noseyparker	np.mailgun.1	0	1
-noseyparker	np.mapbox.1	0	1
+noseyparker	np.mapbox.1	1	1
 noseyparker	np.mapbox.2	1	1
 noseyparker	np.mapbox.3	1	1
 noseyparker	np.mongodb.1	0	1
@@ -1919,7 +1919,7 @@ noseyparker	np.okta.1	0	1
 noseyparker	np.openai.1	0	1
 noseyparker	np.particleio.1	0	1
 noseyparker	np.particleio.2	0	1
-noseyparker	np.pem.1	0	0
+noseyparker	np.pem.1	1	0
 noseyparker	np.pem.2	1	1
 noseyparker	np.phpmailer.1	0	0
 noseyparker	np.postgres.1	0	0
@@ -2501,7 +2501,7 @@ trufflehog	nutritionix	0	1
 trufflehog	nvapi	1	1
 trufflehog	nylas	0	1
 trufflehog	oanda	0	1
-trufflehog	octopusdeploy	0	0
+trufflehog	octopusdeploy	0	1
 trufflehog	okta	0	1
 trufflehog	omnisend	0	1
 trufflehog	onedesk	0	0
@@ -2629,7 +2629,7 @@ trufflehog	salescookie	0	1
 trufflehog	salesflare	0	1
 trufflehog	salesforce	0	1
 trufflehog	salesforceoauth2	0	1
-trufflehog	salesforcerefreshtoken	0	0
+trufflehog	salesforcerefreshtoken	0	1
 trufflehog	salesmate	0	1
 trufflehog	sanity	0	1
 trufflehog	satismeterprojectkey	0	1
