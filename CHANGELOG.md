@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+## [0.9.71] - 2026-12-31
+
+### Fixes
+
+- a dropped acronym holds its place, and a letter outside ASCII counts as a capital (14c0cce)
+- the acronym rule reads at most 20 characters before NFC (ca4c61e)
+- a surname in capitals with a sharp s stays a name (82df2a3)
+- the acronym rule reads letters after NFC and a spaced bracket pair (e7ad934)
+- a surname in capitals after a small prefix stays a name (54e5750)
+- a short acronym with three capitals and a small letter is no person (1b384c3)
+- a deadline in the read after the label line keeps the hits of the reads before (bf17237)
+- a value after the label line never hides a value found elsewhere (0489b7f)
+- the CRLF read of a rule runs again once the rule is back inside its allowance (e10ff09)
+- a key/value line found after its label line never takes the place of another finding (70b1955)
+- a slow CRLF read never takes out a rule that 1a6fb298 keeps (c652804)
+- a copy next to a CRLF read keeps every character it had before, and a rule slow there is still watched (efd08d9)
+- finds a personal key/value line at the start of a field under a key/value label (b0e4a92)
+- a value before a CRLF keeps its mask when its copy, a deadline or a rule budget meets the CRLF read (b9266af)
+
 ## [0.9.70] - 2026-12-30
 
 ### Fixes
