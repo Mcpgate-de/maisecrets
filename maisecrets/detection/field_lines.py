@@ -174,11 +174,13 @@ def _alone(part: str, on: frozenset, channel: str, path: str, tail: str, fixture
     ch, w = "tool" if channel == "tool" else "prompt", "\n" + part + tail
     lf = _second("\n" + part, lone_cr) + _second(tail, lone_cr) if lone_cr and "\r" in w else w
     held = core._IN_SCAN.set(True)   # a scan inside a scan: no late step of its own
+    spare = core.SPARE_READ.set(lone_cr == 2)   # #313: mode 2 is optional, its time has its own budget
     try:
         hits = core._scan(lf, on, channel=ch, path=path or "")
         if ch == "tool" and "|" in part:
             hits = _fields.md_key_value_hits(lf, hits, lambda t: core.scan(t, None, ch, ""))
     finally:
+        core.SPARE_READ.reset(spare)
         core._IN_SCAN.reset(held)
     hits = [m for m in hits if not (fixtures and core.is_fixture(m, w, path))]
     return [core.Match(m.kind, m.type, _text_of(m, w, lf), m.start - 1, m.end - 1, m.score, m.label)
@@ -462,7 +464,8 @@ def _admit(text: str, size: int, found: list, firm, items, whole: dict, on, chan
     the step and of the findings in the string gives it too (_whole, cached in `whole`: one read per string and its
     findings' rules, not one per rule set of a union; Gate B round 5: 68K characters took 4.96 s, base 0.87 s). Each
     character of `found` stays masked: a union holds it whole. `firm`: spans that stay whole (the key parts of
-    findings_with). Returns (the hits added and unions, the id() of the findings they replaced).
+    findings_with). Returns (the hits added and unions, the id() of the findings they replaced, how many of them the
+    first pass gave: they come first).
     #311, in two passes: first each item as 0.9.69 admits it (its cut at the first `</`, the reads before mode 2);
     then, on characters still free only, a union widens up to a closing tag (_cut), an item with no union there tries
     that cut, and the hits of mode 2 come in. So each character that 0.9.69 masks stays masked (codex round 3).
@@ -510,6 +513,7 @@ def _admit(text: str, size: int, found: list, firm, items, whole: dict, on, chan
             hit = _bound(hit, group, text, starts)
         if hit and hit.end > hi and taken.take(hi, hit.end):
             out[i] = _union(m, m.start, hit.end, group, text)
+    first = len(out)
     for item in later:
         a, part, tails, m, lone = item
         if lone and taken.take(m.start, m.end):
@@ -519,7 +523,7 @@ def _admit(text: str, size: int, found: list, firm, items, whole: dict, on, chan
         if group and ok(*item):
             out.append(_union(m, *taken.widen(hit), text))
     out += [m for m in last if taken.take(m.start, m.end)]
-    return out, taken.gone
+    return out, taken.gone, first
 
 
 def before_tag(new: list) -> list:
@@ -1000,8 +1004,8 @@ def admitted(text: str, found: list, side, fields, channel: str, path: str, dead
     try:
         with enclosing.recorded(deadline):
             try:
-                new, gone = _admit(text, len(text), found, [(m.start, m.end) for m in firm], items, {}, _enabled(),
-                                   channel, path, sorted({a for a, _b in _spans(text, fields)}))
+                new, gone, _first = _admit(text, len(text), found, [(m.start, m.end) for m in firm], items, {},
+                                           _enabled(), channel, path, sorted({a for a, _b in _spans(text, fields)}))
             except core.ScanIncomplete:
                 raise timing.attach(core.ScanIncomplete(list(found), "deadline")) from None
     finally:
@@ -1099,11 +1103,15 @@ def _lines_added(text: str, hits: list, fields, channel: str = "tool", path: str
                     full = {(m.kind, m.start, m.end) for m in _alone(part, _on(part, on), channel, path, tail, False)}
                     got = [m for m in got if (m.kind, m.start, m.end) in full]
                 # #284: a lone CR ends a line, read only for the entry point's admission
-                extra = [] if items is None else _extra(part, _on(part, on), channel, path, "", False, got)
-                if extra and tail:
-                    full = {(mode, m.kind, m.start, m.end) for mode in {md for _m, md in extra}
-                            for m in _alone(part, _on(part, on), channel, path, tail, False, mode)}
-                    extra = [(m, md) for m, md in extra if (md, m.kind, m.start, m.end) in full]
+                try:
+                    extra = [] if items is None else _extra(part, _on(part, on), channel, path, "", False, got)
+                    if extra and tail:
+                        full = {(mode, m.kind, m.start, m.end) for mode in {md for _m, md in extra}
+                                for m in _alone(part, _on(part, on), channel, path, tail, False, mode)}
+                        extra = [(m, md) for m, md in extra if (md, m.kind, m.start, m.end) in full]
+                except core.ScanIncomplete:   # #313: the hits of the first read are kept
+                    todo.append((a, got))
+                    raise
                 seen[part, tail] = got, extra
             got, extra = seen[part, tail]
             todo.append((a, got, extra, part, ("", tail) if tail else ("",)))
@@ -1172,7 +1180,10 @@ def record_added(found: list, every: list, lab, channel: str, kwargs: dict, late
             if leaf.value not in seen:
                 v, p = leaf.value, kwargs.get("path", "")
                 got = _alone(v, _on(v, on), channel, p, "\n")
-                seen[v] = got, _extra(v, _on(v, on), channel, p, "\n", True, got)   # #284: a lone CR ends a line
+                try:
+                    seen[v] = got, _extra(v, _on(v, on), channel, p, "\n", True, got)   # #284: a lone CR ends a line
+                except core.ScanIncomplete as cut:   # #313: the hits of the first read are kept
+                    seen[v] = got, cut
             got, extra = seen[leaf.value]
             lead = _lead(f"{lab(leaf.path)}: ")   # the label line as the scan of before writes it (leaves._lines)
             if lead and (lead, leaf.value) not in seen:   # #314: a key/value line of its own
@@ -1184,6 +1195,8 @@ def record_added(found: list, every: list, lab, channel: str, kwargs: dict, late
                     new.append((leaf, m))
                 elif later is not None:
                     later.append((leaf, m, False))
+            if isinstance(extra, core.ScanIncomplete):
+                raise extra
             if later is not None:
                 later += [(leaf, m, mode) for m, mode in extra]
                 # #314: admitted last of all, into this string only (leaves._lead_last)
@@ -1196,10 +1209,10 @@ def record_added(found: list, every: list, lab, channel: str, kwargs: dict, late
     return new
 
 
-def record_union(out: list, later: list, ours: dict, channel: str, kwargs: dict) -> list:
+def record_union(out: list, later: list, ours: dict, channel: str, kwargs: dict, second=None) -> list:
     """findings_by_leaf (#284), on its finished result `out`: the (leaf, match) that the hits of `later` add (_admit
     per string, a string known by leaf_key; `ours`: the leaf of `out` for each key). Past the deadline it raises
-    ScanIncomplete with the new pairs so far."""
+    ScanIncomplete with the new pairs so far. `second` gets the pairs of the second pass of _admit (#313)."""
     from . import core
     mine: dict = {}
     for leaf, m in out:
@@ -1218,8 +1231,10 @@ def record_union(out: list, later: list, ours: dict, channel: str, kwargs: dict)
                 raise core.ScanIncomplete([])
             v = leaf.value
             items = [(0, v, ("\n",), m, lone) for m, lone in hits]
-            got, _gone = _admit(v, len(v) + 1, mine.get(p, ()), (), items, whole, on, channel, path)
+            got, _gone, first = _admit(v, len(v) + 1, mine.get(p, ()), (), items, whole, on, channel, path)
             new += [(leaf, m) for m in got]
+            if second is not None:
+                second += [(leaf, m) for m in got[first:]]
     except core.ScanIncomplete as cut:
         raise core.ScanIncomplete(new, cut.reason) from None
     finally:
