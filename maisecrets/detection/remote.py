@@ -35,6 +35,7 @@ import json
 import math
 import queue
 import re
+import unicodedata
 import secrets
 import socket
 import threading
@@ -804,8 +805,13 @@ class _Keeper:
             s, e = self.words.widen(s, e)
             if s >= e:
                 continue                          # white space only: no word to take
+            ghost = False
             if type_ == "NAME" and is_no_person_in(self.text, s, e, brand=not self._after_a_name(s, name_ends)):
-                continue                          # a product, a greeting, a UI label word or a company is no person
+                if not _is_mixed_acronym(self.text[s:e]):
+                    continue                      # a product, a greeting, a UI label word or a company is no person
+                # #315: it holds its place as before, so a wider span that overlaps it never takes the place of a
+                # span kept beside it
+                ghost = True
             if _overlaps(self.occ, self.ends, s, e):
                 continue
             taken = self.taken
@@ -813,7 +819,8 @@ class _Keeper:
             if (i > 0 and taken[i - 1][1] > s) or (i < len(taken) and taken[i][0] < e):
                 continue
             taken.insert(i, (s, e))
-            kept.append((s, e, type_, score))
+            if not ghost:
+                kept.append((s, e, type_, score))
         return kept
 
     def _after_a_name(self, s: int, name_ends: set) -> bool:
@@ -1018,13 +1025,33 @@ def is_no_person(span: str) -> bool:
     """Whether a NAME span is no person: a product name (is_product_name), a word of
     GREETING_WORDS, of UI_LABEL_WORDS, of RUNNER_WORDS or of NEVER_A_NAME alone, a hook label (is_hook_label), a
     path of folder names (is_path_words), a span with a digit, a word of ACRONYMS alone in capitals or after an
-    initial, or a greeting phrase (is_greeting_phrase). Public since 0.9.8: a caller that applies the spans itself
-    drops these, the same rule as the remote path here (#41)."""
+    initial, a short mixed-case acronym (_is_mixed_acronym), or a greeting phrase (is_greeting_phrase). Public since
+    0.9.8: a caller that applies the spans itself drops these, the same rule as the remote path here (#41)."""
     word = span.strip().lower()
     return (is_product_name(span) or word in GREETING_WORDS or word in UI_LABEL_WORDS
             or word in RUNNER_WORDS or word in NEVER_A_NAME or _is_acronym(span) or is_hook_label(span)
-            or is_path_words(span)
+            or is_path_words(span) or _is_mixed_acronym(span)
             or _has_digit(span) or _is_initial_and_acronyms(span) or is_greeting_phrase(span))
+
+
+def _is_mixed_acronym(span: str) -> bool:
+    """One word of 4 or 5 letters with at least 3 capitals and a small letter ("SSoT", "DBaaS", "APIs"; #315). A
+    surname in capitals after a small prefix stays a name ("McKAY", "LeROY", "hÁRA": small letters, then only
+    capitals). The gold person names of the Nemotron PII test split (143,639, title case) have 0 of this shape; with
+    2 capitals ("SaaS", a name with a capital inside) they have 19, so that stays a name. A surname in capitals with
+    a plural s ("LEEs") has the shape of "APIs" and is dropped too."""
+    word = span.strip().strip("()[].,:;").strip()
+    if len(word) > 20:   # 5 letters with their marks at most: NFC of a long text costs more in old Pythons
+        return False
+    word = unicodedata.normalize("NFC", word)
+    if not (4 <= len(word) <= 5 and word.isalpha() and all(c.isupper() or c.islower() for c in word)):
+        return False
+    # a letter outside ASCII counts as a capital: an upper-casing of ASCII only leaves it small (MUÑOZ, GROß)
+    shape = "".join("U" if c.isupper() or not c.isascii() else "l" for c in word)
+    return shape.count("U") >= 3 and "l" in shape and _CAPS_SURNAME_RE.fullmatch(shape) is None
+
+
+_CAPS_SURNAME_RE = re.compile(r"U?l+U{2,}")   # Mc, Le, De, Du, h before a surname in capitals
 
 
 def _has_digit(span: str) -> bool:

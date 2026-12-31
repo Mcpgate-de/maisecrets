@@ -953,16 +953,45 @@ def admitted(detector, obj, channel: str, numbers: bool, found: list, later: lis
     union replaced; the new values spread as found (exact), into free characters only (_spread_exact: one lookup per
     place of a first run and shape of a value). A string is known by leaf_key. Past the deadline it raises
     ScanIncomplete with `found`, the unions so far and their spread; its `read` leaves out each string that a hit
-    waits for or a spread may reach: one whose runs meet those of a hit (codex round 5)."""
+    waits for or a spread may reach: one whose runs meet those of a hit (codex round 5). The hits after a label line
+    (#314, field_lines._LEAD) come last of all, after every union and spread, into their own string only (_lead_last).
+    """
+    from .field_lines import _LEAD
+    lead = [(leaf, m) for leaf, m, lone in later if lone == _LEAD]
+    rest = [x for x in later if x[2] != _LEAD]
+    out = _admitted(detector, obj, channel, numbers, found, rest, kwargs) if rest else found
+    return _lead_last(out, lead) if lead else out
+
+
+def _lead_last(out: list, lead: list) -> list:
+    """#314: each hit after a label line that falls on characters of its string that `out` leaves free; it does not
+    spread (a spread of these values could take a place before a value of before, and cost one shape per value)."""
+    from .field_lines import _Taken, leaf_key
+    taken: dict = {}
+    for leaf, m in out:
+        if leaf is not None:
+            taken.setdefault(leaf_key(leaf), []).append((m.start, m.end))
+    marks, add, leaves_of = {}, [], {leaf_key(leaf): leaf for leaf, _m in out if leaf is not None}
+    for leaf, m in lead:
+        k = leaf_key(leaf)
+        if k not in marks:
+            marks[k] = _Taken(taken.get(k, ()), len(leaf.value) + 1)
+        if marks[k].take(m.start, m.end):
+            add.append((leaves_of.get(k, leaf), m))
+    return out + add
+
+
+def _admitted(detector, obj, channel: str, numbers: bool, found: list, later: list, kwargs: dict) -> list:
     from .field_lines import before_tag, leaf_key, record_union, replaced
     deadline = kwargs.get("deadline")
     ours = {leaf_key(leaf): leaf for leaf, _m, _lone in later}   # one leaf per string: the spread knows it by it
     ours.update((leaf_key(leaf), leaf) for leaf, _m in found if leaf is not None)
     every = [ours.get(leaf_key(x), x) for x in json_text(_numbers_as_text(obj) if numbers else obj)[1]]
     run = getattr(detector, "_run", None) or (lambda f, *a: f(*a))
+    second: list = []   # #313: the pairs of the second pass, which come in after the spread of the first
     with _enclosing.recorded(deadline):
         try:
-            new = run(record_union, found, later, ours, channel, kwargs)
+            new = run(record_union, found, later, ours, channel, kwargs, second)
         except ScanIncomplete as e:
             waits = {leaf_key(leaf) for leaf, _m, _lone in later}
             runs = {r.group() for leaf, m, _lone in later for r in _RUN.finditer(leaf.value, m.start, m.end)}
@@ -978,11 +1007,57 @@ def admitted(detector, obj, channel: str, numbers: bool, found: list, later: lis
             return out
         token = _deadline.set_for(deadline)
         try:
-            return _spread(out, every, source, deadline, True)
+            res = _spread(out, every, source, deadline, True)
+            if not second:
+                return res
+            # #313: a pair of the second pass of _admit (a CRLF read as a blank, a lone CR, a union to a tag) took its
+            # characters before the spread and refused a copy of a value of the first pass. The spread runs again
+            # without them taken, with them added after it; both results merge, so no character of either is lost
+            late = {id(m) for _leaf, m in second}
+            first = [(leaf, m) for leaf, m in new if id(m) not in late]
+            out = replaced(found, first) + first
+            try:
+                ours = _spread(out, every, source, deadline, True) + second
+            except ScanIncomplete:   # the result before is whole
+                return res
+            return _both_orders(res, ours)
         except ScanIncomplete as e:
             raise _timing.attach(e) from None
         finally:
             _deadline.reset(token)
+
+
+def _both_orders(a: list, b: list) -> list:
+    """admitted() (#313): the pairs of `a` and of `b`, a pair of `b` that `a` holds (the same match or the same span of
+    its string) once; the spans of one string that overlap become one finding, their union (field_lines._union). Each
+    character of either stays masked. One sort per string with a pair of `b` of its own."""
+    from .field_lines import _union, leaf_key
+    have = {id(m) for _leaf, m in a} | {(leaf_key(leaf), m.start, m.end) for leaf, m in a if leaf is not None}
+    extra = [(leaf, m) for leaf, m in b if id(m) not in have and (leaf is None or
+                                                                  (leaf_key(leaf), m.start, m.end) not in have)]
+    if not extra:
+        return a
+    every, keys = a + extra, {leaf_key(leaf) for leaf, _m in extra if leaf is not None}
+    by: dict = {}
+    for i, (leaf, m) in enumerate(every):
+        if leaf is not None and leaf_key(leaf) in keys:
+            by.setdefault(leaf_key(leaf), []).append((m.start, i, leaf, m))
+    gone, unions = set(), []
+    for spans in by.values():
+        spans.sort(key=lambda s: (s[0], s[1]))
+        chain, hi = [], -1
+        for s in spans + [None]:
+            if chain and (s is None or s[3].start >= hi):
+                if len(chain) > 1:
+                    gone.update(c[1] for c in chain)
+                    leaf = chain[0][2]
+                    unions.append((leaf, _union(chain[0][3], chain[0][3].start, hi, [c[3] for c in chain[1:]],
+                                                leaf.value)))
+                chain = []
+            if s is not None:
+                hi = max(hi, s[3].end) if chain else s[3].end
+                chain.append(s)
+    return [p for i, p in enumerate(every) if i not in gone] + unions
 
 
 def _lone_last(run, out: list, every: list, lab, channel: str, deadline, path: str = "") -> list:
