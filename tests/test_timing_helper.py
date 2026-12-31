@@ -57,7 +57,10 @@ def scripted(small, big, *, warm=0.0, big_first=0.0, **limits):
     """assert_linear on a scripted call: `small` are the costs of the three small batches (each over the batch time,
     so one call each), `big` the costs of the two timed large calls. Returns (result, the sizes in call order)."""
     clock = _Clock()
-    script = _Script(clock, {WARM: [warm], SMALL: list(small), BIG: [big_first, *big]})
+    small, big = list(small), list(big)
+    small += [small[-1]] * (5 - len(small))   # the two extra turns over the bound repeat the last cost
+    big += [big[-1]] * (4 - len(big))
+    script = _Script(clock, {WARM: [warm], SMALL: small, BIG: [big_first, *big]})
     case = unittest.TestCase()
     with mock.patch.object(_timing, "time", clock):
         try:
@@ -119,6 +122,68 @@ class ScriptedAssertLinearTests(unittest.TestCase):
             with self.subTest(big=big):
                 self.assertEqual(self.passes([self.S] * 3, big), (self.S, 0.5))
         self.fails([self.S] * 3, [2.0, 2.0])
+
+    def test_over_the_bound_two_more_rounds_run_and_a_wave_that_passes_clears(self):
+        # #293: a wave of load met the large input in the first two turns only
+        result, calls = scripted([self.S] * 5, [2.0, 2.0, 2.0, 0.5])
+        self.assertEqual(calls, ORDER + [SMALL, BIG, SMALL, BIG])
+        self.assertEqual(result, (self.S, 0.5))
+        result, calls = scripted([self.S] * 4, [2.0, 2.0, 0.5])
+        self.assertEqual(calls, ORDER + [SMALL, BIG])
+        self.assertEqual(result, (self.S, 0.5))
+
+    def test_a_call_over_the_bound_in_every_round_fails_by_the_growth_bound(self):
+        # Gate A: 2 s is 32 times, under the hang limit, so only the growth bound rejects it
+        result, calls = scripted([self.S] * 5, [2.0] * 4)
+        self.assertIsNone(result)
+        self.assertEqual(calls, ORDER + [SMALL, BIG, SMALL, BIG])
+
+    def test_a_round_does_not_pass_a_quadratic_call_on_a_slow_small_input_or_on_the_slack(self):
+        # Gate A: the small batches read 0.1 s (a clean 0.0625 s), the large 6 s, then a clean 4 s (64 times): the
+        # round judges 4 s against 16 times its own small input, 1.6 s, and fails
+        self.assertIsNone(scripted([0.1] * 5, [6.0, 6.0, 4.0, 4.0], hang=10.0)[0])
+        # a slower small sample in a round does not raise the bound
+        self.assertIsNone(scripted([self.S] * 3 + [0.1, 0.1], [2.0, 2.0, 1.5, 1.5])[0])
+
+    def test_a_round_never_judges_against_a_small_sample_larger_than_before(self):
+        # Gate A round 2: an 18-times call (1.125 s on 62.5 ms) fails the first turns; a retry small sample 18.75 %
+        # slower must not raise the bound to 1.1875 s
+        self.assertIsNone(scripted([self.S] * 3 + [0.07421875] * 2, [1.125] * 4)[0])
+
+    def test_a_round_has_no_slack(self):
+        # 1 + 1/32 s on 62.5 ms fits only with the slack; the first turns fail it at 2 s, the rounds do not pass it
+        self.assertIsNone(scripted([self.S] * 5, [2.0, 2.0, 1 + 1 / 32, 1 + 1 / 32])[0])
+        self.assertIsNotNone(scripted([self.S] * 5, [2.0, 2.0, 0.7, 0.7])[0])
+
+    def test_a_round_is_stricter_than_the_first_turns(self):
+        # Gate A round 3: an 18-times call (1.125 s) with every small sample 15 % slow (71.9 ms) and a clean large call
+        # in the round: 16 times would pass it, 12 times does not
+        self.assertIsNone(scripted([0.071875] * 5, [1.26, 1.26, 1.125, 1.125])[0])
+        self.assertIsNone(scripted([self.S] * 5, [2.0, 2.0, 0.76, 0.76])[0])
+
+    def test_a_round_refuses_a_large_call_that_reads_as_no_time(self):
+        # Gate A round 3: a coarse clock read a 64-times call as 0 s in the round
+        self.assertIsNone(scripted([self.S] * 5, [2.0, 2.0, 0.0, 0.0])[0])
+        self.assertIsNone(scripted([self.S] * 5, [2.0, 2.0, 0.24, 0.24])[0])
+        self.assertIsNotNone(scripted([self.S] * 5, [2.0, 2.0, 0.25, 0.25])[0])
+
+    def test_a_round_takes_a_faster_small_sample(self):
+        # Gate A round 3: 0.125 s small first, then 0.0625 s in the round: the bound is 12 times 0.0625 s
+        self.assertIsNone(scripted([0.125] * 3 + [0.0625] * 2, [2.5, 2.5, 1.4, 1.4])[0])
+        # Gate B round 3: the round's own slower sample does not raise the bound (12 times 62.5 ms is 0.75 s), and
+        # its faster sample lowers it (12 times 55 ms is 0.66 s)
+        self.assertIsNone(scripted([self.S] * 3 + [0.07421875] * 2, [2.0, 2.0, 0.85, 0.85])[0])
+        self.assertIsNone(scripted([self.S] * 3 + [0.055] * 2, [2.0, 2.0, 0.7, 0.7])[0])
+
+    def test_a_round_call_that_waits_fails_the_wall_limit(self):
+        result, _calls = scripted([self.S] * 5, [2.0, 2.0, (0.5, 8.0)])
+        self.assertIsNone(result)
+
+    def test_a_retry_never_overturns_the_hang_limit(self):
+        # Gate A: both large calls over 3 s fail at once; no round runs
+        result, calls = scripted([0.18] * 5, [3.125, 3.125, 2.875, 2.875])
+        self.assertIsNone(result)
+        self.assertEqual(calls, ORDER)
 
     def test_the_warm_up_and_the_first_large_call_are_not_counted(self):
         self.passes([self.S] * 3, [0.5, 0.5], warm=100.0)
