@@ -953,7 +953,35 @@ def admitted(detector, obj, channel: str, numbers: bool, found: list, later: lis
     union replaced; the new values spread as found (exact), into free characters only (_spread_exact: one lookup per
     place of a first run and shape of a value). A string is known by leaf_key. Past the deadline it raises
     ScanIncomplete with `found`, the unions so far and their spread; its `read` leaves out each string that a hit
-    waits for or a spread may reach: one whose runs meet those of a hit (codex round 5)."""
+    waits for or a spread may reach: one whose runs meet those of a hit (codex round 5). The hits after a label line
+    (#314, field_lines._LEAD) come last of all, after every union and spread, into their own string only (_lead_last).
+    """
+    from .field_lines import _LEAD
+    lead = [(leaf, m) for leaf, m, lone in later if lone == _LEAD]
+    rest = [x for x in later if x[2] != _LEAD]
+    out = _admitted(detector, obj, channel, numbers, found, rest, kwargs) if rest else found
+    return _lead_last(out, lead) if lead else out
+
+
+def _lead_last(out: list, lead: list) -> list:
+    """#314: each hit after a label line that falls on characters of its string that `out` leaves free; it does not
+    spread (a spread of these values could take a place before a value of before, and cost one shape per value)."""
+    from .field_lines import _Taken, leaf_key
+    taken: dict = {}
+    for leaf, m in out:
+        if leaf is not None:
+            taken.setdefault(leaf_key(leaf), []).append((m.start, m.end))
+    marks, add, leaves_of = {}, [], {leaf_key(leaf): leaf for leaf, _m in out if leaf is not None}
+    for leaf, m in lead:
+        k = leaf_key(leaf)
+        if k not in marks:
+            marks[k] = _Taken(taken.get(k, ()), len(leaf.value) + 1)
+        if marks[k].take(m.start, m.end):
+            add.append((leaves_of.get(k, leaf), m))
+    return out + add
+
+
+def _admitted(detector, obj, channel: str, numbers: bool, found: list, later: list, kwargs: dict) -> list:
     from .field_lines import before_tag, leaf_key, record_union, replaced
     deadline = kwargs.get("deadline")
     ours = {leaf_key(leaf): leaf for leaf, _m, _lone in later}   # one leaf per string: the spread knows it by it
