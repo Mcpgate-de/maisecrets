@@ -252,7 +252,8 @@ class AKeyValueLineAtAFieldStart(unittest.TestCase):
         def run(obj):
             got = leaves.findings_by_leaf(self.d, obj, "tool", label=lambda path: str(path[-1]))
             self.assertEqual(len(got), len(obj))
-        assert_linear(self, run, make, 2048, wall=20.0)
+        # 1,024 fields: about 0.4 ms each on a laptop, and a Windows runner took over 3 s (the hang bound) for 2,048
+        assert_linear(self, run, make, 1024, wall=20.0)
 
 
 if __name__ == "__main__":
