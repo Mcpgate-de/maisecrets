@@ -147,9 +147,22 @@ def drop_codes(session: str) -> None:
         _save(data)
 
 
+# #209: an entry for the real host name did not cover the alias of the ssh config, and consent asks came again
+_AS_WRITTEN = ("An approval and an autonomous host hold for the host as maisecrets names it in this message "
+               "([user@]host[:port]): "
+               "an alias of your ssh config and the real host name are two entries. A session approval covers the "
+               "other members of its host group; the autonomous list covers them only when its entry is the group's "
+               "name. ")
+
+
+def unread_form(c: dict) -> bool:
+    """Whether an ask is for a form the hook cannot read (the first branch of ask_text)."""
+    return c["kind"] == "unknown" or not c["hosts"]
+
+
 def ask_text(c: dict, n: int = 1) -> str:
     """The question of a Claude Code ask for an ssh write (hooks._consent_ask_text counts n)."""
-    if c["kind"] == "unknown" or not c["hosts"]:
+    if unread_form(c):
         return (f"maisecrets: this command starts ssh in a form the hook cannot read ({c['why']}). Allow it only if "
                 "you know what it does on the remote side. The next one asks again.")
     named = ", ".join(c["named"])
@@ -164,7 +177,7 @@ def ask_text(c: dict, n: int = 1) -> str:
                 f"maisecrets: allow ssh {c['named'][0]}. A yes allows only this command. "
                 f"Approve this ssh command? maisecrets cannot check it as read-only ({c['why']}). "
                 "For a host where the AI may always work without asking: "
-                f"maisecrets: ssh autonomous {c['named'][0]}. "
+                f"maisecrets: ssh autonomous {c['named'][0]}. " + _AS_WRITTEN +
                 "The deny list (mkfs, dd to a device, rm -rf /) always stays on.")
     # the first sentence says what a yes means: this command only. The window is a separate, typed act
     return (f"maisecrets: approve this ssh command to {named}? maisecrets cannot check it as read-only "
@@ -172,5 +185,5 @@ def ask_text(c: dict, n: int = 1) -> str:
             f"To let such commands to {named}{group} run without asking for "
             f"{hours} hours in this session, send this as your own prompt: "
             f"maisecrets: allow ssh {c['named'][0]}. For a host where the AI may always work without asking: "
-            f"maisecrets: ssh autonomous {c['named'][0]}. "
+            f"maisecrets: ssh autonomous {c['named'][0]}. " + _AS_WRITTEN +
             "The deny list (mkfs, dd to a device, rm -rf /) always stays on.")

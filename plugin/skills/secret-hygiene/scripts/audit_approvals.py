@@ -268,8 +268,8 @@ def sources(names: Names) -> list[Source]:
     cdir, clabel = claude_dir()
     out = [Source(cdir / n, f"{clabel}/{n}", "Claude Code", "user settings")
            for n in ("settings.json", "settings.local.json")]
-    # the client config: `.claude.json` in CLAUDE_CONFIG_DIR, else in the home (the rule of maisecrets/vault_refs.py
-    # global_file, copied: the standalone skill zip has no vault_refs), its `-custom-oauth` form, the legacy
+    # the client config: `.claude.json` in CLAUDE_CONFIG_DIR, else in the home (the rule of maisecrets/mcp_servers.py
+    # global_file, copied: the standalone skill zip has no mcp_servers), its `-custom-oauth` form, the legacy
     # `.config.json` of the config dir, and the copies the client keeps in `backups/`
     if os.environ.get("CLAUDE_CONFIG_DIR"):
         home, hlabel = cdir, clabel

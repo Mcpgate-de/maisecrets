@@ -1030,7 +1030,7 @@ const LOGIN_FILL = /^\/maisecrets:sref login [A-Za-z0-9_.-]{1,64}$/
 const boxEmpty = async ($) => ((await $.prompt.read())?.text ?? '').trim() === ''
 
 // claude.ai connectors that showed references this session: each is asked once, at the end of a turn, for its
-// gateway. Its answer is a proposal only: the person's login for it binds the connector (vault_refs.propose_connector)
+// gateway. Its answer is a proposal only: the person's login for it binds the connector (mcp_servers.propose_connector)
 const connectorsDue = new Set()
 const connectorsAsked = new Set()
 const CONNECTOR_NAME = /^claude_ai_[A-Za-z0-9_-]{1,64}$/
@@ -1474,7 +1474,9 @@ function drawSettings($, e) {
       } else if (it.list) {
         // a list: its entries, and the prompt box for a change (the person types the folder, host or file)
         cells.push(h(Box, { marginRight: 1, flexShrink: 1, key: 'v' },
-          h(Text, { bold: true, wrap: 'truncate-end' }, it.value + (it.mark ? ` ${it.mark}` : ''))))
+          // the hosts ssh may change freely show whole: a cut list hid whether an alias is in it (#209)
+          h(Text, { bold: true, wrap: it.key === 'ssh_autonomous_hosts' ? 'wrap' : 'truncate-end' },
+            it.value + (it.mark ? ` ${it.mark}` : ''))))
         cells.push(h(Box, { marginRight: 1, flexShrink: 0, key: 'add' }, h(Button, { key: `add:${it.key}`,
           label: 'add…', onPress: () => fillPrompt($, `maisecrets: set ${it.key} add `) })))
         if (it.count > 0) {
@@ -2201,6 +2203,10 @@ function resultTexts(block) {
 }
 // true when the block holds anything but text (an image, a document): the scan reads text only
 const hasMedia = (block) => Array.isArray(block.content) && block.content.some(c => c?.type !== 'text')
+// #255: a ToolSearch row of tool definitions only (no text to check): the API refuses any block next to them, so the
+// row stays as it is
+const definitionsOnly = (e, block) => e?.origin?.tool === 'ToolSearch' && Array.isArray(block?.content) &&
+  block.content.length > 0 && block.content.every(c => c?.type === 'tool_reference')
 
 function withTexts(block, texts, note) {
   if (typeof block.content === 'string') return { ...block, content: (note ? note + '\n\n' : '') + texts[0] }
@@ -2304,7 +2310,7 @@ async function secondNet($, e, next) {
   let passed = 0
   for (let i = 0; i < content.length; i++) {
     const b = content[i]
-    if (b?.type !== 'tool_result' || refused(session, b)) continue
+    if (b?.type !== 'tool_result' || refused(session, b) || definitionsOnly(e, b)) continue
     let r = null
     try { r = await passingReceipt($, session, b) } catch { r = null }
     if (r) { usePassed($, r, r.checkedAt, session); passed += 1; continue }
@@ -2529,7 +2535,8 @@ function registerSecondNet(on) {
     // the hook threw or ran out of its budget: a row it passed on stays; one it did not goes on withheld
     if (next.called) return next(e)
     const content = Array.isArray(e?.message?.content) ? e.message.content : []
-    return next({ ...e, message: { ...e.message, content: content.map(b => b?.type === 'tool_result' ? withheld(b) : b) } })
+    const held = (b) => b?.type === 'tool_result' && !definitionsOnly(e, b) ? withheld(b) : b
+    return next({ ...e, message: { ...e.message, content: content.map(held) } })
   })
 }
 

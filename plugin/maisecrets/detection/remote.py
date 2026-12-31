@@ -27,6 +27,7 @@ names none, so the version is only as true as that setting."""
 from __future__ import annotations
 
 import bisect
+import contextlib
 import hashlib
 import hmac
 import ipaddress
@@ -34,11 +35,12 @@ import json
 import math
 import queue
 import re
+import unicodedata
 import secrets
 import socket
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from urllib.parse import urlsplit
 from . import timing as _timing
 from .wordlists import words as _words
@@ -52,6 +54,9 @@ OVERLAP = 200                # characters a piece reads past each cut, so a name
 # the time a piece is expected to take before one of the same text was measured: 60 ms per 1,000 characters (the
 # reference host, docs/NER-EXPERIMENT.md "The wait grows with the text") times 1.5; it decides whether a retry fits
 ESTIMATE_MS_PER_1000, ESTIMATE_SAFETY = 60.0, 1.5
+TIMEOUT_HEADER = "X-Request-Timeout-Ms"   # the milliseconds the caller still waits; a service may drop what is late
+# kept back from it for the way of the answer: a local service, any other; at most a quarter of the time left
+ANSWER_MARGIN_S = (0.02, 0.05)
 RETRY_MIN_S = 0.05            # the shortest wait a refusal's Retry-After can ask for
 # the most requests of one text a detector sends at once (#105): a service on this computer takes 3 (the container
 # runs 4 workers; one stays for the prompt and the other sessions); a gateway says its own number (`ner_parallel`)
@@ -80,6 +85,7 @@ class RemoteStatus:
     checked_to: int = 0
     total: int = 0
     cached: int = 0     # characters of the text answered from a line cache (line_cache.ask, #192)
+    late: int = 0       # characters of a text the service refused because it cannot finish in time (#200)
 
     @property
     def available(self) -> bool:
@@ -337,10 +343,11 @@ class RemoteDetector:
         return RemoteStatus(self.format, self.model, state, reason, added, ms, checked_to, total)
 
     # ------------------------------------------------------------------ wire --
-    def _request(self, body: bytes, deadline: float, gate: dict | None = None) -> bytes:
+    def _request(self, body: bytes, deadline: float, gate: dict | None = None, skip=None) -> bytes:
         """The answer of one POST (name lookup, connect, send, headers, body), or an exception. ask() runs it, the
-        reading of the answer and the choice of spans in one thread that it leaves at the deadline."""
-        return self._exchange(body, deadline, gate)
+        reading of the answer and the choice of spans in one thread that it leaves at the deadline.
+        `skip()`, asked under the gate's lock right before the text goes out: True when nobody needs it any more."""
+        return self._exchange(body, deadline, gate, skip)
 
     def _connection(self, left: float, pin: dict | None = None):
         """(connection, target). A host name is looked up here, and without allow_network every address it gives must
@@ -405,23 +412,34 @@ class RemoteDetector:
         finally:
             conn.close()
 
-    def _exchange(self, body: bytes, deadline: float, gate: dict | None = None) -> bytes:
+    def _exchange(self, body: bytes, deadline: float, gate: dict | None = None, skip=None) -> bytes:
         conn, target = self._connection(max(0.001, deadline - time.monotonic()), gate)
         if self.format == "presidio" and not target.rstrip("/").endswith("/analyze"):
             target = target.rstrip("/") + "/analyze"
         try:
-            headers = {"Content-Type": "application/json"}
+            # the steps of conn.request(): the target is checked first, then the connection stands, and only then the
+            # time left is read, so a TLS handshake is not counted as the service's time (#200)
+            conn.putrequest("POST", target)
+            conn.putheader("Content-Type", "application/json")
+            conn.putheader("Content-Length", str(len(body)))
             if self.__bearer:
-                headers["Authorization"] = "Bearer " + self.__bearer
-            if gate is None:
-                conn.request("POST", target, body=body, headers=headers)
-            else:
-                # the text goes out only under the lock that ask() takes when it gives up: after ask() said timeout,
-                # nothing is sent, however late this thread runs on (codex review of #1699)
-                with gate["lock"]:
-                    if gate["cancelled"] or time.monotonic() > deadline:
-                        raise TimeoutError
-                    conn.request("POST", target, body=body, headers=headers)
+                conn.putheader("Authorization", "Bearer " + self.__bearer)
+            if conn.sock is None:
+                conn.connect()
+            # the text goes out only under the lock that ask() takes when it gives up: after ask() said timeout,
+            # nothing is sent, however late this thread runs on (codex review of #1699)
+            with gate["lock"] if gate is not None else contextlib.nullcontext():
+                if gate is not None and gate["cancelled"]:
+                    raise TimeoutError
+                if skip is not None and skip():
+                    raise _Skipped       # an earlier piece failed while this one connected
+                left = deadline - time.monotonic()
+                tell = int((left - min(ANSWER_MARGIN_S[0 if is_local(self.url) else 1], left / 4)) * 1000)
+                if tell < 1:
+                    raise TimeoutError   # no answer can come back in time: the text does not go out
+                conn.sock.settimeout(left)
+                conn.putheader(TIMEOUT_HEADER, str(tell))
+                conn.endheaders(body)
             if conn.sock is not None:
                 conn.sock.settimeout(max(0.001, deadline - time.monotonic()))
             resp = conn.getresponse()
@@ -463,6 +481,7 @@ class RemoteDetector:
             conn.close()
 
     def _body(self, text: str, kind: str | None = None) -> bytes:
+        text = re.sub("[\ud800-\udfff]", "\ufffd", text)   # no UTF-8 form; one code point (#268)
         doc = {"inputs": text} if self.format == "hf" else {"text": text, "language": self.language}
         if self.format == "hf" and kind in KINDS:
             doc["kind"] = kind      # top level: a service that does not know it ignores it (the gateway's parse)
@@ -504,7 +523,7 @@ class RemoteDetector:
 
     # ------------------------------------------------------------------- ask --
     def ask(self, text: str, occupied: list, deadline: float | None = None, kind: str | None = None,
-            cache=None) -> tuple:
+            cache=None, hide=()) -> tuple:
         """(spans, status) for one text. `occupied`: (start, end) of the deterministic findings; they go out as filler
         and no span may overlap one. Each span is (start, end, type, score), widened to whole words, in the order of
         the answers. Never raises, and never takes longer than the deadline: the request, the reading of the answer
@@ -513,8 +532,10 @@ class RemoteDetector:
         the proof) waits at most `timeout`; `deadline`, when given, ends the whole text, all its pieces and retries,
         earlier than their caps when it comes first (#105). Without a deadline the whole text gets `timeout`.
         `kind` ("prompt" or "result"): sent as a top-level field of an hf request, for a service that orders by it.
-        `cache`: a line_cache.LineCache; the lines it answered before are not sent again (#192)."""
-        if cache is not None:
+        `cache`: a line_cache.LineCache; the lines it answered before are not sent again (#192). `hide`: (start, end)
+        spans that go out as filler like `occupied` but do not keep a span out: the private key parts, which come
+        after the answer (#236); a text with such a span skips the cache."""
+        if cache is not None and not hide:
             from . import line_cache
             return line_cache.ask(self, text, occupied, deadline, kind, cache)
         if not _CONNECTIONS and deadline is None:
@@ -547,10 +568,10 @@ class RemoteDetector:
                 # `\r\nAlexander` was the word nAlexander to it, #39); each span comes back in the offsets of the text.
                 # The cuts are made here too, on the characters: a cut inside an escape would bring #39 back
                 plain, starts, ends = unescape_json(text)
-                occ = occupied if starts is None else [(bisect.bisect_right(ends, a), bisect.bisect_left(starts, b))
-                                                       for a, b in occupied]
+                occ, hid = ([(bisect.bisect_right(ends, a), bisect.bisect_left(starts, b)) for a, b in spans]
+                            if starts is not None else list(spans) for spans in (occupied, hide))
                 sent = list(plain)
-                for a, b in occ if self.mask else ():
+                for a, b in occ + hid if self.mask else ():
                     sent[a:b] = FILLER * (b - a)       # occupied over a cut: each piece gets its own part as filler
                 sent_text = "".join(sent)
                 # each request waits at most `timeout` from its start, the first one from the start of ask() (the
@@ -579,6 +600,10 @@ class RemoteDetector:
                 halt = {"first": None}         # the lowest piece that failed so far: no later piece sends after it
                 halt_lock = threading.Lock()
 
+                def behind(n: int) -> bool:
+                    first = halt["first"]
+                    return first is not None and first < n
+
                 def piece(n: int, p: int, e: int) -> tuple:
                     """(the spans of the service in the offsets of the piece, its cap) for piece n, or an exception."""
                     body = self._body(sent_text[p:e], kind)
@@ -591,12 +616,11 @@ class RemoteDetector:
                         # checked_to. A piece before the failed one still runs, as it would one after the other
                         if gate["cancelled"]:
                             raise TimeoutError
-                        first = halt["first"]
-                        if first is not None and first < n:
+                        if behind(n):
                             raise _Skipped
                         try:
                             _timing.ner_count(st, calls=1, chunks=0 if retried else 1, piece=n, stage="ner_request")
-                            raw = self._request(body, piece_cap, gate)
+                            raw = self._request(body, piece_cap, gate, lambda: behind(n))
                             break
                         except _HttpStatus as exc:
                             # Retry-After once per piece, only for `busy` (the one client slot frees in a second;
@@ -699,6 +723,13 @@ class RemoteDetector:
         else:
             exc = box.get("error")
             why = "" if exc is None else _why(exc)
+            if exc is not None:
+                # a piece that still connects sends nothing after this answer. Who holds the lock for longer sends
+                # already, and a send that stalls must not hold the answer back
+                held = gate["lock"].acquire(timeout=0.05)
+                gate["cancelled"] = True
+                if held:
+                    gate["lock"].release()
         kept, checked = box["progress"]
         kept = list(kept)
         # the deadline (the caller's, or `timeout` for the whole text) stopped it, not a refusal or a request's own cap
@@ -712,7 +743,8 @@ class RemoteDetector:
             # the checked pieces keep their spans; the rest of the text got the rules alone
             return kept, self.status("partial", why or "answer", added=len(kept), ms=_ms(t0), checked_to=checked,
                                      total=total)
-        return [], self.status("unavailable", why or "answer", ms=_ms(t0), total=total)
+        status = self.status("unavailable", why or "answer", ms=_ms(t0), total=total)
+        return [], replace(status, late=total) if not cut and _refused_late(box.get("error")) else status
 
     @staticmethod
     def _keep(text: str, spans: list, occupied: list, deadline: float) -> list:
@@ -773,8 +805,13 @@ class _Keeper:
             s, e = self.words.widen(s, e)
             if s >= e:
                 continue                          # white space only: no word to take
+            ghost = False
             if type_ == "NAME" and is_no_person_in(self.text, s, e, brand=not self._after_a_name(s, name_ends)):
-                continue                          # a product, a greeting, a UI label word or a company is no person
+                if not _is_mixed_acronym(self.text[s:e]):
+                    continue                      # a product, a greeting, a UI label word or a company is no person
+                # #315: it holds its place as before, so a wider span that overlaps it never takes the place of a
+                # span kept beside it
+                ghost = True
             if _overlaps(self.occ, self.ends, s, e):
                 continue
             taken = self.taken
@@ -782,7 +819,8 @@ class _Keeper:
             if (i > 0 and taken[i - 1][1] > s) or (i < len(taken) and taken[i][0] < e):
                 continue
             taken.insert(i, (s, e))
-            kept.append((s, e, type_, score))
+            if not ghost:
+                kept.append((s, e, type_, score))
         return kept
 
     def _after_a_name(self, s: int, name_ends: set) -> bool:
@@ -805,6 +843,11 @@ def _cut_at(exc: BaseException, cap: float, deadline: float) -> None:
             pass
 
 
+def _refused_late(exc: BaseException | None) -> bool:
+    """The service said at once that the text cannot finish in the time left (TIMEOUT_HEADER)."""
+    return isinstance(exc, _HttpStatus) and exc.args[:2] == (503, "deadline")
+
+
 def _why(exc: BaseException) -> str:
     """The reason of an unavailable status for the error of one request."""
     if isinstance(exc, (TimeoutError, socket.timeout)):
@@ -821,6 +864,8 @@ def _why(exc: BaseException) -> str:
         reason = {403: "forbidden", 413: "too_long", 429: "rate_limited", 503: "busy", 504: "timeout"}.get(code, "http")
         if error == "busy":
             reason = "busy"                  # 429 {"error": "busy"}: the one client slot, not the quota
+        elif _refused_late(exc):
+            reason = "timeout"               # the text could not finish in the time left (TIMEOUT_HEADER, #200)
         elif code == 503 and error:
             # a 503 with another error (temporarily_unavailable: the gateway's store; ner_unavailable: no service) is
             # an outage, not a busy slot: its own reason, and no retry. Only a 503 without an error is an older
@@ -980,13 +1025,33 @@ def is_no_person(span: str) -> bool:
     """Whether a NAME span is no person: a product name (is_product_name), a word of
     GREETING_WORDS, of UI_LABEL_WORDS, of RUNNER_WORDS or of NEVER_A_NAME alone, a hook label (is_hook_label), a
     path of folder names (is_path_words), a span with a digit, a word of ACRONYMS alone in capitals or after an
-    initial, or a greeting phrase (is_greeting_phrase). Public since 0.9.8: a caller that applies the spans itself
-    drops these, the same rule as the remote path here (#41)."""
+    initial, a short mixed-case acronym (_is_mixed_acronym), or a greeting phrase (is_greeting_phrase). Public since
+    0.9.8: a caller that applies the spans itself drops these, the same rule as the remote path here (#41)."""
     word = span.strip().lower()
     return (is_product_name(span) or word in GREETING_WORDS or word in UI_LABEL_WORDS
             or word in RUNNER_WORDS or word in NEVER_A_NAME or _is_acronym(span) or is_hook_label(span)
-            or is_path_words(span)
+            or is_path_words(span) or _is_mixed_acronym(span)
             or _has_digit(span) or _is_initial_and_acronyms(span) or is_greeting_phrase(span))
+
+
+def _is_mixed_acronym(span: str) -> bool:
+    """One word of 4 or 5 letters with at least 3 capitals and a small letter ("SSoT", "DBaaS", "APIs"; #315). A
+    surname in capitals after a small prefix stays a name ("McKAY", "LeROY", "hÁRA": small letters, then only
+    capitals). The gold person names of the Nemotron PII test split (143,639, title case) have 0 of this shape; with
+    2 capitals ("SaaS", a name with a capital inside) they have 19, so that stays a name. A surname in capitals with
+    a plural s ("LEEs") has the shape of "APIs" and is dropped too."""
+    word = span.strip().strip("()[].,:;").strip()
+    if len(word) > 20:   # 5 letters with their marks at most: NFC of a long text costs more in old Pythons
+        return False
+    word = unicodedata.normalize("NFC", word)
+    if not (4 <= len(word) <= 5 and word.isalpha() and all(c.isupper() or c.islower() for c in word)):
+        return False
+    # a letter outside ASCII counts as a capital: an upper-casing of ASCII only leaves it small (MUÑOZ, GROß)
+    shape = "".join("U" if c.isupper() or not c.isascii() else "l" for c in word)
+    return shape.count("U") >= 3 and "l" in shape and _CAPS_SURNAME_RE.fullmatch(shape) is None
+
+
+_CAPS_SURNAME_RE = re.compile(r"U?l+U{2,}")   # Mc, Le, De, Du, h before a surname in capitals
 
 
 def _has_digit(span: str) -> bool:
@@ -1153,6 +1218,35 @@ def is_import_target(text: str, start: int, end: int) -> bool:
             and _IMPORT_TAIL_RE.match(text, end) is not None)
 
 
+# an HTTP auth scheme word (RFC 9110 11.1: any case) and the stand-in of a masked credential after it, behind spaces or
+# tabs (#243): the key of a secret (SECRET_c1 of the plugin, SECRET_1 of the gateway, a hint after a colon), a Sensitive
+# Reference of a credential kind, or the gateway's pseudonym of a credential (<CREDENTIAL_ and 12 hex digits). Any other
+# placeholder (an e-mail, a name) after the word is no evidence. The pseudonym types: pii_scrubber.py pseudonymize_pii
+# (a SECRET_PATTERNS key, a credential key of PII_PATTERNS, `credential` for a positional value such as an auth scheme
+# value), never a personal one (EMAIL, PHONE, IBAN, IP). A late pass of the gateway may put such a pseudonym in place
+# of the kind and id of a Sensitive Reference (sref:<API_KEY_ and 12 hex digits>)
+_CREDENTIAL_PSEUDONYMS = (
+    "CREDENTIAL API_KEY JWT OAUTH_TOKEN AWS_KEY GITHUB_TOKEN GITHUB_FINE_GRAINED_PAT NPM_TOKEN SLACK_TOKEN STRIPE_KEY "
+    "GOOGLE_API_KEY GITLAB_PAT GITLAB_TOKEN LLM_API_KEY GATEWAY_TOKEN GATEWAY_HANDOVER_TOKEN").split()
+_AUTH_SCHEME_WORDS = frozenset("bearer basic digest negotiate token oauth apikey x-api-key".split())
+_CREDENTIAL_PSEUDONYM = (r"<(?:" + "|".join(sorted(_CREDENTIAL_PSEUDONYMS, key=len, reverse=True))
+                         + r")_[0-9a-f]{12}>")
+_STAND_IN_AFTER_RE = re.compile(
+    r"[ \t]+(?:\u27e6(?:SECRET_c?[1-9][0-9]{0,8}(?::[^\u27e6\u27e7\n]{1,200})?"
+    r"|sref:(?:(?:secret|credential|token|password|api_key):(?:[A-Za-z0-9_-]{20,128})|" + _CREDENTIAL_PSEUDONYM + r")"
+    r"(?::[^\u27e6\u27e7\r\n\u2028\u2029]{1,256})?)\u27e7"   # placeholder.py "sref", its kind narrowed
+    r"|" + _CREDENTIAL_PSEUDONYM + r")")
+
+
+def is_auth_scheme_before_stand_in(text: str, start: int, end: int) -> bool:
+    """Whether the NAME span text[start:end] is an auth scheme word (Bearer, basic, TOKEN) with the stand-in of a
+    masked credential right after it (_STAND_IN_AFTER_RE). The name service took `Bearer` before a placeholder for a
+    person (#243). "Token" in a sentence, before another placeholder or after a title (Mr Token) stays a name."""
+    return (text[start:end].lower() in _AUTH_SCHEME_WORDS
+            and _STAND_IN_AFTER_RE.match(text, end) is not None
+            and not _TITLE_BEFORE_RE.search(text, max(0, start - _TITLE_LOOKBACK), start))
+
+
 def is_no_person_in(text: str, start: int, end: int, brand: bool = True) -> bool:
     """The whole rule of the remote path for the NAME span text[start:end]: is_no_person, or a context the text
     shows (is_company_name, is_product_tail, is_hook_label_tail, is_tool_in_context, is_path_segment,
@@ -1162,6 +1256,8 @@ def is_no_person_in(text: str, start: int, end: int, brand: bool = True) -> bool
     stays a name."""
     if is_product_name(text[start:end]) and _TITLE_BEFORE_RE.search(text, max(0, start - _TITLE_LOOKBACK), start):
         return False
+    if brand and is_auth_scheme_before_stand_in(text, start, end):
+        return True                   # not right after another name span: a surname Basic after a first name stays
     return (is_no_person(text[start:end]) or is_company_name(text, start, end)
             or is_product_tail(text, start, end) or is_hook_label_tail(text, start, end)
             or is_tool_in_context(text, start, end) or is_path_segment(text, start, end)

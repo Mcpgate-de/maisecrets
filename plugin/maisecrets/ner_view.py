@@ -66,6 +66,11 @@ def today_check(now: float | None = None) -> Check:
     rules = c.get("rules", 0)
     whys = sorted(((v, k[4:]) for k, v in c.items() if k.startswith("why:")), reverse=True)
     top = f" ({whys[0][0]} {_WHY.get(whys[0][1], whys[0][1])})" if whys and rules else ""
+    steps = sorted(((v, k[5:]) for k, v in c.items() if k.startswith("step:")), reverse=True)
+    # the step that used the time: the discovery asks the gateway, the login reads the store, the token reads the
+    # store and may ask the gateway for a new token
+    where = " (" + ", ".join(f"{n} late in the {s}" for n, s in steps) + ")" if steps and rules else ""
+    top += where
     cache = (f", line cache: {ner_setup.cache_share(c)} % of the characters not sent"
              if c.get("cached") and c.get("chars") else "")
     if rules >= RULES_MIN and rules >= RULES_SHARE * total:
@@ -74,7 +79,7 @@ def today_check(now: float | None = None) -> Check:
     fact = f"{total - rules - part} of {total} texts checked by the service"
     if part:
         fact += f", {part} in part ({c.get('partial_share', 0) // part} % on average)"
-    return Check("ok", "today", fact + (f", {rules} rules alone" if rules else "") + cache, None, None)
+    return Check("ok", "today", fact + (f", {rules} rules alone{where}" if rules else "") + cache, None, None)
 
 
 def _local_checks(f: dict, code: int) -> list:

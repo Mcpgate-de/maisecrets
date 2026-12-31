@@ -32,7 +32,7 @@ class Unsupported(ValueError):
 
 def entropy(s: str) -> float:
     """Shannon entropy over the bytes, as betterleaks computes it (bits per byte)."""
-    b = s.encode("utf-8")
+    b = s.encode("utf-8", "surrogatepass")
     if not b:
         return 0.0
     n = len(b)
@@ -249,7 +249,7 @@ def _eval(node, env: dict) -> Any:
         if name == "matchesAny":
             return any(rx.search(args[0]) for rx in args[1].compiled())
         if name == "equalsAnySha256":
-            return hashlib.sha256(args[0].encode("utf-8")).hexdigest() in args[1]
+            return hashlib.sha256(args[0].encode("utf-8", "surrogatepass")).hexdigest() in args[1]
     raise Unsupported(f"node {op}")
 
 

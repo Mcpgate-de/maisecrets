@@ -30,7 +30,7 @@ machine, and the output comes back masked again. More examples: [What it looks l
   own NER.
 - **PDFs and images:** a PDF goes to the model as masked text only, or you are asked first.
 - **Local and deterministic:** no model, no telemetry, no network request except for a service you set
-  up: a name service, a gateway, or a server with [vault references](docs/ADMIN.md#vault-references).
+  up: a name service or a gateway.
 
 ## Install
 
@@ -167,7 +167,7 @@ In Claude Code, maisecrets also loads a mod, `claude-mod/maisecrets-mod.mjs`. Th
   action), with the session id and, for a prompt, the working directory and where the prompt came from (the prompt box or
   Remote Control), goes to that local Python process on stdin, as JSON. The mod itself makes no network request.
   The Python process sends text off this computer only to a service you set up: the name service of
-  `/maisecrets ner`, or a server you added that offers vault references or Sensitive References
+  `/maisecrets ner`, or a gateway that offers Sensitive References
   (`/maisecrets sref login`). The details:
   [What the plugin runs, sends and fetches](docs/HOW-IT-WORKS.md#what-the-plugin-runs-sends-and-fetches).
 - **The hooks on results and prompts:** `session.append` masks a tool result that the maisecrets result hook did

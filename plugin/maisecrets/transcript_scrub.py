@@ -10,7 +10,7 @@ import sys
 
 from . import incidents
 from .debug_log import _debug
-from .json_lines import _safe_spans, mask_digits_in_content, mask_in_content
+from .json_lines import _safe_spans, has_odd_escape, mask_digits_in_content, mask_in_content
 from .lazy_regex import LazyRx as _LazyRx
 
 _SESSION_ID_RE = _LazyRx(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
@@ -36,7 +36,7 @@ def _scrub_transcript_later(path: str, values: list[str], refs: list[str], secon
         "import glob,json,os,sys,time\n"
         "sys.path.insert(0, sys.argv[1])\n"
         "from maisecrets.hooks import _mask_hidden_in_transcript, _debug\n"
-        "from maisecrets.transcript_scrub import _resume_at, _scrub_pass, _wait_for_line_end\n"
+        "from maisecrets.transcript_scrub import _last_pass, _resume_at, _scrub_pass\n"
         "spec = json.load(sys.stdin)\n"
         "def paths():\n"
         "    if spec['path']: return [spec['path']]\n"
@@ -86,8 +86,7 @@ def _scrub_transcript_later(path: str, values: list[str], refs: list[str], secon
         "                seen, hits, done = now, hits + n, (now[0], now[1], _resume_at(spec['path'], now[1]))\n"
         "        time.sleep(0.2)\n"
         "    # the whole window: the record may come after an older hit; at its end an open last line is masked too\n"
-        "    hits += _scrub_pass(spec['path'], spec['values'], spec['refs'], False,\n"
-        "                        upto=_wait_for_line_end(spec['path'])) or 0\n"
+        "    hits += _last_pass(spec['path'], spec['values'], spec['refs']) or 0\n"
         "    _debug('scrub-later: done' if hits else 'scrub-later: gave up')\n"
         "else:\n"
         "    # by session id (the mod): an older record of the value may come first, and the client may write\n"
@@ -112,7 +111,7 @@ def _scrub_transcript_later(path: str, values: list[str], refs: list[str], secon
         "                seen[p], done[p] = sig, (sig[0], sig[1], _resume_at(p, sig[1]))\n"
         "        time.sleep(0.2)\n"
         "    for p in paths():\n"
-        "        _scrub_pass(p, spec['values'], spec['refs'], False, upto=_wait_for_line_end(p))\n"
+        "        _last_pass(p, spec['values'], spec['refs'])\n"
         "    _debug('scrub-later: window closed')\n"
     )
     try:
@@ -179,6 +178,12 @@ def _wait_for_line_end(path: str, seconds: float = 5.0) -> int | None:
     return None
 
 
+def _last_pass(path: str, values: list[str], refs: list[str]) -> int | None:
+    """The watcher's last pass: an open last line is masked as plain bytes, but only up to the size at which the file
+    last ended a line; a record the client starts after that is not masked half written (#187, #189)."""
+    return _scrub_pass(path, values, refs, False, upto=_wait_for_line_end(path))
+
+
 def _lock_by(fd: int, until: float) -> bool:
     """Take the lock before `until` (time.monotonic()), trying again every 50 ms."""
     import fcntl
@@ -220,6 +225,7 @@ def _by_line(fd: int, needles: list[bytes], mask, limit: int | None = None, tail
     middle of a tool name the client then finishes would stay, #187); the watcher's last pass masks it anyway.
     `until` (a time.monotonic() value) ends the pass early: the watcher reads the whole file after it."""
     import time
+    odd = mask is mask_in_content     # a value in an escape the client does not write holds no form's bytes (#188)
     hits, pos, buf, read = 0, start_at, b"", start_at
     os.lseek(fd, start_at, os.SEEK_SET)
     while True:
@@ -240,7 +246,8 @@ def _by_line(fd: int, needles: list[bytes], mask, limit: int | None = None, tail
             last = nl < 0
             if until is not None and len(line) > INLINE_LINE_BYTES:
                 line = b""                       # its decode can outlast the hook's watchdog: the watcher reads it
-            if line and any(d in line for d in needles) and not (last and tail_waits and _safe_spans(line) is None):
+            if line and (any(d in line for d in needles) or (odd and has_odd_escape(line))) \
+                    and not (last and tail_waits and _safe_spans(line) is None):
                 masked, n = mask(line, needles)
                 if n:
                     here = os.lseek(fd, 0, os.SEEK_CUR)      # os.pwrite is POSIX only (Windows has none)
@@ -261,9 +268,23 @@ INLINE_LINE_BYTES = 1 << 20     # a longer line is left to the watcher: decoding
 
 def _scrub_transcript(path: str, values: list[str], refs: list[str]) -> bool:
     """Whether a pass masked anything (_scrub_pass). It runs inside a hook, whose watchdog blocks the prompt after
-    7 s: on a long session it stops after INLINE_SECONDS, and the watcher every caller starts reads the whole file."""
+    7 s: on a long session it stops after INLINE_SECONDS, and the watcher every caller starts reads the whole file.
+    In a hook it never runs past the watchdog: detection and the name service ran before it (#189). When this
+    process started the file's watcher (_HANDED), it also leaves STORE_MARGIN for the hook's answer: a cooperative
+    margin, checked between steps and lines, that the watcher makes up for. When the watcher did not start, the
+    pass keeps its whole time up to the watchdog: never no inline pass and no watcher."""
     import time
-    return bool(_scrub_pass(path, values, refs, until=time.monotonic() + INLINE_SECONDS))
+    from .vault import STORE_MARGIN, hook_window
+    until = time.monotonic() + INLINE_SECONDS
+    window = hook_window()
+    if window is not None:
+        until = min(until, window[0] + window[1] - (STORE_MARGIN if path in _HANDED else 0.0))
+    return bool(_scrub_pass(path, values, refs, until=until))
+
+
+def _spent(until: float | None) -> bool:
+    import time
+    return until is not None and time.monotonic() >= until
 
 
 def _scrub_pass(path: str, values: list[str], refs: list[str], tail_waits: bool = True,
@@ -279,6 +300,8 @@ def _scrub_pass(path: str, values: list[str], refs: list[str], tail_waits: bool 
     named it. The file is read one whole line at a time, so a long session is scrubbed too
     (a 50 MB cap skipped it silently before). Only the content of a record is masked, never
     its structure (json_lines.content_spans, #187)."""
+    if _spent(until):
+        return 0            # the hook's time is up before the first step: the watcher reads the file (#189)
     try:
         if not path or not os.path.exists(path):
             _debug(f"scrub: skipped, path={'missing' if not path else 'absent'}")
@@ -286,6 +309,8 @@ def _scrub_pass(path: str, values: list[str], refs: list[str], tail_waits: bool 
         forms = _scrub_forms(values)
         digits = sorted({v.encode() for v in values if v and v.isdigit() and len(v) >= 6}, key=len, reverse=True)
         if not forms and not digits:
+            return 0
+        if _spent(until):
             return 0
         # binary on Windows: text mode turns \r\n into \n on read, and the in-place write lands at the wrong
         # offset (the GitHub Windows runner, 2026-09-28: the scrubbed records were no longer valid JSON)
@@ -303,6 +328,8 @@ def _scrub_pass(path: str, values: list[str], refs: list[str], tail_waits: bool 
                 if path in _HANDED or not _lock_by(fd, until):
                     _debug("scrub: the transcript is busy, the watcher scrubs it")
                     return 0
+            if _spent(until):
+                return 0    # the wait for the lock used the time
             size = os.fstat(fd).st_size if upto is None else min(upto, os.fstat(fd).st_size)
             # one whole line at a time, and only in the content of a record: a key, an id, a role or a tool name
             # keeps its bytes (#187: a stored `Read` made the tool `****` in the request the client built again)

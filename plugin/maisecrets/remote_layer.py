@@ -18,6 +18,7 @@ import contextlib
 import math
 import re
 import time
+from dataclasses import replace
 
 from .detection import remote
 
@@ -276,7 +277,19 @@ def _prepare(cfg: dict, strings: list, scan, protect=None, use_fallback: bool = 
     time, source, kind, characters, names; never text. `deadline` (a prompt): one end for the setup of the source and
     the request; without it the request gets its own `timeout_ms` after the setup."""
     LAST_CONF["v"] = conf_of(cfg)
+    from . import ner_gateway
+    gw = bool(conf_of(cfg).get("gateway"))
+    ner_gateway.LAST.update(step="", cause="", began=None, ms={})   # this call's own steps only (Gate A of #207)
+    setup_began = time.monotonic()
     ner, why = from_config(cfg, deadline=deadline)
+    setup_ms = (time.monotonic() - setup_began) * 1000
+    # the setup ran out of time: the prompt's deadline passed while it ran, or the gateway's own wait of a tool result
+    # (cause slow); never when the deadline had passed before it began. The step named is the one that used the most
+    # time (Gate B of #207)
+    began_in_time = deadline is None or setup_began < deadline
+    passed = deadline is not None and time.monotonic() >= deadline
+    setup_late = began_in_time and (passed or ner_gateway.LAST.get("cause") == "slow")
+    late_step = ner_gateway.slowest() if gw and setup_late else ""
     if ner is None:
         if not why:
             return None                    # no source set: the rules alone, nothing to say
@@ -286,7 +299,10 @@ def _prepare(cfg: dict, strings: list, scan, protect=None, use_fallback: bool = 
         found = {s: list(scan(s)) for s in dict.fromkeys(strings)}
         # a prompt whose wait ended during the discovery or the token: no answer in time, as for a slow service
         late = "timeout" if deadline is not None and time.monotonic() >= deadline else "setup"
-        ner_setup.log("rules", kind, sum(len(s) for s in found), 0, why=late, ms=0.0)
+        # the time the setup took, the step it stood in when the time ran out (only then), and the gateway's cause: a
+        # 0 ms line told nothing about where the time went (#207)
+        ner_setup.log("rules", kind, sum(len(s) for s in found), 0, why=late, ms=setup_ms, step=late_step,
+                      cause=str(ner_gateway.LAST.get("cause") or "") if gw else "")
         return Layer(found, remote.RemoteStatus(state="unavailable", reason=late))
     from .detection.core import Match
     if any(s.strip() for s in strings):
@@ -307,7 +323,10 @@ def _prepare(cfg: dict, strings: list, scan, protect=None, use_fallback: bool = 
         empty.asked = False
         return empty
     joined = SEPARATOR.join(s for s, _ in pieces)
-    occupied = [(off + m.start, off + m.end) for s, off in pieces for m in found[s]]
+    from .detection.late_rules import LATE_IDS, ask_args, last
+    # the private key parts go out as filler but keep no name out: they come after the answer, as before (#236)
+    occupied = [(off + m.start, off + m.end) for s, off in pieces for m in found[s] if m.kind not in LATE_IDS]
+    hidden = [(off + m.start, off + m.end) for s, off in pieces for m in found[s] if m.kind in LATE_IDS]
     # the stored values of each string: filler for the service, and no cut of a rest splits one (tool_withhold.cut)
     held = {s: list(protect(s) or ()) for s, _off in pieces} if protect is not None else {}
     occupied += [(off + a, off + b) for s, off in pieces for a, b in held.get(s, ())]
@@ -326,8 +345,9 @@ def _prepare(cfg: dict, strings: list, scan, protect=None, use_fallback: bool = 
     asked_at = time.monotonic()
     asks = "prompt" if kind == "prompt" else "result"
     cached = {"cache": cache} if cache is not None and kind == "tool" else {}   # a detector of an older shape too
-    spans, status = ner.ask(joined, occupied, deadline if deadline is not None else asked_at + ner.timeout,
-                            kind_for(cfg, ner, asks), **cached)
+    occ, hide = ask_args(ner, occupied, hidden)   # `hide` only where ask() names it (else the call of the last release)
+    spans, status = ner.ask(joined, occ, deadline if deadline is not None else asked_at + ner.timeout,
+                            kind_for(cfg, ner, asks), **cached, **hide)
     if scaled:
         # a sample says how fast the service is: an answer of the whole text, or a timeout of a one-piece text that
         # its own wait ended. A timeout of the hook's budget or of a later piece says nothing of the rate, and nor
@@ -335,7 +355,14 @@ def _prepare(cfg: dict, strings: list, scan, protect=None, use_fallback: bool = 
         budget = deadline is not None and deadline - asked_at < ner.timeout
         at_once = long and getattr(ner, "parallel", 1) > 1
         if (status.available and not at_once) or (not long and not budget and status.state == "unavailable"):
-            note_rate(len(joined) - status.cached, status)
+            if status.late:
+                # the service refused at once what it cannot finish (#200): the sample is the whole wait. A few ms would
+                # teach a fast service, a shorter wait and more refusals. No sample when the line cache answered a part:
+                # the wait was for the whole text, the refusal for the few characters that were sent
+                if status.late == len(joined):
+                    note_rate(status.late, replace(status, ms=max(status.ms, ner.timeout * 1000)))
+            else:
+                note_rate(len(joined) - status.cached, status)
     source = "gateway" if conf_of(cfg).get("gateway") else ("local" if remote.is_local(ner.url) else "url")
     asked = ner
     # only a local service that nothing answers for (refused: not running) hands over: never a network primary, a
@@ -343,14 +370,21 @@ def _prepare(cfg: dict, strings: list, scan, protect=None, use_fallback: bool = 
     if status.state == "unavailable" and status.reason == "refused" and use_fallback and source == "local":
         fb, _why = from_config(cfg, fallback=True)
         if fb is not None:
-            spans, status = fb.ask(joined, occupied, deadline if deadline is not None and kind == "tool" else
-                                   time.monotonic() + fb.timeout, kind_for(cfg, fb, asks, fallback=True), **cached)
+            occ, hide = ask_args(fb, occupied, hidden)
+            spans, status = fb.ask(joined, occ, deadline if deadline is not None and kind == "tool" else
+                                   time.monotonic() + fb.timeout, kind_for(cfg, fb, asks, fallback=True), **cached,
+                                   **hide)
             source, asked = "fallback", fb
     from . import ner_setup
     partial = status.state == "partial"
+    # a setup that used up the deadline left no time to ask: its own time and step, not the 0 ms of the ask (#207)
+    no_time = setup_late and not status.available and not partial and status.ms < 1
     ner_setup.log(source if status.available or partial else "rules", kind, len(joined), len(spans),
-                  why="" if status.available else (status.reason or status.state), ms=status.ms,
-                  share=share(status) if partial else 0, cached=status.cached)
+                  why="" if status.available else (status.reason or status.state),
+                  ms=setup_ms if no_time else status.ms, share=share(status) if partial else 0,
+                  cached=status.cached, step=late_step if no_time else "",
+                  # no answer: the setup's own time too, so a setup that took most of the wait shows (Gate B of #207)
+                  setup=setup_ms if not status.available and not no_time else 0.0)
     starts = [off for _s, off in pieces]
     added: dict = {}
     # the allow list holds for the service's names as for the rules' findings: an exact value, never a part of one
@@ -363,7 +397,9 @@ def _prepare(cfg: dict, strings: list, scan, protect=None, use_fallback: bool = 
                 added.setdefault(s, []).append(Match("remote:" + asked.format, type_, s[a - off:b - off], a - off,
                                                      b - off, score))
     for s, extra in added.items():
-        found[s] = sorted(found[s] + extra, key=lambda m: (m.start, m.end))
+        parts = [m for m in found[s] if m.kind in LATE_IDS]
+        found[s] = last(s, sorted([m for m in found[s] if m.kind not in LATE_IDS] + extra,
+                                  key=lambda m: (m.start, m.end)), parts)
     # a prompt keeps the rules for its rest (C30: a name never blocks a prompt); a whole result whose short text got
     # no answer is withheld whole, as before (tool_withhold.with_unchecked_names). Only where the service could check
     # the text: a source without pieces (the gateway until ai-gateway #2141) keeps `too_long` as before 0.9.29, not

@@ -429,6 +429,10 @@ def _hook_text(payload: dict, cfg: dict, typed: bool, codex: bool) -> str:
     from .settings import peer_sender
     prompt = payload["prompt"]
     session = payload.get("session_id")
+    from . import cowork
+    # #157: in Cowork only the person's text that split_added cuts; when the cut fails, the whole prompt as before
+    cut = cowork.split_added(prompt) if typed and cowork.active() else None
+    lead, prompt, tail = cut or ("", prompt, "")
     if typed:
         with contextlib.suppress(OSError):
             prompt, _marked = term_files.take_markers(prompt, hooks._name_ttl(cfg))
@@ -436,6 +440,7 @@ def _hook_text(payload: dict, cfg: dict, typed: bool, codex: bool) -> str:
         prompt, inline, inline_values = take_inline(prompt, cfg, session)      # ms:(value) inside the prompt
     else:
         inline, inline_values = [], []
+    prompt = lead + prompt + tail
     refs = find_refs(prompt)
     matches = hooks._prompt_hits(prompt)
     vault = None

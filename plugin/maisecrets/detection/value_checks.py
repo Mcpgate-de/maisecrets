@@ -6,6 +6,7 @@ object. A patch of one of these names on the core does not reach the functions o
 from __future__ import annotations
 
 import base64 as _b64
+import bisect
 import ipaddress
 import math
 import re
@@ -14,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .lazy_regex import LazyRx as _LazyRx
+from .text_index import _line_start, _newlines, _text_index
 from .wordlists import words as _words, word_tuple as _word_tuple
 
 if TYPE_CHECKING:
@@ -146,7 +148,8 @@ _LABEL_WORDS_TAIL_RE = _LazyRx(r"(\\?[\"'])?([A-Za-z_][\w.-]*)\\?[\"']?\s*(?::=|
 # is an address, Nemotron, release gate of 0.8.5), or the extension of a package file after it or after the same number
 # later on its line (`/1.3.0.0/mypkg.1.3.0.0.nupkg`, `/metadata/mypkg/1.3.0.0.json`, the GitLab NuGet API; gateway
 # field report, 2026-10-29)
-_VERSION_BEFORE_RE = _LazyRx(r"(?i)(?:\b(?:[a-z0-9]+[_-])*version(?:[_-]?[a-z0-9]+)*|(?<=[a-z0-9])(?-i:Version)\w*"
+# the part after `version` splits a run of letters one way only: `version`, 24 letters and `!` took 3.8 s (#246)
+_VERSION_BEFORE_RE = _LazyRx(r"(?i)(?:\b(?:[a-z0-9]+[_-])*version(?:[_-]?[a-z0-9])*|(?<=[a-z0-9])(?-i:Version)\w*"
                              r"|\bver|\brelease|\bbuild)[\"']?[ \t]*[:=]?[ \t]*[\"']?v?$")
 _UPDATE_WORD_RE = _LazyRx(r"(?i)\b(?:upgrade[sd]?|downgrade[sd]?|update[sd]?|bump(?:ed|s)?|install(?:ed|s)?"
                           r"|pin(?:ned|s)?)\b[^\n.;]{0,30}?\bto[ \t]+v?$")
@@ -165,15 +168,35 @@ _UA_CONTEXT_BEFORE_RE = _LazyRx(r"(?:(?i:user[-_ ]?agent)[\"']?[ \t]*[:=][ \t]*[
 
 
 def _a_version(text: str, start: int, end: int, value: str) -> bool:
-    line_start = text.rfind("\n", 0, start) + 1
-    line_end = text.find("\n", end)
-    line_end = len(text) if line_end < 0 else line_end
+    line_start = _line_start(text, start)   # the line ends of the text index: a search per number read its whole line
     window = max(line_start, start - 40)
     return bool(_PACKAGE_AFTER_RE.match(text, end) or _VERSION_BEFORE_RE.search(text, window, start)
                 or (_UA_PRODUCT_BEFORE_RE.search(text, max(line_start, start - 16), start)
                     and _UA_CONTEXT_BEFORE_RE.search(text, max(line_start, start - 400), start))
                 or _UPDATE_WORD_RE.search(text, window, start)
-                or re.search(re.escape(value) + "(?i:" + _PACKAGE_EXT + ")", text[end:line_end]))
+                or _package_after_value(text, value, end))
+
+
+def _package_after_value(text: str, value: str, end: int) -> bool:
+    """The same number right before a package extension later in its line (text[end:line end]). The extensions of
+    each line are found once per text: each number of a long line read the rest of the line again and compiled a
+    regex of its own (`1.1.1.1.1…`, quadratic, #246)."""
+    nl = _newlines(text)
+    k = bisect.bisect_left(nl, end)
+    lines = _text_index(text).setdefault("package_ext", {})
+    line = lines.get(k)
+    if line is None:
+        last = nl[k] if k < len(nl) else len(text)
+        line = lines[k] = ([m.start() for m in _PACKAGE_AFTER_RE.finditer(text, nl[k - 1] + 1 if k else 0, last)], {})
+    exts, by_size = line
+    if not exts:
+        return False
+    n = len(value)
+    tails = by_size.get(n)
+    if tails is None:   # the last extension after each run of n characters
+        tails = by_size[n] = {text[at - n:at]: at for at in exts if at >= n}
+    at = tails.get(value)
+    return at is not None and at - n >= end
 
 
 # a year and a dot right before an IPv4 shape whose parts read as month, day, hour and minute: a date and time
@@ -419,6 +442,220 @@ def _base64_pem_ok(v: str) -> bool:
     return False
 
 
+# the algorithms of an unencrypted PKCS#8 key (RFC 5208, 8410, 9814, 9935): rsaEncryption, RSASSA-PSS, id-ecPublicKey,
+# DSA, X25519, X448, Ed25519, Ed448, dhKeyAgreement, X9.42 DH, ML-DSA-44/65/87, ML-KEM-512/768/1024. A public key
+# (SubjectPublicKeyInfo) names the same, but starts with a SEQUENCE, not with the version
+_DER_KEY_OIDS = frozenset(bytes.fromhex(h) for h in (
+    "2a864886f70d010101", "2a864886f70d01010a", "2a8648ce3d0201", "2a8648ce380401", "2b656e", "2b656f", "2b6570",
+    "2b6571", "2a864886f70d010301", "2a8648ce3e0201", "608648016503040311", "608648016503040312",
+    "608648016503040313", "608648016503040401", "608648016503040402", "608648016503040403"))
+# the encryption of an EncryptedPrivateKeyInfo: PBES2, the PBES1 schemes of PKCS#5 and the PBE ids of PKCS#12. PBKDF2
+# and PBMAC1 are no encryption
+_DER_PBE_OIDS = frozenset(bytes.fromhex(h) for h in (
+    "2a864886f70d01050d", "2a864886f70d010501", "2a864886f70d010503", "2a864886f70d010504", "2a864886f70d010506",
+    "2a864886f70d01050a", "2a864886f70d01050b", "2a864886f70d010c0101", "2a864886f70d010c0102",
+    "2a864886f70d010c0103", "2a864886f70d010c0104", "2a864886f70d010c0105", "2a864886f70d010c0106"))
+_V0, _V1 = b"\x02\x01\x00", b"\x02\x01\x01"
+
+
+def _der_len(raw: bytes, i: int):
+    """(length, index after it) of the DER length at raw[i], or None (not minimal, more than 3 bytes, cut off)."""
+    if i >= len(raw):
+        return None
+    n = raw[i]
+    if n < 0x80:
+        return n, i + 1
+    k = n & 0x7F
+    if not 1 <= k <= 3 or i + 1 + k > len(raw) or raw[i + 1] == 0:
+        return None
+    length = int.from_bytes(raw[i + 1:i + 1 + k], "big")
+    return (length, i + 1 + k) if length >= 0x80 else None
+
+
+def _der_oid_at(raw: bytes, i: int):
+    """(oid bytes, index after it) of an OBJECT IDENTIFIER at raw[i], or None."""
+    if raw[i:i + 1] != b"\x06":
+        return None
+    got = _der_len(raw, i + 1)
+    if got is None or got[1] + got[0] > len(raw):
+        return None
+    return raw[got[1]:got[1] + got[0]], got[1] + got[0]
+
+
+def _tag_after(raw: bytes, at, tag: int) -> bool:
+    """Whether the element after the one that `at` (length, index) gives has this tag, or lies past the decoded head."""
+    j = at[1] + at[0]
+    return j >= len(raw) or raw[j] == tag
+
+
+def _der_key_total(raw) -> int | None:
+    """The byte length of the private key that `raw` (the decoded head of a base64 run) starts: -1 for an OpenSSH key
+    (openssh-key-v1 has no total length), None when the bytes start no private key (#236). PKCS#8 is the version, a
+    key algorithm, then the key as an OCTET STRING; an encrypted PKCS#8 a PBE algorithm, then an OCTET STRING; PKCS#1
+    RSA (version 0, or 1 for multi-prime) and DSA a big integer; SEC1 EC version 1, then the key octets. A public key
+    and a certificate start with a SEQUENCE in the SEQUENCE."""
+    if not raw:
+        return None
+    if raw.startswith(b"openssh-key-v1\0"):
+        return -1
+    outer = _der_len(raw, 1) if raw[0] == 0x30 else None
+    if outer is None:
+        return None
+    i = outer[1]
+    head, nxt = raw[i:i + 3], raw[i + 3:i + 4]
+    if head in (_V0, _V1) and nxt == b"\x30":   # PKCS#8 (v1, v2)
+        alg = _der_len(raw, i + 4)
+        oid = _der_oid_at(raw, alg[1]) if alg else None
+        ok = bool(oid and oid[0] in _DER_KEY_OIDS and _tag_after(raw, alg, 0x04))   # DSA parameters can be long
+    elif head in (_V0, _V1) and nxt == b"\x02":   # PKCS#1 RSA (v1: multi-prime), DSA: the modulus or p
+        n = _der_len(raw, i + 4)
+        ok = bool(n and n[0] >= 64)
+    elif head == _V1 and nxt == b"\x04":   # SEC1 EC: the private key octets
+        n = _der_len(raw, i + 4)
+        ok = bool(n and 20 <= n[0] <= 72)
+    elif raw[i:i + 1] == b"\x30":   # EncryptedPrivateKeyInfo: the algorithm, then the encrypted key
+        alg = _der_len(raw, i + 1)
+        oid = _der_oid_at(raw, alg[1]) if alg else None
+        ok = bool(oid and oid[0] in _DER_PBE_OIDS and _tag_after(raw, alg, 0x04))
+    else:
+        ok = False
+    return outer[0] + i if ok else None
+
+
+_NEED_CAP = 16384   # base64 characters of one key at most: an RSA key of 8192 bits in PKCS#8 has about 6,500
+# the base64 run at the start of the next line of a key body, its padding too, read at most one character past
+# _NEED_CAP. Blanks at the end of a line are no end (Gate B). Text after the run ends the body after that line
+_KEY_NEXT_RE = _LazyRx(r"[ \t]{0,256}(?:\r?\n|(?:\\r)?\\n)([ \t]{0,256})([A-Za-z0-9+/]{1,16385}={0,2})")
+_LINE_END_RE = _LazyRx(r"[ \t]{0,256}(?:\r?\n|$)|[\"',;]|\\[rn]")   # a line, a string or a field ends here
+# the first line of a key body: one character past _NEED_CAP is enough to know that the line passes it
+_KEY_LINE_RE = _LazyRx(r"[A-Za-z0-9+/]{0,16385}={0,2}")
+
+
+def _b64_like(run: str) -> bool:
+    """Whether a run looks like base64 and not like a word or a number: an upper and a lower letter, and a digit, + or
+    /. A cut line of a key holds them nearly always; `ConfigurationFile` has no digit, `1234567890123456` no letter."""
+    return (any(c.isdigit() or c in "+/" for c in run) and any(c.isupper() for c in run)
+            and any(c.islower() for c in run))
+
+
+def _b64_lines_to(text: str, end: int, width: int, have: int, need: int) -> int:
+    """The end of a base64 value of `need` characters whose first line (`width` characters, `have` of the value) ends
+    at `end`. Each further line holds base64 alone and is no wider than the first. A shorter line is the last one: it
+    is taken when it ends the value exactly, or when it has 16 characters or more, looks like base64 and ends its line
+    (an output cut inside a line, _b64_like). A line
+    that holds the rest of the value and more (`<body>xyz`, base64 glued to it) gives its first characters up to
+    `need`. Text after the base64 of a line (`<line> # k`, a field) ends the value after that line; any other line ends
+    it before (a cut output). Never more than `need`."""
+    while have < need:
+        m = _KEY_NEXT_RE.match(text, end)
+        n = m.end(2) - m.start(2) if m else 0
+        if not m or n > width or have + n > need:
+            if m and need - have <= n:
+                end = m.start(2) + need - have
+            break
+        if n < width:
+            if have + n == need or (n >= 16 and _b64_like(m.group(2)) and _LINE_END_RE.match(text, m.end(2))):
+                end = m.end(2)
+            break
+        end, have = m.end(2), have + n
+    return end
+
+
+def _lines_head(text: str, start: int, end: int, width: int, limit: int = 2000):
+    """The bytes of the first `limit` base64 characters of a value whose first line is text[start:end], or None. An
+    OpenSSH key needs more than the 400 characters of a DER head: its fields (cipher, KDF, the public keys) come
+    before the length of the private block."""
+    parts, size, pos = [text[start:min(end, start + limit)]], end - start, end
+    while size < limit:
+        m = _KEY_NEXT_RE.match(text, pos)
+        n = m.end(2) - m.start(2) if m else 0
+        if not m or n > width:
+            break
+        parts.append(text[m.start(2):m.start(2) + min(n, limit - size)])
+        size, pos = size + n, m.end(2)
+        if n < width:
+            break
+    s = "".join(parts)[:limit]
+    try:
+        return _b64.b64decode(s[:len(s) // 4 * 4], validate=True)
+    except ValueError:
+        return None
+
+
+def _openssh_total(raw):
+    """The byte length of an openssh-key-v1 key from its fields (cipher, KDF, KDF options, the key count, the public
+    keys, then the private block), or None when the head is cut before the length of the private block."""
+    if not raw or not raw.startswith(b"openssh-key-v1\0"):
+        return None
+    i = 15
+
+    def field(i: int, most: int):
+        if i + 4 > len(raw):
+            return None
+        n = int.from_bytes(raw[i:i + 4], "big")
+        return (n, i + 4) if n <= most else None
+    for _ in range(3):
+        f = field(i, 4096)
+        if f is None:
+            return None
+        i = f[1] + f[0]
+    f = field(i, 16)
+    if f is None or f[0] < 1:
+        return None
+    keys, i = f[0], f[1]
+    for _ in range(keys):
+        f = field(i, 65536)
+        if f is None:
+            return None
+        i = f[1] + f[0]
+    f = field(i, 1 << 20)
+    return None if f is None else f[1] + f[0]
+
+
+def _der_key_end(text: str, start: int, end: int):
+    """The end of a private key body that starts at `start`, or None when the base64 there starts no private key (#236;
+    `end`, the end of the rule's match, is not read: the first line is measured here). The decoded DER length, or the
+    fields of an OpenSSH key, give the number of base64 characters, and the key ends there, also inside a line: the
+    next line of other text, the next key and base64 glued to the key are never taken. An OpenSSH head cut before its
+    fields ends by the line width. Every path holds at most _NEED_CAP base64 characters, the first line too, and reads
+    each line at most one character past it; the structure is decoded from at most 400 characters of a DER head and
+    2,000 of an OpenSSH head (core skips the matches inside a body found, so a run of many lines scans in linear
+    time)."""
+    end = _KEY_LINE_RE.match(text, start).end()
+    total = _der_key_total(_b64_head(text[start:min(end, start + 400)]))
+    if total is None:
+        return None
+    width = end - start
+    if total < 0:
+        total = _openssh_total(_lines_head(text, start, end, width))
+    need = _NEED_CAP if total is None else min(-(-total // 3) * 4, _NEED_CAP)
+    if width >= need:
+        return start + need
+    return _b64_lines_to(text, end, width, width, need) if total is not None else _b64_width_end(text, end, width)
+
+
+def _b64_width_end(text: str, end: int, width: int) -> int:
+    """The end of a base64 value with no length of its own whose first line (`width` characters) ends at `end`: each
+    further line has that width; a shorter last line ends on padding, or has at least 16 characters that look like
+    base64 (_b64_like) and a length that keeps the value whole. Text after the base64 of a line (`<body> # k`) ends
+    the value after that line. At most _NEED_CAP base64 characters: the line that would pass it is not taken."""
+    out, have = end, width
+    while True:
+        m = _KEY_NEXT_RE.match(text, out)
+        if not m:
+            return out
+        n = m.end(2) - m.start(2)
+        if have + n > _NEED_CAP:
+            return out
+        padded = text[m.end(2) - 1] == "="
+        if n == width and not padded:
+            out, have = m.end(2), have + n
+            continue
+        if n <= width and (have + n) % 4 == 0 and (padded or (n >= 16 and _b64_like(m.group(2)))):
+            out = m.end(2)
+        return out
+
+
 _PROSE_RE = _LazyRx(r"[a-z]{2,} [a-z]{2,} [a-z]{2,}")
 _PEM_HEADER_LINE_RE = _LazyRx(r"\s*[A-Za-z][A-Za-z-]*: ")
 
@@ -489,6 +726,23 @@ _TYPE_OPEN = (r"(?:typing\.)?(?:List|Dict|Optional|Union|Tuple|Set|FrozenSet|Seq
               r"Iterator|Callable|Type|Literal|Annotated|Awaitable|Generator|list|dict|tuple|set|frozenset|type)")
 _NESTED_TYPE_RE = _LazyRx(r"(?:" + _TYPE_OPEN + r"\[){2,}(?:str|int|float|bool|bytes|object|Any|None|"
                           + _TYPE_OPEN + r")")
+# the start of a composite literal of a type with two or more capitals, cut at its brace or its first field: Go
+# `TypeMeta{` and `TypeMeta{DisplayName:` after `m["API_KEY"] =` (#172, FP bank). `Hunter{` stays a value
+_COMPOSITE_LITERAL_RE = _LazyRx(r"[A-Z][a-z]*(?:[A-Z][a-z]*)+\{(?:[A-Z][A-Za-z]*:)?")
+_GO_ASSIGN_END_RE = _LazyRx(r"(?:\]|\w)[ \t]*(?::=|=)[ \t]*$")
+_GO_COMPOSITE_BODY_RE = _LazyRx(r"[A-Za-z]+\{[ \t]*(?:\}|\r?\n|[A-Z][A-Za-z]*:[ \t]*\S)")
+
+
+def go_composite_literal(text: str, start: int, value: str) -> bool:
+    """A keyword value that is a Go composite literal in code: unquoted, after `] =` or `:=`, with a field or a line
+    break after its brace and a closing brace after it (#172). A quoted `BlueRiver{` stays a value (the quote test is a
+    second net: a quoted value that ends at its brace has no field after it)."""
+    if not _COMPOSITE_LITERAL_RE.fullmatch(value) or (start and text[start - 1] in "\"'`"):
+        return False
+    line = text[text.rfind("\n", 0, start) + 1:start]
+    if not _GO_ASSIGN_END_RE.search(line) or not (line.rstrip().endswith(":=") or "]" in line):
+        return False
+    return bool(_GO_COMPOSITE_BODY_RE.match(text, start)) and "}" in text[start:start + 4000]
 _GLOB_RE = _LazyRx(r"[:/._-]\*$|^\*\.\w+$|/\*[/.]")   # token:*, *.py, logs/*.txt; a star inside a value stays
 _NUMBER_RE = _LazyRx(r"\d{1,3}(?:_\d{3})+|\d+(?:_\d+)+")
 _PRIVATE_NAME_RE = _LazyRx(r"_[A-Za-z][A-Za-z_]*")
@@ -552,7 +806,7 @@ _MARKER_RE = _LazyRx(r"\[[^\]]*\]|<[^>]*>|\{[^}]*\}")
 _LABEL_NOT_A_VALUE_RE = _LazyRx(
     r"\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?"
     r"|@[~.]?/[^\s]*|@[A-Za-z_][A-Za-z0-9_]*@"
-    r"|(?i:change[_-]?me)(?:[_-]?[A-Za-z0-9]+)*")
+    r"|(?i:change[_-]?me)(?:[_-]?[A-Za-z0-9])*")   # one way to read each character: `changeme` + 30 letters hung (#246)
 
 
 def _label_value_ok(v: str) -> bool:
@@ -620,8 +874,11 @@ _RULE_SIGNS_RE = _LazyRx(r"[/<>\u2264\u2265\[\]^$]")
 
 _DIGEST_PREFIX_RE = _LazyRx(r"(?i)(?:sha\d*|md5|blake\w*|h1)[-:]")
 # words and numbers run together: ProdDbPassword2024Rotated, Authentication123, SECRET_NAME_2024. A word has two
-# letters at least; a random key has a lone letter (a capital before a digit, a small letter between digits) in it
-_WORDS_RUN_RE = _LazyRx(r"(?:[A-Z][a-z]+|[a-z]{2,}|[A-Z]{2,}(?![a-z])|\d+|[_.-])+")
+# letters at least; a random key has a lone letter (a capital before a digit, a small letter between digits) in it.
+# Each part takes its whole run (#247): `[a-z]{2,}` beside `[A-Z][a-z]+` split 38 small letters in millions of ways
+# before a refusal (5.8 s). The capitals before a capitalised word (HTTPServer) are their own part
+_WORDS_RUN_RE = _LazyRx(r"(?:(?:[A-Z]{2,}(?=[A-Z][a-z]))?[A-Z][a-z]+(?![a-z])|[a-z]{2,}(?![a-z])|[A-Z]{2,}(?![A-Za-z])"
+                        r"|\d+(?!\d)|[_.-])+")
 
 
 def _keylike(v: str) -> bool:
@@ -1127,6 +1384,17 @@ def _config_key_value_ok(v: str) -> bool:
     return _norm_entropy(v) >= 0.8 and _wordlike(_deleet(v)) < 0.5
 
 
+def _pat_hex(v: str) -> bool:
+    """A 40-hex token after a credential name (#258) that is no fixture: not a run that steps by one value over its
+    whole length, not a short unit repeated (aaaa..., deadbeef...). A random token passes; an inner run of eight
+    ascending digits is no reason to drop it. A value of few digits is a fixture for the label checks already."""
+    h = v.lower()
+    if h.strip("0123456789abcdef"):   # not hex: no token of this rule (the rule takes [a-f0-9]{40} only)
+        return False
+    d = {(int(b, 16) - int(a, 16)) % 16 for a, b in zip(h, h[1:])}
+    return len(d) > 1 and not any(h == (h[:k] * (len(h) // k + 1))[:len(h)] for k in range(1, 9))
+
+
 def _random_hex(v: str) -> bool:
     """A hex id that is no counted fixture: AC0123456789abcdef… or one repeated digit is a test value."""
     h = v[2:].lower()
@@ -1345,8 +1613,14 @@ def _tokens_label(before: str, cut: bool, rx=_TOKEN_COUNT_LABEL_RE, parent=None)
     return "count" if all(w in counts for w in words) else "unknown"
 
 
-# a YAML key or a TOML table alone on the line above the label (access:, [access]): its parent
-_PARENT_LINE_RE = _LazyRx(r"[ \t]*(?:[\"'`]?([A-Za-z0-9_-]+)[\"'`]?[ \t]*:|\[([A-Za-z0-9_.-]+)\])[ \t]*\r?")
+# a YAML key or a TOML table alone on the line above the label (access:, [access]): its parent; also a YAML list item
+# (- access:), a TOML array table ([[access]]) and a quoted table name ([server."access"]) (#170)
+_TOML_PART = r"(?:\"[^\"\\]*\"|'[^']*'|[A-Za-z0-9_-]+)"    # a bare or a quoted part of a TOML table name
+_PARENT_LINE_RE = _LazyRx(r"[ \t]*(?:(-[ \t]+)?[\"'`]?([A-Za-z0-9_-]+)[\"'`]?[ \t]*:"
+                          r"|(\[\[?)[ \t]*((?:\.[ \t]*)?" + _TOML_PART + r"(?:[ \t]*\.[ \t]*" + _TOML_PART + r")*)"
+                          r"[ \t]*(\]\]?))"
+                          r"[ \t]*\r?")
+_TABLE_PART_RE = _LazyRx(_TOML_PART)
 _PARENT_ROW_MAX = 200         # the end of a line that _KEY_ABOVE_RE reads for a JSON key that opens an object
 
 
@@ -1361,7 +1635,19 @@ def _parent_key(text: str, line: int) -> str | None:
     prev = text.rfind("\n", 0, line - 1) + 1
     pm = _PARENT_LINE_RE.fullmatch(text, prev, line - 1)
     if pm:
-        return pm.group(1) or pm.group(2).rsplit(".", 1)[-1]
+        if pm.group(4):
+            if len(pm.group(3)) != len(pm.group(5)):
+                return None                      # [[access] or [access]]: no table header
+            parts = _TABLE_PART_RE.findall(pm.group(4))
+            return parts[-1].strip("\"'") if parts else None
+        if pm.group(1):
+            # a YAML list item: the label is its child only when it starts deeper than the item's key (its quote,
+            # when it has one), else a sibling
+            col = pm.end(1) - prev
+            label = text[line:line + 200]
+            if len(label) - len(label.lstrip(" \t")) <= col:
+                return None
+        return pm.group(2)
     row = text[max(prev, line - 1 - _PARENT_ROW_MAX):line - 1].rstrip("\r")
     if not row.rstrip(" \t\"'`").endswith("{"):
         return None

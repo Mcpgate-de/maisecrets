@@ -341,7 +341,7 @@ def ask(detector, text: str, occupied: list, deadline: float | None, kind: str |
         spans, st = detector.ask(reduced, red_occ, deadline, kind)
     if st.state not in ("ok", "partial"):
         # the service took nothing: the status of a text without a cache, so the caller's fallback can take it
-        return [], replace(detector.status(st.state, st.reason, ms=st.ms, total=len(text)), cached=0)
+        return [], replace(detector.status(st.state, st.reason, ms=st.ms, total=len(text)), cached=0, late=st.late)
     checked = st.checked_to
     import bisect
     run_starts = [r for r, _a, _b in red_at]

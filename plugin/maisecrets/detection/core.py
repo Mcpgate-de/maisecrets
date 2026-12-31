@@ -36,6 +36,7 @@ slightly different rules is how a redaction leaks.
 from __future__ import annotations
 
 import bisect
+import contextlib
 import contextvars
 import functools
 import hashlib
@@ -45,23 +46,30 @@ import sys
 import threading
 import time
 import warnings
-from dataclasses import dataclass, field, replace as _replace
+from dataclasses import dataclass, field, replace as _replace  # noqa: F401  copy_scan reads core._replace
 from pathlib import Path
 
 from . import checksums
 from . import public_values as _pv
 from .card_shape import _card_shaped
 from .lazy_regex import LazyRx as _LazyRx
-from .keyword_tail import _KeywordTail, _HeadTail  # noqa: F401
-from .export_cells import _EXPORT_DELIMITERS, _csv_cells, _export_column, _not_a_cell_value
+from .keyword_tail import _KeywordTail, _HeadTail, _QuoteFirst, _IdleBackticks, _curl_parts  # noqa: F401
+from .export_cells import _EXPORT_DELIMITERS, _csv_cells, _export_column, _not_a_cell_value  # noqa: F401
+from .export_cells import copy_export_hits, lined_table_hits, span_export_hits as _span_export_hits  # noqa: F401
 from .presidio_regex import PRESIDIO_NOT_AFTER_PLUS, PRESIDIO_LEFT_SUBFIELD, PRESIDIO_CARD_FIRST  # noqa: F401
 from .presidio_regex import _label_consumed, _presidio_regex
 from . import deadline as _deadline
+from . import osc_titles as _titles
 from . import label_starts as _label_starts
 from . import timing as _timing
 from .deadline import ScanIncomplete  # noqa: F401  the library's name: maisecrets.detection.ScanIncomplete
 from . import registry as _registry
 from . import fields as _fields
+from . import late_rules as _late
+from . import enclosing as _enclosing
+from . import aside as _aside
+from . import line_ends as _crlf
+from .late_rules import LATE_IDS as _LATE_IDS, LATE_PASS as _LATE_PASS, IN_SCAN as _IN_SCAN
 from . import regions as _regions
 from .label_number import LabelNumbers as _LabelNumbers
 from .prefilter import NONE as _NO_PREFIX, any_keyword as _any_keyword, lacks_prefix as _lacks_prefix  # noqa: F401
@@ -69,21 +77,24 @@ from .prefilter import lacks_required as _lacks_required, response_rules as _res
 from . import prefilter as _prefilter
 from .prefilter import prefix_line  # noqa: F401  detect.prefix_line
 from .vendored_patches import (BETTERLEAKS_PATCHES, BETTERLEAKS_GLOBAL_FILTER_PATCHES, _VENDORED_END,  # noqa: F401
-                               _SENTENCE_END, _patched, _patched_global_filter)
+                               _SENTENCE_END, _patched, _patched_global_filter, _with_kept, KEPT_FROM)
 # The value checks, the own rules and the text index live in modules of their own, so that each file stays readable.
 # The core imports each of their names: `core.<name>` stays the same object. A patch must go to the module that
 # defines it.
 from .text_index import (  # noqa: F401
     _NL_RE, _TEXT_INDEX, _text_index, _newlines, _line_start, _line_end, _positions, LABEL_RULES, KEYWORD_RULES,
-    _TEST_PATH_RE, _REAL_VALUE_FILE_RE, _TEST_MARKER_RE, _TEST_METHOD_RE, _CLASS_LINE_RE, _TEST_CLASS_LINE_RE,
-    _DIFF_FILE_RE, _GREP_PATH_RE, _TEST_LOOKBACK_LINES, is_test_path, in_test_code, field_start,
+    _TEST_PATH_RE, _TEST_MARKER_RE, _TEST_METHOD_RE, _CLASS_LINE_RE, _TEST_CLASS_LINE_RE,
+    _DIFF_FILE_RE, _GREP_PATH_RE, _TEST_LOOKBACK_LINES, is_test_path, in_test_code, field_start, copy_spans,
+    window_spans, copy_fields, window_fields, field_spans,
 )
 from .own_rules import (  # noqa: F401
     _CJK, _CJK_RANGES, _NOT_CJK_WORD, _CJK_CHAR_RE, _has_cjk, _without_cjk, _is_cjk, _PW_COMPOUND, _SENTENCE_VALUE,
     OWN_RULES, FALLBACK_RULES,
 )
+from .pem_matches import _Spanned, _Shifted, tail_end as _pem_tail_end  # noqa: F401
+from . import pem_matches as _pem
 from .company_numbers import COMPANY_NUMBER_TYPES, _free_company_numbers  # noqa: F401
-from .value_checks import _NESTED_TYPE_RE
+from .value_checks import _NESTED_TYPE_RE, go_composite_literal
 from .value_checks import (  # noqa: F401
     RESERVED_WORD_RULES, is_reserved_word, reserved_word_spellings, unquoted_reserved_word, _unquoted_reserved_word,
     _a_version, _a_dotted_date_time, _LABEL_WORDS_TAIL_RE, _bitlocker_key_ok,
@@ -92,7 +103,8 @@ from .value_checks import (  # noqa: F401
     _IBAN_GROUP_SEP_UPSTREAM, PRESIDIO_GROUP_SEP, token_count, digit_label, more_careful,
     _de_tax_id_ok, _de_social_security_ok, _de_health_insurance_ok, _de_lanr_ok, _de_vat_id_ok, _B64_PEM_PRIVATE_RE,
     _OPENSSH_MAGIC, _pem_body_ok, _B64_LINE_RE, _B64_PEM_STARTS, _b64_needles, _PRIVATE_KEY_NEEDLES, _PEM_END_RE,
-    _pem_ended, _base64_wrapped_end, _base64_pem_ok, _pem_banner, _us_ssn_ok, _DS_TEMPLATED, _DS_INDIRECT,
+    _pem_ended, _base64_wrapped_end, _base64_pem_ok, _der_key_end, _pem_banner,
+    _us_ssn_ok, _DS_TEMPLATED, _DS_INDIRECT,
     _DS_REFERENCE, _FORMAT_ONLY_RE, _SHORT_WORDS, _CAMEL_RE, _LABEL_SHAPE, _NAME_LABEL_RE, _GENERIC_TYPE, _VERSION_RE,
     _PART_TEMPLATE_RE, _SHELL_EXPANSION_RE, _ANCHOR_OR_TAG_RE, _PATH_IN_VALUE_RE, _ESCAPED_TAIL_RE, _SUBSCRIPT_RE,
     _GLOB_RE, _NUMBER_RE, _PRIVATE_NAME_RE, _EMAIL_VALUE_RE, _UUID_RE, _FIXTURE_WORD, _LEET, _deleet, _FIXTURE_PARTS,
@@ -109,8 +121,9 @@ from .value_checks import (  # noqa: F401
     _LIT_TF, _LIT_BOUND, _BACKSLASH_ESCAPE_RE, _ESCAPED_CHAR, _unquote, _read_quoted, _SECRET_TAIL_RE, _WEAK_TAIL_RE,
     _WEAK_NEG_WORDS, _OTP_WORDS, _OTP_SEED_RE, _alphabet_size, _norm_entropy, _REGEX_LIKE_RE, _looks_like_regex,
     _pw_words_of, _COMMON_PAIRS, _common_pairs, reads_as_word, english_words, _Literal, LITERAL_RULES, _LITERAL_IDS,
-    _env_key_ok, _laravel_key_ok, _config_key_value_ok, _random_hex, _RESERVED_MAIL_DOMAINS, _RESERVED_MAIL_TLDS,
-    _reserved_domain, _SERVICE_MAILBOXES, _SYSTEM_USERS, PLACEHOLDER_VALUES, PLACEHOLDER_PARTS, _TEMPLATE_NAME,
+    _env_key_ok, _laravel_key_ok, _config_key_value_ok, _random_hex, _pat_hex, _RESERVED_MAIL_DOMAINS,
+    _RESERVED_MAIL_TLDS, _reserved_domain, _SERVICE_MAILBOXES, _SYSTEM_USERS, PLACEHOLDER_VALUES, PLACEHOLDER_PARTS,
+    _TEMPLATE_NAME,
     _PARTS, _PLACEHOLDER_PART_RE, looks_like_placeholder, _ssh_algorithm_name, _mail_shaped_id,
 )
 from .encoded_mail import (  # noqa: F401
@@ -119,6 +132,10 @@ from .encoded_mail import (  # noqa: F401
     _OWNER_PAIRS, _OWNER_TAILS, _FILE_EXTENSIONS, _names_a_mail_column,
 )
 from .wordlists import words as _words, word_tuple as _word_tuple
+from .copy_scan import _WINDOW_BEFORE, _WINDOW_AFTER, _changed_windows_scan, _scan_cleaned_copy  # noqa: F401
+from .copy_scan import reuse as _reuse
+from .term_claims import _claim, _WORD_CHAR_RE, _term_rest  # noqa: F401
+from .rule_of_your_own import _USER_TYPE_RE, user_rule  # noqa: F401
 
 RULES_DIR = Path(__file__).resolve().parent / "rules"
 
@@ -217,14 +234,27 @@ _PASSWORD_LABEL_RE = _LazyRx(r"(?i)pass|pwd|kennwort|passwort|mot de passe|contr
 _WORD_ENDS = ("s", "es", "ed", "d", "ing", "er", "ers", "ion", "ions", "ation", "ly", "able", "ment")
 
 
+_WORD_STARTS = ("un", "re")   # the starts English joins to a verb form freely (#172, Gate B)
+_VERB_ENDS = ("ed", "d", "ing")
+
+
 def _dictionary_word(v: str) -> bool:
-    """An English word of the word list, also with a common ending (resolver, configured, encryption)."""
+    """An English word of the word list, also with a common ending (resolver, configured, encryption) or a common
+    start (un, re) and a verb ending (unsupported, reinstalled; #172), in prose case."""
     w = v.lower()
     words = english_words()
     if not words:
         return False
-    return w in words or any(w.endswith(e) and (w[:-len(e)] in words or w[:-len(e)] + "e" in words)
-                             for e in _WORD_ENDS if len(w) - len(e) >= 3)
+
+    def known(x: str, ends=_WORD_ENDS) -> bool:
+        if ends is _WORD_ENDS and x in words:
+            return True
+        return any(x.endswith(e) and (x[:-len(e)] in words or x[:-len(e)] + "e" in words)
+                   for e in ends if len(x) - len(e) >= 3)
+    # a start before a word with a verb ending, in prose case only: re+commend+ed, not Unmonkey, Unbreakable, NONSECRET
+    prose = v.islower() or v[:1].isupper() and v[1:].islower()
+    return known(w) or prose and any(w.startswith(p) and len(w) - len(p) >= 5 and known(w[len(p):], _VERB_ENDS)
+                                     for p in _WORD_STARTS)
 
 
 def _ds_value_ok(v: str, min_len: int = 8) -> bool:
@@ -306,6 +336,15 @@ def _word_value_ok(v: str, min_len: int = 8, prose_punct: bool = False) -> bool:
         return False
     core = w.rstrip(".,;:!?)") if prose_punct else w
     return _ds_value_ok(v, min_len=min_len) and not core.isalpha()
+
+
+def _redis_conf_value_ok(v: str) -> bool:
+    """The last word of a redis.conf requirepass line (#237), escapes and signs in it: 6 characters or more, no whole
+    template or marker, and no word or --flag of prose (letters alone after a leading - and a sign of a sentence).
+    A ( ) | or ` in it is no code there: the line is a config line."""
+    core = v.lstrip("-").rstrip(".,;:!?)")
+    return (len(v) >= 6 and not core.isalpha() and bool(core) and not _MARKER_RE.fullmatch(v)
+            and _label_value_ok(v) and _ds_value_ok(re.sub(r"[()|`]", "", v[:256]), min_len=6))
 
 
 def _prose_value_ok(v: str) -> bool:
@@ -535,11 +574,13 @@ def _literal_matches(rule_id: str, text: str, channel: str = "prompt"):
 
 VALIDATORS = {
     "random_hex": _random_hex,
+    "pat_hex": _pat_hex,
     "ds_value": _ds_value_ok,
     "apikey_value": _apikey_value_ok,
     "word_value": _word_value_ok,
     "flag_value": lambda v: _word_value_ok(v, prose_punct=True),
     "glued_value": lambda v: _word_value_ok(v, min_len=6),
+    "redis_conf_value": _redis_conf_value_ok,
     "prose_value": _prose_value_ok,
     # a "!" at the end belongs to the password ("My password is <value>! (don't judge)") only when the value is one
     # without it: "The password is Hunter2!" stays the example of a weak password
@@ -659,7 +700,7 @@ def _load_betterleaks() -> list[Rule]:
         # 379 filters are 45 different texts: each text is read once. A filter is a pure function of its text, so the
         # rules with the same text share it (the parse of every filter was two thirds of rules(), 2026-10-16)
         read: dict = {}
-        for r in cfg.get("rules", []):
+        for r in _with_kept(cfg.get("rules", [])):
             if "regex" not in r or r.get("skipReport"):
                 continue
             r = _patched(r)
@@ -966,6 +1007,8 @@ def _keyword_regex(vendored: str, denylist: str, labels: list, flags: int, cjk: 
     # a character a password starts with may start one (not {, [, (, \\, /, <: code and paths), and
     # _ds_value_ok refuses a shell variable ($VAR, ${VAR}) as before
     regex = regex.replace("(?=\\w+)", "(?=[\\w!#$%&*+\\-@^~?.])")
+    # an always-true lookahead that read the rest of the text at each blank (#246)
+    regex = regex.replace("(?=[^\\v\\'\\\"]*)", "", 1)
     # French typography puts a space (often a no-break space) before the colon, and people type
     # `password : x` in every language; the vendored colon rules allowed none, so
     # `mot de passe : <value>` and `password : <value>` were no hit (2026-09-28)
@@ -979,8 +1022,11 @@ def _keyword_regex(vendored: str, denylist: str, labels: list, flags: int, cjk: 
         if cjk:
             regex = regex.replace(_COLON_AFTER_LABEL_ESCAPED, _COLON_AFTER_LABEL_ESCAPED[:-1] + "[:\uff1a]", 1)
     if regex.startswith(keywords + "\\w*") and len(regex) > len(keywords) + 3:
-        return _KeywordTail(regex, keywords, denylist.split("|") + [lab.regex for lab in labels], flags)
-    return _Lazy(regex, flags)
+        alts = denylist.split("|") + [lab.regex for lab in labels]
+        if regex.endswith("(\\2);"):   # quotes-and-semicolon: idle backticks read as commas (#246)
+            return _IdleBackticks(regex, keywords, alts, flags)
+        return _KeywordTail(regex, keywords, alts, flags)
+    return _QuoteFirst(regex, flags) if regex.startswith(_QuoteFirst.PREFIX) else _Lazy(regex, flags)
 
 
 class _LabelSubset:
@@ -1144,13 +1190,14 @@ def _rule_sources(active) -> list:
     own = _load_own(active.languages)
     n_own = len(OWN_RULES)
     return [
-        ("own-secret", [r for r in own[:n_own] if r.type == "SECRET"]),
+        ("own-secret", [r for r, d in zip(own, OWN_RULES) if r.type == "SECRET" and not d.get("late")]),
         ("prefixes", own[n_own:]),
         ("detect-secrets", _load_detect_secrets(active.languages)),
         ("betterleaks", _load_betterleaks()),
         ("own-json", _load_own_secret_rules()),
         ("fallback", [Rule(id=d["id"], type=d["type"], regex=_Lazy(d["regex"]), secret_group=d.get("secret_group", 0),
                            validator=d.get("validator")) for d in FALLBACK_RULES]),
+        ("own-late", [r for r, d in zip(own, OWN_RULES) if r.type == "SECRET" and d.get("late")]),
         ("regional", _load_regional(active.regions)),
         ("presidio", _load_presidio(active.regions)),
         ("own-pii", [r for r in own[:n_own] if r.type != "SECRET"]),
@@ -1255,6 +1302,8 @@ def _upstream_rules() -> dict:
         for r in cfg[key]:
             if "id" in r:
                 out[(source, r["id"])] = Upstream(source, v, r["id"], canonical_sha256(r), lic)
+        for r in (_with_kept(cfg[key])[len(cfg[key]):] if source == "betterleaks" else ()):   # removed upstream
+            out[(source, r["id"])] = Upstream(source, KEPT_FROM, r["id"], canonical_sha256(r), lic)
     return out
 
 
@@ -1324,6 +1373,8 @@ def reset_rules() -> None:
 # MB of text it ran over); a rule that spends more is left out from then on (maisecrets/user_rules.py, note_slow)
 USER_RULE_BUDGET = 0.5
 USER_RULE_BUDGET_PER_MB = 0.1
+# the read of the CR of a CRLF as a blank (field_lines, mode 2, #311) is optional: its time has a sum of its own (#313)
+SPARE_READ = contextvars.ContextVar("maisecrets_spare_read", default=False)
 
 
 def slowest_user_rule():
@@ -1334,6 +1385,8 @@ def slowest_user_rule():
     with d._lock:
         running = list(d._running.values())
         times = dict(d._regex_time)
+        for rid, took in d._spare_time.items():   # #313: the read of SPARE_READ too
+            times[rid] = times.get(rid, 0.0) + took
         rules_by_id = dict(d._regex_rule)
     now = time.perf_counter()
     for rule, since in running:
@@ -1348,10 +1401,21 @@ def slowest_user_rule():
 def _timed(rule: Rule, found, chars: int):
     """The matches of a rule of your own; the time inside its regex adds to the rule's sum for the process. Over the
     budget, the rule is left out of this process and, by the state file, of the next ones. The sums belong to the
-    detector of the scan."""
+    detector of the scan. The read of SPARE_READ has sums of its own (#313): the rule is left out only where the sums
+    of both reads and those of the other reads are over; where only both are, that read alone stops."""
     d = _det()
-    times, chars_of, running, lock = d._regex_time, d._regex_chars, d._running, d._lock
+    main_t, main_c, spare_t, spare_c, off = d._regex_time, d._regex_chars, d._spare_time, d._spare_chars, d._spare_off
+    spare = SPARE_READ.get()
+    times, chars_of = (spare_t, spare_c) if spare else (main_t, main_c)
+    running, lock = d._running, d._lock
     me = threading.get_ident()
+    if spare and rule.id in off:
+        with lock:   # off only while both sums are over: more characters read since give the read its turn again
+            both = main_t.get(rule.id, 0.0) + spare_t.get(rule.id, 0.0)
+            ran_both = main_c.get(rule.id, 0) + spare_c.get(rule.id, 0)
+            if both > USER_RULE_BUDGET + USER_RULE_BUDGET_PER_MB * ran_both / 1e6:
+                return
+            off.discard(rule.id)
     with lock:
         d._regex_rule[rule.id] = rule
         chars_of[rule.id] = chars_of.get(rule.id, 0) + chars
@@ -1371,9 +1435,16 @@ def _timed(rule: Rule, found, chars: int):
             yield m
     finally:
         with lock:
-            took, ran_over = times.get(rule.id, 0.0), chars_of.get(rule.id, 0)
-        if took > USER_RULE_BUDGET + USER_RULE_BUDGET_PER_MB * ran_over / 1e6:
-            _too_slow(d, rule, took)
+            took, ran_over = main_t.get(rule.id, 0.0), main_c.get(rule.id, 0)
+            both, ran_both = took + spare_t.get(rule.id, 0.0), ran_over + spare_c.get(rule.id, 0)
+        # #313: out only where both sums (1a6fb298) and the sum of the other reads (0.9.69) are over; else only the
+        # read of SPARE_READ stops
+        if both > USER_RULE_BUDGET + USER_RULE_BUDGET_PER_MB * ran_both / 1e6:
+            if took > USER_RULE_BUDGET + USER_RULE_BUDGET_PER_MB * ran_over / 1e6:
+                _too_slow(d, rule, both)
+            else:
+                with lock:
+                    off.add(rule.id)
 
 
 def _too_slow(d: "Detector", rule: Rule, spent: float) -> None:
@@ -1643,6 +1714,8 @@ class Detector(_LabelNumbers):
         self._regex_time = {}               # the time each rule of your own spent inside its regex (seconds),
         self._regex_chars = {}              # the characters it ran over,
         self._regex_rule = {}               # and the rule of each id
+        self._spare_time, self._spare_chars = {}, {}   # the same two sums in the read of SPARE_READ (#313)
+        self._spare_off = set()             # the ids that the read of SPARE_READ no longer runs (#313)
         self._running = {}                  # thread id -> (rule, perf_counter at the start) while a step runs
         self._lock = threading.Lock()       # the sums and the running steps of several threads
         self._load_lock = threading.RLock()  # one rule load at a time, and a reset not inside one
@@ -1657,6 +1730,7 @@ class Detector(_LabelNumbers):
                 self._allow = None
             if times:
                 self._regex_time, self._regex_chars, self._regex_rule = {}, {}, {}
+                self._spare_time, self._spare_chars, self._spare_off = {}, {}, set()
 
     def _sources_now(self) -> Sources:
         return _plugin_sources() if self._given_sources is None else self._given_sources
@@ -1702,17 +1776,45 @@ class Detector(_LabelNumbers):
         time.monotonic() value that ends the rules (ScanIncomplete, as findings()) and the request earlier than its
         own timeout (one budget for several texts); for a long text the one end of all its pieces, each of which waits
         at most the detector's timeout."""
+        if (res := _aside.findings_with_side(self, text, fields, lambda: self.findings_with(  # #284, last
+                text, channel, path, fields=fields, remote=remote, deadline=deadline), channel, path, deadline)):
+            return res
+        if (lf := _crlf.read_lf_with(text, fields, lambda t, f: self.findings_with(
+                t, channel, path, fields=f, remote=remote, deadline=deadline), lambda t, f: self.findings_with(
+                t, channel, path, fields=f, deadline=deadline), deadline)) is not None:
+            return lf   # #253
         from .remote import OFF, Result
-        with _timing.counted(text) as done:   # where the time went (#114)
-            found = self.findings(text, channel, path, fields=fields, deadline=deadline)
-            if remote is None:
-                return Result(found, done(len(text)) or OFF)
-            spans, status = remote.ask(text, [(m.start, m.end) for m in found], deadline)
-            done(getattr(status, "checked_to", 0))   # a remote of the caller may give its own status
-        allowed = self.allow_list()[0] if spans else ()   # an exact value of the allow list, as for a rule
-        extra = [Match("remote:" + remote.format, t, text[s:e], s, e, score) for s, e, t, score in spans
-                 if text[s:e] not in allowed]
-        return Result(sorted(found + extra, key=lambda m: (m.start, m.end)) if extra else found, status)
+        from .field_lines import _LONE_HELD, after_keys, lone_after
+        with _timing.counted(text) as done, _reuse(text, channel):   # where the time went (#114); copies once (#67)
+            held = _LONE_HELD.set(True)   # #240 runs after the remote answer: its hits never hide a span from it
+            try:
+                with _late.held():   # the answer is read against these, as before the key rule; the key parts come last
+                    found = self.findings(text, channel, path, fields=fields, deadline=deadline)
+                keys = self._run(_late.keys, text, found, channel, path, deadline, _late.auth_spans(fields))
+                if fields:   # #245
+                    found = self._run(after_keys, text, found, keys, fields, channel, path, deadline)
+                # a token inside a longer password: the rest goes out as filler, as a finding, and comes last (#262)
+                wide = self._run(_enclosing.key_parts, self, text, _late.last(text, found, keys), channel, path,
+                                 fields, deadline)
+                if remote is None:
+                    status, n = OFF, len(text)
+                else:
+                    hide = bool(wide) and _late.takes_hide(remote)   # as filler, as the key parts: a name beside stays
+                    sent = sorted(found + ([] if hide else wide), key=lambda m: m.start)
+                    spans, status = _late.ask(remote, text, sent, keys + wide if hide else keys, deadline)
+                    n = getattr(status, "checked_to", 0)   # a remote of the caller may give its own status
+            finally:
+                _LONE_HELD.reset(held)
+            if remote is not None:
+                allowed = self.allow_list()[0] if spans else ()   # an exact value of the allow list, as for a rule
+                extra = [Match("remote:" + remote.format, t, text[s:e], s, e, score) for s, e, t, score in spans
+                         if text[s:e] not in allowed]
+                found = sorted(found + extra, key=lambda m: (m.start, m.end)) if extra else found
+            if fields:
+                found = self._run(lone_after, text, found, fields, channel, keys, deadline, path, status, wide)
+            done(n)   # after the last step: a cut in it reports no full count
+        _aside.keep_firm(text, keys + wide, status, deadline)
+        return Result(_enclosing.merge(text, _late.last(text, found, keys), wide), status)
 
     def rules(self) -> list[Rule]:
         """The rule list of this detector, sorted by rank (detect.rules)."""
@@ -1764,9 +1866,7 @@ def _det() -> Detector:
     return _DEFAULT if d is None else d
 
 
-def switched_off(rule_id: str, ids: frozenset) -> bool:
-    """A rule id on the allow list, also with the `#n` of one of several patterns of a Presidio rule."""
-    return rule_id in ids or rule_id.split("#", 1)[0] in ids
+switched_off = _late.switched_off   # a rule id on the allow list
 
 
 def _pii_regions() -> tuple[str, ...]:
@@ -1798,7 +1898,7 @@ def is_public_test_value(value: str, kind: str) -> bool:
     v = value.strip("\"'` ")
     if _DIGITS_ONLY_RE.fullmatch(v):
         v = re.sub(r"\D", "", v)
-    return (kind, hashlib.sha256(v.encode("utf-8")).hexdigest()) in _PUBLIC_TEST_VALUES[0]
+    return (kind, hashlib.sha256(v.encode("utf-8", "surrogatepass")).hexdigest()) in _PUBLIC_TEST_VALUES[0]
 
 
 # ------------------------------------------------------------- test fixtures --
@@ -1809,7 +1909,8 @@ def is_fixture(m: "Match", text: str, path: str = "") -> bool:
     was dropped with the fixtures (review, 2026-09-29). A value that a shape rule finds on its own stays a hit."""
     if not (m.type == "SECRET" and _registry.is_label(m.kind) and in_test_code(text, m.start, path)):
         return False
-    return not scan(m.value, enabled=_shape_rule_ids())
+    with _late.held():   # a check, not an entry point: no key parts (#236)
+        return not scan(m.value, enabled=_shape_rule_ids())
 
 
 def _shape_rule_ids() -> set:
@@ -1986,6 +2087,52 @@ def _keyword_window(rule: Rule):
     return kw
 
 
+# two rules of #258 whose regex opens with look-behinds and then its keyword, so every match starts where the keyword
+# search matches, and `re` found no literal to skip to (gitea-access-token-label: 0.44 s on 1 MB, #67). They are tried
+# only there (_at_keywords). Audited per pattern (sha256[:16]): a changed one runs over the whole text again
+_KEYWORD_START_RULES = {
+    "gitea-access-token-label": ("5d78d55c0fe60240", r"(?i:forgejo|codeberg|gitea)"),
+    "gitea-access-token-created": ("ebc1810c7b818f86", r"Access token was successfully created: ")}
+
+
+def _keyword_start(rule: Rule):
+    """The keyword search of an audited rule of _KEYWORD_START_RULES, or None."""
+    audited = _KEYWORD_START_RULES.get(rule.id)
+    if audited is None or not isinstance(rule.regex, _Lazy) or rule.regex.flags:
+        return None
+    key = ("start", rule.id, rule.regex.pattern)   # the cache of _keyword_window
+    kw = _KEYWORD_WINDOWS.get(key, False)
+    if kw is False:
+        ok = hashlib.sha256(rule.regex.pattern.encode("utf-8")).hexdigest()[:16] == audited[0]
+        kw = _KEYWORD_WINDOWS[key] = re.compile(audited[1]) if ok else None
+    return kw
+
+
+# then finditer: each keyword tried costs a Python step (about 0.4 us), more than finditer pays on a text dense with
+# keywords; a text with them further apart than _KEYWORD_START_GAP characters on average keeps the keyword path (#67)
+_KEYWORD_START_TRIES = 32
+_KEYWORD_START_GAP = 64
+
+
+def _at_keywords(rule: Rule, kw: re.Pattern, text: str):
+    """The matches of rule.regex.finditer(text), tried only where kw matches: no match starts elsewhere, a look-behind
+    reads the text before the place, and after a match the next one starts at its end or later, as in finditer. After
+    _KEYWORD_START_TRIES keywords with less than _KEYWORD_START_GAP characters each, the rest is finditer from the
+    same place, so a text dense with keywords costs about what finditer costs."""
+    rx = rule.regex._for(text)
+    pos = tries = 0
+    while tries < _KEYWORD_START_TRIES or pos >= tries * _KEYWORD_START_GAP:
+        k = kw.search(text, pos)
+        if k is None:
+            return
+        tries += 1
+        m = rx.match(text, k.start())
+        if m is not None:
+            yield m
+        pos = k.start() + 1 if m is None else max(m.end(), k.start() + 1)
+    yield from rx.finditer(text, pos)
+
+
 def _windowed(rule: Rule, kw: re.Pattern, text: str):
     """The matches of the rule's regex over the whole text, tried only where one can start: up to 50 characters before
     a keyword the search found (the lazy head `[\\w.-]{0,50}?`, on its line), and at the keyword. A keyword that
@@ -2064,6 +2211,14 @@ def _matches(rule: Rule, text: str, channel: str = "prompt"):
     if matcher == "literal":
         yield from _literal_matches(rule.id, text, channel)
         return
+    if matcher == "pem":   # next's own path; the added parts in the late step (late_rules.added, #252)
+        yield from (_pem.pem_added(rule.regex, text) if _pem.ADD.get()
+                    else _pem.pem_matches(text, _matches(_pem.as_matcher(rule, "regex"), text, channel)))
+        return
+    if matcher == "digest":
+        from .digest_auth import matches as _digest
+        yield from _digest(text)
+        return
     if matcher == "seed":
         for a, b, words in checksums.bip39_spans(text):
             # the context word stands outside the phrase: seed, phrase and wallet are words of the list
@@ -2071,6 +2226,10 @@ def _matches(rule: Rule, text: str, channel: str = "prompt"):
                                    or _SEED_CONTEXT_RE.search(text, b, max(b, _line_end(text, b)))):
                 continue
             yield _Spanned(_EMPTY_RE.match(text, b), a, text)
+        return
+    start = _keyword_start(rule) if matcher == "regex" else None
+    if start is not None:
+        yield from _at_keywords(rule, start, text)
         return
     kw = _WINDOWED.get(rule.id) if matcher == "windowed" else _keyword_window(rule) if matcher == "regex" else None
     if kw is not None and len(text) > 4096:
@@ -2081,7 +2240,7 @@ def _matches(rule: Rule, text: str, channel: str = "prompt"):
         yield from near
         return
     if matcher != "lines" or not _newlines(text):
-        yield from rule.regex.finditer(text)
+        yield from _late.overlapping(rule.regex, text) if rule.id == _late.AUTH_ID else rule.regex.finditer(text)
         return
     pos = 0
     lines, low = _split_lines(text)
@@ -2105,38 +2264,6 @@ def _matches(rule: Rule, text: str, channel: str = "prompt"):
                     if m.start(g) > len(line):
                         yield _Shifted(m, pos)
         pos += len(line) + 1
-
-
-# betterleaks' two curl rules start with `\bcurl\b` and then `.*` (or `.*?`) over up to 5 more lines before the -H or
-# -u part. RE2 runs that in linear time; Python's `re` scans the rest of the line again from each `curl`, and a line
-# with many of them took O(n^2) (32K characters: 10 s, past the hook's time limit). Here the -H/-u part (the tail)
-# is found on its own, and the nearest `curl` before it must stand within the same line breaks as the regex allows.
-_CURL_HEADS = (r"\bcurl\b(?:.*?|.*?(?:[\r\n]{1,2}.*?){1,5})", r"\bcurl\b(?:.*|.*(?:[\r\n]{1,2}.*){1,5})")
-_CURL_PARTS: dict = {}
-
-
-def _curl_parts(rule: Rule):
-    """(curl regex, tail regex) of a curl rule whose regex starts with a known head; None for any other rule, and
-    for a curl rule whose regex a sync changed (it then runs as it is: correct, only slower)."""
-    if not rule.id.startswith("curl-"):
-        return None
-    key = (rule.id, rule.regex.pattern, rule.regex.flags)
-    if key not in _CURL_PARTS and (rule.regex.flags or 0) & re.DOTALL:
-        _CURL_PARTS[key] = None   # the split bounds the lines between curl and its flag; a dot over every line has none
-    if key not in _CURL_PARTS:
-        p = rule.regex.pattern
-        flags = "(?i)" if p.startswith("(?i)") else ""
-        body = p[len(flags):]
-        head = next((h for h in _CURL_HEADS if body.startswith(h)), None)
-        tail = body[len(head):] if head else ""
-        if tail.endswith(r"(?:\s|\Z)"):
-            # the space after a credential was part of the match, so finditer skipped a credential that started
-            # right after it: `-u a:x --user b:y` lost b:y (Gate B of 0.6.15); a lookahead keeps it
-            tail = tail[:-len(r"(?:\s|\Z)")] + r"(?=\s|\Z)"
-        own = rule.regex.flags or 0
-        _CURL_PARTS[key] = None if head is None else (re.compile(flags + r"\bcurl\b", own),
-                                                      re.compile(flags + tail, own))
-    return _CURL_PARTS[key]
 
 
 def _curl_matches(parts, text: str):
@@ -2202,40 +2329,6 @@ def _list_matches(rule: Rule, text: str):
         done = pos
 
 
-class _Spanned:
-    """A tail match whose group 0 starts earlier, at its `curl`."""
-    __slots__ = ("_m", "_start", "_text")
-
-    def __init__(self, m: re.Match, start: int, text: str) -> None:
-        self._m, self._start, self._text = m, start, text
-
-    def group(self, i: int = 0):
-        return self._text[self._start:self._m.end()] if i == 0 else self._m.group(i)
-
-    def start(self, i: int = 0) -> int:
-        return self._start if i == 0 else self._m.start(i)
-
-    def end(self, i: int = 0) -> int:
-        return self._m.end(i)
-
-
-class _Shifted:
-    """A match object whose offsets are shifted into the enclosing text."""
-    __slots__ = ("_m", "_off")
-
-    def __init__(self, m: re.Match, off: int) -> None:
-        self._m, self._off = m, off
-
-    def group(self, i: int = 0):
-        return self._m.group(i)
-
-    def start(self, i: int = 0) -> int:
-        return self._m.start(i) + self._off
-
-    def end(self, i: int = 0) -> int:
-        return self._m.end(i) + self._off
-
-
 def _names_its_label(text: str, start: int, secret: str) -> bool:
     """`POSTGRES_PASSWORD: postgres`, `password: password`: the value is a word of its own label, a default. With
     one label on the line the whole line counts (`ALTER USER postgres WITH PASSWORD 'postgres'`); with more, only
@@ -2263,7 +2356,8 @@ def _names_its_label(text: str, start: int, secret: str) -> bool:
 # keyword that opens a sentence in a markdown table cell
 # the words of a name (each with a vowel, or DB) and a counter of one or two digits: PROD-DB-PASS_7, MY_SECRET_VALUE_1;
 # a run of capitals without a vowel or with a longer suffix is a value (review of 0.6.24)
-_CONSTANT_NAME_RE = _LazyRx(r"(?:[A-Z]*[AEIOUY][A-Z]*|DB)(?:[-_](?:[A-Z]*[AEIOUY][A-Z]*|DB))+_\d{1,2}")
+# a word is a whole run of capitals with a vowel (#246)
+_CONSTANT_NAME_RE = _LazyRx(r"(?:(?=[A-Z]*[AEIOUY])[A-Z]+|DB)(?:[-_](?:(?=[A-Z]*[AEIOUY])[A-Z]+|DB))+_\d{1,2}")
 _TIME_OR_RATIO_RE = _LazyRx(r"\d+:[a-z]+")
 # a number and then `,name:number` fields: a log of timings after a field name such as secret_shape_scan (#92)
 _NUMBER_LIST_RE = _LazyRx(r"\d+(?:\.\d+)?(?:,[A-Za-z_][\w.-]*:\d+(?:\.\d+)?)+")
@@ -2413,7 +2507,8 @@ _STOPWORDS_UP_TO = {"generic-api-key": 150}
 def _allowed(rule: Rule, text: str, m: re.Match, secret: str) -> bool:
     """True when an allowlist says this hit is fine (i.e. skip it)."""
     long_run = len(secret) > _STOPWORDS_UP_TO.get(rule.id, len(secret))
-    if (rule.stopwords and any(s in secret.lower() for s in rule.stopwords)
+    low = secret.lower()   # once, not once per stop word
+    if (rule.stopwords and any(s in low for s in rule.stopwords)
             and (not long_run or _wordlike(secret) >= 0.5 or _pem_banner(secret))):
         return True
     whole = m.group(0)
@@ -2497,6 +2592,7 @@ def _containers_are_no_label(rule_list) -> bool:
     return not (rs and _runs_after_personal(rs[-1]))
 
 
+@_enclosing.for_scan   # last: the rest of a password around a token (#262)
 def scan(text: str, enabled: set[str] | None = None, channel: str = "prompt", path: str = "",
          rule_list: list[Rule] | None = None, *, fields=None) -> list[Match]:
     """Return non-overlapping matches, leftmost first; the first rule to claim a span wins. channel "tool" (a tool
@@ -2513,15 +2609,33 @@ def scan(text: str, enabled: set[str] | None = None, channel: str = "prompt", pa
     if channel not in CHANNELS:
         raise ValueError(f"unknown channel {channel!r}; the known ones: prompt, tool")
     spans = _fields.checked(text, fields, _containers_are_no_label(rule_list)) if fields is not None else ()
-    # the channel and the path travel as arguments: a nested scan (is_fixture) or a scan in another thread has its own
-    hits = _scan(text, enabled, rule_list=rule_list, channel="tool" if channel == "tool" else "prompt", path=path or "")
-    try:
-        hits = _fields.added(text, hits, spans, lambda t: scan(t, enabled, channel, "", rule_list)) if spans else hits
-        if channel == "tool" and rule_list is None and "|" in text:
-            hits = _fields.md_key_value_hits(text, hits, lambda t: scan(t, enabled, channel, "", rule_list))
-    except ScanIncomplete:
-        raise ScanIncomplete(list(hits)) from None   # a nested scan of a field: its offsets are not this text's
-    return hits
+    lf = _crlf.read_lf(text, fields, lambda t, f: scan(t, enabled, channel, path, rule_list, fields=f))
+    if lf is not None:
+        return lf   # read as its LF form (#253)
+    outer = not _IN_SCAN.get()
+    with _reuse(text, channel) if outer else contextlib.nullcontext():   # the late scans read its copies (#67)
+        held = _IN_SCAN.set(True), _LATE_PASS.set(False)
+        try:
+            # the channel and the path travel as arguments: a nested scan (is_fixture) or one in another thread has
+            # its own; an export that starts a field starts a line (#208); without fields of its own the caller's
+            # spans hold
+            with field_spans(text, [(s, e) for s, e, _n in spans]) if spans else contextlib.nullcontext():
+                hits = _scan(text, enabled, rule_list=rule_list, channel="tool" if channel == "tool" else "prompt",
+                             path=path or "")
+            try:
+                if spans:
+                    hits = _fields.added(text, hits, spans, lambda t: scan(t, enabled, channel, "", rule_list))
+                if channel == "tool" and rule_list is None and "|" in text:
+                    hits = _fields.md_key_value_hits(text, hits, lambda t: scan(t, enabled, channel, "", rule_list))
+                if channel == "tool" and rule_list is None and ("\x1b]" in text or "\x9d" in text):   # titles (#213)
+                    hits = _titles.add(text, hits, lambda t: scan(t, enabled, channel, "", rule_list))
+            except ScanIncomplete as cut:   # fields.added gives the hits of this text, also of the rows before (#203)
+                raise ScanIncomplete(list(cut.findings if cut.findings is not None else hits)) from None
+        finally:
+            _LATE_PASS.reset(held[1])
+            _IN_SCAN.reset(held[0])
+        return _late.added(text, hits, enabled, rule_list, channel, path, _late.auth_spans(fields)) if outer else hits
+
 
 
 # a label rule (LABEL_RULES): its header labels the cell, so a word in it is stored quiet and a fixture in test code
@@ -2553,85 +2667,36 @@ def _outside_placeholders(text: str, a: int, b: int) -> list:
 
 # a header row starts at the start of its line (code is indented) and each cell is a column name: up to four words,
 # no brackets, operators or colons (a signature `def login(user, password):`, a call, a list line ending in a comma)
-_HEADER_LINE_RE = _LazyRx(r"[\"'\w]")
+_HEADER_LINE_RE = _LazyRx(r"[ \t]{0,40}[\"'\w]")
 _HEADER_CELL_RE = _LazyRx(r"[ \t]*\"?[A-Za-z][\w.#/-]*(?: [\w.#/-]+){0,3}\"?[ \t]*")
 _NAME_RE = _LazyRx(r"\"?[A-Za-z][\w.-]*\"?")
 _EXPORT_HINT_RE = _LazyRx(r"pass|pwd|kennw|totp|otp|secret|apikey|api_key|private_?key|access_?token")
 
 
-def _export_hits(text: str, low: str, path: str = "") -> list:
+def _export_hits(text: str, low: str, path: str, extra: list) -> list:
     """The values in the password, TOTP and secret columns of a password export: a table whose header row names a
     secret column and an entry column (url, username, name, title, ...), or a secret column alone when the file name
     is an export's (passwords.csv, bitwarden_export.csv, ...). No rule finds a bare password in a cell: an export read
-    whole put every password in front of the model."""
-    if not _EXPORT_HINT_RE.search(low):
-        return []
-    by_name = bool(path) and _EXPORT_NAME_RE.search(path) is not None
-    out = []
-    pos = 0
-    n = len(text)
-    while pos < n:
-        end = text.find("\n", pos)
-        end = n if end < 0 else end
-        line = text[pos:end].lower()   # not low: a lowered text can be longer than the original (Turkish I)
-        header = None
-        if _EXPORT_HINT_RE.search(line) and _HEADER_LINE_RE.match(line):
-            best = None
-            for delim in _EXPORT_DELIMITERS:
-                if delim not in line:
-                    continue
-                cells, nxt = _csv_cells(text, pos, delim)
-                if len(cells) < 2 or not all(_HEADER_CELL_RE.fullmatch(text[a:b]) and (
-                        text[a - 1:a] == '"' or " " not in text[a:b].strip()) for a, b in cells):
-                    continue   # each cell a column name, of several words only when quoted: code, SQL, prose and
-                    # a test table are no header
-                if len(cells) == 2 and not by_name and not all(_NAME_RE.fullmatch(text[a:b]) for a, b in cells):
-                    continue   # two columns: names without a space (user_name,password), never `user, password`
-                kinds = [_export_column(text[a:b]) for a, b in cells]
-                if "SECRET" in kinds and ("ID" in kinds or by_name) and (best is None or len(cells) > len(best[1])):
-                    best = (delim, cells, kinds, nxt)
-            header = best
-        if header is None:
-            pos = end + 1
-            continue
-        delim, cells, kinds, pos = header
-        secret_cols = [i for i, k in enumerate(kinds) if k == "SECRET"]
-        width = len(cells)
-        weak = width == 2 and not by_name
-        while pos < n:
-            if text.startswith(("\n", "\r\n"), pos):
-                break   # an empty line ends the table
-            row, nxt = _csv_cells(text, pos, delim)
-            if len(row) != width:
-                break   # no longer a row of this table: an export's rows all have the header's width
-            for i in secret_cols:
-                if i < len(row):
-                    a, b = row[i]
-                    while a < b and text[a] in " \t":
-                        a += 1
-                    while b > a and text[b - 1] in " \t":
-                        b -= 1
-                    if b <= a or _not_a_cell_value(text[a:b]) or (weak and _WHITESPACE_RE.search(text, a, b)):
-                        continue   # a two-column table is a weaker sign: a cell with a space there is prose
-                    for pa, pb in _outside_placeholders(text, a, b):
-                        out.append(Match(EXPORT_RULE, "SECRET", text[pa:pb], pa, pb))
-            pos = nxt
-    return out
+    whole put every password in front of the model. The rows that only add findings (#220, #221) go to `extra`: they
+    take no span from another rule (add_rows)."""
+    from .export_cells import export_hits
+    return export_hits(text, low, path, extra)
 
 
 def _scan(text: str, enabled: set[str] | None = None, _copy: bool = False,
-          rule_list: list[Rule] | None = None, channel: str = "prompt", path: str = "") -> list[Match]:
-    """_copy: the text is the normaliser's cleaned copy of a tool result, which is not cleaned again."""
+          rule_list: list[Rule] | None = None, channel: str = "prompt", path: str = "", stages=None) -> list[Match]:
+    """_copy: the text is the normaliser's cleaned copy of a tool result, which is not cleaned again. stages: those of
+    the copy (late_rules: no decode)."""
     lap = _timing.lap(_STEP_NAMES)   # the slowest step (#118); None without a record: no clock read
     try:
-        return _scan_steps(text, enabled, _copy, rule_list, channel, path, lap)
+        return _scan_steps(text, enabled, _copy, rule_list, channel, path, lap, stages)
     finally:
         if lap is not None:
             lap.close(time.monotonic())   # also when a deadline or an error ends the step
         _label_starts.release()   # a long text and its copy are not kept past the scan (#129)
 
 
-def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: str, lap) -> list[Match]:
+def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: str, lap, stages=None) -> list[Match]:
     if not text:
         return []
     low = _lower(text)
@@ -2662,12 +2727,16 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
         taken_starts.insert(i, m.start)
         taken_ends.insert(i, m.end)
         found.append(m)
+    extra: list = []
     if channel == "tool" and not _copy and (enabled is None or EXPORT_RULE in enabled or EXPORT_KEY in enabled):
         # first: a cell of a password export is a value as a whole, and no other rule claims a part of it
         if lap:
             lap("export", time.monotonic())
-        for m in _export_hits(text, low, path):
+        for m in _export_hits(text, low, path, extra):
             take(m)
+        for m in _span_export_hits(text, extra):   # each fields= span alone, as a scan of its string (#208)
+            if not overlaps(m.start, m.end):
+                take(m)
         if lap:
             lap(None, time.monotonic())
     until = _deadline.current()
@@ -2690,9 +2759,11 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
             # before the rules of your own: a rule of your own never takes a span that a built-in step would have
             # found (review of the rebase on 0.6.21: a user rule cut an address that the copy saw whole)
             _personal_hits(text, enabled, found, taken_starts, taken_ends, overlaps, channel)
+            if until is not None and time.monotonic() > until:
+                raise ScanIncomplete(list(found))   # before the copy is built (#203)
             if channel == "tool" and not _copy:
                 try:
-                    _scan_cleaned_copy(text, enabled, found, taken_starts, taken_ends, channel, path)
+                    _scan_cleaned_copy(text, enabled, found, taken_starts, taken_ends, channel, path, stages)
                 except ScanIncomplete:
                     raise ScanIncomplete(list(found)) from None   # the copy's offsets are not this text's
             continue
@@ -2703,6 +2774,8 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
             _import_hits(text, enabled, found, taken_starts, taken_ends, overlaps, take)
             continue
         if enabled is not None and rule.id not in enabled and rule.key not in enabled:
+            continue
+        if rule.id in _LATE_IDS and not _LATE_PASS.get():   # scan() adds them last (late_rules.added)
             continue
         if rule.keywords and not _any_keyword(rule.keywords, low, keywords_in):
             continue
@@ -2721,6 +2794,7 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
         keyword = form == "keyword"
         filters = rule.filters if rule.filters is not None else _registry.filters_of(rule.id)
         hits = _matches(rule, text, channel)
+        walked_to = -1   # the end of the last key body walked
         for m in (_timed(rule, hits, len(text)) if own and rule_list is None else hits):
             if until is not None and time.monotonic() > until:
                 raise ScanIncomplete(list(found))     # per hit too: a slow References callback outran the rule checks
@@ -2752,6 +2826,13 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
             if "base64-wrapped-end" in filters:
                 end = _base64_wrapped_end(text, start, end)   # the further lines of a wrapped value
                 secret = text[start:end]
+            if "der-key-end" in filters:   # a key body (#236) ends by its structure; a body walked is not walked again
+                if start < walked_to:
+                    continue
+                end = _der_key_end(text, start, end)
+                if end is None:
+                    continue
+                walked_to, secret = end, text[start:end]
             if ("escaped-label-quote" in filters and "\\" in (m.group(2) or "")
                     and text[start - 2:start] not in ('\\"', "\\'")):
                 # the label's quote is escaped: JSON inside a string, whose values are escaped strings. A value without
@@ -2887,8 +2968,9 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
                         ok = VALIDATORS[rule.validator](secret)
                 except (ValueError, IndexError, TypeError):
                     ok = False   # a validator that cannot parse the value has not validated it
-                if not ok:
-                    continue
+                if not ok or rule.validator == "ds_value" and go_composite_literal(text, start, secret) \
+                        and not _PASSWORD_LABEL_RE.search(text, _line_start(text, start), start):
+                    continue   # TypeMeta{DisplayName: after m["API_KEY"] = in Go code (#172)
                 bare = secret.strip("\"'")
                 if rule.validator == "ds_value" and channel == "tool" and bare.isascii() and bare.isalpha() \
                         and _dictionary_word(bare) \
@@ -2898,8 +2980,10 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
                     # "response" in a doc); after a password or secret label it is a weak password (DB_PASSWORD in a
                     # .env), and a word the person types stays a hit in a prompt (maisecrets#25)
                     continue
-            if rule.type == "SECRET" and "seed-phrase" not in filters and looks_like_placeholder(secret):
-                # the checksum of a seed phrase is its proof; "example" and "sample" are words of the list
+            if rule.type == "SECRET" and "seed-phrase" not in filters and looks_like_placeholder(secret) \
+                    and not (rule.id == "private-key" and _pem.keyed_value(text, start, end)):
+                # the checksum of a seed phrase is its proof; "example" and "sample" are words of the list. A private
+                # key with key material after its BEGIN line is no placeholder: /fake in its base64 is noise (#254)
                 continue
             labelled = rule.type == "SECRET" and form != "shape"
             # a seed phrase is compared in one form: its words with one space between them
@@ -2948,13 +3032,14 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
             # around one (the README example was flagged, 2026-09-26)
             if _references().hit_is_a_reference(text, start, secret):
                 continue
-            if rule.type == "SECRET":
+            if rule.type == "SECRET" and "der-key-end" not in filters:   # a key body ends by its structure
                 # a fixed-length shape (betterleaks: glpat-[\w-]{20}) stops inside a longer token and
                 # the tail would stay in the clear (4 chars of a 24-char token, 2026-09-26): the
                 # value runs to the end of the token characters
                 end2 = end
                 gitlab = _GITLAB_PREFIX_RE.match(secret)
-                while end2 < len(text) and end2 - end < (400 if gitlab else 128) and _TOKEN_CHAR_RE.match(text[end2]):
+                cap = _pem_tail_end(text, end, m) if rule.id == "private-key" else len(text)   # #252
+                while end2 < cap and end2 - end < (400 if gitlab else 128) and _TOKEN_CHAR_RE.match(text[end2]):
                     end2 += 1
                 if gitlab and end2 - end > 128 and not _ROUTABLE_TAIL_RE.match(text, end2):
                     # the payload of a routable GitLab token runs up to 235 characters before its ".01.<id>" tail
@@ -2969,7 +3054,8 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
                 if tail and not overlaps(end, tail.end()):
                     end = tail.end()
                     secret = text[start:end]
-            if (keyword and len(secret) > 1 and secret[-1] in _SENTENCE_STOP
+            last_word = "last-word" in filters   # redis.conf: the whole last word of the line is the value (#237)
+            if (keyword and not last_word and len(secret) > 1 and secret[-1] in _SENTENCE_STOP
                     and (end >= len(text) or text[end].isspace())):
                 # `password: <value>.` ends a sentence: the stop is no part of the value, or the store keeps a wrong
                 # password (field report, 2026-10-16). A value that ends with a dot is written in quotes. The checks
@@ -2993,6 +3079,10 @@ def _scan_steps(text: str, enabled, _copy: bool, rule_list, channel: str, path: 
                     continue
             label = digit_label(text, start, secret) if keyword else None
             take(Match(rule.id, rule.type, secret, start, end, label=label), own)
+    if extra:
+        from .export_cells import add_rows
+        add_rows(text, [m for m in extra if m.value not in allowed
+                        and not any(a <= m.start and m.end <= b for a, b in allowed_spans)], found)
     found.sort(key=lambda x: x.start)
     return found
 
@@ -3046,22 +3136,25 @@ def _personal_hits(text: str, enabled, found: list, taken_starts: list, taken_en
     if not run:
         return
     every = personal.hits(text, channel, _pii_regions_cached(), company)
-    if bank and ":" in text and "\n" in text:
+    span_only = personal.span_cells()   # read before the steps below call hits() again
+    if bank and ":" in text and "\n" in text and not _deadline.passed():   # each part checks the deadline (#203)
         every += [(s, e, "name-after-label", personal.NAME) for s, e in names_above_bank(text)]
-    if kv:   # a name, a password or an id number after a key in structured data (#43, #45)
+    if kv and not _deadline.passed():   # a name, a password or an id number after a key in structured data (#43, #45)
         old = {h[:2] for h in every}
         every += [h for h in key_values.hits(text) if h[:2] not in old]
-    every = sorted(every)
+    every = sorted(every, key=lambda h: (h[:2] in span_only, h))   # span-only cells last: none blocks a hit (#232)
     # the decision belongs to an address rule that runs: a rule that `enabled` or the allow list turns off decides
     # nothing (Gate B of this change)
     company = [c for c in company if (enabled is None or c[4] in enabled or "personal:" + c[4] in enabled)
                and not (off and c[4] in off)]
-    if company:
+    if company and not _deadline.passed():   # a cut step lacks a name that keeps the mask (#203)
         _free_company_numbers(text, found, taken_starts, taken_ends, company,
                               [(s, e) for s, e, _, t in every if t == personal.NAME])
-    for start, end, kind, typ in every:
+    for start, end, kind, typ in every:   # no deadline check: it adds what the step found, also after a cut
         if enabled is not None and kind not in enabled and "personal:" + kind not in enabled:
             continue
+        if (start, end) in span_only and overlaps(start, end):
+            continue   # a cell of a fields= span read only adds: it never widens over a hit of the text (#232)
         if typ == personal.PHONE:
             ext = _PHONE_EXTENSION_RE.match(text, end)
             if ext:
@@ -3117,149 +3210,6 @@ def _personal_hits(text: str, enabled, found: list, taken_starts: list, taken_en
 PHONE_TAKES_DOCUMENT = frozenset({"US_DRIVER_LICENSE", "US_PASSPORT"})
 
 
-_WINDOW_BEFORE = 2048  # context a rule may read before a value: a label 200, a context word 80, an AWS key id up to
-_WINDOW_AFTER = 512    # four lines of 400 before its secret (aws-secret-after-access-key); after it: a context word 40
-
-
-def _changed_windows_scan(text: str, norm, enabled, channel: str = "prompt", path: str = "", keep=None) -> list:
-    """The hits of the cleaned copy, scanned only around its changed lines: each changed line with the whole lines
-    that hold the _WINDOW_BEFORE characters before it and the _WINDOW_AFTER characters after it, windows that touch
-    merged. A line the stages left alone holds the hits the raw scan already has, and a rescan of the whole text
-    doubled the time of a 70 KB tool result with one coloured line or one JWT."""
-    copy, starts, ends = norm.text, norm.starts, norm.ends
-    windows: list = []
-    a = 0
-    n = len(copy)
-    while a <= n:
-        b = copy.find("\n", a)
-        b = n if b < 0 else b
-        # the original range of this line, from after the previous line break to this one: deleted characters at
-        # its edges and a line that only deleted characters held count as a change (Gate A, round 2)
-        oa = ends[a - 1] if a > 0 else 0
-        ob = starts[b] if b < n else len(text)
-        if (ob - oa != b - a or text[oa:ob] != copy[a:b]) and (keep is None or keep(copy[a:b])):
-            wa = copy.rfind("\n", 0, max(0, a - _WINDOW_BEFORE)) + 1 if a > _WINDOW_BEFORE else 0
-            wb = copy.find("\n", min(n, b + _WINDOW_AFTER))
-            wb = n if wb < 0 else wb
-            if windows and wa <= windows[-1][1] + 1:
-                windows[-1][1] = max(windows[-1][1], wb)
-            else:
-                windows.append([wa, wb])
-        a = b + 1
-    out = []
-    for wa, wb in windows:
-        for m in _scan(copy[wa:wb], enabled, _copy=True, channel=channel, path=path):
-            out.append(Match(m.kind, m.type, m.value, m.start + wa, m.end + wa, m.score, m.label))
-    return out
-
-
-def _scan_cleaned_copy(text: str, enabled, found: list, taken_starts: list, taken_ends: list,
-                       channel: str = "prompt", path: str = "") -> None:
-    """The tool channel also scans a copy of the text without terminal and encoding disguises (ANSI codes, zero-width
-    characters, HTML entities, fullwidth letters, base64 and hex runs: maisecrets/detection/normalise.py). A hit of the
-    copy
-    redacts its original range, hidden characters included. The raw text's own hits came first and keep their spans,
-    except a part of a value that the copy sees whole: the whole replaces the part, or the rest reaches the model."""
-    try:
-        from .normalise import decodes, normalise, without_decode
-    except ImportError:   # a copy of detect.py without its sibling modules: the raw scan alone
-        return
-    norm = normalise(text)
-    if norm.text is text:
-        return
-    by_start = {f.start: f for f in found}   # the taken spans never overlap, so a start names one
-    copy_hits = _changed_windows_scan(text, norm, enabled, channel, path)
-    if enabled is None or EXPORT_RULE in enabled or EXPORT_KEY in enabled:
-        # a header in colour or in entities: the table is read whole in the copy, not only around changed lines
-        copy_hits = _export_hits(norm.text, _lower(norm.text), path) + copy_hits
-    plain = without_decode(text, norm)
-
-    def hits():   # lazy: a deadline in the second scan keeps the hits of the first
-        yield from ((norm, m) for m in copy_hits)
-        if plain is not None:
-            yield from ((plain, m) for m in _changed_windows_scan(text, plain, enabled, channel, path, keep=decodes))
-    for n, m in hits():
-        start, end = n.span(m.start, m.end)
-        lo = bisect.bisect_left(taken_starts, start)
-        if lo > 0 and taken_ends[lo - 1] > start:
-            lo -= 1
-        inside = [by_start[a] for a in taken_starts[lo:bisect.bisect_left(taken_starts, end)]]
-        if inside:
-            if all((f.start, f.end) == (start, end) for f in inside):
-                for f in inside:   # the same span: the copy may read the label whole
-                    if f.type == m.type and more_careful(m.label, f.label):
-                        found[found.index(f)] = by_start[f.start] = _replace(f, label=m.label)
-                continue
-            if not all(start <= f.start and f.end <= end for f in inside):
-                continue
-            for f in inside:
-                found.remove(f)
-                del by_start[f.start]
-                i = bisect.bisect_left(taken_starts, f.start)
-                del taken_starts[i], taken_ends[i]
-        found.append(Match(m.kind, m.type, text[start:end], start, end, m.score, m.label))
-        by_start[start] = found[-1]
-        i = bisect.bisect_left(taken_starts, start)
-        taken_starts.insert(i, start)
-        taken_ends.insert(i, end)
-
-
-def _claim(m: Match, text: str, found: list, starts: list, ends: list) -> None:
-    """A listed term (maisecrets/terms.py) that a rule found too, as an email address or a token-shaped case number:
-    the rule keeps its type, the span grows to cover both, and the kind is the term's. So the store keeps the entity
-    id, never the term, and the placeholder is never resolved (C26). Without this the rule's kind won, the store kept
-    the term, and its placeholder was resolved into commands and files (codex review of block 2)."""
-    hit = [f for f in found if f.start < m.end and m.start < f.end]
-    if not hit:
-        return                   # an allowed value holds the span: the person allowed exactly that text
-    if any(_WORD_CHAR_RE.search(text, f.start, m.start) or _WORD_CHAR_RE.search(text, m.end, f.end) for f in hit):
-        # a rule hit that holds more than the term (a password with a listed name in it) keeps its span and its
-        # kind: the store keeps the value whole, and a later output with it is masked whole. As a term the rest of
-        # the password went out in clear in each later output (#19). The parts of the term outside the taken
-        # spans are its own hits
-        _term_rest(m, text, found, starts, ends)
-        return
-    a, b = min([m.start] + [f.start for f in hit]), max([m.end] + [f.end for f in hit])
-    for f in hit:
-        found.remove(f)
-        i = starts.index(f.start)
-        del starts[i], ends[i]
-    if any(x < b and a < y for x, y in zip(starts, ends)):
-        found.extend(hit)        # the union would reach another taken span: leave the rules' hits as they were
-        for f in hit:
-            i = bisect.bisect_left(starts, f.start)
-            starts.insert(i, f.start)
-            ends.insert(i, f.end)
-        return
-    i = bisect.bisect_left(starts, a)
-    starts.insert(i, a)
-    ends.insert(i, b)
-    # a term on exactly the digits keeps their label (#169)
-    label = hit[0].label if len(hit) == 1 and (hit[0].start, hit[0].end) == (a, b) else None
-    found.append(Match(m.kind, hit[0].type, text[a:b], a, b, label=label))
-
-
-_WORD_CHAR_RE = _LazyRx(r"\w")
-
-
-def _term_rest(m: Match, text: str, found: list, starts: list, ends: list) -> None:
-    """The parts of a term outside every taken span, each a hit of the term when it holds a word character."""
-    lo, hi = bisect.bisect_left(ends, m.start + 1), bisect.bisect_left(starts, m.end)
-    pos, pieces = m.start, []
-    for x, y in zip(starts[lo:hi], ends[lo:hi]):
-        if x > pos:
-            pieces.append((pos, min(x, m.end)))
-        pos = max(pos, y)
-    if pos < m.end:
-        pieces.append((pos, m.end))
-    for a, b in pieces:
-        if _WORD_CHAR_RE.search(text, a, b):
-            i = bisect.bisect_left(starts, a)
-            starts.insert(i, a)
-            ends.insert(i, b)
-            found.append(Match(m.kind, m.type, text[a:b], a, b))
-
-
 def contains_secret(text: str) -> bool:
     return any(m.type in SECRET_TYPES for m in scan(text))
 
@@ -3274,47 +3224,34 @@ LazyRx = _LazyRx            # a regex compiled at its first use
 LazyRegex = _Lazy           # a compiled rule pattern with a time budget (the rules of your own)
 
 
-_USER_TYPE_RE = _LazyRx(r"[A-Z][A-Z0-9_]{0,40}")
-
-
-def user_rule(id: str, type: str, pattern: str, keywords=(), secret_group: int = 0) -> Rule:
-    """A rule of your own for Sources.user_rules: the stable way to make one (docs/DETECTION.md, "The API").
-
-    `id` names the rule (it becomes `user:<id>`, so no rule of your own takes the name of a built-in one), `type` the
-    placeholder type (SECRET, EMAIL, a name of your own in capitals), `pattern` a Python regex, `keywords` words of
-    which one must be in the text before the regex runs (lower case, the cheap prefilter), and `secret_group` the
-    group that holds the value (0: the whole match). A wrong argument raises ValueError. The Rule it returns is no
-    stable type: its other fields belong to the detector and can change in any version."""
-    if not isinstance(id, str) or not id or any(c.isspace() for c in id):
-        raise ValueError("user_rule: id must be a word without spaces")
-    if not isinstance(type, str) or not _USER_TYPE_RE.fullmatch(type):
-        raise ValueError("user_rule: type must be capitals, digits and _ (SECRET, EMAIL, MY_TYPE)")
-    try:
-        groups = re.compile(pattern).groups
-    except (re.error, TypeError) as e:
-        raise ValueError(f"user_rule: the pattern does not compile ({e})") from None
-    if not isinstance(secret_group, int) or isinstance(secret_group, bool) or not 0 <= secret_group <= groups:
-        raise ValueError(f"user_rule: secret_group must be 0 to {groups}, the groups of the pattern")
-    words = tuple(str(k).lower() for k in keywords)
-    if any(not w for w in words):
-        raise ValueError("user_rule: a keyword is empty")
-    rid = id if id.startswith("user:") else "user:" + id
-    return Rule(id=rid, type=type, regex=_Lazy(pattern, 0), keywords=words, secret_group=secret_group)
 re2_to_python = _re2_to_python   # a pattern in RE2 syntax, as Python's re reads it
 
 
+@_aside.for_findings   # after every step: the hits of #284
+@_enclosing.for_findings
 def findings(text: str, channel: str = "prompt", path: str = "", *, fields=None, deadline=None) -> list[Match]:
     """The hits of scan() without the fixtures of a pasted test (is_fixture). The scan runs in the channel of the
     caller; is_fixture runs after it, and its own check of a value scans in the prompt channel, as before.
     `deadline`, a time.monotonic() value: past it the scan stops between rules and raises ScanIncomplete with the
     hits so far (maisecrets/detection/deadline.py)."""
     spans = _fields.checked(text, fields, _containers_are_no_label(None)) if fields is not None else ()
+    lf = _crlf.read_lf(text, fields, lambda t, f: findings(t, channel, path, fields=f, deadline=deadline), deadline)
+    if lf is not None:
+        return lf   # #253
+    outer = not _IN_SCAN.get()
+    with _reuse(text, channel) if outer else contextlib.nullcontext():   # its late scans read its copies (#67)
+        return _findings(text, channel, path, fields, deadline, spans, outer)
+
+
+def _findings(text: str, channel: str, path: str, fields, deadline, spans, outer: bool) -> list[Match]:
     token = _deadline.set_for(deadline)
     cut = None
     try:
-        hits = scan(text, channel=channel, path=path)   # the call of before: a caller may wrap detect.scan
-        if spans:
-            hits = _fields.added(text, hits, spans, lambda t: scan(t, channel=channel, path=""), same_scan=not path)
+        with _late.held():
+            with field_spans(text, [(sp[0], sp[1]) for sp in spans]):   # an export that starts a field starts a line
+                hits = scan(text, channel=channel, path=path)   # the call of before: a caller may wrap detect.scan
+            if spans:
+                hits = _fields.added(text, hits, spans, lambda t: scan(t, channel=channel, path=""), same_scan=not path)
     except ScanIncomplete as e:
         hits, cut = e.findings, e
     finally:
@@ -3322,7 +3259,11 @@ def findings(text: str, channel: str = "prompt", path: str = "", *, fields=None,
     kept = [m for m in hits if not is_fixture(m, text, path)]
     if cut is not None:
         raise ScanIncomplete(kept, cut.reason)
-    return kept
+    kept = _late.final(text, kept, channel, path, deadline, _late.auth_spans(fields)) if outer else kept   # #236
+    if not (outer and fields):
+        return kept
+    from .field_lines import added   # a span with a line break starts a line, read last (#245)
+    return added(text, kept, fields, channel, path, deadline)
 
 
 def explain_allowed(value: str) -> str | None:
@@ -3338,7 +3279,7 @@ def explain_allowed(value: str) -> str | None:
         if m.value in values or m.value.strip() in values:
             return "your allow list allows this exact value"
         if switched_off(m.kind, ids):
-            return f"your allow list switches off the rule {m.kind}"
+            return f"your allow list switches off the rule {_late.listed(m.kind, ids)}"
     return None
 
 

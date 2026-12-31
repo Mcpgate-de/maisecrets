@@ -36,9 +36,9 @@ LOCAL_URL = "http://127.0.0.1:8765/"
 IMAGE = "mcpgate/ner"
 # the first tag whose container proves its secret (NER_CLIENT_SECRET, #1699)
 FIRST_SECRET_IMAGE = IMAGE + ":v2.0.3584"
-# what `run.sh ner start` runs: a fixed tag, pinned by its digest (multi-arch index on Docker Hub, 2026-11-07), never
+# what `run.sh ner start` runs: a fixed tag, pinned by its digest (multi-arch index on Docker Hub, 2026-12-16), never
 # `latest`, which docker does not pull again when an old one is on the machine
-SECRET_IMAGE = IMAGE + ":v2.0.3916@sha256:cde7bdb1d2dc753f41fbf6dd5179af56a570f62804bdc8d0da1021b83ae18a4b"
+SECRET_IMAGE = IMAGE + ":v2.0.4780@sha256:20699a2f3c69062a233a1fdf107b38b277b2d67ef1f1491ddd5bb64c9ba97b63"
 START = f"docker run -d --name ner --restart unless-stopped --cpus 2 --memory 1536m -p 127.0.0.1:8765:8765 {IMAGE}"
 # the keys a source sets; any other key of the setting is the person's tuning and stays
 SOURCE_KEYS = ("url", "format", "model", "allow_network", "mask", "ask_labels", "gateway", "gateway_url")
@@ -153,7 +153,7 @@ def updated(current, word: str) -> dict:
         return keep
     if word.startswith("gateway:"):
         # the gateway of /maisecrets:sref login (#33): its name endpoint and a token come at each tool result
-        from .vault_refs import origin_of
+        from .mcp_servers import origin_of
         given = word[len("gateway:"):]
         origin = origin_of(given) or given
         return {**keep, "gateway": origin, "gateway_url": given, "url": origin, "format": "hf",
@@ -172,9 +172,9 @@ FORMS = ("local", "url URL", "gateway URL", "gateway NAME (a server of /maisecre
 
 def _servers() -> dict:
     """name -> URL of the MCP servers of the person's configuration (the list of /maisecrets sref), or {}."""
-    from . import vault_refs
+    from . import mcp_servers
     try:
-        servers = vault_refs.user_servers()
+        servers = mcp_servers.user_servers()
     except Exception:  # noqa: BLE001 - a configuration that cannot be read has no names
         return {}
     return servers if isinstance(servers, dict) else {}
@@ -199,7 +199,7 @@ def _cowork_login(url: str) -> bool:
     """Whether this Cowork task holds a gateway login for the origin of `url` (a device login, #134)."""
     from . import sref_client
     from .vault import load_config, make_backend
-    from .vault_refs import origin_of
+    from .mcp_servers import origin_of
     origin = origin_of(url)
     if not origin:
         return False
@@ -1008,11 +1008,11 @@ def _gateway_report(conf: dict, lines: list, facts: dict) -> tuple[int, list]:
 
 def gateway_server(conf: dict) -> str:
     """The name of the MCP server of the user configuration whose origin is the gateway of this source, or ""."""
-    from . import vault_refs
-    from .vault_refs import origin_of
+    from . import mcp_servers
+    from .mcp_servers import origin_of
     want = str(conf.get("gateway") or "")
     try:
-        servers = vault_refs.user_servers()
+        servers = mcp_servers.user_servers()
     except Exception:  # noqa: BLE001 - no name: `sref login` alone then works for one server
         return ""
     names = [k for k, v in servers.items() if origin_of(str(v)) == want]
@@ -1148,7 +1148,7 @@ def _version() -> str:
 
 
 def log(source: str, kind: str, chars: int, names: int, why: str = "", ms: float = 0.0, share: int = 0,
-        cached: int = 0) -> None:
+        cached: int = 0, step: str = "", cause: str = "", setup: float = 0.0) -> None:
     """`why`: the reason no service answered (timeout, too_long, refused …), for a line of the rules alone, or why
     the rest of a text was not checked. `share`: the checked share in percent of a text the service checked only in
     part (#105); 0 for a whole check. `cached`: the characters of the text that the line cache answered (#192)."""
@@ -1162,6 +1162,12 @@ def log(source: str, kind: str, chars: int, names: int, why: str = "", ms: float
         entry["share"] = int(share)
     if cached:
         entry["cached"] = int(cached)
+    if step:
+        entry["step"] = step[:16]     # the step of a late setup that used the most time: discovery, login, token
+    if cause:
+        entry["cause"] = cause[:32]       # renewal_uncertain has 17 characters (Gate A of #207)
+    if setup >= 1:
+        entry["setup_ms"] = round(setup)  # the setup's time of a check that got no answer (Gate B of #207)
     if VIA["v"]:
         entry["via"] = VIA["v"]
     line = json.dumps(entry)
@@ -1217,6 +1223,9 @@ def today_counts(now: float | None = None) -> dict:
         if d.get("source") == "rules":
             key = "why:" + str(d.get("why") or ("older version" if "v" not in d else "unknown"))
             counts[key] = counts.get(key, 0) + 1
+            if d.get("step") in ("discovery", "login", "token"):
+                key = "step:" + d["step"]       # where a setup ran out of time (#207)
+                counts[key] = counts.get(key, 0) + 1
         if d.get("kind") == "prompt":
             key = "prompt:" + str(d.get("source", "?"))
             counts[key] = counts.get(key, 0) + 1

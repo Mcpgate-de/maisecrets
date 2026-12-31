@@ -6,6 +6,23 @@ Claude Code keeps every session in ~/.claude/projects/**/*.jsonl, Codex in
 sent to the provider (Anthropic or OpenAI). Deleting the local file does not take it back:
 the finding means "rotate it".
 
+Codex moves an archived session, the same rollout file, to ~/.codex/archived_sessions/: a transcript too.
+
+It also reads the other stores where a typed or tool value stays as text (#267; STORES): in the Claude Code
+folder (CLAUDE_CONFIG_DIR or ~/.claude) history.jsonl, paste-cache/, file-history/, debug/, shell-snapshots/, and
+in projects/ each auto-mode-classifier-error.txt and tool-results/ file; in the Codex folder (CODEX_HOME or
+~/.codex) history.jsonl and log/. A value found only there is a local record: it shows that the copy stays on this
+computer, not that it was sent; a copy never changes the provider, the dates, the sessions or the class that the
+transcripts give a value. The report counts the values per store. A text store is read in parts of at most JOB_BYTES,
+each with TEXT_OVERLAP bytes of its neighbours, also in a line of any length; --full scans each such part whole, not
+the file. A value inside a JSON string (a key with \\n in a debug line) gets its escapes decoded; a value in plain
+text is kept as it stands. A prompt history record counts by its own time (a record with no time by its file's), any
+other file by its time of change (a time in the future counts as now). Only regular files are read and no link is
+followed; each link, binary file, and file or folder that cannot be opened or listed is named in the report, and in
+the summary when nothing is found. A row of a value found only in local records names its files and their dates,
+no provider and no session. Not read here: the settings and approvals
+(audit_approvals.py), plans/ and todos/ of Claude Code, and the SQLite databases of the clients.
+
 Nothing this script prints is a value, a line of a transcript or a hash of a value. A finding
 is a per-run id (S1, S2 ...; the same value keeps its id across sessions), a type, the rule,
 how sure the match is, where in the session it sat, and the sessions it appears in.
@@ -42,11 +59,12 @@ import hashlib
 import json
 import os
 import re
+import stat
 import sys
 import threading
 import time
 import zlib
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -57,6 +75,9 @@ SENT = {"prompt", "tool result", "model output"}
 ACTIVE_SECONDS = 600
 JOB_BYTES = 512_000         # a job ends at this size too: a file of few long lines balanced badly over the pool, and
 #                             the progress counts finished jobs only (2 MB jobs hid up to 2 MB per worker)
+TEXT_OVERLAP = 16_384       # a job of a text store reads this much of each neighbour too; a value across a job edge
+#                             is found whole and once (_text_rows)
+TEXT_SNIFF = 8192           # the first bytes of a text store file: a NUL there makes it a binary file, not read
 SAMPLE_JOB_BYTES = 256_000  # --estimate: smaller jobs, so the short sample counts what it scanned
 SMALL = 512                 # the strings of a record shorter than this are joined and scanned as one text
 PART = 1024                 # a long text is cut at a blank line, into parts of about this size or more
@@ -71,26 +92,171 @@ BUSY_LOAD = 1.0             # a 1-minute load above the cores at the start: othe
 #                             lags: a pool that just ran, an --estimate, adds to it for a minute)
 
 
-def sources(claude: bool, codex: bool, days: int) -> list[tuple[str, Path]]:
+# the stores besides the transcripts (#267): key -> (label, how it is read). A file's client is then "claude:<key>"
+# or "codex:<key>" (split_client). "jsonl": a JSON record per line, scanned as a record; "text": plain text, scanned in
+# parts cut at blank lines with the borders between them (record_hits)
+STORES = {
+    "": ("session transcript", "jsonl"),
+    "history": ("prompt history", "jsonl"),
+    "paste": ("paste cache", "text"),
+    "filehistory": ("file history", "text"),
+    "debug": ("debug log", "text"),
+    "blocked": ("blocked call (auto mode)", "text"),
+    "toolout": ("saved tool output", "text"),
+    "snapshot": ("shell snapshot", "text"),
+}
+
+
+def split_client(client: str) -> tuple[str, str]:
+    """("claude" or "codex", the store key; "" for a session transcript)."""
+    base, _, store = client.partition(":")
+    return base, store
+
+
+def _files(root: Path, cutoff: float, keep=None, linked: list | None = None, failed: list | None = None,
+           keep_dir=None):
+    """The regular files under root (that `keep` takes, asked before any stat), changed since cutoff. A link is never
+    followed, at the root or below it: debug/latest links to a log that is read anyway, and a link could point out of
+    the client's folder; each one goes to `linked` (a link to a folder when keep_dir takes it, else when `keep` takes
+    a file in it). A path that
+    cannot be listed or checked goes to `failed`. Only a regular file is opened: a FIFO would block the read."""
+    linked = [] if linked is None else linked
+    failed = [] if failed is None else failed
+    try:
+        if root.is_symlink():
+            linked.append(root)
+            return
+        if not root.is_dir():
+            return
+    except OSError:
+        failed.append(root)
+        return
+    for dirpath, dirnames, filenames in os.walk(root, onerror=lambda e: failed.append(Path(e.filename or root))):
+        here = Path(dirpath)
+        for name in dirnames:
+            d = here / name
+            if d.is_symlink() and (keep_dir(d) if keep_dir is not None else keep is None or keep(d / "x")):
+                linked.append(d)
+        for name in filenames:
+            f = here / name
+            if keep is not None and not keep(f):
+                continue
+            try:
+                if f.is_symlink():
+                    linked.append(f)
+                    continue
+                st = f.stat()
+            except OSError:
+                failed.append(f)
+                continue
+            if stat.S_ISREG(st.st_mode) and st.st_mtime >= cutoff:
+                yield f
+
+
+def _one(f: Path, cutoff: float, linked: list | None = None, failed: list | None = None) -> list:
+    """[f] when it is a regular file changed since cutoff (a FIFO would block the read); a link is noted, not read."""
+    try:
+        if f.is_symlink():
+            if linked is not None:
+                linked.append(f)
+            return []
+        if not f.exists():
+            return []
+        st = f.stat()
+    except OSError:
+        if failed is not None:
+            failed.append(f)
+        return []
+    return [f] if stat.S_ISREG(st.st_mode) and st.st_mtime >= cutoff else []
+
+
+def _is_blocked(f: Path) -> bool:
+    return f.name == "auto-mode-classifier-error.txt"
+
+
+def store_files(claude_dir: Path | None, codex_dir: Path | None, cutoff: float,
+                linked: list | None = None, failed: list | None = None) -> list[tuple[str, Path]]:
+    """(client:store, file) of every store besides the transcripts, as Claude Code and Codex write them. A prompt
+    history file is taken at any time of change: main judges each of its records by the record's own time. A store
+    folder or file that is a link is not read; it is noted in `linked` as (client:store, path). A path that cannot be
+    listed or checked goes to `failed`."""
+    out = []
+    seen: list = []
+    failed = [] if failed is None else failed
+
+    def note(client):
+        if linked is not None:
+            linked.extend((client, x) for x in seen)
+        seen.clear()
+    if claude_dir is not None:
+        out += [("claude:history", f) for f in _one(claude_dir / "history.jsonl", 0, seen, failed)]
+        note("claude:history")
+        for key, folder in (("paste", "paste-cache"), ("filehistory", "file-history"), ("debug", "debug"),
+                            ("snapshot", "shell-snapshots")):
+            out += [(f"claude:{key}", f) for f in _files(claude_dir / folder, cutoff, linked=seen, failed=failed)]
+            note(f"claude:{key}")
+        # one walk of projects/ for both: <session>/auto-mode-classifier-error.txt and <session>/tool-results/*
+        for f in _files(claude_dir / "projects", cutoff, lambda f: _is_blocked(f) or f.parent.name == "tool-results",
+                        linked=seen, failed=failed):
+            out.append(("claude:blocked" if _is_blocked(f) else "claude:toolout", f))
+        if linked is not None:
+            # a link at projects/ hides both stores; a link below it is the store its name or folder says
+            linked.extend((c, x) for x in seen for c in (
+                ("claude:blocked", "claude:toolout") if x == claude_dir / "projects"
+                else ("claude:blocked",) if _is_blocked(x) else ("claude:toolout",)))
+        seen.clear()
+    if codex_dir is not None:
+        out += [("codex:history", f) for f in _one(codex_dir / "history.jsonl", 0, seen, failed)]
+        note("codex:history")
+        out += [("codex:debug", f) for f in _files(codex_dir / "log", cutoff, linked=seen, failed=failed)]
+        note("codex:debug")
+    return out
+
+
+def sources(claude: bool, codex: bool, days: int, now: float | None = None,
+            linked: list | None = None, failed: list | None = None) -> list[tuple[str, Path]]:
+    """(client, file) of each file the audit reads, each file once and in one class: a file in a tool-results/ folder
+    is saved tool output, also when its name ends in .jsonl (Gate A of #267). Codex moves an archived session, the
+    same rollout file, to archived_sessions/: it is a transcript too, read once when both folders hold the same file. No
+    link is followed (_files): a folder or file that is a link goes to `linked`, a path that cannot be read to
+    `failed`."""
     home = Path.home()
     roots = []
-    if claude:
-        base = Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude") / "projects"
-        roots.append(("claude", base))
-    if codex:
-        roots.append(("codex", Path(os.environ.get("CODEX_HOME") or home / ".codex") / "sessions"))
-    cutoff = time.time() - days * 86400 if days else 0
+    claude_dir = Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude") if claude else None
+    codex_dir = Path(os.environ.get("CODEX_HOME") or home / ".codex") if codex else None
+    if claude_dir is not None:
+        roots.append(("claude", claude_dir / "projects"))
+    if codex_dir is not None:
+        roots.append(("codex", codex_dir / "sessions"))
+        roots.append(("codex", codex_dir / "archived_sessions"))
+    cutoff = (time.time() if now is None else now) - days * 86400 if days else 0
     out = []
+    active: dict = {}
     for client, root in roots:
-        if not root.is_dir():
-            continue
-        for f in root.rglob("*.jsonl"):
-            try:
-                if f.stat().st_mtime >= cutoff:
-                    out.append((client, f))
-            except OSError:
-                continue
+        seen: list = []
+        archived = root.name == "archived_sessions"
+        for f in _files(root, cutoff, lambda f: f.name.endswith(".jsonl") and f.parent.name != "tool-results",
+                        linked=seen, failed=failed, keep_dir=lambda d: True):
+            if client == "codex":
+                # a rollout name holds the session id: the same session in sessions/ and archived_sessions/ is read
+                # once, when both copies are in the period and equal; copies that differ are both read
+                if not archived:
+                    active[f.name] = f
+                elif f.name in active and _same_file(active[f.name], f):
+                    continue
+            out.append((client, f))
+        if linked is not None:
+            linked.extend((client, x) for x in seen)
+    out += store_files(claude_dir, codex_dir, cutoff, linked, failed)
     return spread(out)
+
+
+def _same_file(a: Path, b: Path) -> bool:
+    import filecmp
+    try:
+        return filecmp.cmp(a, b, shallow=False)
+    except OSError:
+        return False
 
 
 def spread(files: list) -> list:
@@ -100,16 +266,25 @@ def spread(files: list) -> list:
     groups: dict = defaultdict(list)
     for item in sorted(files, key=lambda x: str(x[1])):
         groups[(item[0], str(item[1].parent))].append(item)
-    queues = [groups[k] for k in sorted(groups)]
+    # a round over the folders that still hold a file: the time grows with the files, not with folders x the largest
+    # folder (thousands of file-history folders, Gate A of #267)
+    queues = deque(deque(groups[k]) for k in sorted(groups))
     out = []
-    for i in range(max((len(q) for q in queues), default=0)):
-        out.extend(q[i] for q in queues if i < len(q))
+    while queues:
+        q = queues.popleft()
+        out.append(q.popleft())
+        if q:
+            queues.append(q)
     return out
 
 
 def kind_of(client: str, rec: dict) -> str:
     """Where in the session a record sits: prompt, tool result, model output, or local record
-    (hook attachments, metadata: not proven to have reached the provider)."""
+    (hook attachments, metadata, and every record of a store besides the transcripts: not proven to have reached the
+    provider)."""
+    client, store = split_client(client)
+    if store:
+        return "local record"
     if client == "claude":
         t = rec.get("type")
         if t == "user":
@@ -273,16 +448,20 @@ def units(rec, notes: dict | None = None) -> list:
     return [(body, sep, whole) for body, sep, whole, _small in segs]
 
 
-def record_hits(detect, segs: list, enabled, channel: str) -> list:
-    """(type, rule, value, inner rule, in test code) per hit of a record. Each text is scanned alone, so it stays one
-    cache entry when it recurs. Each border is scanned too: CONTEXT_LINES lines on each side of it, from as many texts
-    as that takes (_border). A hit there counts once, where it starts, and only when that text did not find it alone: a
-    label at the end of one string and its value in the next (Gate A of #59)."""
-    found, starts = [], []
-    for body, _sep, whole in segs:
+def record_hits(detect, segs: list, enabled, channel: str, positions: bool = False) -> list:
+    """(type, rule, value, inner rule, in test code) per hit of a record; with `positions`, the start of each hit in the
+    texts joined with their separators comes first (None for a hit that starts in a separator). Each text is scanned
+    alone, so it stays one cache entry when it recurs. Each border is scanned too: CONTEXT_LINES lines on each side of
+    it, from as many texts as that takes (_border). A hit there counts once, where it starts, and only when that text
+    did not find it alone: a label at the end of one string and its value in the next (Gate A of #59)."""
+    found, starts, base = [], [], []
+    pos = 0
+    for body, sep, whole in segs:
+        base.append(pos)
+        pos += len(body) + len(sep)
         hits = scan_once(detect, body, enabled, channel, whole) if body else ()
         starts.append({h[0] for h in hits})
-        found.extend(h[1:] for h in hits)
+        found.extend(((base[-1] + h[0],) if positions else ()) + h[1:] for h in hits)
     counted: set = set()
     for i in range(len(segs) - 1):
         # an empty text is an empty line of the record, as 0.9.13 joined it: the window walks across it
@@ -301,7 +480,8 @@ def record_hits(detect, segs: list, enabled, channel: str) -> list:
                 continue
             if where is not None:
                 counted.add(where)
-            found.append((typ, rule, value, inner, test))
+            head = ((None if where is None else base[where[0]] + where[1]),) if positions else ()
+            found.append(head + (typ, rule, value, inner, test))
     return found
 
 
@@ -388,11 +568,20 @@ def worker_jsonl(job: tuple) -> tuple:
     detect, enabled = _detector._W["detect"], _detector._W["enabled"]
     rows: list = []
     notes: dict = {}
+    if isinstance(lines, tuple) and lines[0] in ("binary", "unreadable"):
+        return tag, rows, {lines[0]: 1}
+    if isinstance(lines, tuple) and lines[0] == "text":   # ("text", start, length, head, tail): a part of a text store
+        try:
+            text, own = _read_text(tag[0], *lines[1:])
+        except OSError:
+            return tag, rows, {"unreadable": 1}
+        return tag, _text_rows(detect, enabled, text, notes, own), notes
     if isinstance(lines, tuple):    # ("range", start, length): this worker reads it
         try:
             lines = _read_range(tag[0], lines[1], lines[2])
         except OSError:
-            return tag, rows, {"unread": 1}
+            return tag, rows, {"unreadable": 1}
+    store = split_client(client)[1]
     for i, line in enumerate(lines):
         mark = len(rows)
         try:
@@ -403,7 +592,7 @@ def worker_jsonl(job: tuple) -> tuple:
             if isinstance(rec, dict):
                 segs = units(rec, notes)
                 kind = kind_of(client, rec)
-                stamp = str(rec.get("timestamp") or "")[:10]
+                stamp = _stamp(rec, store)
             else:
                 # a cut or damaged line is still scanned: skipping it hid its value (review, 2026-09-27)
                 segs, kind, stamp = [(line, "\n", False)], "local record", ""
@@ -416,6 +605,106 @@ def worker_jsonl(job: tuple) -> tuple:
             del rows[mark:]
             notes["unread"] = notes.get("unread", 0) + 1
     return tag, rows, notes
+
+
+_ISO_TIME = re.compile(r"(\d{4})-(\d\d)-(\d\d)(?:[T ](\d\d):(\d\d)(?::(\d\d)(?:[.,]\d+)?)?)?"
+                       r"[ ]*(Z|[+-]\d\d(?::?\d\d)?)?")
+
+
+def _iso_utc(v) -> str:
+    """A record's time as YYYY-MM-DDTHH:MM:SSZ in UTC, built from parsed numbers only, or "" when it is no time. A
+    number is seconds (milliseconds from 1e11 on); a string is an ISO time, its offset honoured, none read as UTC.
+    Nothing of the record's text is copied: a timestamp field that holds other text (a password, a lone surrogate)
+    gives "" (codex round 3 of #267: its first ten characters reached the report and broke its write)."""
+    import datetime as _dt
+    try:
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
+            return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(v / 1000 if v > 1e11 else v))
+        m = _ISO_TIME.fullmatch(v.strip()) if isinstance(v, str) and len(v) <= 64 else None
+        if m is None:
+            return ""
+        y, mo, d, h, mi, sec, off = m.groups()
+        tz = _dt.timezone.utc
+        if off and off != "Z":
+            hh, mm = int(off[1:3]), int(off[-2:]) if len(off) > 3 else 0
+            if hh > 23 or mm > 59:
+                return ""   # no offset (+01:99): main takes the file's time, never a time moved by it
+            delta = _dt.timedelta(hours=hh, minutes=mm)
+            tz = _dt.timezone(delta if off[0] == "+" else -delta)
+        t = _dt.datetime(int(y), int(mo), int(d), int(h or 0), int(mi or 0), int(sec or 0), tzinfo=tz)
+        return t.astimezone(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except (OverflowError, OSError, ValueError):
+        return ""
+
+
+def _stamp(rec: dict, store: str) -> str:
+    """The time of a record (_iso_utc). A prompt history record: its full time, YYYY-MM-DDTHH:MM:SSZ (Claude Code
+    writes `timestamp` in milliseconds, Codex `ts` in seconds), which main compares with the start of the period and
+    then cuts to the date; "" when it has none (main then takes the file's). Any other record: its date, YYYY-MM-DD."""
+    if store == "history":
+        return _iso_utc(rec.get("timestamp", rec.get("ts")))
+    return _iso_utc(rec.get("timestamp"))[:10]
+
+
+_ESCAPE = re.compile(r'\\(?:[bfnrt"\\/]|u[0-9a-fA-F]{4})')
+_QUOTE = re.compile(r'(?<!\\)(?:\\\\)*"')                   # a quote that no backslash escapes
+_STRING_REST = re.compile(r'(?:[^"\\\n]|\\.)*"')              # the rest of a JSON string, to its closing quote
+_JSON_KEY = re.compile(r'"(?:[^"\\\n]|\\.)*"\s*:\s*"$')     # "key": " just before a string value
+
+
+def _in_json_string(text: str, start: int, end: int) -> bool:
+    """Whether text[start:end] stands inside a JSON string: an odd number of unescaped quotes before it on its line,
+    a closing quote after it on the same line, and the line a JSON value (it starts with { or [) or the string the
+    value of a "key": pair."""
+    ls = text.rfind("\n", 0, start) + 1
+    before = text[ls:start]
+    if len(_QUOTE.findall(before)) % 2 == 0 or not _STRING_REST.match(text, end):
+        return False
+    opening = [m.end() for m in _QUOTE.finditer(before)][-1]
+    return before.lstrip()[:1] in ("{", "[") or bool(_JSON_KEY.search(before[:opening]))
+
+
+def _unescaped(value: str, text: str = "", start: int | None = None) -> str:
+    """A value that stands inside a JSON string of a plain text store (_in_json_string) and holds its escapes (\\n,
+    \\", \\\\, \\uXXXX ...), decoded as that string. Any other value is kept as it is: a backslash and an n in a
+    password of a shell snapshot are two characters. A decoded value that is no valid UTF-8 text (a lone \\ud800) is
+    kept as it was found too (codex round 2 of #267: it broke the store comparison of every value)."""
+    if "\\" not in value or not _ESCAPE.search(value) or start is None or not _in_json_string(
+            text, start, start + len(value)):
+        return value
+    try:
+        got = json.loads('"' + value + '"')
+        got.encode("utf-8")
+    except (ValueError, UnicodeEncodeError, AttributeError):
+        return value
+    return got if isinstance(got, str) and got else value
+
+
+def _text_rows(detect, enabled, text: str, notes: dict, own: tuple = (0, None)) -> list:
+    """The rows of a part of a plain text store: its text cut at blank lines (_cut), each part and each border scanned
+    as a tool result (record_hits); --full scans the part whole. Only a hit that starts in `own` (the job's own
+    characters, between the bytes it read of its neighbours) counts, or one that starts in the bytes before them and
+    ends after the text the job before read (own[2]): that job could not find it whole (codex round 3 of #267: a key
+    of 18 KB in lines of 100 characters, its header just before an edge, was found by neither job).
+    Binary or not is decided per file, by its first bytes (_text_jobs); a NUL later in a file is read as a
+    character. A value inside a JSON string (a key with \\n for its line ends in a debug line) gets its escapes
+    decoded (_unescaped), so it keeps the id of the same value in a transcript."""
+    if not text:
+        return []
+    try:
+        if _mode() == "full":
+            segs = [(text, "\n", False)]
+        else:
+            bodies = _cut(text)
+            segs = [(b, "\n\n" if j + 1 < len(bodies) else "\n", False) for j, b in enumerate(bodies)]
+        lo, hi = own[0], len(text) if own[1] is None else own[1]
+        reach = own[2] if len(own) > 2 else 0
+        return [(0, "local record", "", typ, rule, _unescaped(value, text, start), inner, test)
+                for start, typ, rule, value, inner, test in record_hits(detect, segs, enabled, "tool", positions=True)
+                if start is None or lo <= start < hi or (start < lo and start + len(value) > reach)]
+    except Exception:   # a part that breaks a step must not end the audit
+        notes["unread"] = notes.get("unread", 0) + 1
+        return []
 
 
 class _LineTooLong(Exception):
@@ -479,6 +768,9 @@ def _jobs(files: list[tuple[str, Path]], job_bytes: int = 0, max_line: int = 0, 
     (round 6 of #59)."""
     for client, f in files:
         try:
+            if STORES.get(split_client(client)[1], ("", "jsonl"))[1] == "text":
+                yield from _text_jobs(client, f, job_bytes or JOB_BYTES, stop)
+                continue
             for start, end in _ranges(f, job_bytes or JOB_BYTES, max_line, stop):
                 yield ((str(f), start), client, ("range", start, end - start)), [end - start]
         except _LineTooLong:
@@ -486,8 +778,61 @@ def _jobs(files: list[tuple[str, Path]], job_bytes: int = 0, max_line: int = 0, 
                 skipped.append(max_line)
         except _Deadline:
             return
-        except OSError:
-            continue
+        except OSError:   # it cannot be opened (no read right, gone): main names it under "Not scanned"
+            yield ((str(f), -1), client, ("unreadable",)), [0]
+
+
+def _text_jobs(client: str, f: Path, job_bytes: int, stop=None):
+    """The jobs of a text store file: parts of at most job_bytes, never more, also in a line of gigabytes (Gate A of
+    #267: a long line was one job, read and joined whole). A part ends after the last line end in its last 64 KB, else
+    at the last letter boundary before job_bytes. Each job reads TEXT_OVERLAP bytes of each neighbour too: a value
+    across an edge is found whole by the job before it when it ends at most TEXT_OVERLAP bytes after the edge, else by
+    the job after it when it starts at most TEXT_OVERLAP bytes before the edge (_text_rows); only a value of more than
+    2 * TEXT_OVERLAP bytes can stand across both. A file with a NUL in its first
+    TEXT_SNIFF bytes is one "binary" job that reads nothing."""
+    size = f.stat().st_size
+    with open(f, "rb") as fh:
+        if b"\x00" in fh.read(TEXT_SNIFF):
+            yield ((str(f), 0), client, ("binary",)), [size]
+            return
+        start = 0
+        while start < size:
+            if stop is not None and stop():
+                raise _Deadline
+            end = min(start + job_bytes, size)
+            if end < size:
+                lo = max(start, end - 65536)
+                fh.seek(lo)
+                k = fh.read(end - lo).rfind(b"\n")
+                if k >= 0 and lo + k + 1 > start:
+                    end = lo + k + 1
+                else:
+                    # back to the start of a letter of several bytes: a part never ends inside one
+                    at = max(start + 1, end - 3)
+                    fh.seek(at)
+                    win = fh.read(end - at + 1)
+                    k = end - at
+                    while k > 0 and k < len(win) and win[k] & 0xC0 == 0x80:
+                        k -= 1
+                    end = at + k
+            head, tail = min(TEXT_OVERLAP, start), min(TEXT_OVERLAP, size - end)
+            yield ((str(f), start), client, ("text", start, end - start, head, tail)), [end - start]
+            start = end
+
+
+def _read_text(path: str, start: int, length: int, head: int, tail: int) -> tuple:
+    """(text, (first, end, reach)): the job's bytes with `head` bytes before and `tail` after, decoded; where its own
+    characters stand in that text; and where the text the job before it read ends (its tail), or 0 for the first
+    job."""
+    with open(path, "rb") as fh:
+        fh.seek(start - head)
+        data = fh.read(head + length + tail)
+    a = data[:head].decode("utf-8", errors="replace")
+    b = data[head:head + length].decode("utf-8", errors="replace")
+    c = data[head + length:].decode("utf-8", errors="replace")
+    reach = len(a) + len(data[head:head + min(TEXT_OVERLAP, length + tail)].decode("utf-8", errors="replace")) \
+        if head else 0
+    return a + b + c, (len(a), len(a) + len(b), reach)
 
 
 def _read_range(path: str, start: int, length: int) -> list:
@@ -572,7 +917,10 @@ class Progress:
         self.lock = threading.Lock()
         self.rate = 0.0
         self.estimated = False
-        self.say(f"Scanning {self.files} transcript file(s), {self.total / 1e6:,.0f} MB, with {workers} process(es).")
+        other = sum(1 for c, _f in files if split_client(c)[1])
+        also = f" and {other} other file(s) of the clients" if other else ""
+        self.say(f"Scanning {self.files - other} transcript file(s){also}, {self.total / 1e6:,.0f} MB, with {workers} "
+                 "process(es).")
         busy = busy_load()
         if busy:
             self.say(f"Other work on this computer slows the scan (load {busy[0]:.0f} on {busy[1]} cores).")
@@ -742,12 +1090,30 @@ def session_label(client: str, path: Path) -> str:
     name can hold a token). Only a file name that is a session id in the client's own form counts; any other file
     is "session N", a number of this run that maps back to nothing (a hash of the path would let a guess at a token
     in the folder name be tested)."""
+    client, store = split_client(client)
     name = "Claude" if client == "claude" else "Codex"
+    if store:
+        # a store file: the store, and the session id when the client names the file or its folder by it
+        # (file-history/<id>/, debug/<id>.txt, projects/<project>/<id>/tool-results/); else a number of this run
+        label = f"{name} {STORES[store][0]}"
+        if store == "history":
+            return label
+        for part in (path.stem, path.parent.name, path.parent.parent.name):
+            if re.fullmatch(_UUID, part):
+                return f"{label} {part[:8]}"
+        n = _UNNAMED.setdefault(str(path), len(_UNNAMED) + 1)
+        return f"{label} {n}"
     m = _SESSION_ID_RE.fullmatch(path.stem)
     if m:
         return f"{name} {m.group(1)[:8]}"
     n = _UNNAMED.setdefault(str(path), len(_UNNAMED) + 1)
     return f"{name} session {n}"
+
+
+def store_label(client: str) -> str:
+    """"Claude prompt history", "Codex session transcript" ...: the store of a file, as the report names it."""
+    client, store = split_client(client)
+    return f"{'Claude' if client == 'claude' else 'Codex'} {STORES[store][0]}"
 
 
 def classify(kind: str, inner: str | None) -> tuple[str, str]:
@@ -801,6 +1167,9 @@ def store_matches(values) -> tuple[set, str]:
         return set(), "not compared: this copy of the skill has no maisecrets store"
     if not vault.INDEX.exists():
         return set(), "not compared: maisecrets has stored nothing on this computer"
+    # a value that is no valid UTF-8 text (a lone surrogate) cannot be in the store, and it would end the comparison
+    # of every value (codex round 2 of #267)
+    values = [v for v in values if _encodes(v)]
     try:
         held = vault.Vault().held_among(values)
     except Exception as exc:   # a store that cannot be read must not end the audit
@@ -808,6 +1177,14 @@ def store_matches(values) -> tuple[set, str]:
     if held is None:
         return set(), "not compared: the store has no fingerprint key"
     return held, "compared in this process by keyed fingerprint; no stored value was read"
+
+
+def _encodes(value: str) -> bool:
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def strength(rule: str, sure: str) -> int:
@@ -907,11 +1284,16 @@ def _providers(clients) -> str:
 
 
 def summary(per_id: dict, n_files: int, days: int, report: str, store_note: str, table: dict,
-            clients_scanned) -> list[str]:
-    """The lines the skill shows as they are: the verdict, at most ROWS_MAX real tokens, one line on the rest."""
+            clients_scanned, n_other: int = 0, skipped: list | None = None) -> list[str]:
+    """The lines the skill shows as they are: the verdict, at most ROWS_MAX real tokens, a line on the copies in the
+    other stores, the lines on what could not be read (`skipped`), one line on the rest. Without a finding, the lines
+    on what could not be read follow the verdict, with the report: "no secret found" then holds only for what was
+    read. Each branch names them: a found value does not make the rest complete."""
     period = f"last {days} days" if days else "all sessions"
     if not per_id:
-        return [f"AI history, {period}: no secret found in {n_files} session file(s)."]
+        other = f" and {n_other} other file(s) of the clients" if n_other else ""
+        verdict = [f"AI history, {period}: no secret found in {n_files} session file(s){other}."]
+        return verdict + (list(skipped) + [f"Full report: {report}"] if skipped else [])
     real = [(sid, e) for sid, e in per_id.items() if e["class"] == REAL and SENT & set(e["kinds"])]
     real.sort(key=lambda kv: kv[1]["last"] or "", reverse=True)
     real.sort(key=lambda kv: len(kv[1]["sessions"]), reverse=True)   # most sessions first, then the latest
@@ -933,6 +1315,17 @@ def summary(per_id: dict, n_files: int, days: int, report: str, store_note: str,
         top = ", ".join(f"{label} {n}" for label, n in in_tests.most_common(3))
         lines.append(f"Also check: {sum(in_tests.values()):,} provider-format token(s) seen only in test files "
                      f"({top}). The report lists them.")
+    elsewhere = Counter()
+    n_elsewhere = 0
+    for e in per_id.values():
+        stores = {s for s in e.get("stores", ()) if not s.endswith(" session transcript")}
+        if stores and e["class"] != TEST:
+            n_elsewhere += 1
+            elsewhere.update(s.split(" ", 1)[1] for s in stores)
+    if n_elsewhere:
+        top = ", ".join(f"{label} {n}" for label, n in sorted(elsewhere.items(), key=lambda kv: (-kv[1], kv[0])))
+        lines.append(f"Also kept on this computer: {n_elsewhere:,} value(s) outside the transcripts ({top}). The "
+                     "report lists them.")
     rest = Counter()
     for _sid, e in per_id.items():
         if e["why"] == TEST_PATH_WHY and SENT & set(e["kinds"]):
@@ -952,8 +1345,31 @@ def summary(per_id: dict, n_files: int, days: int, report: str, store_note: str,
     shown = "Not shown: " + (", ".join(parts) if parts else "nothing") + f". Full report: {report}"
     if store_note.startswith("not compared"):
         shown += f" (your maisecrets store was {store_note})"
-    lines.append(shown)
+    return lines + list(skipped or []) + [shown]
+
+
+def by_store(per_id: dict) -> list[str]:
+    """The distinct values per store, with their classes: where a copy of each value stays on this computer."""
+    count: dict = defaultdict(Counter)
+    for e in per_id.values():
+        for label, n in e.get("stores", Counter()).items():
+            if n:
+                count[label][e["class"]] += 1
+    order = {label: n for n, label in enumerate(STORES[k][0] for k in STORES)}
+    lines = ["BY STORE (distinct values per store; a value outside the session transcripts is a local copy):"]
+    for label in sorted(count, key=lambda x: (x.split(" ", 1)[0], order.get(x.split(" ", 1)[1], 99))):
+        c = count[label]
+        parts = ", ".join(f"{cls} {c[cls]}" for cls in (REAL, UNKNOWN, TEST) if c[cls])
+        lines.append(f"  {label}: {sum(c.values())} ({parts})")
     return lines
+
+
+def _mtime_iso(path: str, now: float) -> str:
+    """The time a file changed, YYYY-MM-DDTHH:MM:SSZ; a time after `now` (a wrong clock) counts as now."""
+    try:
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(min(os.stat(path).st_mtime, now)))
+    except (OSError, OverflowError, ValueError):
+        return ""
 
 
 def details(per_id: dict) -> list[str]:
@@ -980,7 +1396,7 @@ def save_report(path: Path, text: str, new: bool) -> bool:
     """write_report, or one line that names the error class and no path (the path can hold a token)."""
     try:
         write_report(path, text, new)
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:
         print(f"The report file could not be written ({type(exc).__name__}).")
         return False
     return True
@@ -999,7 +1415,7 @@ def write_report(path: Path, text: str, new: bool = False) -> None:
     fd = os.open(path, flags, 0o600)
     if hasattr(os, "fchmod"):
         os.fchmod(fd, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+    with os.fdopen(fd, "w", encoding="utf-8", errors="replace") as fh:   # a lone surrogate becomes "?"
         fh.write(text)
 
 
@@ -1014,7 +1430,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--all", action="store_true", help="all sessions, of any age")
     ap.add_argument("--out", help="write the full report to this file (default: a new file in the temp folder); "
                                   "stdout gets only the summary")
-    ap.add_argument("--scrub", action="store_true", help="list the local files that hold a found value")
+    ap.add_argument("--scrub", action="store_true", help="list the local transcript files that hold a found value")
     ap.add_argument("--yes", action="store_true", help="with --scrub: replace the values in those files")
     ap.add_argument("--workers", type=int, default=0,
                     help=f"processes that scan (default: the cores minus one, here {default_workers()})")
@@ -1033,11 +1449,15 @@ def main(argv: list[str]) -> int:
         args.claude = args.codex = True
     detect = _detector.load()
     enabled = None if args.pii else _detector.secret_rules(detect)
-    files = sources(args.claude, args.codex, args.days)
+    now = time.time()
+    linked: list = []
+    failed: list = []
+    files = sources(args.claude, args.codex, args.days, now, linked, failed)
     if not files and not args.estimate and not args.scrub:
         report = Path(args.out) if args.out else default_report_path()
         period = f"last {args.days} days" if args.days else "all sessions"
-        head = [f"AI history, {period}: no transcripts found.", f"Full report: {shown_path(args.out, report)}"]
+        head = [f"AI history, {period}: no transcripts found."] + _not_read(linked, set(), failed) + [
+            f"Full report: {shown_path(args.out, report)}"]
         if not save_report(report, "\n".join(head) + "\n", new=not args.out):
             return 2
         print("\n".join(head))
@@ -1047,8 +1467,21 @@ def main(argv: list[str]) -> int:
         return 0
     ids: dict[str, str] = {}
     per_id: dict[str, dict] = {}
+    # the evidence of the transcripts and of the other stores, apart: a local copy never changes where a value went,
+    # when, in which sessions, nor its verdict (Gate A of #267); a value only in the stores is judged by its copies
+    sent_ev: dict[str, dict] = {}
+    copy_ev: dict[str, dict] = {}
+    stores_of: dict[str, Counter] = defaultdict(Counter)
+    copy_files: dict[str, set] = defaultdict(set)
     per_file: dict[str, set] = defaultdict(set)
-    client_of = {str(f): c for c, f in files}
+    other_files: set = set()      # the files of the other stores that hold a found value: --scrub leaves them
+    binary: set = set()
+    unreadable: set = set()
+    tag_of = {str(f): c for c, f in files}
+    client_of = {t: split_client(c)[0] for t, c in tag_of.items()}
+    store_of = {t: split_client(c)[1] for t, c in tag_of.items()}
+    # a prompt history record counts from the same moment as the files: its time as YYYY-MM-DDTHH:MM:SSZ (_stamp)
+    from_time = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - args.days * 86400)) if args.days else ""
     workers = max(1, args.workers) if args.workers else default_workers()
     progress = Progress(files, workers)
     if args.estimate:
@@ -1056,22 +1489,41 @@ def main(argv: list[str]) -> int:
     order = {str(f): n for n, (_c, f) in enumerate(files)}
     notes: Counter = Counter()
     for (tag, _start), rows, job_notes, _nbytes in run(files, enabled, workers, progress):
-        notes.update(job_notes)
+        if job_notes.get("binary"):
+            binary.add(tag)
+        if job_notes.get("unreadable"):
+            unreadable.add(tag)
+        notes.update({k: v for k, v in job_notes.items() if k not in ("binary", "unreadable")})
         progress.tick(order.get(tag, 0))
+        store = store_of.get(tag, "")
         for _i, kind, stamp, mtype, rule, value, inner, in_test in rows:
             if not args.pii and mtype != "SECRET":
                 continue
+            if store == "history":
+                # a prompt history record counts by its own time: the file holds every prompt; a record with no
+                # number for its time counts by the time the file changed
+                stamp = stamp or _mtime_iso(tag, now)
+                if from_time and stamp and stamp < from_time:
+                    continue
+                stamp = stamp[:10]
+            elif store:
+                stamp = _mtime_iso(tag, now)[:10]
             sid = ids.setdefault(value, f"S{len(ids) + 1}")
-            per_file[tag].add(value)
+            stores_of[sid][store_label(tag_of[tag])] += 1
+            if store:
+                other_files.add(tag)
+                copy_files[sid].add(tag)
+            else:
+                per_file[tag].add(value)
             name, sure = classify(rule, inner)
-            e = per_id.setdefault(sid, {"type": mtype, "rule": name, "sure": sure, "len": len(value),
-                                        "sessions": set(), "kinds": Counter(), "first": stamp, "last": stamp,
-                                        "clients": set(), "test_all": True})
+            e = (copy_ev if store else sent_ev).setdefault(
+                sid, {"type": mtype, "rule": name, "sure": sure, "len": len(value), "sessions": set(),
+                      "kinds": Counter(), "first": stamp, "last": stamp, "clients": set(), "test_all": True})
             if strength(name, sure) > strength(e["rule"], e["sure"]):
                 # the strongest finding of the value counts, in any order: a provider format beats a label rule,
                 # and a label rule beats a keyword guess
                 e["rule"], e["sure"] = name, sure
-            e["sessions"].add(session_label(client_of[tag], Path(tag)))
+            e["sessions"].add(session_label(tag_of[tag], Path(tag)))
             e["kinds"][kind] += 1
             e["clients"].add(client_of[tag])
             e["test_all"] = e["test_all"] and bool(in_test)
@@ -1079,18 +1531,42 @@ def main(argv: list[str]) -> int:
                 e["first"] = min(e["first"] or stamp, stamp)
                 e["last"] = max(e["last"] or stamp, stamp)
     progress.end()
+    for sid in ids.values():
+        per_id[sid] = sent_ev.get(sid) or copy_ev[sid]
+        per_id[sid]["stores"] = stores_of[sid]
+        per_id[sid]["copies"] = len(copy_files[sid]) if sid in sent_ev else 0
+        per_id[sid]["local_only"] = sid not in sent_ev
+        per_id[sid]["where"] = ", ".join(f"{n} {label}" for label, n in stores_of[sid].most_common())
     if args.scrub:
+        if other_files:
+            print(f"{len(other_files)} file(s) of other stores hold a found value; --scrub does not change them. "
+                  "The report of a scan without --scrub counts them per store.")
         return scrub(per_file, ids, args.yes)
     held, store_note = store_matches(list(ids)) if ids else (set(), "not needed")
     for value, sid in ids.items():
-        per_id[sid]["class"], per_id[sid]["why"] = verdict_of(per_id[sid], value, value in held)
+        try:
+            per_id[sid]["class"], per_id[sid]["why"] = verdict_of(per_id[sid], value, value in held)
+        except Exception:   # one value that a step cannot judge (no valid text) must not end the audit
+            per_id[sid]["class"], per_id[sid]["why"] = UNKNOWN, "could not be judged"
     report = Path(args.out) if args.out else default_report_path()
     table = load_rotation()
-    head = summary(per_id, len(files), args.days, shown_path(args.out, report), store_note, table,
-                   {c for c, _f in files})
-    lines = head + ["", f"Scanned {len(files)} transcript file(s)."]
+    transcripts = sum(1 for c, _f in files if not split_client(c)[1])
+    skipped = _not_read(linked, unreadable, failed)
+    head = summary(per_id, transcripts, args.days, shown_path(args.out, report), store_note, table,
+                   {split_client(c)[0] for c, _f in files}, len(files) - transcripts, skipped)
+    if not per_id and len(unreadable) == len(files):   # an empty scan is no clean one
+        head[0] = (f"AI history, {'last %d days' % args.days if args.days else 'all sessions'}: none of the "
+                   f"{len(files)} file(s) could be read; nothing was checked.")
+    lines = head + ["", f"Scanned {transcripts} transcript file(s)."]
+    read = Counter(store_label(c) for c, _f in files if split_client(c)[1])
+    if read:
+        lines.append("Also read: " + ", ".join(f"{label} {n}" for label, n in sorted(read.items())) + " file(s).")
+    lines.append("Not read here: the settings and saved approvals (audit_approvals.py reads them), the plans/ and "
+                 "todos/ of Claude Code (the model wrote them), and the SQLite databases of the clients.")
     if notes["unread"]:
         lines.append(f"Not scanned: {notes['unread']} record(s) that could not be read.")
+    if binary:
+        lines.append(f"Not scanned: {len(binary)} binary file(s).")
     lines.append(f"Your maisecrets store: {store_note}.")
     sent = {k: v for k, v in per_id.items() if SENT & set(v["kinds"])}
     local = {k: v for k, v in per_id.items() if k not in sent}
@@ -1102,15 +1578,22 @@ def main(argv: list[str]) -> int:
         lines.append(title + ":")
         for sid, e in sorted(group.items(), key=lambda kv: (rank[kv[1]["class"]], kv[1]["sure"] != "shape",
                                                             int(kv[0][1:]))):
-            where = ", ".join(f"{n} {k}" for k, n in e["kinds"].most_common())
-            prov = "/".join(sorted({"Anthropic" if c == "claude" else "OpenAI" for c in e["clients"]}))
             shown = "; ".join(sorted(e["sessions"])[:3]) + (f"; +{len(e['sessions']) - 3} more"
                                                              if len(e["sessions"]) > 3 else "")
+            if e["local_only"]:
+                # only copies in the other stores: no provider and no session, the files that hold it and their times
+                lines.append(f"  {sid:<5} {e['class']:<7} {e['type']:<7} {e['rule']:<24} {e['sure']:<5} len "
+                             f"{e['len']:<4} kept {e['first']}..{e['last']} in {len(e['sessions'])} local file(s) "
+                             f"[{e['where']}] ({e['why']}): {shown}")
+                continue
+            where = ", ".join(f"{n} {k}" for k, n in e["kinds"].most_common())
+            prov = "/".join(sorted({"Anthropic" if c == "claude" else "OpenAI" for c in e["clients"]}))
             lines.append(f"  {sid:<5} {e['class']:<7} {e['type']:<7} {e['rule']:<24} {e['sure']:<5} len {e['len']:<4} "
                          f"to {prov:<16} {e['first']}..{e['last']} in {len(e['sessions'])} session(s) "
-                         f"[{where}] ({e['why']}): {shown}")
+                         f"[{where}] ({e['why']}): {shown}"
+                         + (f"; local copies in other stores: {e['copies']}" if e["copies"] else ""))
     if per_id:
-        lines += [""] + details(per_id)
+        lines += [""] + by_store(per_id) + [""] + details(per_id)
         lines.append("REAL: rotate it (references/rotation.md). TEST: a test value. UNKNOWN: not sure either way; a "
                      "keyword guess can be noise, and a provider format in test code can still be real.")
     lines.append("Values are not shown. The same id means the same value. Deleting or scrubbing a local "
@@ -1119,6 +1602,20 @@ def main(argv: list[str]) -> int:
         return 2
     print("\n".join(head))
     return 1 if per_id else 0
+
+
+def _not_read(linked: list, unreadable: set, failed: list) -> list:
+    """The lines on what the audit could not read: files it could not open, paths it could not list or check, and
+    links it did not follow (with their stores). Empty when it read everything."""
+    out = []
+    if unreadable or failed:
+        out.append(f"Not scanned: {len(unreadable) + len(failed)} file(s) or folder(s) that could not be opened or "
+                   "listed.")
+    if linked:
+        kinds = ", ".join(sorted({store_label(c) for c, _p in linked}))
+        out.append(f"Not read: {len({x for _c, x in linked})} link(s) in the client folders ({kinds}); a link is "
+                   "never followed.")
+    return out
 
 
 def scrub(per_file: dict[str, set], ids: dict[str, str], yes: bool) -> int:
@@ -1244,7 +1741,7 @@ def _scrub_file(path: Path, values: set, ids: dict) -> tuple | None:
             text = body.decode("utf-8")
         except UnicodeDecodeError:
             out.append(line)
-            hit = [v for v in order if v.encode("utf-8") in body]
+            hit = [v for v in order if _encodes(v) and v.encode("utf-8") in body]
             seen.update(hit)
             left += bool(hit)
             continue

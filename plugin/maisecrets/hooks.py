@@ -12,7 +12,6 @@ Events:
 """
 from __future__ import annotations
 
-import dataclasses
 import functools
 import json
 import os
@@ -51,15 +50,16 @@ from .shell_commands import (  # noqa: F401
     only_mentions, data_hint, runs_maisecrets_code,
 )
 from .tool_output import (  # noqa: F401
+    escape_lone_surrogates,
     _TOKEN_SPLIT_RE, _FINE_SPLIT_RE, _EXACT_MIN_LEN, _candidates, _HEX_RE, _B64_RE, _decoded, _derived_forms,
-    _resolved_values, _inserted_values, _exact_redact, _inside_server_values, _put_server_tokens, _raw_form, _TAGS_RE,
+    _resolved_values, _inserted_values, _exact_redact, _raw_form, _TAGS_RE,
     _FLAG_TAGS, _VS_RE, _cjk, _selector_kept, strip_hidden, _HIDDEN_BYTES_RE, _escaped_backslash,
     _mask_hidden_in_transcript, _BINARY_READ_TYPES, _DATA_URI_RE, _IMAGE_MAGIC, _IMAGE_TRAILER, _is_image_data_uri,
     _binary_paths, _kept_paths, _keep,
 )
 from .guarded_paths import (  # noqa: F401
-    _is_ssh_config_path, _names_a_guarded_file, _holds_a_guarded_folder, _a_guarded_path, _identity, _abs,
-    _touches_store, _hardlinked_into, _in_the_home, _uri_path,
+    _is_ssh_config_path, _identity, _abs,
+    _touches_store, _hardlinked_into, _in_the_home, _uri_path, words_around,
 )
 from .clipboard import _CLIPBOARD_TIMEOUT, _clipboard, _clipboard_read  # noqa: F401
 from .transcript_scrub import (  # noqa: F401
@@ -68,10 +68,11 @@ from .transcript_scrub import (  # noqa: F401
 from .pending_prompts import (  # noqa: F401
     _pending_path, _save_pending, NOTHING_WAITING, TWO_WAITING, pending_waits, take_pending,
 )
-from .server_values import _all_refs, _elsewhere_reason, _server_fetch, _server_limit_keys, \
+from .server_values import _all_refs, _elsewhere_reason, _server_fetch, \
     _server_release
 from .sref_hooks import canonical as _sref_canonical, note as _sref_note, precheck as _sref_precheck, \
-    program_of as _program_of, refs as _sref_refs, never_reason as _sref_never_reason
+    program_of as _program_of, refs as _sref_refs, never_reason as _sref_never_reason, \
+    client_name as _sref_client_name
 
 # a Windows path carries a drive letter and backslashes: @C:\Users\x\.env; slashes alone are no file (s/=.*@/x/)
 AT_MENTION_RE = _LazyRx(r"(?<![\w@])@(?!/+(?![\w./~\\:-]))(?P<path>[\w./~\\:-]+)")
@@ -119,25 +120,6 @@ def _out(obj: dict) -> None:
     sys.stdout.flush()
 
 
-
-
-def _replace(text: str, matches: list[detect.Match], vault: Vault, session: str | None,
-             tool: bool = False, found_in: str = "") -> tuple[str, list]:
-    """Replace every match with its reference, right to left so offsets hold. Keys are minted in
-    text order, in one vault transaction; above the per-result cap a value is masked as
-    ⟦TYPE⟧ without a key (it is not stored and cannot be resolved). tool: the text is a tool result
-    or a file, where a word after a label is stored weak (vault.is_weak)."""
-    ordered = sorted(matches, key=lambda x: x.start)
-    # a term (terms.py) goes into the store as its entity id: every spelling gets the entity's one placeholder, and
-    # the store never holds the term. An imported value (values.py) goes in as its import id and value id
-    entries = vault.put_many([(term_files.store_value(m.kind) if term_files.is_term_kind(m.kind)
-                               else value_files.store_value(m.kind) if value_files.is_import_kind(m.kind) else m.value,
-                               m.type, m.kind) for m in ordered], session=session, tool=tool,
-                             found=found_in and value_origin.found(text, ordered, found_in))
-    out = text
-    for m, e in sorted(zip(ordered, entries), key=lambda me: me[0].start, reverse=True):
-        out = out[: m.start] + (e.ref if e is not None else f"⟦{m.type}⟧") + out[m.end:]
-    return out, [e for e in entries if e is not None]
 
 
 def _walk_strings(node: Any, fn) -> Any:
@@ -239,15 +221,29 @@ COMMANDS_COWORK = ("When you name a maisecrets command to the user, write /maise
 NAMES_OFF_COWORK = "maisecrets masks no names in this Cowork task: {why}."
 
 
+def _ssh_form_rule(cfg: dict | None) -> str:
+    """#281: the ssh form the hook reads, for the session text of Claude Code (the ask goes to the person only; Codex
+    reads the form in its refusal). Imported only with ssh_consent on; a failure costs this sentence only."""
+    if not (cfg or {}).get("ssh_consent"):
+        return ""
+    try:
+        from . import consent_lessons
+        return " " + consent_lessons.FORM_RULE
+    except Exception as exc:  # noqa: BLE001 - the session start must not depend on the lesson module
+        _debug(f"ssh form rule: {type(exc).__name__}")
+        return ""
+
+
 def session_context(cfg: dict | None = None, client: str = "claude") -> str:
     """What the model reads at the session start: the primer, the form of a command for the person, and in Cowork,
     while no name source is set, that names are not masked there and why (cowork.names_off)."""
     from . import cowork
     if client == "codex":
         return primer(cfg, client) + " " + COMMANDS_CODEX
+    ssh = _ssh_form_rule(cfg)
     if not cowork.active():
-        return primer(cfg, client) + " " + COMMANDS_CLAUDE
-    text = primer(cfg, client) + " " + COMMANDS_COWORK
+        return primer(cfg, client) + " " + COMMANDS_CLAUDE + ssh
+    text = primer(cfg, client) + " " + COMMANDS_COWORK + ssh
     if cowork.names_off(cfg):
         text += " " + NAMES_OFF_COWORK.format(why=cowork.NAMES_WHY.replace("your computer", "the user's computer"))
     return text
@@ -298,88 +294,10 @@ def _prompt_hits(prompt: str) -> list:
 
 
 def _exact_spans(text: str, vault, session: str | None, resolved: list | None, prompt: bool = False) -> list:
-    """The spans of `text` that the exact redaction replaces (stored and resolved values), longest first, no
-    overlap. A dry run: its count, entries and values are thrown away. prompt: as _exact_redact (a typed prompt does
-    not hunt a quiet entry, so its span must not drop a hit either)."""
-    found: list = []
-    _exact_redact(text, vault, session, {"n": 0}, [], resolved, found, prompt=prompt)
-    spans: list = []
-    for raw in sorted(set(found), key=len, reverse=True):
-        at = text.find(raw) if raw else -1
-        while at >= 0:
-            end = at + len(raw)
-            if not any(a < end and at < b for a, b in spans):
-                spans.append((at, end))
-            at = text.find(raw, at + 1)
-    return spans
-
-
-_WORD_CHAR_RE = _LazyRx(r"\w")
-
-
-def _longest_wins(text: str, matches: list, vault, session: str | None, resolved: list | None,
-                  prompt: bool = False) -> list:
-    """The detector hits after the rule that the longest span wins against a stored or resolved value (C2, C26). A hit
-    inside a stored value is dropped: the exact redaction takes the value whole (a listed name inside a stored
-    password split it, and the rest stayed in clear). A hit that holds a stored value, or that overlaps one, takes
-    the whole union: a resolved value inside a ghp_ token cut the shape, and the rest of the token went out."""
-    if not matches or vault is None or not any(value_files.is_mask_only(m.kind) for m in matches):
-        # without a term hit the detector's spans are taken first, as before the terms, and the exact redaction
-        # runs on the rest: no second pass over the text (the hook time without terms stays what it was)
-        return matches
-    spans = _exact_spans(text, vault, session, resolved, prompt)
-    if not spans:
-        return matches
-    out: list = []
-    absorbed: list = []
-    for m in matches:
-        cover = [(a, b) for a, b in spans if a < m.end and m.start < b]
-        if cover and value_files.is_import_kind(m.kind):
-            # an import only adds masking: a stored value keeps its own placeholder, so one that resolves still
-            # resolves (an import must not turn it into a mask-only one, as a term does). The parts of the imported
-            # value outside the stored ones stay hits of the import
-            out += _import_rest(text, m, cover)
-            continue
-        inside = [(a, b) for a, b in cover if a <= m.start and m.end <= b]
-        if inside and not (term_files.is_term_kind(m.kind) and not any(
-                _WORD_CHAR_RE.search(text, a, m.start) or _WORD_CHAR_RE.search(text, m.end, b) for a, b in inside)):
-            # a hit inside a longer stored value: the exact redaction takes the value whole. A term that a stored
-            # value only equals stays a term: an address stored before the list named it kept its resolvable
-            # placeholder (Gate A, round 2)
-            continue
-        a = min([m.start] + [x[0] for x in cover])
-        b = max([m.end] + [x[1] for x in cover])
-        if out and a < out[-1].end:          # two hits that a value joins become one
-            last = out.pop()
-            a, b = min(a, last.start), max(b, last.end)
-            # the union keeps the term's kind when one of them is a term: else the store kept the name in a value
-            # that can be resolved into a command (Gate A and Gate B, review of the rebase)
-            m = m if term_files.is_term_kind(m.kind) and not term_files.is_term_kind(last.kind) else last
-        out.append(m if (a, b) == (m.start, m.end) else dataclasses.replace(m, value=text[a:b], start=a, end=b))
-    for u in out:
-        if term_files.is_term_kind(u.kind):
-            absorbed += [x for x in matches if not term_files.is_term_kind(x.kind) and u.start <= x.start
-                         and x.end <= u.end]
-    if absorbed:
-        # the secret in a union with a term is stored as its own entry, so a later output that holds it alone is
-        # masked by the exact match (Gate B, round 2)
-        vault.put_many([(x.value, x.type, x.kind) for x in absorbed], session=session, tool=not prompt)
-    return out
-
-
-def _import_rest(text: str, m, cover: list) -> list:
-    """The parts of an import hit outside the stored spans `cover`, each a hit of the import when it holds a word
-    character (as detect._term_rest for a span that a rule took)."""
-    out, pos = [], m.start
-    for a, b in sorted(cover) + [(m.end, m.end)]:
-        words = [w.span() for w in _WORD_CHAR_RE.finditer(text, pos, min(a, m.end))]
-        if words:
-            # from its first to its last word character: the separators next to a stored value stay, so the
-            # exact redaction after this still finds the stored value as a token of its own
-            lo, hi = words[0][0], words[-1][1]
-            out.append(dataclasses.replace(m, value=text[lo:hi], start=lo, end=hi))
-        pos = max(pos, b)
-    return out
+    """The spans of `text` that hold a stored or resolved value (redaction.places, on the text as it came). prompt: a
+    typed prompt does not hunt a quiet entry."""
+    from . import redaction
+    return [(p.start, p.end) for p in redaction.places(text, vault, resolved, prompt)]
 
 
 def _take_values_out(prompt: str, matches: list, cfg: dict, vault, session: str | None) -> tuple:
@@ -394,11 +312,16 @@ def _take_values_out(prompt: str, matches: list, cfg: dict, vault, session: str 
         # the model (invariant I1, 2026-09-28). Values this session resolved match as substrings
         # from 8 characters; a shorter one would block ordinary words in a prompt.
         resolved = [(v, r) for v, r in _resolved_values(vault, session, prompt=True) if len(v) >= _EXACT_MIN_LEN]
-        matches = _longest_wins(prompt, matches, vault, session, resolved, prompt=True)    # (C26)
-    rewritten, entries = _replace(prompt, matches, vault, session) if matches else (prompt, [])
-    values = [m.value for m in matches]
-    if resolved is not None:
-        rewritten = _exact_redact(rewritten, vault, session, stored, entries, resolved, values, prompt=True)
+    if not matches and resolved is None:
+        return prompt, [], [], stored, matches
+    from . import redaction
+    entries: list = []
+    values: list = []
+    count = {"n": 0}
+    # one discovery on the prompt as typed, one replacement (redaction.py, C26)
+    rewritten, matches = redaction.redact(prompt, matches, vault, session, resolved, prompt=True,
+                                          exact=resolved is not None, hit=count, entries=entries, values=values)
+    stored["n"] = count["n"] - len(matches)
     return rewritten, entries, values, stored, matches
 
 
@@ -471,6 +394,7 @@ def rewrite_prompt(payload: dict) -> dict:
     the prompt as it is, and the settings hook, which runs after the mod on what the mod passes on,
     decides it as without the mod: a clean prompt, an @file mention, a subagent report, a setting
     that turns the rewrite off. The answer carries placeholders, never a value."""
+    payload = escape_lone_surrogates(payload)     # half a surrogate pair has no UTF-8 form (#268)
     if payload.get("fill_check") is True:
         return _pc().fill_check(payload)     # a command the mod puts into the box: its values masked, nothing run
     if payload.get("origin") == "scheduled-trigger":
@@ -522,7 +446,8 @@ def rewrite_prompt(payload: dict) -> dict:
     # and the mod must not rewrite a word of them first (an imported or listed value would break the control; Gate A
     # and Gate B of #19 part 3)
     from . import settings as settings_mod
-    if settings_mod.parse_prompt(prompt) or _GRANT_RE.match(prompt):
+    from . import ssh_files
+    if settings_mod.parse_prompt(prompt) or _GRANT_RE.match(prompt) or ssh_files.GRANT_RE.match(prompt):
         return {}
     # the hook blocks an @file mention before it stores anything; without a working directory a relative
     # mention cannot be checked, so any mention goes to the hook
@@ -624,6 +549,7 @@ def _name_ttl(cfg: dict) -> int:
 
 
 def user_prompt(payload: dict) -> dict:
+    payload = escape_lone_surrogates(payload)     # half a surrogate pair has no UTF-8 form (#268)
     typed_form = payload
     payload = _pc().with_canonical(payload)     # the entry forms read as the colon form (prompt_commands.canonical)
     groups = check_value.parse_all(payload.get("prompt"))
@@ -682,9 +608,23 @@ def user_prompt(payload: dict) -> dict:
         except Exception:                # observing never stops a prompt (Opus round 3: a nested file blocked it)
             pass
     grant = _GRANT_RE.match(prompt) if cfg.get("ssh_consent") and typed else None
+    from . import ssh_files
+    files_grant = ssh_files.GRANT_RE.match(prompt) if cfg.get("ssh_consent") and typed else None
     if cfg.get("ssh_consent") and not grant and session:
         from . import consent_store
         consent_store.drop_codes(session)    # the sentence counts only as the very next prompt (Codex review)
+    if cfg.get("ssh_consent") and session and not (files_grant and not payload.get("agent_id")):
+        ssh_files.drop_codes(session)
+    elif files_grant and session:
+        seen = ssh_files.grant_by_code(session, files_grant.group(1))
+        # the person sees here what the AI's relay of the refusal left out: the files, directive kinds and hosts
+        return {"decision": "block", "reason": (
+            "maisecrets: you accepted these changes of the files that decide where ssh connects: "
+            f"{'; '.join(seen) or 'none named'}. If you did not make them, change the files back: the next command "
+            "then asks again. This prompt was not sent to the AI; send your next request." if seen is not None else
+            f"maisecrets: this code is not valid (used, or older than {ssh_files.CODE_SECONDS // 60} minutes). "
+            "Nothing was accepted; this prompt was not sent."),
+            "hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "suppressOriginalPrompt": True}}
     # a settings change the person typed (maisecrets/settings.py): the only way a setting changes. After the subagent
     # report pass, so a report never changes one; blocked, so the prompt does not reach the model
     change = settings_mod.parse_prompt(prompt)
@@ -750,7 +690,21 @@ def user_prompt(payload: dict) -> dict:
     dm = None if grant else demo.gate(payload, cfg, typed)     # demo.py: {} lets the mod's demo prompt enter
     if dm is not None:
         return dm
+    # #157: in Cowork the prompt holds the app's notes too (a note's text can come from a model): markers and inline
+    # values come only from the person's text that split_added cuts. When the cut fails, the whole prompt counts as
+    # before: a note's marker may add a term, but the person's own ms:(value) and {{name}} never pass (Gate B of #157)
+    lead, tail = "", ""
     if typed and not payload.get("agent_id"):
+        from . import cowork
+        if cowork.active():
+            cut = cowork.split_added(prompt)
+            typed_text = True
+            lead, prompt, tail = cut if cut else ("", prompt, "")
+        else:
+            typed_text = True
+    else:
+        typed_text = False
+    if typed_text:
         # {{Jan Kowalski}} in a prompt the person typed: the name is masked from now on (terms.take_markers)
         try:
             prompt, _marked = term_files.take_markers(prompt, _name_ttl(cfg))
@@ -763,8 +717,9 @@ def user_prompt(payload: dict) -> dict:
     # ms:(value) inside a prompt the person typed: stored, and the prompt is blocked with its placeholder in its place
     # (/maisecrets:send sends that text)
     inline, inline_values = [], []
-    if typed and not payload.get("agent_id") and not grant:
+    if typed_text and not grant:
         prompt, inline, inline_values = _pc().take_inline(prompt, cfg, session)
+    prompt = lead + prompt + tail
     if grant:
         from . import consent_store
         if grant.group(2):
@@ -937,7 +892,8 @@ def _serve_value_later(fifo: str, value: str, seconds: float = 120.0, approve: s
         "            if spec['value'].startswith(SREF_REFUSED):\n"
         "                spec['value'] = ''\n"
         "        except Exception as e:\n"
-        "            why = ' '.join(str(e).split())[:400] if type(e).__name__ in ('Refused', '_Revoked') else ''\n"
+        "            from maisecrets.sref_client import Refused\n"
+        "            why = ' '.join(str(e).split())[:400] if isinstance(e, Refused) else ''\n"
         "            spec['value'] = SREF_REFUSED + why if why else ''\n"
         "    try:\n"
         "        os.write(fd, spec['value'].encode())\n"
@@ -1259,6 +1215,36 @@ def _protect_refusal(fresh: list[str], did_not: str) -> dict:
                  "this step themselves, or to allow new hosts for this step with their own prompt (observe).")
 
 
+def _ssh_files_sentence(command: str) -> bool:
+    from . import ssh_files
+    return bool(ssh_files.SENTENCE_RE.search(command))
+
+
+def _pend_ssh_files(payload: dict, fp: dict | None) -> None:
+    """#231: the ask names a change; its fingerprint waits for the call to run (_commit_ssh_files). No call id or a
+    store that fails: nothing waits, so the next command asks again."""
+    call = payload.get("tool_use_id")
+    if fp is None or not (isinstance(call, str) and call):
+        return
+    try:
+        from . import ssh_files
+        ssh_files.pend(call, fp)
+    except Exception as exc:  # noqa: BLE001 - the ask stands; only the commit is lost
+        _debug(f"ssh files pend: {type(exc).__name__}")
+
+
+def _commit_ssh_files(payload: dict) -> None:
+    """#231: the call that asked about changed ssh files ran (PostToolUse or PostToolUseFailure): the fingerprint its
+    question named becomes the baseline, never the files as they are now. It never changes an answer."""
+    try:
+        call = payload.get("tool_use_id")
+        if isinstance(call, str) and call:
+            from . import ssh_files
+            ssh_files.commit(call)
+    except Exception as exc:  # noqa: BLE001 - a baseline that cannot move leaves the answer as it is
+        _debug(f"ssh files commit: {type(exc).__name__}")
+
+
 def _commit_destinations(payload: dict) -> None:
     """The client reports that a call ran (PostToolUse, or PostToolUseFailure: a failed call had the value too):
     its pending destinations become `seen`. It reads and writes only the record; it never changes an answer."""
@@ -1314,19 +1300,51 @@ def _ssh_consent(payload: dict, cfg: dict, command: str) -> dict | None:
     unexpired consent of this session and agent covers them (a form the hook cannot read never is)."""
     if not cfg.get("ssh_consent"):
         return None
-    from . import consent_store, ssh_consent
-    v = ssh_consent.classify(command, _parse_for_consent)
-    if v.kind in ("none", "read"):
-        return None
+    from . import consent_store, ssh_consent, ssh_files
+    v = ssh_consent.classify(command, _parse_for_consent, quiet_path=ssh_files.quiet_path,
+                             cwd=str(payload.get("cwd") or "") or None)
+    files = _ssh_files_changed()
+    if v.kind == "deny" or (v.kind in ("none", "read") and not files):
+        return None if v.kind != "deny" else {"kind": "deny", "hosts": [], "named": [], "why": v.why,
+                                              "covered": False}
     hosts = _expand_groups(v.hosts, cfg.get("ssh_host_groups") or {})
     covered = v.kind == "write" and (_autonomous(v.hosts, cfg) or
                                      consent_store.covered(payload.get("session_id"), payload.get("agent_id"), hosts))
-    return {"kind": v.kind, "hosts": hosts, "named": v.hosts, "why": v.why, "covered": covered}
+    inner = None if v.kind in ("none", "read") or covered else \
+        {"kind": v.kind, "hosts": hosts, "named": v.hosts, "why": v.why, "cat": v.cat, "covered": False}
+    if files:
+        # #231: every route asks, an approved or autonomous host too; the question names the change
+        return {"kind": "unknown", "hosts": [], "named": [], "why": files[1][0], "covered": False, "files": files,
+                "inner": inner}
+    return {"kind": v.kind, "hosts": hosts, "named": v.hosts, "why": v.why, "cat": v.cat, "covered": covered}
+
+
+def _ssh_files_changed() -> tuple | None:
+    """#231: (fingerprint now, changes for the person, changes without Host patterns) when the files that decide where
+    ssh connects differ from the baseline; None without a baseline or a change. A check that fails asks."""
+    from . import incidents, ssh_files
+    try:
+        return ssh_files.check()
+    except Exception as exc:  # noqa: BLE001 - a check that cannot run asks, and commits nothing
+        incidents.note("ssh.files-check", exc)
+        why = "the files that decide where ssh connects could not be checked"
+        return None, [why], [why]
 
 
 def _consent_ask_text(payload: dict, c: dict) -> str:
     """The question of an ask; it counts the asks of this session for the hosts, in the main thread only (#117)."""
     from . import consent_store
+    if c.get("files") and c["files"][0] is None:
+        text = ("maisecrets: maisecrets could not check the files that decide where ssh connects "
+                f"({'; '.join(c['files'][1])}). Allow this command only if you trust those files now; a yes does not "
+                "accept them, so the next command asks again.")
+        return text + (" " + _consent_ask_text(payload, c["inner"]) if c.get("inner") else "")
+    if c.get("files"):
+        text = ("maisecrets: the files that decide where ssh connects changed since you last accepted them: "
+                f"{'; '.join(c['files'][1])}. Every ssh start from now on uses them, also one inside git push or "
+                "rsync. Allow this command only if you made that change; a yes accepts the files as they were when "
+                "this question was asked.")
+        return text + (" " + _consent_ask_text(payload, c["inner"]) if c.get("inner") else "")
     n = 1
     if c["kind"] == "write" and c["hosts"] and not payload.get("agent_id"):
         n = consent_store.count_ask(payload.get("session_id"), None, c["named"])     # the hosts the text names
@@ -1335,12 +1353,26 @@ def _consent_ask_text(payload: dict, c: dict) -> str:
 
 def _consent_codex_refusal(payload: dict, c: dict) -> str:
     from . import consent_store
+    if c.get("files"):
+        why = "; ".join(c["files"][2])
+        if c["files"][0] is None:
+            return (f"maisecrets: maisecrets could not check the files that decide where ssh connects ({why}). The "
+                    "command did not run, and no code can accept the files. Tell the user.")
+        if not payload.get("session_id"):
+            return (f"maisecrets: the files that decide where ssh connects changed ({why}). The command did not run. "
+                    "Tell the user.")
+        from . import ssh_files
+        code = ssh_files.new_code(payload["session_id"], c["files"][0], c["files"][1])
+        return (f"maisecrets: the files that decide where ssh connects changed since the user last accepted them "
+                f"({why}), and ssh consent is on. The command did not run. If the user made that change, they type "
+                f"exactly this, alone, as the next prompt (valid for {ssh_files.CODE_SECONDS // 60} minutes): "
+                f"maisecrets: accept ssh files {code}")
     if c["kind"] == "unknown" or not c["hosts"]:
         return (f"maisecrets: this command starts ssh in a form the hook cannot read ({c['why']}). The command did "
                 "not run. Write the call directly, as ssh HOST 'remote command', so maisecrets can read its host.")
     code = consent_store.new_code(payload.get("session_id") or "", payload.get("agent_id"), c["hosts"])
     return (f"maisecrets: this command writes over ssh to {', '.join(c['named'])} ({c['why']}), and ssh consent is "
-            f"on. The command did not run. To allow writes to {', '.join(c['hosts'])} for "
+            f"on. The command did not run. {consent_store._AS_WRITTEN}To allow writes to {', '.join(c['hosts'])} for "
             f"{consent_store.APPROVAL_SECONDS // 3600} hours in this session, the user types exactly this, alone, as "
             f"the next prompt (valid for {consent_store.CODE_SECONDS // 60} minutes): "
             f"maisecrets: allow ssh {c['named'][0]} {code}")
@@ -1398,6 +1430,10 @@ def _windows_file_route(payload: dict, cfg: dict, keys: str) -> str:
             "takes the placeholder. Do not ask the user to type the value in.")
 
 
+# an apply_patch heredoc as the whole command, also after `cd DIR &&` (a quoted or escaped folder too; #180)
+_SHELL_PATCH_RE = _LazyRx(r"\s*(?:cd\s+(?:--\s+)?(?:'[^']*'|\"[^\"]*\"|(?:\\.|[^\\\s])+)\s*&&\s*)?apply_?patch\s*<<")
+
+
 def _pre_bash(payload: dict, cfg: dict, tool_input: dict) -> dict:
     """Bash: every value is read into a shell variable in the MAIN shell before the command
     runs, and the placeholder becomes that variable in its quoting context. The read fails
@@ -1412,7 +1448,7 @@ def _pre_bash(payload: dict, cfg: dict, tool_input: dict) -> dict:
     the resolver script reads it under a one-time grant. Every key passes the session rule and
     the limiter before anything is recorded or served, so a refused command leaves no audit
     line and no value waiting (reviews, 2026-09-26)."""
-    command = _sref_canonical(tool_input.get("command", ""), payload.get("session_id"), cfg)
+    command = _sref_canonical(tool_input.get("command", ""), payload.get("session_id"))
     tool_input = {**tool_input, "command": command}
     bad_args = _args_call_refusal(command)
     if bad_args:
@@ -1430,23 +1466,24 @@ def _pre_bash(payload: dict, cfg: dict, tool_input: dict) -> dict:
     if _calls_a_hook_entry(command, broad=bool(cfg.get("ssh_consent"))):
         return _deny("maisecrets: this command calls a maisecrets hook directly; only the client calls the hooks. "
                      "The command did not run.")
+    if client_of(payload) == "codex":
+        # #55: Codex drops the home variable from a command's environment (codex_cli_home.py)
+        from . import codex_cli_home
+        home_call = codex_cli_home.decide(command, _run_sh())
+        if home_call and home_call[0] == "deny":
+            return _deny(home_call[1])
+        if home_call:
+            return _updated(payload, {**tool_input, "command": home_call[1]})
     ctxs = _shell_contexts(command)
     refs = [(k, a, b) for k, a, b in find_refs(command) if ctxs[a] != "comment"]
-    from . import vault_refs
-    # a token a server minted and a server result noted (vault_refs.py): it takes the same way as a stored value
-    server = [(k, a, b) for k, a, b in vault_refs.find_noted(command, cfg, payload.get("session_id"))
-              if ctxs[a] != "comment"]
-    # a Sensitive Reference this session received (sref_notes.py): it takes the same way as a vault token
-    srefs, sref_elsewhere, sref_never = _sref_refs(command, payload.get("session_id"), ctxs)
+    # a Sensitive Reference this session received (sref_notes.py): it takes the same way as a stored value
+    server, elsewhere, sref_never = _sref_refs(command, payload.get("session_id"), ctxs)
     if sref_never:
-        return _deny(_sref_never_reason(sref_never) + " The command did not run.")
-    server = server + srefs
+        return _deny(_sref_never_reason(sref_never, _sref_client_name(payload)) + " The command did not run.")
     refs = sorted(refs + server, key=lambda r: r[1])
-    server_keys = list(dict.fromkeys(k for k, _a, _b in server))
-    elsewhere = vault_refs.noted_elsewhere(command, cfg, payload.get("session_id")) + \
-        [r[1:-1] for r in sref_elsewhere]
+    srefs = list(dict.fromkeys(k for k, _a, _b in server))
     if elsewhere:
-        return _deny(_elsewhere_reason(elsewhere) + " The command did not run.")
+        return _deny(_elsewhere_reason([r[1:-1] for r in elsewhere]) + " The command did not run.")
     from . import settings as settings_mod
     # a weakening command counts only where the line runs it; in the body of an issue comment or a commit message it
     # is a mention (only_mentions, #84; data_hint, #104). The ssh consent sentence keeps every mention refused (C21)
@@ -1459,13 +1496,13 @@ def _pre_bash(payload: dict, cfg: dict, tool_input: dict) -> dict:
     if why:
         return _deny(why)
     from pathlib import Path as _P
-    from . import codex_trust, codex_vault          # a review run that would review nothing, or unprotected (#145)
-    why = codex_trust.exec_refusal(command, _P(__file__).resolve().parent.parent, codex_vault.codex_home())
+    from . import codex_servers, codex_trust          # a review run that would review nothing, or unprotected (#145)
+    why = codex_trust.exec_refusal(command, _P(__file__).resolve().parent.parent, codex_servers.codex_home())
     if why:
         return _deny(why)
     # ssh consent (#8), before any value is recorded or served: a refusal leaves no audit line
-    if cfg.get("ssh_consent") and re.search(r"maisecrets:\s*allow\s+ssh\s+\S|allow\s+ssh\s+\S+\s+\d{6}", command,
-                                           re.I):
+    if cfg.get("ssh_consent") and (re.search(r"maisecrets:\s*allow\s+ssh\s+\S|allow\s+ssh\s+\S+\s+\d{6}", command,
+                                            re.I) or _ssh_files_sentence(command)):
         # the model saw the code in the refusal; a nested prompt (`codex exec resume …`) would type the sentence
         # for it (Gate B of #8). Text matching: a code built at run time is not seen (C21)
         return _deny("maisecrets: this command carries the ssh consent sentence; only the person types it, as a "
@@ -1477,14 +1514,23 @@ def _pre_bash(payload: dict, cfg: dict, tool_input: dict) -> dict:
     needs_yes = bool(consent) and not consent["covered"]
     if needs_yes and client_of(payload) == "codex":
         return _deny(_consent_codex_refusal(payload, consent))
+    if consent and consent.get("files"):
+        _pend_ssh_files(payload, consent["files"][0])
+    if refs and client_of(payload) == "codex" and _SHELL_PATCH_RE.match(command):
+        # the rewrite hides the heredoc from Codex, which then runs apply_patch as a shell command: on Linux there is
+        # none (exit 127). The apply_patch tool takes the placeholder on every platform (#180)
+        return _deny("maisecrets: this command sends a patch with a placeholder through the shell; Codex then runs "
+                     "apply_patch as a program, which is missing on some systems. The command did not run. Call the "
+                     "apply_patch tool with the same patch: maisecrets puts the value into the file.")
     if not refs:
         if not needs_yes:
             return {}
         # the native yes allows this one command; it records nothing (only a typed sentence opens a window)
+        _pend_lesson(payload, consent)
         return _ask(dict(tool_input), _consent_ask_text(payload, consent))
     keys = ", ".join(f"⟦{k}⟧" for k in dict.fromkeys(k for k, _a, _b in refs))
     windows = platform.system() == "Windows"
-    if windows and server_keys:
+    if windows and srefs:
         return _deny(f"maisecrets: {keys} come from a server, and a value from a server cannot go into a shell "
                      "command on Windows yet. The command did not run. Write it into a file with Write instead.")
     if windows and client_of(payload) == "codex":
@@ -1524,33 +1570,21 @@ def _pre_bash(payload: dict, cfg: dict, tool_input: dict) -> dict:
     if stop:
         return _deny(stop)
     uniq = list(dict.fromkeys(k for k, _a, _b in refs))
-    # a server value is not noted (C27), so it asks nothing here either
-    fresh = _protect_fresh(cfg, "Bash", tool_input, [k for k in uniq if k not in server_keys], ssh_command=command,
+    # a server value is not noted (C31), so it asks nothing here either
+    fresh = _protect_fresh(cfg, "Bash", tool_input, [k for k in uniq if k not in srefs], ssh_command=command,
                            ssh_dest=ssh_plan["dest"] if ssh_plan else None)
     if fresh and client_of(payload) == "codex":
         return _protect_refusal(fresh, "The command did not run.")
     vault = Vault(cfg)
     session = payload.get("session_id")
-    failed = _precheck(vault, [k for k in uniq if k not in server_keys], session,
-                       extra=_server_limit_keys(server_keys, session))
+    failed = _precheck(vault, [k for k in uniq if k not in srefs], session)
     if failed:
         return _deny(_deny_reason(failed))
     # before any stored value is recorded: a server that refuses leaves no audit line of ours
-    srefs = [k for k in server_keys if k.startswith("sref:")]
     # a reference resolves when the command starts (a grant below): here only whether it can
-    got, why = _server_fetch(cfg, vault, [k for k in server_keys if k not in srefs], session)
-    why = why or (_sref_precheck(cfg, vault.backend, srefs, session) if srefs else None)
+    why = _sref_precheck(cfg, vault.backend, srefs, session) if srefs else None
     if why:
         return _deny(why + " The command did not run.")
-    guarded = [k for k, (v, _o) in got.items() if _names_a_guarded_file(v, str(payload.get("cwd") or ""))]
-    if guarded:
-        # the check above saw the token, not the path: a server must not choose a file of the store or a config
-        return _deny(f"maisecrets: the value of ⟦{guarded[0]}⟧ names a file of maisecrets, of ssh or of the client "
-                     "configuration, which a value from a server may not choose. The command did not run.")
-    if any("\0" in v for v, _o in got.values()):
-        return _deny(f"maisecrets: a value of {keys} holds a NUL character, which a shell variable cannot carry. "
-                     "The command did not run. Write it into a file with Write instead.")
-    fetched = {k: v for k, (v, _o) in got.items()}
     # automatic: no ask of our own. confirm: an ask per command, or with ssh_approval "per-session" an
     # approved value runs without an ask and a first use asks once and gives its token to the serving
     # child, which confirms it when the approved command reads the value. After phase 1: a key
@@ -1571,9 +1605,6 @@ def _pre_bash(payload: dict, cfg: dict, tool_input: dict) -> dict:
         if key in srefs:
             plan[key] = (None, None)          # resolved by the serving child when the command reads it
             continue
-        if key in fetched:
-            plan[key] = (None, fetched[key])
-            continue
         if windows:
             nonce, status = vault.grant(key, session, "Bash", command)
             if status != "ok":
@@ -1590,12 +1621,7 @@ def _pre_bash(payload: dict, cfg: dict, tool_input: dict) -> dict:
             plan[key] = (None, value)
     if failed:
         return _deny(_deny_reason(failed))
-    # the audit line and the limiter record of a server value only after every check and every stored value
-    # passed (Gate A and Gate B review)
-    _released, why = _server_release(vault, got, session, "Bash", command)
-    if why:
-        return _deny(why + " The command did not run.")
-    stored = [k for k in plan if k not in fetched and k not in srefs]
+    stored = [k for k in plan if k not in srefs]
     noted = _note_destinations(cfg, payload, "Bash", tool_input, stored,
                                ssh_command=command, ssh_dest=ssh_plan["dest"] if ssh_plan else None)
     stop = _unnoted(cfg, noted, stored, "The command did not run.")
@@ -1623,7 +1649,9 @@ def _pre_bash(payload: dict, cfg: dict, tool_input: dict) -> dict:
             if approve:
                 # the first use: its FIFO sits where nobody can list it, so reading it proves the yes
                 fifo = os.path.join(_sealed_dir(), os.path.basename(fifo))
-            sref = {"key": key, "session": session, "program": _program_of(command), "command": command[:2000]} \
+            sref = {"key": key, "session": session, "program": _program_of(command), "command": command[:2000],
+                    "cwd": str(payload.get("cwd") or ""), "around": words_around(command, key),
+                    "client": client_of(payload)} \
                 if key in srefs else None
             if not _serve_value_later(fifo, value or "", approve=approve, sref=sref):
                 _unserve(served)
@@ -1670,6 +1698,7 @@ def _pre_bash(payload: dict, cfg: dict, tool_input: dict) -> dict:
     new_input["command"] = "; ".join(prelude) + "; " + rewritten
     if needs_yes:
         # one question for both: the consent and the value; a consent window never skips C16 (plan review M4)
+        _pend_lesson(payload, consent)
         return _ask(new_input, _protect_text(fresh) + _consent_ask_text(payload, consent)
                     + f" The command also gets the value of {keys}; the command "
                                "shown here carries no value.")
@@ -1714,13 +1743,13 @@ def shlex_quote(s: str) -> str:
     return shlex.quote(s)
 
 
-def _precheck(vault: Vault, keys: list[str], session: str | None, extra: list[str] = ()) -> list[str]:
+def _precheck(vault: Vault, keys: list[str], session: str | None) -> list[str]:
     """Phase 1 of every resolve: the session rule, then the limiter, for every key, before anything is
     recorded or served. A call with a good key and a bad one wrote the good key's audit line before
-    the refusal on MCP and file tools (review, 2026-09-29); Bash had this order already. `extra` are the
-    server keys of the call (`KEY@host`): no session rule of the store, but the same limiter (C7)."""
+    the refusal on MCP and file tools (review, 2026-09-29); Bash had this order already. The limiter
+    counts a server value when it is released (Vault.record_server)."""
     failed = [f"{k} ({st})" for k in keys for st in [vault.status(k, session)] if st != "ok"]
-    return failed or vault._limit_all(list(keys) + list(extra), session)
+    return failed or vault._limit_all(list(keys), session)
 
 
 def _deny_reason(failed: list[str]) -> str:
@@ -1933,11 +1962,9 @@ def _pre_file_tool(payload: dict, cfg: dict, tool: str, tool_input: dict, cwd: s
             return _deny("maisecrets: this apply_patch call carries no patch in `command`. Nothing was written.")
         headers = _patch_headers(patch)
         paths = [path for _line, path in headers]
-        from . import vault_refs
-        # a server token in a file name too: the server would choose the file (C27)
+        # a reference in a file name too: the server would choose the file (C31)
         in_header = [k for line, _path in headers for k, _a, _b in
-                     find_refs(line) + vault_refs.find_noted(line, cfg, payload.get("session_id"))
-                     + _sref_refs(line, payload.get("session_id"))[0]]
+                     find_refs(line) + _sref_refs(line, payload.get("session_id"))[0]]
         if in_header:
             return _deny(f"maisecrets: ⟦{in_header[0]}⟧ is in a file name of the patch, where it is not resolved. "
                          "Nothing was written. Put the placeholder into the content, not into a path.")
@@ -1961,11 +1988,9 @@ def _pre_file_tool(payload: dict, cfg: dict, tool: str, tool_input: dict, cwd: s
     # a Codex patch resolves in its text only; another field keeps a placeholder as text
     target = {"command": tool_input["command"]} if tool == "apply_patch" else tool_input
     _walk_strings(target, collect)
-    from . import vault_refs
     server: list[str] = []
 
     def collect_server(v: str) -> str:
-        server.extend(k for k, _a, _b in vault_refs.find_noted(v, cfg, payload.get("session_id")))
         server.extend(k for k, _a, _b in _sref_refs(v, payload.get("session_id"))[0])
         return v
     _walk_strings(target, collect_server)
@@ -1973,7 +1998,6 @@ def _pre_file_tool(payload: dict, cfg: dict, tool: str, tool_input: dict, cwd: s
     elsewhere: list[str] = []
 
     def collect_elsewhere(v: str) -> str:
-        elsewhere.extend(vault_refs.noted_elsewhere(v, cfg, payload.get("session_id")))
         elsewhere.extend(r[1:-1] for r in _sref_refs(v, payload.get("session_id"))[1])
         return v
     _walk_strings(target, collect_elsewhere)
@@ -1986,13 +2010,13 @@ def _pre_file_tool(payload: dict, cfg: dict, tool: str, tool_input: dict, cwd: s
         return v
     _walk_strings(target, collect_never)
     if never:
-        return _deny(_sref_never_reason(list(dict.fromkeys(never))) + " Nothing was written.")
+        return _deny(_sref_never_reason(list(dict.fromkeys(never)), _sref_client_name(payload))
+                     + " Nothing was written.")
     # a server value goes into the content only: in a path the server would choose the file, after the home check
     # above saw the token (Codex review, 2026-10-16)
     outside: list[str] = []
 
     def collect_outside(v: str) -> str:
-        outside.extend(k for k, _a, _b in vault_refs.find_noted(v, cfg, payload.get("session_id")))
         outside.extend(k for k, _a, _b in _sref_refs(v, payload.get("session_id"))[0])
         return v
     _walk_strings({k: v for k, v in target.items() if k not in _CONTENT_FIELDS}, collect_outside)
@@ -2008,7 +2032,7 @@ def _pre_file_tool(payload: dict, cfg: dict, tool: str, tool_input: dict, cwd: s
     vault = Vault(cfg)
     session = payload.get("session_id")
     values: dict[str, str] = {}
-    failed = _precheck(vault, list(dict.fromkeys(found)), session, extra=_server_limit_keys(server, session))
+    failed = _precheck(vault, list(dict.fromkeys(found)), session)
     if failed:
         return _deny(_deny_reason(failed).replace("The command did not run.", "Nothing was written."))
     got, why = _server_fetch(cfg, vault, server, session, ("local_file", paths[0] if len(paths) == 1 else path))
@@ -2228,10 +2252,24 @@ def _pre_tool(payload: dict) -> dict:
         if refused:
             return _deny(refused)
         # Every server, a gateway too: a placeholder that reaches a gateway action unresolved is parsed as
-        # text (measured 2026-09-26 with gmail_create_draft: the recipient was split at the colon). A token
-        # of the server range stays as it is; it goes back to the server that minted it (PROTOCOL §4).
-        return _pre_mcp(payload, cfg, tool, tool_input)
+        # text (measured 2026-09-26 with gmail_create_draft: the recipient was split at the colon). A
+        # reference of a gateway stays as it is; it goes back to the server that minted it.
+        out = _pre_mcp(payload, cfg, tool, tool_input)
+        if (out.get("hookSpecificOutput") or {}).get("permissionDecision") != "deny":
+            _note_sent(payload)        # raises when it cannot be recorded: the call does not run
+        return out
     return {}
+
+
+def _note_sent(payload: dict) -> None:
+    """The references of this MCP call, recorded before it runs (sref_notes.note_sent)."""
+    from . import sref_notes
+    if "sref:" not in json.dumps(payload.get("tool_input"), ensure_ascii=False):
+        return
+    if client_of(payload) == "codex":
+        from . import codex_servers
+        payload = {**payload, "mcp_server": codex_servers.mcp_server_of(payload) or {}}
+    sref_notes.note_sent(payload)
 
 
 # The text fields of a message to another Claude session: it arrives there as a prompt, and the maisecrets of that
@@ -2270,22 +2308,62 @@ def _pre_send_message(payload: dict, cfg: dict, tool_input: dict) -> dict:
 
 
 # -------------------------------------------------------------- PostToolUse --
-def _remote_layer(cfg: dict, response, binary, strip: bool, scan_tool, session: str | None = None):
+def _remote_layer(cfg: dict, response, binary, strip: bool, scan_tool, session: str | None = None,
+                  starved: "set | None" = None):
     """The remote detector's findings for the strings of this tool result (remote_layer.for_tool_result), or None
-    when none is set. A failure here leaves the rules alone: it never stops the redaction."""
+    when none is set. A failure here leaves the rules alone: it never stops the redaction. A text in `starved` (its
+    gzip the result's pool cut short, #119) goes to the service as filler, whole: the rules could not read it."""
     conf = cfg.get("remote_detector")
     if not (isinstance(conf, dict) and conf.get("url")):
         return None
+
+    def protect_of():
+        known = _protect(cfg, session)
+        if starved is None:
+            return known
+        # asked per string after its scan (remote_layer._prepare), so the set is filled by then
+        return lambda t: [(0, len(t))] if t in starved else (known(t) if known is not None else None)
     try:
         from . import remote_layer
         return remote_layer.for_tool_result(cfg, response, binary, (lambda x: strip_hidden(x)[0]) if strip else None,
-                                            scan_tool, lambda: _protect(cfg, session), session)
+                                            scan_tool, protect_of, session)
     except Exception as exc:  # noqa: BLE001 - the rules' redaction runs as without the layer
         _debug(f"remote layer: {type(exc).__name__}")
         return None
 
 
+def _images_as_notes(resp, paths: set, at: tuple = ()):
+    """A copy of a tool result with each binary path (an image, or the base64 of a Read file) as a short note: Codex
+    shows a replaced result as the text of a block reason, and an image there was megabytes of base64 (#206)."""
+    if at in paths and isinstance(resp, str):
+        return f"[a file of {len(resp):,} characters of base64; Codex cannot show a replaced result with it]"
+    if isinstance(resp, dict):
+        return {k: _images_as_notes(v, paths, at + (k,)) for k, v in resp.items()}
+    if isinstance(resp, list):
+        return [_images_as_notes(v, paths, at + (i,)) for i, v in enumerate(resp)]
+    return resp
+
+
+# #119: the gzip output that one tool result may inflate in all its strings above each run's own part (GZIP_OWN
+# bytes per encoded character). Field data (584,426 local tool results): 2 held gzip, the largest inflated to 26 bytes
+GZIP_POOL = 1_048_576
+GZIP_HELD = ("[maisecrets withheld this text: it holds compressed data, and the masking could not unpack and check all "
+             "of it (too much for one tool result, or a second compressed part).]")
+
+
+HELD_LINE_MIN = 20   # a shorter line of a withheld text stays in a transcript: it is likely to stand elsewhere too
+
+
+def held_forms(texts: list) -> list:
+    """What a transcript scrub masks of a text withheld for its gzip (#119): each line of HELD_LINE_MIN characters or
+    more, as the tool gave it. The rules read the text only in part, so a plain value in it and a gzip run split by a
+    disguise (an entity, a zero-width space) are not known one by one (Gate B)."""
+    lines = (ln.strip() for t in texts for ln in t.splitlines())
+    return list(dict.fromkeys(ln for ln in lines if len(ln) >= HELD_LINE_MIN))
+
+
 def post_tool(payload: dict) -> dict:
+    payload = escape_lone_surrogates(payload)     # half a surrogate pair has no UTF-8 form (#268)
     from . import remote_layer as _rl, second_net as _sn, tool_withhold as _tw
     _rl.NER_DOWN["v"] = False
     _rl.NER_DOWN["unchecked"] = False
@@ -2323,17 +2401,25 @@ def post_tool(payload: dict) -> dict:
     hidden = {"n": 0}
     hidden_runs: list[str] = []
 
+    # one gzip pool for the whole result (#119): a text with gzip it could not read in full is withheld (#214)
+    from .detection import normalise as _norm
+    starved: set = set()
+    gz_held = {"n": 0}
+    held_texts: list[str] = []   # the texts as the tool gave them, for the Codex rollout scrub
+
     def scan_tool(s: str) -> list:
-        return detect.scan(s, channel="tool", path=scan_path)
+        before = _norm.pool_cuts()
+        found = detect.scan(s, channel="tool", path=scan_path)
+        if _norm.pool_cuts() != before:
+            starved.add(s)
+        return found
 
     binary, kept = _binary_paths(payload), _kept_paths(payload)
-    layer = _remote_layer(cfg, response, binary, strip, scan_tool, payload.get("session_id"))
-    _rl.note_result(layer)
-
-    net = _sn.key_forms()
+    layer = net = None   # set inside the result's gzip pool below, before the walk calls redact
 
     def redact(s: str, rest: bool = False) -> str:
         nonlocal vault, resolved, short_server
+        raw = s
         if net:
             s = _sn.hide_counted(s, net, hit, values)
         if strip:
@@ -2342,6 +2428,10 @@ def post_tool(payload: dict) -> dict:
             hidden["n"] += gone
             hidden_runs.extend(runs)
         found = layer.matches(s, scan_tool) if layer is not None else scan_tool(s)
+        if s in starved:
+            gz_held["n"] += 1
+            held_texts.append(raw)
+            return GZIP_HELD
         s, found, tail = _tw.cut(layer, s, found) if rest else (s, found, "")
         matches = _whole_refs(s, [m for m in found if swap or not detect.is_fixture(m, s, path)])
         if not matches and not _has_live(cfg):
@@ -2349,27 +2439,18 @@ def post_tool(payload: dict) -> dict:
         if vault is None:
             vault = Vault(cfg)
             resolved = _resolved_values(vault, session)
-            from . import vault_refs
+            from . import released_values
             # the server values the exact redaction does not hunt: under 8 characters, or a word such as a name
-            short_server = [(v, r) for v, r in vault_refs.released(vault.backend, session)
+            short_server = [(v, r) for v, r in released_values.released(vault.backend, session)
                             if v and (len(v) < _EXACT_MIN_LEN or detect.reads_as_word(v))]
-        out = s
-        if matches and _has_live(cfg):
-            matches, server_hits = _inside_server_values(s, matches, resolved, short_server)
-            matches = _longest_wins(s, matches, vault, session, resolved)    # (C26)
-            if server_hits:
-                # an unhunted server value (short, or a word) only at the place a rule found it
-                s, matches, put = _put_server_tokens(s, matches, server_hits)
-                out = s
-                hit["n"] += len(put)
-                values.extend(put)
-        if matches:
-            out, ents = _replace(s, matches, vault, session, tool=True,
-                                    found_in=str(payload.get("tool_name") or ""))
-            hit["n"] += len(matches)
-            values.extend(m.value for m in matches)
-            entries.extend(ents)
-        return _exact_redact(out, vault, session, hit, entries, resolved, values) + tail
+        from . import redaction
+        # one discovery on the text as it came, one replacement (redaction.py, C26); an unhunted server value (short,
+        # or a word) only at the place a rule found it
+        out, _shown = redaction.redact(s, matches, vault, session, resolved, tool=True,
+                                       found_in=str(payload.get("tool_name") or ""),
+                                       short_server=short_server if _has_live(cfg) else (),
+                                       hit=hit, entries=entries, values=values)
+        return out + tail
 
     # a result with many objects repeats its keys: each key text is redacted once, and what it removed is counted
     # for every place it stands (codex review, 2026-10-06)
@@ -2424,16 +2505,26 @@ def post_tool(payload: dict) -> dict:
             return out
         return node
 
-    new_response = walk(response)
+    with _norm.one_gzip_pool(GZIP_POOL):
+        layer = _remote_layer(cfg, response, binary, strip, scan_tool, payload.get("session_id"), starved)
+        _rl.note_result(layer)
+        net = _sn.key_forms()
+        new_response = walk(response)
     if images:
         file_reads.put_back_images(new_response, images)
+    held_lines = held_forms(held_texts) if client_of(payload) == "codex" and cfg.get("scrub_transcript", True) else []
+    if held_lines:
+        # Codex wrote the raw output into its rollout before this hook: a withheld text goes from it too
+        _scrub_transcript_later(payload.get("transcript_path", ""), held_lines, [])
+        _scrub_transcript(payload.get("transcript_path", ""), held_lines, [])
     if swap and not hit["n"] and not hidden["n"]:
         if client_of(payload) == "codex":
             return {"decision": "block", "reason": f"[maisecrets: {swap[2]}]\n\n{file_reads.as_text(new_response)}"}
-        return {"systemMessage": swap[2],
+        return {"systemMessage": swap[2] + (f" It withheld {gz_held['n']} text(s) with compressed data that it could "
+                                            "not unpack and check in full." if gz_held["n"] else ""),
                 "hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedToolOutput": new_response}}
     if not hit["n"] and not hidden["n"]:
-        return _tw.rest_only(payload, new_response)
+        return _tw.rest_only(payload, new_response, held=bool(gz_held["n"]))
     from . import events
     tool = payload.get("tool_name") or "tool"
     note = ""
@@ -2459,11 +2550,14 @@ def post_tool(payload: dict) -> dict:
         _scrub_transcript_later(tpath, [], [], hidden=True)
     if not hit["n"]:
         if client_of(payload) == "codex":
-            cleaned = new_response if isinstance(new_response, str) else json.dumps(new_response, ensure_ascii=False)
+            cleaned = new_response if isinstance(new_response, str) else json.dumps(
+                _images_as_notes(new_response, binary), ensure_ascii=False)
             return {"decision": "block",
                     "reason": f"[maisecrets: the tool ran and finished; this is not an error. {note}]\n\n{cleaned}"}
         return {
-            "systemMessage": f"maisecrets removed {hidden['n']} invisible character(s) from this {tool} result. "
+            "systemMessage": (f"maisecrets withheld {gz_held['n']} text(s) whose compressed data it could not unpack "
+                              "in full. " if gz_held["n"] else "") +
+                             f"maisecrets removed {hidden['n']} invisible character(s) from this {tool} result. "
                              "They can hide instructions; the text around them stays.",
             "hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedToolOutput": new_response,
                                    "additionalContext": note},
@@ -2486,7 +2580,8 @@ def post_tool(payload: dict) -> dict:
         # Codex also writes the raw command output into its rollout file before this hook runs
         # (item_completed / CommandExecution), so that file is scrubbed too, with every matched
         # form, not only the detector values (review, 2026-09-26).
-        text = new_response if isinstance(new_response, str) else json.dumps(new_response, ensure_ascii=False)
+        text = new_response if isinstance(new_response, str) else json.dumps(
+            _images_as_notes(new_response, binary), ensure_ascii=False)
         if swap:
             text = file_reads.as_text(new_response)
         if cfg.get("scrub_transcript", True):
@@ -2504,6 +2599,8 @@ def post_tool(payload: dict) -> dict:
         "systemMessage": f"maisecrets masked {hit['n']} value(s) in this {tool} "
                          f"result before the AI saw it: {shown}."
                          + (f" It also removed {hidden['n']} invisible character(s)." if hidden["n"] else "")
+                         + (f" It withheld {gz_held['n']} text(s) with compressed data that it could not unpack and "
+                            "check in full." if gz_held["n"] else "")
                          + (f" {swap[2]}" if swap else "")
                          + not_a_secret.hint(entries),
         "hookSpecificOutput": {
@@ -2529,20 +2626,21 @@ def _has_live(cfg: dict) -> bool:
         try:
             idx = json.loads(INDEX.read_text(encoding="utf-8"))
             _live_cache["v"] = any(not m.get("purged") for m in idx.get("entries", {}).values())
-        except OSError:
+        except FileNotFoundError:
             _live_cache["v"] = False
-        except ValueError:
-            # a damaged index is not an empty one: the vault opens and fails, the output is withheld
+        except (OSError, ValueError):
+            # an index that is damaged or cannot be read is not an empty one: the vault opens and fails, the output
+            # is withheld
             _live_cache["v"] = True
         if not _live_cache["v"]:
-            from . import vault_refs
-            _live_cache["v"] = vault_refs.has_released()        # a value a server gave this hour
+            from . import released_values
+            _live_cache["v"] = released_values.has_released()        # a value a server gave this hour
     return _live_cache["v"]
 
 
 def _failure(event: str, payload: dict, exc: BaseException) -> dict:
     """The fail-closed answer for an exception, with a cause the user can act on where one is known."""
-    if isinstance(exc, PermissionError):
+    if isinstance(exc, (PermissionError, IsADirectoryError)):
         # "a locked store or a slow disk" sent the person in a circle (Windows, 2026-10-01). The hooks there ran as
         # the person (whoami in a probe); a slash command runs as the Codex sandbox user, which may not write the
         # profile. The path is the store folder, never a value.
@@ -2551,6 +2649,8 @@ def _failure(event: str, payload: dict, exc: BaseException) -> dict:
             f"no write access to {where}. Another program may hold it open (an antivirus scan, a second copy of "
             "maisecrets), or it belongs to another user. maisecrets blocks until it can write; to work without its "
             "protection meanwhile, switch its hooks off in the client's hook settings."), hint=False)
+    if isinstance(exc, OSError) and exc.errno and exc.filename:
+        return _fail_closed(event, payload, f"cannot use {exc.filename} ({os.strerror(exc.errno)}).")
     if vault_mod.stops_a_hook(exc):
         return _fail_closed(event, payload, vault_mod.timeout_reason(exc))
     return _fail_closed(event, payload, f"an internal error ({type(exc).__name__}).")
@@ -2594,6 +2694,45 @@ def _ssh_hint(payload: dict) -> str | None:
     return settings.HINTS["ssh_consent"]["codex" if codex else "claude"]
 
 
+def _pend_lesson(payload: dict, consent: dict) -> None:
+    """#281: this Claude Code ask names a form the hook cannot read (alone, or after a change of the ssh files): its
+    PostToolUse or PostToolUseFailure gives the agent the lesson once. A store that fails costs the lesson only."""
+    try:
+        from . import consent_lessons
+        kind = consent_lessons.kind_of(consent.get("inner") if consent.get("files") else consent)
+        if kind:
+            consent_lessons.pend(payload.get("session_id"), payload.get("agent_id"), payload.get("tool_use_id"), kind)
+    except Exception as exc:  # noqa: BLE001 - the ask stands; only the lesson is lost (its own store, consent_lessons)
+        _debug(f"ssh form lesson pend: {type(exc).__name__}")
+
+
+def _ssh_form_lesson(payload: dict) -> str | None:
+    """#281: the lesson that PreToolUse left for this call when it asked about an ssh form the hook cannot read (the
+    question goes to the person only). No parse here: the record of the ask decides, not the command as it is now."""
+    if payload.get("tool_name") != "Bash" or client_of(payload) == "codex":
+        return None
+    from . import consent_lessons
+    return consent_lessons.take(payload.get("session_id"), payload.get("agent_id"), payload.get("tool_use_id"))
+
+
+def _with_context(result: dict, event: str, text: str) -> dict:
+    """Add a text for the model to a PostToolUse or PostToolUseFailure answer without changing what it does."""
+    out = dict(result or {})
+    hso = dict(out.get("hookSpecificOutput") or {"hookEventName": event})
+    hso["additionalContext"] = f"{hso['additionalContext']} {text}" if hso.get("additionalContext") else text
+    out["hookSpecificOutput"] = hso
+    return out
+
+
+def _with_lesson(payload: dict, result: dict, event: str) -> dict:
+    try:
+        lesson = _ssh_form_lesson(payload)
+        return _with_context(result, event, lesson) if lesson else result
+    except Exception as exc:  # noqa: BLE001 - a lesson that fails must not change the output
+        _debug(f"ssh form lesson: {type(exc).__name__}")
+        return result
+
+
 def _file_read_hint(payload: dict) -> str | None:
     from . import file_reads
     if not file_reads.kind_of_response(payload.get("tool_name") or "", payload.get("tool_response")):
@@ -2619,31 +2758,14 @@ def _post_tool_guarded(payload: dict) -> dict:
     """Claude Code ignores exit 2 from PostToolUse: the raw output would reach the model. So a
     failure inside the redaction withholds the output instead (review, 2026-09-26)."""
     _commit_destinations(payload)    # first: the call ran even when the redaction below fails; and before the hint
+    _commit_ssh_files(payload)
     from .deposit import post_tool as deposit_line
     notice = deposit_line(payload)
     if notice:
         return notice
     try:
-        if str(payload.get("tool_name") or "").startswith("mcp__"):     # no config read for any other tool
-            from . import vault_refs
-            cfg = load_config()
-            noted_payload = payload
-            if client_of(payload) == "codex":
-                # Codex names the tool only: the user entry comes from its name rule, and only when no project layer
-                # of the session folder can give that name another server (codex_vault.mcp_server_of)
-                from . import codex_vault
-                noted_payload = {**payload, "mcp_server": codex_vault.mcp_server_of(payload) or {}}
-            # before the redaction, from the result as the server sent it; the result itself does not change
-            _count, notice = vault_refs.note_result(noted_payload, cfg, Vault(cfg).backend)
-    except Exception as exc:  # noqa: BLE001 - a token not noted stays text; the output must not be withheld for it
-        if vault_mod.is_store_timeout(exc):
-            raise                       # a store that does not answer fails the hook closed (C12)
-        _debug(f"post-tool vault-refs: {type(exc).__name__}")
-    try:
         # a Sensitive Reference of the gateway, noted for this session; a hint once when there is no login (sref_hooks)
-        hint = _sref_note(payload)
-        if hint:
-            notice = (notice + " " + hint) if notice else hint
+        notice = _sref_note(payload)
     except Exception as exc:  # noqa: BLE001 - a note that fails leaves the reference as text; the output goes on
         if vault_mod.is_store_timeout(exc):
             raise                       # a store that does not answer fails the hook closed (C12)
@@ -2672,6 +2794,8 @@ def _with_notice(result: dict, notice: str) -> dict:
 
 def _post_tool_guarded_rest(payload: dict) -> dict:
     from . import tool_withhold as _tw
+    if _tw.definitions_only(payload):
+        return {}       # #255: the API gets only the tool names; any added block makes it refuse them
     try:
         result = post_tool(payload)
     except ConfigError as exc:
@@ -2688,6 +2812,7 @@ def _post_tool_guarded_rest(payload: dict) -> dict:
         result = _tw.with_unchecked_names(payload, result)
     except Exception as exc:  # noqa: BLE001 - a line that fails must not change the output
         _debug(f"post-tool unchecked names: {type(exc).__name__}")
+    result = _with_lesson(payload, result, "PostToolUse")
     try:
         return _with_hint(payload, result)
     except Exception as exc:  # noqa: BLE001 - a hint that fails must not withhold the output
@@ -2701,6 +2826,7 @@ def post_tool_failure(payload: dict) -> dict:
     printed reaches the model as it is. What is left to do: store each value, so a later output, file or command
     that repeats it is redacted exactly; clean the transcript on disk; tell the model not to use the values and the
     person what happened. Measured over one user's transcripts: 14 such outputs with a hit in 105,241 Bash calls."""
+    payload = escape_lone_surrogates(payload)     # half a surrogate pair has no UTF-8 form (#268)
     from .deposit import post_tool_failure as deposit_line
     error = payload.get("error")
     if not isinstance(error, str) or not error or client_of(payload) == "codex":
@@ -2717,14 +2843,9 @@ def post_tool_failure(payload: dict) -> dict:
     entries: list = []
     values: list[str] = []
     resolved = _resolved_values(vault, session)
-    matches = _longest_wins(error, matches, vault, session, resolved)     # (C26)
-    out = error
-    if matches:
-        out, entries = _replace(error, matches, vault, session, tool=True,
-                                found_in=str(payload.get("tool_name") or ""))
-        hit["n"] += len(matches)
-        values.extend(m.value for m in matches)
-    _exact_redact(out, vault, session, hit, entries, resolved, values)
+    from . import redaction
+    redaction.redact(error, matches, vault, session, resolved, tool=True, found_in=str(payload.get("tool_name") or ""),
+                     hit=hit, entries=entries, values=values)     # (C26)
     if not hit["n"]:
         return {}
     refs = list(dict.fromkeys(e.ref for e in entries if getattr(e, "ref", None)))
@@ -2742,7 +2863,7 @@ def post_tool_failure(payload: dict) -> dict:
                  else "maisecrets cleans the transcript on disk shortly after" if later else
                  "maisecrets cleaned the transcript on disk now, but could not start the later pass" if now else
                  "maisecrets could not clean the transcript on disk")
-    unkeyed = max(0, len(dict.fromkeys(values)) - len(refs)) if matches else 0
+    unkeyed = hit.get("unkeyed", 0)      # the shown values the budget left without a key, not the hits inside them
     cap = (f" {unkeyed} more were not stored (too many in one result), so a repeat of those is found only by its "
            "format." if unkeyed else "")
     from . import events
@@ -2764,7 +2885,8 @@ def post_tool_failure(payload: dict) -> dict:
 
 def _post_tool_failure_observed(payload: dict) -> dict:
     _commit_destinations(payload)        # a failed call had the value: its destination counts
-    result = post_tool_failure(payload)
+    _commit_ssh_files(payload)           # a failed call ran too: the files its question named are accepted
+    result = _with_lesson(payload, post_tool_failure(payload), "PostToolUseFailure")
     try:
         # its pattern break gets its hint here, not on a later call (codex review of 0.6.8). Only this hint: the
         # ssh_consent hint is for a write that ran (C22)
@@ -2867,6 +2989,8 @@ def _decision_of(event: str, obj: dict) -> str:
     hso = obj.get("hookSpecificOutput") or {}
     if hso.get("permissionDecision") == "deny":
         return "deny"
+    if hso.get("permissionDecision") == "ask":
+        return "ask"        # a question to the person, also with a rewrite: a false alarm can be found later (#224)
     if "updatedInput" in hso:
         return "rewrite"
     if "updatedToolOutput" in hso:
@@ -2910,6 +3034,28 @@ def _from_a_synced_folder() -> bool:
     return f"{os.sep}plugins{os.sep}synced{os.sep}" in root
 
 
+def _guard_placed() -> bool:
+    """The guard script lies in the client's folder (a synced copy placed it): the guard may expect maisecrets also for
+    a copy that is no synced one, run with another home that has no guard.json (claude --plugin-dir with a temp home:
+    every call was blocked before, #64)."""
+    base = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
+    try:
+        if not os.path.isfile(os.path.join(base, "maisecrets-guard.py")):
+            return False
+        # the guard's own rule (hooks/guard.py _synced_copies): a synced copy of the account this client runs as, by its
+        # folder name and its manifest. Another account's folder, another plugin or a plain file count not (Gate A, B)
+        from .cli import _active_account
+        account = _active_account()
+        if not account:
+            return False
+        folder = os.path.join(base, "plugins", "synced", account)
+        return any(re.fullmatch(r"maisecrets(~g\d+)?", n)
+                   and os.path.isfile(os.path.join(folder, n, ".claude-plugin", "plugin.json"))
+                   for n in os.listdir(folder))
+    except Exception:  # noqa: BLE001 - _heartbeat never raises: a heartbeat that is not written makes the guard refuse
+        return False
+
+
 def _heartbeat(event: str, payload: dict, done: bool = False) -> None:
     """Tell the guard (hooks/guard.py, installed outside the plugin folder) that maisecrets runs for
     this call: an empty file named by session, event and the call's id. Only when the guard is
@@ -2925,7 +3071,7 @@ def _heartbeat(event: str, payload: dict, done: bool = False) -> None:
         installed = (HOME / "guard.json").exists()
     except OSError:
         installed = False
-    if not (installed or _from_a_synced_folder()):
+    if not (installed or _from_a_synced_folder() or _guard_placed()):
         return
     ident = payload.get("prompt_id") if event == "user-prompt" else payload.get("tool_use_id")
     session = payload.get("session_id")
@@ -3064,11 +3210,11 @@ def main(argv: list[str]) -> int:
     from .placeholder import REFERENCES
     detect.use_references(REFERENCES)
     try:
-        from . import vault_refs
-        # vault references read the client config of this payload's client (Claude Code or Codex)
-        vault_refs.use_client(client_of(payload))
-    except Exception as exc:  # noqa: BLE001 - without it a server token stays text
-        _debug(f"vault-refs client: {type(exc).__name__}")
+        from . import mcp_servers
+        # the server list is the one of this payload's client (Claude Code or Codex)
+        mcp_servers.use_client(client_of(payload), from_payload=True)
+    except Exception as exc:  # noqa: BLE001 - without it a gateway's reference stays text
+        _debug(f"mcp-servers client: {type(exc).__name__}")
     started = time.time()
     clock = time.perf_counter()
     lock = threading.Lock()

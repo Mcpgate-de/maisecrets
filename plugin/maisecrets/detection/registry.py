@@ -33,6 +33,7 @@ BANDS = {
     "betterleaks": 300,      # rules/betterleaks.json
     "own-json": 400,         # rules/own_secret_rules.json
     "fallback": 450,         # FALLBACK_RULES: forms of a key whose vendored rule fixes one length
+    "own-late": 460,         # OWN_RULES of type SECRET marked `late`: core.scan adds them last, where no hit is
     "regional": 500,         # REGIONAL_RULES
     "presidio": 600,         # rules/presidio.json
     "own-pii": 700,          # OWN_RULES of any other type
@@ -103,6 +104,7 @@ def is_label(kind: str) -> bool:
 # The checks scan() runs on a hit of these rules, by name (detect._scan). Until the registry each was a test of the id.
 FILTERS = {
     "private-key-base64": ("base64-wrapped-end",),             # the further lines of a wrapped value
+    "private-key-der-base64": ("der-key-end",),                # a key body with no header: its structure (#236)
     # JSON inside a string: the value must be escaped too. A constant's name (PROD-DB-PASS_7) and a time or a ratio
     # (0:default) after the label are no value (from a fork, danszymkowiak/maisecrets f2c9ee2, Apache-2.0)
     "ds-keyword-colon": ("escaped-label-quote", "constant-name", "time-or-ratio", "test-result", "word-after-secret",
@@ -115,10 +117,12 @@ FILTERS = {
     "generic-api-key": ("word-path", "derived-label", "census-count"),   # token bound=1234 unbound=5 (#96)
     "url-query-secret": ("template-value",),                    # ?token={...}
     "auth-scheme": ("words-not-token",),                        # Bearer and words joined by - or _
+    "auth-scheme-any-case": ("words-not-token",),               # as auth-scheme (#243)
     "ds-basic-auth": ("user-equals-password",),
     "curl-auth-user": ("user-equals-password",),
     "aws-access-token": ("sigv4-scope",),                       # the key id of a SigV4 credential scope
     "label-cli-password": ("pg-password-switch",),              # psql --password <database>
+    "label-redis-conf-password": ("last-word",),                # a . or ; at the end is part of the value (#237)
     "url-password-no-user": ("url-password-value",),
     "hashicorp-tf-password": ("password-value", "derived-label"),               # detect-secrets' value check
     "email-percent-encoded": ("encoded-mail-context",),         # name%40host only where an address is expected
@@ -151,7 +155,8 @@ def matcher_of(rule_id: str, source: str = "") -> str:
     """How scan() runs a rule: `regex` (finditer), `lines` (the detect-secrets keyword rules, per line, a label at the
     end of a line with the next line), `windowed` (generic-api-key on a long text: windows around its keywords),
     `curl` (a curl command, split at its head), `list` (the values of a labelled list), `literal` (a password after a
-    password label, judged by detect._judge_literal), `seed` (a BIP39 seed phrase by its checksum)."""
+    password label, judged by detect._judge_literal), `seed` (a BIP39 seed phrase by its checksum), `pem` (the
+    private-key rule, pem_matches.py), `digest` (a Digest response, digest_auth.py)."""
     if source == "terms":
         return "term"      # one index of every list (maisecrets/terms.py), not a regex per term
     if source == "imports":
@@ -162,8 +167,12 @@ def matcher_of(rule_id: str, source: str = "") -> str:
         return "list"
     if source == "literal":
         return "literal"
+    if rule_id == "private-key":
+        return "pem"       # pem_matches.py: over a next key, field by field in a record (#252)
     if rule_id == "crypto-seed-phrase":
         return "seed"
+    if rule_id == "auth-scheme-digest-response":
+        return "digest"    # digest_auth.py: the parameters of the list after the label (#282)
     if rule_id == "generic-api-key":
         return "windowed"
     if rule_id.startswith("ds-keyword"):

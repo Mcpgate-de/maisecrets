@@ -2,6 +2,328 @@
 
 ## Unreleased
 
+## [0.9.71] - 2026-12-31
+
+### Fixes
+
+- a dropped acronym holds its place, and a letter outside ASCII counts as a capital (14c0cce)
+- the acronym rule reads at most 20 characters before NFC (ca4c61e)
+- a surname in capitals with a sharp s stays a name (82df2a3)
+- the acronym rule reads letters after NFC and a spaced bracket pair (e7ad934)
+- a surname in capitals after a small prefix stays a name (54e5750)
+- a short acronym with three capitals and a small letter is no person (1b384c3)
+- a deadline in the read after the label line keeps the hits of the reads before (bf17237)
+- a value after the label line never hides a value found elsewhere (0489b7f)
+- the CRLF read of a rule runs again once the rule is back inside its allowance (e10ff09)
+- a key/value line found after its label line never takes the place of another finding (70b1955)
+- a slow CRLF read never takes out a rule that 1a6fb298 keeps (c652804)
+- a copy next to a CRLF read keeps every character it had before, and a rule slow there is still watched (efd08d9)
+- finds a personal key/value line at the start of a field under a key/value label (b0e4a92)
+- a value before a CRLF keeps its mask when its copy, a deadline or a rule budget meets the CRLF read (b9266af)
+
+## [0.9.70] - 2026-12-30
+
+### Fixes
+
+- the wider union at a field start first takes each hit as 0.9.69 did (7a1967d)
+- a decoded deny pattern denies as before, and a built name reads in linear time (31ca7c3)
+- the wider Redis password at a field start keeps every character that 0.9.69 masked (0d55a91)
+- a Redis password with </ in it or an AUTH line with CRLF is masked whole at a field start (0ebc264)
+- a printed deny pattern keeps every real deny, and built names read in linear time (7c2c437)
+- ssh consent asks for an ssh name that the shell builds at run time (e4f700e)
+
+## [0.9.69] - 2026-12-29
+
+### Fixes
+
+- code fed to a shell with a split or escaped ssh name, a built or glob name, sudo -s and an unread osascript ask (095ebf3)
+- a launcher or an assignment before a substitution asks, and so does a -c body the hook cannot read (821429b)
+- an osascript script that runs ssh asks also in a heredoc, a join, a template or a nested script (f5af554)
+- a find line with many -exec clauses reads in linear time, and an escaped operator or a quoted find program asks (549ca60)
+- an osascript line keeps its part index for the whole pass (98ac23f)
+- an osascript line with many ssh words no longer stalls the consent hook (a430c69)
+- long lines with many ssh words and host loops no longer stall the consent hook (66ade5c)
+- a chain of command substitutions asks instead of a recursion error (0435418)
+- long rm, dd or env-prefix lines no longer stall the consent hook (538e4fc)
+- the spread of a wider value finds a string by its place, not its path (01f81f6)
+- C21 reads a multi-line sh -c script and a joined launcher option, and keeps the stricter view (acf5d42)
+- a longer finding at a field start masks the whole password, also over an IBAN, a card or a phone (199672f)
+- a hidden variable command word or a zsh function table asks before ssh starts (8f88d8f)
+
+## [0.9.68] - 2026-12-27
+
+### Fixes
+
+- a value after Token or OAuth, and the response of a Digest header, is masked after an Authorization label (75f1ccd)
+- an auth scheme word before a reference that the gateway rewrote is no name (c6b0e06)
+- the AI learns the ssh form that runs without a question (8d4c87e)
+
+## [0.9.67] - 2026-12-26
+
+- `Detector.findings_with` now adds its key parts (the DER key body of #236, and the Authorization value of #243)
+  under the rules and the allow list of the detector you call it on. Before, it used the active detector. If your
+  detector's allow list switches a rule off, or holds the value itself, while the active detector has neither, that
+  rule no longer adds a key part there; in the opposite case it now adds one. With one detector, or the default
+  detector, nothing changes.
+
+### Features
+
+- masks a mcpgate gateway service-account secret (svc_secret_) (5b129a4)
+- the AI history audit also reads the prompt history, paste cache, file history, debug logs and blocked calls (d3d37de)
+- finds Gitea and Forgejo tokens and OAuth2 client secrets by their context (5c9316e)
+- finds GitLab health check and job runner tokens, Tuist API tokens, and GC Notify keys with a hyphen in the name (7aff886)
+
+### Fixes
+
+- a large tool result is cleaned once and the Gitea name rule reads only its keywords (0878870)
+- a private key in a later field of a record is masked whole (91056b3)
+- the format watch reads its issues once and waits out a rate limit (677f8e1)
+- a long grep prefix and many field starts on one line cost one pass (3da7001)
+- a password export or table with VT, FF, NEL, U+2028 or U+2029 line ends is masked (2edd19b)
+- a value after its label is masked whole with CRLF or CR line ends (88e2537)
+- the late scan of a hinted string charges the gzip pool once, and a disguised gzip key body is masked (482a696)
+- a word such as "recommended" after a token label and a grep context line of a test file are no secret (69a778e)
+- a password alone on the first line of a field is masked (990c3b9)
+- a password row in the field before its header or alone in a bar row is masked (5463c0d)
+- a password export whose header is coloured, encoded or fullwidth is found in a field behind its label (b5dc737)
+- a redis.conf requirepass or masterauth password is masked in tool output (58b2083)
+- the detection fingerprint records the detector tests again (02cc09b)
+- a stored value with @, : or + is masked where it stands in a path or a query (2378c4f)
+- a result with thousands of stored values is masked fast, and each value is masked whole (6f37333)
+- gzip data in a tool result no longer keeps a base64 key out of the check (a95b8dd)
+- a password table with carriage-return line ends at the start of a field is found behind its label (36e597a)
+- the transcript cleanup in a hook ends before the hook's time runs out, so a masked result is not withheld (0a385e2)
+- half an emoji in a tool result or a prompt no longer withholds the whole result (cc3b2e2)
+- a token inside a password keeps the whole password masked, not only the token (ac544c3)
+- a base64 key that gzip data pushes out of the decode budget is withheld, not passed unread (51a2ae3)
+- a gzip run in a tool result is mostly unpacked once, also when the late rules read it again (8924a76)
+- a field start counts as a line start for every anchored rule (181434d)
+- a ToolSearch result no longer breaks the session when the name service is down (5cc51e3)
+- a scan never backtracks on a long run of backticks, quotes or Thai letters (5433e7a)
+- an auth scheme word matches in any case after an Authorization label, and is no person before a masked credential (2797808)
+
+### Dependencies
+
+- betterleaks v2.0.3 loads with our sentence end, without its slow label forms (718af79)
+
+## [0.9.66] - 2026-12-20
+
+- Codex users: open `/hooks` once after this update and trust the maisecrets hooks again. The tool-call hook now runs once
+  on each file edit (#223), and its three groups changed. From Codex 0.164 Codex asks after every update anyway.
+
+### Features
+
+- ssh consent asks when the files that decide where ssh connects change, and a key path in a heredoc no longer asks (5f6b73a)
+
+### Fixes
+
+- on Windows ssh consent acts as before and the ssh file check stays off (b5ff983)
+- an Include link repointed to another ssh file with the same size and times asks (13fdbfd)
+- a same-size change of an ssh file in the same clock tick asks (1690908)
+- a failed check of the ssh files is recorded under a known incident code (edef85d)
+- only a lower-case name or one capital letter sets the folder of a write target beside a route (10f7541)
+- a backslash-newline that changes the host, user or port of an ssh call asks (59a3a3d)
+- every ssh word after a substitution in an unquoted heredoc asks (5341ed3)
+- beside a route of part D the folder of a write target may be set by an assignment again (3a95acf)
+- ssh joined by a backslash-newline in a later shell, or run in a heredoc substitution, asks (eb319a7)
+- two redirects to /dev/null with no blank pass beside a route, and NODE_OPTIONS keeps its case (892a2b1)
+- beside a route of part D an assignment asks, and quoted text stays text (9d5d0bc)
+- a backslash and a line break inside a command word ask again (c9cac71)
+- beside a route of part D only git commit takes a value after -m or -F (7c8fdf4)
+- a file written with >&FILE and run later in the same line asks again (01b4820)
+- beside a route of part D an assignment under set -a, a program from a path and /dev/tcp ask (ce58a01)
+- beside a route of part D each part is an allow list of its options, redirects and words (39d9345)
+- a file written with 1>, 2>, &> or >| and run later in the same line asks again (5adb4a2)
+- a name service with its own ask() leaves the next one unchanged (8ff1a70)
+- a link or a move earlier in the same line no longer lets text into a settings file without a question (a484697)
+- a name service without a hide parameter works as in the last release (d73c647)
+- base64 with text after it no longer ends a cut private key with a word (413f4be)
+- a Python edit, a link or a JSON env no longer passes the ssh check as plain text (1581870)
+- an older name service never fails on a private key, and a word after a cut key stays text (984f3a6)
+- a blank at the end of a key line, or a note after it, no longer leaves the rest of a private key clear (59b9b80)
+- a name that the name service finds over a private key keeps its whole span (9f3b840)
+- an OpenSSH key with no readable length keeps a last line of 16 characters before a comment (790e03e)
+- the name service never sees a private key body, and a cut record scan reads no key string (e92db9f)
+- a key body never shortens a password found in a record, and a padded last line is masked (7fc3f7b)
+- a private key body without its BEGIN line is masked (fa6098b)
+- the ssh check reads a sourced file once per command (7c72214)
+- a Python edit calls only listed methods and opens files only with listed keywords (cc9819e)
+- uptime on the remote read list takes -s only, as the merged read list says (0e864cc)
+- ssh consent asks nothing for a plan appended to a .md file, a review brief or a remote last of reboots (d6571c7)
+- ssh consent asks again for a Python program that reaches a module, writes a .py file or sets a critical name (13df6e7)
+- a password cell is masked whole when a secret crosses it and an address sits inside it (283e39d)
+- an awk name after $ on a host is checked like any other name (870d3a6)
+- awk, file patterns and sqlite3 on a host read only in their plain forms (0ded975)
+- a substitution that the local shell runs inside the remote command asks again (77e588f)
+- ssh consent asks nothing for a Python file edit, a review file, du of ~/.ssh or a sourced settings file (cd2a567)
+- when the ssh files check fails, the question says so and a yes accepts nothing (203080d)
+- docker volume ls, network ls, version and info on a host run without a question (d903ca7)
+- a file pattern on a host reads only as a log name such as app.log* or *.log.gz (67c9c15)
+- awk on a host reads only when its program can reach no other file, and runner configs read (9904c5f)
+- sqlite3 on a host runs without a question only for plain SELECT queries (9b5c984)
+- only a known program with its version option alone runs without a question (7ca9c40)
+- a read-only sqlite3 query on a host runs without a question (898e532)
+- ssh consent asks nothing for DOCKER_HOST or ~/.ssh in a commit message, a request body or a text file (a8749fd)
+- awk that only matches and prints on a host runs without a question (fb16cd8)
+- a remote program with only --version, -V or version runs without a question (41bdb7e)
+- df with any option or path on a host runs without a question (c73545f)
+- a remote read of rotated logs such as /var/log/app.log* runs without a question (27c3f7c)
+- a read-only remote command with a substitution such as $(uname -r) runs without a question (c0c65dd)
+- ssh consent asks again for a write into ~/.ssh in quotes and for a key path beside git push (5a1630c)
+- the status reads the bindings and the config once for all its servers (40cb565)
+- the check of a connector binding reads each login once and keeps the hook's time (ddaf38b)
+- a claude.ai connector stays bound only to the login it was paired with (689a2ad)
+- a connector of your gateway names the right server and keeps no stale binding (55f9ae7)
+- putting a virtualenv's bin folder before $PATH no longer asks before an ssh read (45cf9c1)
+- a connector of your configured server's gateway never replaces that server's login, and says why it is not bound (b060a2a)
+- span-only cells come last in the personal step, so none blocks a later hit of the text (ad9e0c8)
+- a cell of a fields= span never replaces a phone, IBAN or other hit of the text (c20d91b)
+- a cell of a fields= span never replaces a hit of the text; a header at a line start is read too (bab2e1a)
+- fields= bounds stay with labelled fields, as before; a tab header behind a label is read (5f866bf)
+- a chain of nested fields around one table is read once, not once per field (1ade64e)
+- a claude.ai connector of your own gateway shows its values, with the login of your configured server (dd1b524)
+- fields= spans only add personal table cells; a record scan reads each field as its string alone (c97bff2)
+- a personal table is read field by field when the text has field bounds, as each field string alone (c83097f)
+- a personal table in a field ends at the end of that field and gives the cells of the field alone (2ec216d)
+- a table of personal columns that starts a string of a record is found, as on a line of its own (50ee654)
+- a table of personal columns whose header row starts a field is found behind its label (5d3e844)
+- a printf -v that sets DOCKER_HOST again still asks, and any tcp:// DOCKER_HOST passes (af93628)
+- a DOCKER_HOST for a local socket, a named pipe or tcp to this machine no longer asks for an ssh approval (fab57cf)
+- Codex users trust the maisecrets hooks once more after this update, and one tool-call group reaches a patch (4eb000a)
+- Codex checks each file edit once, so a reference in a patch is resolved and audited once (d5063e1)
+
+## [0.9.65] - 2026-12-18
+
+### Features
+
+- finds a password export behind spaces, and a value after a secret name and a tab (f9bcadb)
+- maisecrets writes no Client-Vault header any more, and cleans up the old vault references at the next start (1619b63)
+
+### Fixes
+
+- a password part beside an e-mail address in a password export is masked with it (db5dffa)
+- a row of an indented export is read whatever its own indent (3a48289)
+- a value is searched only in strings that hold all of its parts (c326c89)
+- a long list of passwords that share a part but differ in letters or digits is masked faster (83e9a49)
+- an indented export reads its rows after exactly the indent of its header line (858a638)
+- a password export indented with a tab is masked like one behind spaces (cbe4f54)
+- an indented password export that goes on in the next field is masked there too (0b1e69e)
+- a read piped on into a shell after a parenthesis or a line break, inside $( ), or written by sort -o asks again (ce83af1)
+- a read piped into sort with a long option, rg or ag asks again, as these can start a program (63f11bd)
+- a read whose output goes into sort, wc or another data command no longer asks for an ssh approval (e5603f8)
+- a question to the person is named "ask" in hooks.log, so a false alarm can be found afterwards (212c01d)
+- a time stamp, an algorithm name or host:port after a token name and a tab is no password (6e639c0)
+- a waiting device code goes only to the server that started it, and status names a login of another server (2a1f221)
+- an indented password table takes no part of a password away, and column types are no passwords (fe5a12f)
+- a blocked login is not called "logged in", and a login for another server of the host starts a new code (73afc7b)
+- a table that goes on in the next field takes no part of a password away, and any of its first rows shows it (87ee5bf)
+- in Codex a command gets the value of a reference, and a server's value names no Claude Code config (f6d893d)
+- a login serves only the MCP server it was made for, and the gateway's answers have clear words (072400d)
+- the cleanup of the old header deletes its config copy at the next start, whatever else fails (932a3ec)
+- a split table keeps each password of the version before, also after a mixed line end (39a8cd1)
+- the session start names a missing gateway login again, and the login fix joins the removal (f8d591a)
+- a table that goes on in the next field only adds findings, and no kind of line end hides a table (05705e6)
+- a password export split over two fields of a record is masked in both, and a key/value table at the start of a field is found (baca7f7)
+
+### Security
+
+- the check of a gateway's value sees the whole command, and only a login in the browser needs S256 (c445c30)
+- a gateway's value is judged with the word of the command it stands in, and plain text is no longer refused there (6a3bc91)
+- a login at a gateway takes only that gateway's own answer, and a value from a gateway names no guarded file in a command (87ab6bd)
+
+## [0.9.64] - 2026-12-17
+
+### Features
+
+- ssh -G and ssh -V, a local comment after a call, and gtimeout run without a question on a host (3f92601)
+- set -euo pipefail, a comment, [ -f PATH ] and cd /dir && tail file run without a question on a host (e73878a)
+- load, memory, kernel log, image list and dated find on a host run without a question (5fbd6a6)
+- a check whether a file is there runs without a question on a host (35ef88a)
+- docker logs with its options after the container name runs without a question on a host (d3501ab)
+- the clock, a wait, a no-op, a program lookup and a line of fixed text on a host run without a question (3d5eb6c)
+
+### Fixes
+
+- a remote comment with a sensitive path or a % sign keeps the ask (15a2b60)
+- a compressed run with a second member is withheld from the AI, not passed in part (fa71c04)
+- the reason of a dmesg that asks names an operand too (0166b45)
+- only the attached docker -f=VALUE loses its equals sign; exec keeps its old verdict (8bf7b8c)
+- docker reads -f=VALUE as docker does, and the docs name the exact dmesg, printf and /proc forms (b1c0ff1)
+- the first-sighting record runs once per result, holds its bound, and each clock sweep runs on its own (7676122)
+- a first sighting kept after a parallel setup lowers the note at once, and the bound never drops the current keys (e70f3c7)
+- the first sighting is kept before any request, the earliest time wins, and its display joins the check (7fcc012)
+- a sighting before the setup is kept apart and never resolves, and the discovery names its own outcome (77569fa)
+- the #55 refusal reads only a maisecrets launcher outside quotes, and the key file and locale go with the home (9b4f6ac)
+- the home of #55 keeps the folders the hooks walk, a launcher path with a space is refused too, and the terms view runs (Gate A round 2) (0376b47)
+- the home of #55 is absolute, counts follow the CLI, and Windows keeps its old behaviour (Gate A) (05d46ce)
+- status, list and audit in Codex read the store the hooks use, also with a home of its own (9e82e15)
+- a tool result full of compressed data is checked about five times faster, and a text past the limit is withheld (c968c31)
+- docker logs reads its options one word at a time, with -- anywhere and combined short flags (ba53f8c)
+- a token count under a YAML list item, a TOML array table or a quoted table name that names a credential is masked (be0d555)
+- a client config of another shape never stops the hook, and a later synced generation counts (b5f85b4)
+- a test copy with its own home (claude --plugin-dir) is no longer blocked by the guard of a synced copy (0203d16)
+- a value inside a terminal window title of a tool result is found and masked at its place (be7805b)
+- a script that the same command copies, moves or links is checked before it runs (59c056f)
+- the shell patch pattern reads a long escaped folder at once, and `status` keeps a hook's client (12e3bb1)
+- the shell patch pattern of #180 compiles on its first use, not at the import of the hooks (ece5e9b)
+- Gate B on #202, #211 and #180: a failed call sets up no server, the slash command's route reads the right list, applypatch (78d6a7d)
+- a name check that ran out of time before the service was asked records how long it took and where (fac976b)
+- the settings view shows every host ssh may change freely, and a consent ask names the alias rule (34f89f4)
+- a {{name}} marker or ms:(value) in a note of the desktop app is no longer taken (37024ab)
+- an unclosed vCard in one field of a record ends with that field, so an address in a later field keeps its whole span (0e07689)
+- a patch with a placeholder sent through the shell is refused with the apply_patch tool named, instead of failing on Linux (317691d)
+- `maisecrets sref` run as a program reads the server list of the client that runs it (36c73d8)
+- /maisecrets status names an older maisecrets that still runs, also without a gateway login (c2f1ab9)
+- a field is scanned for a table or an export without the file's name, like each other field rule (cd09228)
+- a table that starts a fields= span is read from the span alone, never by cutting the whole text (8e35888)
+- a table that starts a field ends with that field, and the field starts are walked once (0a5c536)
+- a password export or a secret table that starts a field is found behind its label (30c338c)
+
+### Security
+
+- a server token shown while the server's metadata gets no answer is noted, so its next showing is no first sighting (db7b6a7)
+- the server tokens in the output of a failed MCP call are noted, so a later sighting is no first one (e70a65a)
+
+## [0.9.63] - 2026-12-16
+
+### Fixes
+
+- a scan with a deadline stops sooner, also with fields= and many hits (af50495)
+- an image that an MCP server returns as an image block is no longer scanned as text (bc4c827)
+- a report hint in Codex names the terminal, not a typed command in Claude Code (854523d)
+- a stored value that a transcript spells with an unusual JSON escape no longer stays in it (a4a1dfe)
+- a terminal title escape that opens in one field of a record no longer hides the fields after it (55adcc1)
+- a server token noted while the computer's clock was ahead no longer gets another person's value (f9ac49e)
+
+## [0.9.62] - 2026-12-16
+
+### Features
+
+- the local name service drops work that comes too late and answers prompts before tool results (c4ba801)
+- a name service learns how long maisecrets still waits, so it can drop work nobody reads (c40ed8d)
+
+### Fixes
+
+- an old server token no longer gets another person's value after a note file could not be read (91bddaf)
+- a refusal for lack of time teaches no rate when the line cache answered a part (1fdcc27)
+- no piece of a long text goes out after the name check gave its answer (0178e37)
+
+## [0.9.61] - 2026-12-15
+
+### Features
+
+- findings_by_leaf takes the caller's labels and scans each record once (b1d7c00)
+
+### Fixes
+
+- a person's name that ends in SE or Co. no longer hides the street next to it in a tool result (34cfe8a)
+- the home street of a contact with a companyName, and of a person named Park or Bank, is masked in a tool result (73e4e12)
+- a person's street next to "location: Berlin" or "org: Engineering" is masked, and a company record named by its name or category stays text (13c9c2f)
+- a person's street in a tool result is masked again when another field holds a word like "Bank" or a line of test code (f560404)
+- findings_by_leaf(label=...) asks the label function once per string and never drops it for the default labels (e7c644c)
+- a street with "2nd floor" or the city Springfield in its record is masked again (26fdad6)
+- a value in HTML entities or with a zero-width space in a tool result is no longer hidden by a neighbouring field (d06ce28)
+
 ## [0.9.60] - 2026-12-14
 
 ### Fixes

@@ -31,6 +31,22 @@ FIRST = ("[maisecrets withheld {part} from the AI: the name service did not chec
 AGAIN = "[maisecrets withheld {part}: not checked by the name service]"
 
 
+_SEARCH_KEYS = {"matches", "query", "total_deferred_tools"}   # the result of ToolSearch (harness/golden)
+
+
+def definitions_only(payload: dict) -> bool:
+    """#255: a ToolSearch result of Claude Code in its known shape: the names of the tools it loaded. The client sends
+    it to the API as tool_reference blocks, and the API refuses any other block next to them; the session stays broken.
+    Any other shape or tool goes the usual way. Codex has no ToolSearch: its answers stay as they were."""
+    from .hooks import client_of
+    if not isinstance(payload, dict) or payload.get("tool_name") != "ToolSearch" or client_of(payload) == "codex":
+        return False
+    response = payload.get("tool_response")
+    names = response.get("matches") if isinstance(response, dict) else None
+    return (isinstance(response, dict) and set(response) <= _SEARCH_KEYS and isinstance(names, list) and bool(names)
+            and all(isinstance(n, str) for n in names))
+
+
 def cut(layer, s: str, found: list) -> tuple:
     """(the checked part of `s`, its findings, the line that stands for the rest), or (s, found, "") when no rest of
     `s` is withheld. The cut moves back to a line start, else after a space (a value seldom holds one), and before any
@@ -67,11 +83,12 @@ def cut(layer, s: str, found: list) -> tuple:
     return head, [m for m in found if m.end <= r], ("\n" if head and not head.endswith("\n") else "") + line
 
 
-def rest_only(payload: dict, new_response, codex: bool | None = None) -> dict:
-    """The answer of post_tool for a result in which nothing was masked: {} unless the walk withheld a rest; then the
-    walked result in place of the output (Codex: a block whose reason is the output)."""
+def rest_only(payload: dict, new_response, codex: bool | None = None, held: bool = False) -> dict:
+    """The answer of post_tool for a result in which nothing was masked: {} unless the walk withheld a rest or a text
+    (`held`: its gzip could not be read in full, #119 and #214); then the walked result in place of the output (Codex: a
+    block whose reason is the output)."""
     from . import remote_layer as _rl
-    if not _rl.NER_DOWN.get("cut"):
+    if not _rl.NER_DOWN.get("cut") and not held:
         return {}
     if codex is None:
         from .hooks import client_of
@@ -81,7 +98,11 @@ def rest_only(payload: dict, new_response, codex: bool | None = None) -> dict:
         text = new_response if isinstance(new_response, str) else json.dumps(new_response, ensure_ascii=False)
         return {"decision": "block",
                 "reason": f"[maisecrets: the tool ran and finished; this is not an error.]\n\n{text}"}
-    return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedToolOutput": new_response}}
+    out = {"hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedToolOutput": new_response}}
+    if held:   # the person sees it too, not only the model (Gate B of #119)
+        out["systemMessage"] = ("maisecrets withheld a text of this tool result: it holds compressed data, and the "
+                                "masking could not unpack and check all of it.")
+    return out
 
 
 def withheld(payload: dict, text: str, codex: bool) -> dict:

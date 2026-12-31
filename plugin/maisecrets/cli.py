@@ -377,6 +377,12 @@ def _forget_the_false_positive(ev: dict) -> None:
               + " ".join(f"/maisecrets forget {k}" for k in keys))
 
 
+def _under_codex() -> bool:
+    """Whether a Codex shell runs this command (a CODEX_ variable, and not Claude Code's CLAUDECODE): Codex shows no
+    answer to a typed maisecrets command yet, so a hint there names the terminal form (#206)."""
+    return any(k.startswith("CODEX_") and k != "CODEX_HOME" for k in os.environ) and not os.environ.get("CLAUDECODE")
+
+
 def _report_incident(kind: str, selector: str | None) -> int:
     """The incident report in a terminal. Only to a terminal: through a pipe (a model's Bash call) it prints one
     line, so the report does not end up in the model's context by accident. That is no check of a person: a model
@@ -386,8 +392,12 @@ def _report_incident(kind: str, selector: str | None) -> int:
         print(incidents.USAGE)
         return 0
     if not sys.stdout.isatty():
-        print("maisecrets: the incident report is shown to a person only: type maisecrets: report incident "
-              "as your prompt in Claude Code, or run this command in a terminal.")
+        if _under_codex():
+            print(f"maisecrets: the incident report is shown to a person only: run {incidents._launcher()} report "
+                  "incident in a terminal of your own (Codex shows no answer to a typed maisecrets command yet).")
+        else:
+            print("maisecrets: the incident report is shown to a person only: type maisecrets: report incident "
+                  "as your prompt in Claude Code, or run this command in a terminal.")
         return 0
     if kind == "clear":
         n = incidents.clear()
@@ -415,9 +425,9 @@ def _report_out(events, title: str, body: str, label: str) -> int:
 
 def cmd_expire(_: list[str]) -> int:
     """Both sweeps: the stored values past their expiry, and the values a server gave past their hour
-    (vault_refs.prune_released). A delete the store refused, or a sweep that could not run (a store that does not
+    (released_values.prune_released). A delete the store refused, or a sweep that could not run (a store that does not
     answer, a busy lock: both RuntimeError), ends with 1; the other sweep runs all the same."""
-    from . import vault_refs
+    from . import released_values
     v = Vault()
     rc = 0
     try:
@@ -432,7 +442,7 @@ def cmd_expire(_: list[str]) -> int:
               "The next sweep tries again.", file=sys.stderr)
         rc = 1
     try:
-        removed, refused = vault_refs.prune_released(v.backend)
+        removed, refused = released_values.prune_released(v.backend)
     except (OSError, RuntimeError) as exc:
         print(f"the sweep of the expired values a server gave stopped: {exc}. The next sweep tries again.",
               file=sys.stderr)
@@ -641,17 +651,6 @@ def cmd_status(args: list[str]) -> int:
         except OSError:
             n = 0
         print(f"{name}: {n} lines")
-    from . import codex_vault, vault_refs
-    for line in vault_refs.grouped_lines(v.cfg, v.backend):
-        print(line)
-    if codex_vault.config_path().is_file():
-        # the command does not know which client started it: the Codex profile gets its own lines when it exists
-        vault_refs.use_client("codex")
-        try:
-            for line in vault_refs.grouped_lines(v.cfg, v.backend):
-                print(line)
-        finally:
-            vault_refs.use_client("claude")
     print(ner_setup.describe(conf))
     if probe:
         print("  " + probe[1])
@@ -958,8 +957,9 @@ def _without_guard(hooks: dict) -> dict:
     return out
 
 
-# hook groups only Codex has a tool for: the guard watches Claude Code, which has no apply_patch
-CODEX_ONLY_MATCHERS = {"apply_patch"}
+# hook groups only Codex has a tool for: the guard watches Claude Code. apply_patch had one until #223; it is in the
+# first matcher now, and the guard copies it there harmlessly (Claude Code has no tool of that name)
+CODEX_ONLY_MATCHERS: set = set()      # apply_patch joined the first matcher (#223)
 # hook groups the guard leaves alone: with maisecrets gone, a message to another session with a value is blocked by
 # the receiving session's own prompt hook, and a guard that blocked every message would stop the sessions talking; a
 # scheduled prompt fires into the guarded prompt hook of the same session (#123)
@@ -1029,12 +1029,14 @@ def place_guard_script() -> bool:
 
 def _active_account() -> str:
     """<organizationUuid>_<accountUuid> of the account this Claude Code runs as (the guard compares it)."""
-    from .vault_refs import claude_json
+    from .mcp_servers import claude_json
     path = claude_json()                        # the file the client uses, as the guard reads it
     try:
         acc = json.loads(path.read_text(encoding="utf-8")).get("oauthAccount") or {}
     except (OSError, ValueError, AttributeError):
         return ""
+    if not isinstance(acc, dict):
+        return ""                               # a config with another shape names no account (Gate B of #64)
     org, user = acc.get("organizationUuid"), acc.get("accountUuid")
     return f"{org}_{user}" if org and user else ""
 
@@ -1059,7 +1061,7 @@ def install_guard(expect: str = "synced", root: str = "", keep_mode: bool = Fals
             backup = settings.with_name(f"settings.json.bak-maisecrets-{_t.strftime('%Y%m%d-%H%M%S')}")
             # 0600 from its first byte (the settings may hold tokens); a link at that name is removed, not followed,
             # and an existing file is never written into (#90). /maisecrets:wipe deletes these copies
-            from .vault_refs import _backup
+            from .mcp_servers import _backup
             _backup(settings, backup)
             done.append(f"backed up {settings.name} to {backup.name}")
         for event, entries in wanted.items():
@@ -1418,10 +1420,11 @@ def _device_step(cfg: dict, backend, server: str, f: dict, end: float, host: str
                 return 0
             if checked == "unknown":
                 # no answer about the token (5xx, a refused client, no time): the login stays, and no new code starts
-                print(f"**maisecrets: logged in to {host}, but {host} did not confirm the login now.**\n\n"
-                      f"maisecrets keeps the login. To check it again, send `{again}` in a minute.")
+                print(f"**maisecrets: {host} did not confirm the login now.** It may be blocked there, or {host} "
+                      f"gave no answer.\n\nmaisecrets keeps the login. To check it again, send `{again}` in a minute.")
                 return 0
-            # "gone": the gateway refused the login and it is forgotten; a new code follows
+            # "gone": the gateway refused the login and it is forgotten; "other": the login belongs to another MCP
+            # server of the host, and the new one replaces it. A new code follows
         # a new code: only for the person's own typed prompt, and the mark is taken only here
         typed = events.take_typed_device_login(server, sessions_of_this_command(), sref_client.STEP_LOCK_WAIT)
         if typed is None:
@@ -1569,7 +1572,7 @@ def device_poller_main(ack=None) -> int:
     on its origin."""
     import json
 
-    from . import sref_client, vault_refs
+    from . import mcp_servers, sref_client
     from .vault import make_backend
 
     def say(word: str) -> None:
@@ -1590,7 +1593,7 @@ def device_poller_main(ack=None) -> int:
         return 1
     if not isinstance(found, dict) or not isinstance(found.get("origin"), str) \
             or not isinstance(found.get("token"), str) or not isinstance(found.get("scope"), str) \
-            or vault_refs.origin_of(found["token"]) != found["origin"]:
+            or mcp_servers.origin_of(found["token"]) != found["origin"]:
         return 1
     fd = None
     for _ in range(3):
@@ -1620,15 +1623,64 @@ def device_poller_main(ack=None) -> int:
     return 0
 
 
+def _sref_client() -> None:
+    """The server list of the client that runs this command: a hook sets it per payload, a program never did, so `sref
+    status` in a Codex setup read Claude Code's list (#211). A client a hook set from its payload stays."""
+    from . import mcp_servers
+    if not mcp_servers._CLIENT.get("from_payload"):
+        mcp_servers.use_client("codex" if _client_now() == "codex" else "claude")
+
+
+def _sref_pair_by_config(backend, conf: str, key: str, url: str, f: dict) -> int:
+    """#234: the proposed claude.ai connector KEY names the MCP URL of the server CONF of the client's config. One
+    login is kept for each origin, and it is CONF's: a browser login here would replace it. So no login runs; with
+    CONF's login the proposal is marked for the mod's pairing proof (sref_hooks.pair_connector), as a typed login
+    marks it. A gateway without a pairing proof binds no such connector."""
+    from urllib.parse import urlsplit
+
+    from . import events, mcp_servers, sref_client
+    from .selftest import sessions_of_this_command
+    host = urlsplit(f["origin"]).hostname
+    if not f.get("pairing") or f.get("pairing_invalid"):
+        print(f"maisecrets: the claude.ai connector {key} was not bound: {host} gives no pairing proof, and a "
+              f"connector of the same gateway as {conf} is bound only with one. Nothing logged in.")
+        return 1
+    if not sref_client.logged_in(backend, f["origin"]):
+        print(f"maisecrets: the claude.ai connector {key} uses the login of {conf}, the server of your configuration "
+              f"with the same gateway. First log in with /maisecrets sref login {conf}, then send /maisecrets sref "
+              f"login {key} again.")
+        return 1
+    if not sref_client.serves(backend, f):
+        print(f"maisecrets: the claude.ai connector {key} was not bound: the login at {host} belongs to another MCP "
+              "server of that host. Nothing changed.")
+        return 1
+    mcp_servers.clear_login_mark(key)
+    # only a login the person typed (or pressed in the panel) marks: a command the AI ran does not
+    if not (_ROUTE["v"] == "slash command" and events.take_typed_login(key, sessions_of_this_command())):
+        print(f"maisecrets: the claude.ai connector {key} was not bound, because you did not type this login. To "
+              f"bind it, type /maisecrets sref login {key} yourself.")
+        return 1
+    if not mcp_servers.mark_login(key, url):
+        print(f"maisecrets: the claude.ai connector {key} was not bound: its proposal expired or changed. It is "
+              "proposed again after it shows a reference.")
+        return 1
+    print(f"maisecrets: the claude.ai connector {key} uses your login of {conf} at {host}; no new login. It is bound "
+          f"only when it proves that it reaches {host} with that account: in Claude Code the maisecrets mod asks it "
+          "for that proof now. Without the mod (claude -p, Codex, Cowork) nothing binds it.")
+    return 0
+
+
 def cmd_sref(args: list[str]) -> int:
     """Sensitive References (/maisecrets sref): `status` (the default) names each user-scope server whose gateway
     offers a resolver and whether maisecrets is logged in there; `login [NAME]` logs in in the browser (the person
-    gives the consent there; nothing starts without this command); `logout [NAME]` forgets the login. No token, id or
-    value is printed."""
+    gives the consent there; nothing starts without this command); `logout [NAME]` forgets the login. A claude.ai
+    connector of a gateway that a server of the config holds never logs in itself (#234): its login only marks it for
+    the pairing with that server's login, and its logout ends only its binding. No token, id or value is printed."""
+    _sref_client()
     import shlex
     from urllib.parse import urlsplit
 
-    from . import sref_client, vault_refs
+    from . import mcp_servers, sref_client
     from .vault import make_backend
     action, name = (args[0] if args else "status"), (args[1] if len(args) > 1 else None)
     if action not in ("status", "login", "logout"):
@@ -1640,18 +1692,39 @@ def cmd_sref(args: list[str]) -> int:
         return 2
     cfg = load_config()
     backend = make_backend(cfg)
-    servers = vault_refs.user_servers()
+    servers = mcp_servers.user_servers()
     # a claude.ai connector proposed by its own tool: a login the person typed for it by NAME binds it
-    # (vault_refs.bind_connector); status names a proposal without asking its URL
-    proposed = {k: u for k, u in vault_refs.connectors(pending=True).items() if k not in servers}
+    # (mcp_servers.bind_connector); status names a proposal without asking its URL
+    proposed = {k: u for k, u in mcp_servers.connectors(pending=True).items() if k not in servers}
     if action == "login" and name in proposed:
         servers = {**servers, name: proposed[name]}
+    refused_shown = False
     if action == "status":
         for key, url in proposed.items():
+            conf = mcp_servers.config_server_of(url)
+            if conf:
+                # #234: the same gateway as a server of the config; its login serves both, no second one
+                print(f"{key} ({urlsplit(url).hostname}): a claude.ai connector that names the gateway of {conf}; "
+                      f"not bound. Only if it is your gateway: /maisecrets sref login {shlex.quote(key)} (it uses "
+                      f"the login of {conf}; no browser opens)")
+                continue
             print(f"{key} ({urlsplit(url).hostname}): a claude.ai connector that names this gateway; not bound. "
                   f"Only if it is your gateway: /maisecrets sref login {shlex.quote(key)}")
-    if action == "logout" and name is not None and vault_refs.forget_connector(name):
+        for key, url in mcp_servers.refused_connectors().items():
+            holder = mcp_servers.login_holder(url)
+            if holder and key not in servers and key not in proposed and not mcp_servers.config_server_of(url):
+                refused_shown = True
+                print(f"{key} ({urlsplit(url).hostname}): a claude.ai connector that names another address than "
+                      f"{holder} at this gateway; not bound, because maisecrets keeps one login for each gateway")
+    gone_url = {**mcp_servers.connectors(pending=True), **mcp_servers.connectors()}.get(name) if name else None
+    if action == "logout" and name is not None and mcp_servers.forget_connector(name):
         print(f"maisecrets: the claude.ai connector {name} is no longer bound to a gateway.")
+        holder = mcp_servers.login_holder(gone_url)
+        if holder:
+            # #234: the login of the origin is that server's: the connector's logout leaves it
+            print(f"maisecrets: the login of {holder} at {urlsplit(gone_url).hostname} stays; "
+                  f"/maisecrets sref logout {shlex.quote(holder)} ends it.")
+            return 0
         servers = {k: v for k, v in servers.items() if k == name}
         if not servers:
             return 0
@@ -1691,7 +1764,7 @@ def cmd_sref(args: list[str]) -> int:
         # network; the record is checked again (every endpoint on the typed address's origin)
         from . import ner_gateway
         (server, url), = servers.items()
-        origin = vault_refs.origin_of(url)
+        origin = mcp_servers.origin_of(url)
         old = ner_gateway.last_good(origin, url, sref_client.DEVICE_EXPIRES_MAX) if origin else None
         if old and sref_client._same_origin(old[0], origin) and old[0].get("device"):
             found[server] = old[0]
@@ -1706,10 +1779,16 @@ def cmd_sref(args: list[str]) -> int:
                 live.add(server)           # this login's own discovery, not the cache of an earlier one
             if note:
                 print(f"maisecrets: {server}: {note}.")
+        elif action == "logout" and sref_client.origin_of(url) and (
+                sref_client.logged_in(backend, sref_client.origin_of(url))
+                or sref_client.device_pending(backend, sref_client.origin_of(url))):
+            found[server] = {"origin": sref_client.origin_of(url)}    # a logout needs no answer of the gateway
         elif note or sref_client.discovery_failed():
             failed.append(f"{server} ({note or sref_client.DISCOVERY.get('why')})")
             if sref_client.DISCOVERY.get("cert"):
                 cert_failed[failed[-1]] = "issuer" if sref_client.DISCOVERY.get("cert_issuer") else "invalid"
+            elif sref_client.DISCOVERY.get("why") == "issuer":
+                cert_failed[failed[-1]] = "metadata"
             # a step with no time for a request (NO_TIME) sent none: it keeps its own answer
             if quick and action == "login" and len(servers) == 1 \
                     and sref_client.DISCOVERY.get("why") == "timeout":
@@ -1732,6 +1811,10 @@ def cmd_sref(args: list[str]) -> int:
             print(f"maisecrets: the discovery of Sensitive References failed for {server}. The server answered, but "
                   "its certificate is not valid; tell the team that runs it. Also check the clock of this computer.")
             continue
+        if cert_failed.get(server) == "metadata":
+            print(f"maisecrets: the discovery of Sensitive References failed for {server}. The server answered, but "
+                  f"its login metadata {sref_client.WRONG_ISSUER}.")
+            continue
         print(f"maisecrets: the discovery of Sensitive References failed for {server}. Check that the server answers, "
               "then send this command again.")
     if not found:
@@ -1739,7 +1822,7 @@ def cmd_sref(args: list[str]) -> int:
             return 1
         if cowork.active():
             print(COWORK_NO_SERVER)
-        elif proposed:
+        elif proposed or refused_shown:
             # the line above names the proposal: this line says only what is missing besides it
             print("maisecrets: no MCP server of your user configuration offers Sensitive References.")
         else:
@@ -1749,13 +1832,34 @@ def cmd_sref(args: list[str]) -> int:
                   "add it as an MCP server of your user configuration; then send /maisecrets sref login.")
         # no server with references is a state, not a failure; a login or logout cannot start without one
         return 0 if action == "status" else 1
+    # #234: a bound claude.ai connector of a gateway that a server of the config holds uses that server's login
+    # one read of the bindings and of the config for every server of the status, not one for each
+    bound_now, own_now, config_now = mcp_servers.connectors(), mcp_servers.own_servers(), mcp_servers.config_servers()
+    shared = {s for s, f in found.items() if s in bound_now and s not in own_now
+              and mcp_servers.config_servers_at(f["origin"], config_now)}
     if action == "status":
         for server, f in found.items():
+            if server in shared:
+                conf = mcp_servers.config_server_of(servers.get(server), config_now)
+                if not conf:
+                    state = ("bound to another address on the host of a server of your configuration; maisecrets "
+                             f"keeps one login for each host: /maisecrets sref logout {shlex.quote(server)} ends this "
+                             "binding")
+                elif not sref_client.serves(backend, f):    # a counted binding has a login (its generation)
+                    state = (f"bound to the gateway of {conf}, but the login of this host belongs to another MCP "
+                             f"server there (/maisecrets sref login {conf})")
+                else:
+                    state = f"bound to the gateway of {conf}; it uses the login of {conf}"
+                print(f"{server} ({urlsplit(f['origin']).hostname}): a claude.ai connector {state}")
+                continue
             if not sref_client.logged_in(backend, f["origin"]) and \
                     sref_client.waiting(sref_client.device_pending(backend, f["origin"])):
                 state = f"a login waits for your consent (then: /maisecrets sref login {shlex.quote(server)})"
             elif not sref_client.logged_in(backend, f["origin"]):
                 state = f"not logged in (/maisecrets sref login {shlex.quote(server)})"
+            elif not sref_client.serves(backend, f):
+                state = (f"the login of this host belongs to another MCP server there; /maisecrets sref login "
+                         f"{shlex.quote(server)} replaces it")
             else:
                 now, then = sref_client.allows(backend, f), sref_client.could_allow(f)
                 state = "logged in; values go into " + ", ".join(now)
@@ -1768,6 +1872,9 @@ def cmd_sref(args: list[str]) -> int:
             print(f"{server} ({urlsplit(f['origin']).hostname}): {state}"
                   + ("; account shown to you only" if who else ""))
         return 1 if failed else 0
+    if len(found) > 1 and name is None:
+        # #234: one login for one origin; a connector that shares it with a server of the config is no choice
+        found = {s: f for s, f in found.items() if s not in shared} or found
     if len(found) > 1 and name is None:
         # the gateway that /maisecrets:ner gateway URL names is the one meant (live test of #33)
         from .ner_setup import gateway_server
@@ -1785,6 +1892,10 @@ def cmd_sref(args: list[str]) -> int:
     host = urlsplit(f["origin"]).hostname
     if action == "logout":
         from .vault import LockTimeout
+        ended = mcp_servers.live_bindings_at(f["origin"], mcp_servers.login_gen(f["origin"]))
+        on_origin = sorted({k for k, u in mcp_servers.connectors(pending=True).items()
+                            if mcp_servers.origin_of(u) == f["origin"]}
+                           | {k for p, k in ended if p == mcp_servers.profile()})
         try:
             if quick:
                 # a step in Cowork has a few seconds: short lock waits, and a busy store says so (#134)
@@ -1803,8 +1914,32 @@ def cmd_sref(args: list[str]) -> int:
             print(f"maisecrets: the store refused to delete the login of {host}; it is still stored. Send the logout "
                   "again; if it stays, /maisecrets status shows the store.")
             return 1
-        print(f"maisecrets: logged out of {host}.")
+        print(f"maisecrets: logged out of {host}. The login is deleted on this computer; the gateway can still list "
+              "this computer until the login expires there.")
+        # #234: a binding that this login proved goes with it; a later login of another account must pair again
+        mcp_servers.forget_connectors_at(f["origin"])
+        for key in on_origin:
+            print(f"maisecrets: the claude.ai connector {key} is no longer bound to a gateway.")
+        for p, key in ended:
+            if p != mcp_servers.profile():
+                print(f"maisecrets: the claude.ai connector {key} of the client profile {p} is no longer bound to a "
+                      "gateway.")
         return 0
+    holder = mcp_servers.login_holder(mcp_servers.connectors().get(server)) if server in mcp_servers.connectors() \
+        and server not in mcp_servers.own_servers() else None
+    if holder:
+        print(f"maisecrets: the claude.ai connector {server} uses the login of {holder}, the server of your "
+              f"configuration at {host}; maisecrets keeps one login for each gateway. To log in again, send "
+              f"/maisecrets sref login {shlex.quote(holder)}. Nothing logged in.")
+        return 1
+    if server in proposed:
+        held = mcp_servers.held_reason(server, proposed[server])
+        if held:
+            print(f"maisecrets: the claude.ai connector {server} was not bound: {held}. Nothing logged in.")
+            return 1
+        conf = mcp_servers.config_server_of(proposed[server])
+        if conf:
+            return _sref_pair_by_config(backend, conf, server, proposed[server], f)
     if cowork.active():
         # #134: no browser and no loopback in the VM: the device login, one step per command
         return _sref_device_login(cfg, backend, server, f,
@@ -1819,7 +1954,9 @@ def cmd_sref(args: list[str]) -> int:
         except Exception:  # noqa: BLE001 - the printed URL is the way then
             pass
     if server in proposed:
-        vault_refs.clear_login_mark(server)       # a mark of an earlier login is never used by this one (#91)
+        mcp_servers.clear_login_mark(server)       # a mark of an earlier login is never used by this one (#91)
+    gen_before = mcp_servers.login_gen(f["origin"])
+    bound_before = mcp_servers.live_bindings_at(f["origin"], gen_before)
     try:
         # the browser gets up to 110 s, less the time of a slow discovery and registration
         note = sref_client.login(cfg, backend, f, open_browser, wait=110.0, budget=SREF_LOGIN_REQUEST_S,
@@ -1829,6 +1966,11 @@ def cmd_sref(args: list[str]) -> int:
         return 1
     if note:
         print(note)
+    for p, key in (bound_before if mcp_servers.login_gen(f["origin"]) != gen_before else []):
+        # #234: a login of another account (or of no account hint) ends every binding that the old login held
+        where = "" if p == mcp_servers.profile() else f" of the client profile {p}"
+        print(f"maisecrets: the claude.ai connector {key}{where} is no longer bound: this login may be of another "
+              "account. It is proposed again after it shows a reference.")
     if server in proposed:
         from . import events
         from .selftest import sessions_of_this_command
@@ -1840,7 +1982,7 @@ def cmd_sref(args: list[str]) -> int:
         if f.get("pairing"):
             # #91: a connector the person added that is not this gateway could have proposed its URL. The login only
             # marks the proposal; the connector's proof for a nonce of the mod binds it (sref_hooks.pair_connector)
-            if not vault_refs.mark_login(server, proposed[server]):
+            if not mcp_servers.mark_login(server, proposed[server]):
                 print(f"maisecrets: logged in to {host}, but the claude.ai connector {server} was not bound: its "
                       "proposal expired or changed. It is proposed again after it shows a reference.")
                 return 1
@@ -1857,7 +1999,7 @@ def cmd_sref(args: list[str]) -> int:
         if why:
             print(f"maisecrets: logged in to {host}, but the claude.ai connector {server} was not bound: {why}.")
             return 1
-        if not vault_refs.bind_connector(server, proposed[server]):
+        if not mcp_servers.bind_connector(server, proposed[server]):
             print(f"maisecrets: logged in to {host}, but the claude.ai connector {server} was not bound: another "
                   "server or connector holds that gateway now, or the connector named another one.")
             return 1
@@ -1927,6 +2069,13 @@ def cmd_entry(args: list[str]) -> int:
             words = f"{what} {server}" if what == "login" else what
             print(f"maisecrets: the AI does not start a {what}. Type it as text, as your own prompt: maisecrets: "
                   f"sref {words}. The slash form /maisecrets sref {words} needs the maisecrets mod of Claude Code.")
+        elif not cowork.active() and name == "report" and _under_codex():
+            from . import incidents
+            # a fixed word only: the person's words are never echoed (a placeholder can be resolved into them)
+            form = next((w for w in ("incident", "bug", "feature", "last") if [w] == [x.lower() for x in rest[:1]]), "")
+            words = f"report {form}" if form else "report"
+            print(f"maisecrets: the AI does not start a report. Run {incidents._launcher()} {words} in a terminal of "
+                  "your own (Codex shows no answer to a typed maisecrets command yet).")
         elif not cowork.active():
             print(f"maisecrets: the AI does not start a {what}. Send /maisecrets:{name} with its words as your own "
                   "prompt.")

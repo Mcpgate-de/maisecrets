@@ -25,7 +25,6 @@ ADVANCED = ("ssh_host_groups", "ssh_approval", "resolve_in_files", "ssh_via_sand
             "rewrite_prompts", "scrub_transcript", "strip_hidden_characters", "regions", "ttl_seconds",
             "renew_on_use", "tips", "star", "shortcut", "guard", "pass_agent_reports", "gateway_servers",
             "sref_hint_off",
-            "client_header",
             "max_keys_per_session", "max_resolves_per_hour", "rule_dirs", "clean_dirs", "value_files",
             "remote_detector", "business_addresses")
 INTERNAL = ("backend", "allow_plaintext_store", "report_url", "max_ttl_seconds", "max_new_entries_per_result",
@@ -43,7 +42,6 @@ TITLE = {
     "tips": "Tips and hints", "star": "Star on GitHub",
     "shortcut": "/ms shortcut", "guard": "Update guard", "pass_agent_reports": "Subagent reports",
     "gateway_servers": "Gateway servers", "sref_hint_off": "No sign-in hint",
-    "client_header": "Values back from your MCP servers",
     "rule_dirs": "Rule folders",
     "read_pdf": "PDFs the AI reads", "read_image": "Images the AI reads", "clean_dirs": "Folders with clean files",
     "value_files": "Value files", "remote_detector": "Names from a service", "show_values": "Values on your screen",
@@ -88,8 +86,6 @@ MEANING = {
     "pass_agent_reports": "A subagent's report or a background command's notice is not blocked.",
     "gateway_servers": "MCP servers that resolve placeholders themselves.",
     "sref_hint_off": "MCP servers for which the session start does not say how to sign in to see masked values.",
-    "client_header": "A key header on your own MCP server once it sends a masked value and supports it, so it "
-                     "can give its masked values back into your files and commands, never to the AI.",
     "max_keys_per_session": "How many different stored values one session may use in an hour. A brake against "
                             "sending all values out at once; normal work stays far below it.",
     "max_resolves_per_hour": "How often stored values may go into tool calls in an hour, all sessions together.",
@@ -266,7 +262,7 @@ MORE_GROUPS = (("ssh", ("ssh_autonomous_hosts", "ssh_approval")),
                ("Personal data", ("regions",)))
 # not in the views: each one only weakens protection when changed, or it is set in config.json only
 # (docs/ADMIN.md); config.json and a policy still set it
-NOT_LISTED = ("strip_hidden_characters", "scrub_transcript", "block_at_mentions", "client_header", "ssh_via_sandbox",
+NOT_LISTED = ("strip_hidden_characters", "scrub_transcript", "block_at_mentions", "ssh_via_sandbox",
               "pass_agent_reports", "max_keys_per_session", "max_resolves_per_hour", "remote_detector",
               # set in config.json only (docs/ADMIN.md)
               "gateway_servers", "sref_hint_off", "ssh_host_groups")
@@ -315,10 +311,14 @@ def _cell(text: str) -> str:
     return str(text).replace("|", "\\|").replace("\n", " ")
 
 
-def _row(key: str, cfg: dict) -> str:
+def _row(key: str, cfg: dict, codex: bool = False) -> str:
     value = cfg.get(key)
     shown = _shown(value, key)
-    if len(shown) > 30:
+    if len(shown) > 30 and key == "ssh_autonomous_hosts" and isinstance(value, list):
+        # a cut list hid which hosts it holds, and consent asks came again (#209): the count, and where all show
+        where = f"maisecrets: settings {key}" if codex else f"/maisecrets settings {key}"
+        shown = (f"{len(value)} entries: " if len(value) != 1 else "1 entry: ") + where
+    elif len(shown) > 30:
         shown = shown[:29] + "…"
     mark = _mark(key, cfg)
     now = f"**{_cell(shown)}**" + (f" {mark}" if mark else "")
@@ -353,7 +353,7 @@ def render_table(show_all: bool = False, cfg: dict | None = None, codex: bool = 
     lines = ["| Setting | Now | Other choices | Key |", "|---|---|---|---|"]
     for title, keys in MAIN_GROUPS + (MORE_GROUPS if show_all else ()):
         lines.append(f"| **{title}** | | | |")
-        lines += [_row(k, cfg) for k in keys]
+        lines += [_row(k, cfg, codex) for k in keys]
     lines.append("")
     cmd = "maisecrets: set" if codex else "/maisecrets settings"
     tail = (f"Undo: `{cmd} KEY default`" if show_all
@@ -386,10 +386,23 @@ def _shown(value, key: str = "") -> str:
 def _card(key: str, cfg: dict) -> list[str]:
     value = cfg.get(key)
     st = state(key, cfg)
-    lines = [f"  {TITLE[key]} ({key}) · {_shown(value, key)} · {'(default)' if st == 'default' else st}",
+    hosts = key == "ssh_autonomous_hosts" and isinstance(value, list) and value
+    head = (f"{len(value)} entries" if len(value) != 1 else "1 entry") if hosts else _shown(value, key)
+    lines = [f"  {TITLE[key]} ({key}) · {head} · {'(default)' if st == 'default' else st}",
              f"    {MEANING[key]}"]
     for mode, text in CHOICE_TEXT.get(key, ()):
         lines.append(f"    {mode:<12}{text}")
+    if hosts:
+        # each entry whole, one per line, also where a policy sets the list (#209); an alias of the ssh config and the
+        # real host name are two entries unless a host group holds both
+        groups = cfg.get("ssh_host_groups") if isinstance(cfg.get("ssh_host_groups"), dict) else {}
+        for h in value:
+            members = groups.get(h) if isinstance(h, str) else None
+            lines.append(f"      {h}" + (f"   (host group: {', '.join(map(str, members))})"
+                                         if isinstance(members, list) else ""))
+        lines.append("    An entry holds for the host as the ssh call writes it (user@host:port): an alias of your "
+                     "ssh config and the real host name are two entries, unless the entry is the name of a host "
+                     "group that holds both.")
     if key in (cfg.get("policy_keys") or []):
         lines.append("    An administrator's policy sets it; it cannot be changed here.")
     elif key == "secret_destinations":
@@ -538,8 +551,7 @@ def _too_wide(folder, cwd: str) -> str:
 # a new autonomous host. A key in NEUTRAL changes no protection (a test holds that every key is in one of them).
 PROTECTIVE_BOOL = {"ssh_consent": True, "block_at_mentions": True, "scrub_transcript": True,
                    "strip_hidden_characters": True, "guard": True, "resolve_in_files": False,
-                   "ssh_via_sandbox": False, "renew_on_use": False, "pass_agent_reports": False,
-                   "client_header": False}
+                   "ssh_via_sandbox": False, "renew_on_use": False, "pass_agent_reports": False}
 STRICTER_LAST = {"rehydration": ("automatic", "confirm", "block"), "ssh_approval": ("per-session", "per-command"),
                  "secret_destinations": ("off", "observe", "protect"),
                  # convert sends masked text only; ask can send the whole file

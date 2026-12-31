@@ -80,7 +80,7 @@ def pane_status(session: str, tool_call_at: float = 0.0) -> dict:
     from pathlib import Path
     from . import selftest
     from . import status_verdict as sv
-    from .codex_vault import codex_home
+    from .codex_servers import codex_home
     root = Path(__file__).resolve().parent.parent
     claude_dir = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
     log = HOME / "hooks.log"
